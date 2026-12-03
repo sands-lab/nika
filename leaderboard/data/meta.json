@@ -7,6 +7,7 @@
     "framework": [
       "Claude Code",
       "Codex",
+      "DeepSeek Harness",
       "ReAct",
       "VENETA WorldModel"
     ],
@@ -113,5 +114,5 @@
     "seed": 0,
     "confidence": 0.95
   },
-  "generated_at": "2026-12-02T06:46:16+00:00"
+  "generated_at": "2026-12-03T08:01:12+00:00"
 }

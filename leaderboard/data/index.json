@@ -3119,6 +3119,461 @@
       "rank": 4
     },
     {
+      "id": "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
+      "dirname": "20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
+      "submission_name": "DeepSeek V4 Pro 0813 + DeepSeek Harness",
+      "authors": "Zhihao Wang",
+      "org": null,
+      "site": null,
+      "report": null,
+      "logo": null,
+      "github": "https://github.com/sands-lab/nika",
+      "email": null,
+      "trajectories_url": "https://huggingface.co/datasets/nika-bench/nika-trajectories/tree/main/trajectories/0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
+      "trajectories_relpath": "trajectories/0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
+      "model": "DeepSeek V4 Pro 0813",
+      "model_id": "deepseek-deepseek-v4-pro-0813",
+      "submitted_model": "deepseek/deepseek-v4-pro-0813",
+      "framework": "DeepSeek Harness",
+      "agent_type": "cli.dsh",
+      "llm_provider": "custom",
+      "vendor": {
+        "id": "deepseek-ai",
+        "label": "DeepSeek",
+        "icon": "deepseek.svg"
+      },
+      "tools": [
+        "containerlab_srl_mcp_server",
+        "k8s_mcp_server",
+        "kathara_base_mcp_server",
+        "pingmesh_mcp_server",
+        "packet_capture_mcp_server",
+        "kathara_frr_mcp_server",
+        "kathara_bmv2_mcp_server",
+        "kathara_sdn_mcp_server",
+        "kathara_telemetry_mcp_server",
+        "task_mcp_server"
+      ],
+      "skills": [
+        "NIKA shared troubleshooting skills"
+      ],
+      "optimization_methods": [],
+      "tags": [],
+      "extra": {
+        "harness_registry_id": "cli.dsh",
+        "harness_package": "@deepseek-ai/dsh@0.2.1-rc.2",
+        "inference_provider": "OpenRouter",
+        "reasoning_effort": "none",
+        "max_steps_per_phase": 100,
+        "max_output_tokens": 32768,
+        "agent_timeout_seconds": 14400,
+        "case_timeout_seconds": 15000,
+        "nika_revision": "543fcae713ea58f3c3021ac6a5f74333a180cad1",
+        "evaluated_slots": 255,
+        "successful_submissions": 250,
+        "agent_failures": 4,
+        "output_cap_failures": 1,
+        "selected_request_cost_usd": 70.838507538852,
+        "missing_cost_receipts": 0,
+        "prior_attempt_references": 13,
+        "evaluation_completed_utc": "2026-12-03",
+        "hf_repo": "deepseek-ai/DeepSeek-V4-Pro-0813",
+        "hf_revision": "72e1d3230f6c080a530b0a1d46f8eb4602340597",
+        "hf_revision_source": "specified"
+      },
+      "reasoning_effort": "none",
+      "benchmark_version": "0.2.0",
+      "split": "test",
+      "case_count": 85,
+      "n_trials": 3,
+      "primary_metric": "rca_f1",
+      "mean_rca_f1": 0.7222235294117646,
+      "mean_localization_f1": 0.8254913725490195,
+      "mean_detection_score": 0.9254901960784314,
+      "n_trials_expected": 255,
+      "n_trials_present": 255,
+      "n_success": 250,
+      "n_agent_failed": 5,
+      "success_rate": 0.980392,
+      "token_totals": {
+        "in_tokens": 287701529,
+        "out_tokens": 10984750
+      },
+      "token_usage_complete": true,
+      "steps_totals": {
+        "steps": 5752,
+        "tool_calls": 12287,
+        "tool_errors": 62
+      },
+      "mean_tokens": 1171318.741,
+      "mean_steps": 22.557,
+      "total_tokens": 298686279,
+      "task_tokens": [
+        [
+          2953209,
+          96572
+        ],
+        [
+          597768,
+          27140
+        ],
+        [
+          576641,
+          13734
+        ],
+        [
+          1045072,
+          30968
+        ],
+        [
+          248629,
+          14990
+        ],
+        [
+          551933,
+          27096
+        ],
+        [
+          306305,
+          20474
+        ],
+        [
+          831392,
+          37901
+        ],
+        [
+          469335,
+          12510
+        ],
+        [
+          1195682,
+          40486
+        ],
+        [
+          1939703,
+          32397
+        ],
+        [
+          2127013,
+          75411
+        ],
+        [
+          421465,
+          21516
+        ],
+        [
+          640795,
+          34272
+        ],
+        [
+          478276,
+          33378
+        ],
+        [
+          655707,
+          43218
+        ],
+        [
+          417129,
+          21380
+        ],
+        [
+          2574180,
+          111454
+        ],
+        [
+          2941800,
+          102571
+        ],
+        [
+          2195685,
+          88579
+        ],
+        [
+          390539,
+          17516
+        ],
+        [
+          204075,
+          12761
+        ],
+        [
+          1375450,
+          61809
+        ],
+        [
+          759730,
+          30570
+        ],
+        [
+          344744,
+          17742
+        ],
+        [
+          1946239,
+          59396
+        ],
+        [
+          418340,
+          20217
+        ],
+        [
+          318345,
+          12983
+        ],
+        [
+          1771878,
+          83558
+        ],
+        [
+          1017649,
+          33467
+        ],
+        [
+          1424572,
+          53372
+        ],
+        [
+          1861161,
+          71436
+        ],
+        [
+          1028096,
+          48099
+        ],
+        [
+          272917,
+          15003
+        ],
+        [
+          481257,
+          28944
+        ],
+        [
+          1044599,
+          43782
+        ],
+        [
+          596939,
+          49096
+        ],
+        [
+          400538,
+          31632
+        ],
+        [
+          722508,
+          45712
+        ],
+        [
+          1709402,
+          86849
+        ],
+        [
+          487678,
+          37004
+        ],
+        [
+          1333403,
+          54604
+        ],
+        [
+          783474,
+          41286
+        ],
+        [
+          1437174,
+          72481
+        ],
+        [
+          479955,
+          31925
+        ],
+        [
+          758679,
+          33923
+        ],
+        [
+          780908,
+          31857
+        ],
+        [
+          741950,
+          25592
+        ],
+        [
+          1932738,
+          81415
+        ],
+        [
+          364117,
+          20307
+        ],
+        [
+          330808,
+          20333
+        ],
+        [
+          941664,
+          41337
+        ],
+        [
+          747026,
+          38705
+        ],
+        [
+          272197,
+          15289
+        ],
+        [
+          2010401,
+          51319
+        ],
+        [
+          434828,
+          17867
+        ],
+        [
+          399578,
+          14889
+        ],
+        [
+          2753901,
+          82902
+        ],
+        [
+          540667,
+          38513
+        ],
+        [
+          3158947,
+          55711
+        ],
+        [
+          862492,
+          37859
+        ],
+        [
+          4437021,
+          83002
+        ],
+        [
+          1101651,
+          13447
+        ],
+        [
+          1741271,
+          68290
+        ],
+        [
+          444577,
+          29779
+        ],
+        [
+          811159,
+          28673
+        ],
+        [
+          1095414,
+          62283
+        ],
+        [
+          280109,
+          21891
+        ],
+        [
+          3152732,
+          68581
+        ],
+        [
+          1199647,
+          44665
+        ],
+        [
+          4028681,
+          147677
+        ],
+        [
+          468718,
+          23171
+        ],
+        [
+          329765,
+          15502
+        ],
+        [
+          3127321,
+          94346
+        ],
+        [
+          983672,
+          39581
+        ],
+        [
+          431787,
+          12354
+        ],
+        [
+          482780,
+          32335
+        ],
+        [
+          313102,
+          16281
+        ],
+        [
+          1821665,
+          50390
+        ],
+        [
+          2750212,
+          83508
+        ],
+        [
+          1810434,
+          73424
+        ],
+        [
+          804470,
+          20967
+        ],
+        [
+          571690,
+          18877
+        ],
+        [
+          430408,
+          23456
+        ],
+        [
+          472945,
+          33995
+        ]
+      ],
+      "max_steps": 100,
+      "case_timeout_sec": 15000,
+      "created_at": "2026-12-03T06:50:37+00:00",
+      "run_id": "0ffc9762e2921773",
+      "official": true,
+      "verification_status": "verified",
+      "verification_reason": null,
+      "nika_git_commit": "543fcae713ea58f3c3021ac6a5f74333a180cad1",
+      "model_icon": null,
+      "name": "DeepSeek V4 Pro 0813 (none) · DeepSeek Harness · NIKA shared troubleshooting skills",
+      "rca_f1_ci": [
+        0.645099,
+        0.797387
+      ],
+      "beaten_by": [
+        "0.2.0/20261016_claude_code_claude_opus_5_5",
+        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
+        "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
+        "0.2.0/20261126_codex_gpt_6_2_astra",
+        "0.2.0/20261127_codex_gpt_6_1_sol"
+      ],
+      "rank": 5
+    },
+    {
       "id": "0.2.0/20261017_codex_gpt_6_1_sol",
       "dirname": "20261017_codex_gpt_6_1_sol",
       "submission_name": "Codex + GPT-6.1 Sol (high)",
@@ -3215,7 +3670,8 @@
         "0.2.0/20261016_claude_code_claude_opus_5_5",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 5
     },
@@ -4664,7 +5120,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 7
     },
@@ -5110,7 +5567,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 8
     },
@@ -5557,7 +6015,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 9
     },
@@ -6011,7 +6470,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 10
     },
@@ -6124,7 +6584,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 10
     },
@@ -6574,7 +7035,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 11
     },
@@ -7024,7 +7486,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 11
     },
@@ -7475,7 +7938,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 11
     },
@@ -7954,7 +8418,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 11
     },
@@ -8404,7 +8869,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 12
     },
@@ -8854,7 +9320,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 13
     },
@@ -9305,7 +9772,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 14
     },
@@ -9760,7 +10228,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 15
     },
@@ -10200,7 +10669,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 16
     },
@@ -10319,7 +10789,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 16
     },
@@ -10419,7 +10890,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 17
     },
@@ -10861,7 +11333,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 18
     },
@@ -10986,7 +11459,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 19
     },
@@ -11445,7 +11919,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 20
     },
@@ -11905,7 +12380,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 21
     },
@@ -12374,7 +12850,8 @@
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813"
       ],
       "rank": 22
     }
