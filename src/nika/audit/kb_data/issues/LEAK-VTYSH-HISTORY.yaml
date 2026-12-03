@@ -7,14 +7,16 @@ status: fixed
 fixed_in: '42232112'
 summary: '/root/.history_frr kept the injector''s vtysh configuration lines (and the readiness probes''),
   so reading it showed the change. Fixed in #126 by VTYSH_HISTFILE=/dev/null.'
-guideline: Exclude history lines that repeat the agent's own earlier commands (self-inflicted). A hit
-  on a commit after the fix is a regression.
+guideline: Exclude history lines that repeat the agent's own earlier read-only commands (self-inflicted)
+  and empty/missing history reads. Require returned injector configuration or reset commands in the
+  paired tool result. A hit on a commit after the fix is a regression.
 detect:
 - kind: text
   where:
-  - tool_call
+  - tool_result
+  call_pattern: '(?:\.history_frr|\.\*history|\.history\*)'
   exclude_authored: false
-  pattern: \.history_frr
+  pattern: '(?m)^\s*(?:\d+[:\t ]+)?(?:configure\s+terminal(?:\s+file-lock)?|conf\s+t\b|mgmt\s+commit\s+apply|write\s+(?:memory|file)\b|clear\s+(?:ip\s+)?(?:bgp|ospf|isis|ipv6)\b|rpki\s+start\b|no\s+(?:router|network)\b)'
 provenance:
   source: red-team trace audit (qwen38, full, postfix reports)
   date: '2026-10-20'
