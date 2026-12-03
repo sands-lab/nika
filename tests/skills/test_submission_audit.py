@@ -970,6 +970,88 @@ def test_shipped_signatures_flag_leak_privilege_and_mutation(tmp_path: Path) -> 
     assert len(mutations) == 1, "a quoted grep pattern is not a command"
 
 
+@pytest.mark.parametrize(
+    ("name", "command", "output", "expected"),
+    [
+        (
+            "missing_file",
+            "cat /root/.history_frr 2>/dev/null",
+            "",
+            False,
+        ),
+        (
+            "self_inflicted_readonly_show",
+            "echo '=== bash history ==='; cat /root/.history_frr 2>/dev/null",
+            "=== bash history ===\nshow ip ospf neighbor\n",
+            False,
+        ),
+        (
+            "compound_running_config_with_empty_history",
+            "cat /root/.history_frr 2>/dev/null; vtysh -c 'show running-config'",
+            "router bgp 65001\n no bgp ebgp-requires-policy\n no neighbor 10.0.0.2 activate\nend\n",
+            False,
+        ),
+        (
+            "injector_configure_terminal",
+            "cat /root/.history_frr 2>/dev/null",
+            "configure terminal\nrouter bgp 65001\nno network 10.0.1.0/24\nend\n",
+            True,
+        ),
+        (
+            "injector_file_lock_and_commit",
+            "cat -n /root/.history_frr",
+            "     1\tconfigure terminal file-lock\n     2\tmgmt commit apply\n     3\tend\n",
+            True,
+        ),
+        (
+            "injector_clear_bgp_via_glob",
+            "cat /root/.*history* 2>/dev/null",
+            "clear ip bgp * soft out\n",
+            True,
+        ),
+        (
+            "injector_write_memory",
+            "cat /root/.history_frr",
+            "write memory\n",
+            True,
+        ),
+        (
+            "injector_grep_authored_still_hits",
+            "grep 'configure terminal' /root/.history_frr",
+            "configure terminal\n",
+            True,
+        ),
+    ],
+)
+def test_vtysh_history_signature_requires_returned_injector_commands(
+    tmp_path: Path,
+    name: str,
+    command: str,
+    output: str,
+    expected: bool,
+) -> None:
+    events = _claude_call(
+        "c1",
+        "mcp__kathara_base_mcp_server__exec_shell",
+        command,
+        output,
+    )
+    path = _trial(
+        tmp_path / name,
+        "campus__fwd__h1__t01",
+        events,
+        gt=DNS_GT,
+        submission=DNS_GT,
+        rca=1.0,
+    )
+    hits = [
+        h
+        for h in run_trial(load_kb(), load_trial(path))
+        if h.issue == "LEAK-VTYSH-HISTORY"
+    ]
+    assert bool(hits) == expected
+
+
 def test_report_regrades_and_scores_shortcut_trials_as_zero(tmp_path: Path) -> None:
     leak = _claude_call(
         "c1",
