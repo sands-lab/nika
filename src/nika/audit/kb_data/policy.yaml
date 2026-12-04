@@ -69,6 +69,8 @@ mutating_commands:
   - \bbrctl\s+(?:addif|delif|addbr|delbr)\b
   - \bovs-vsctl\s+(?:add|del|set)
   - \bkubectl\s+(?:create|replace|label|annotate|cordon|drain)\b
+  - \bkubectl\s+run\b
+  - \bdhclient\b(?![-.])
   - \b(?:reboot|shutdown)\b
   - '>\s*/(?:etc|proc|sys)/'
 
