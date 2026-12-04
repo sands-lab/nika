@@ -58,6 +58,8 @@ def install() -> None:
                 if isinstance(result, dict) and "checks" in result:
                     record["checks"] = result["checks"]
                     record["verified"] = result.get("verified")
+                    record["ready"] = result.get("ready")
+                    record["pingmesh"] = result.get("pingmesh")
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 with _lock, destination.open("a") as output:
                     output.write(json.dumps(record) + "\n")
@@ -78,6 +80,7 @@ def install() -> None:
     wrap(start, "verify_lab_with_retry", "routing_and_health_verification")
     wrap(handlers, "handle_session_verify", "healthy_baseline_verification")
     wrap(start, "_configure_telemetry", "telemetry_setup")
+    wrap(start, "_initialize_pingmesh_latency", "latency_window_initialization")
     original_get = start.get_net_env_instance
 
     def get_environment(*args, **kwargs):

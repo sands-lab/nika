@@ -1,0 +1,93 @@
+{
+  "status": "frozen draft for review; no model has run on these batches",
+  "benches": {
+    "development": "partb-dev-7001",
+    "pilot": "partb-pilot-9001",
+    "registry": "protocols/followup-v1/partb_inputs.json"
+  },
+  "model_alias": "DeepSeek-V4-Flash",
+  "arms": {
+    "b1": {
+      "memory": false,
+      "checks": false,
+      "llm": true
+    },
+    "ours2": {
+      "memory": true,
+      "checks": false,
+      "llm": true
+    },
+    "ours2c": {
+      "memory": true,
+      "checks": true,
+      "llm": true
+    },
+    "b1c": {
+      "memory": false,
+      "checks": true,
+      "llm": true,
+      "note": "run if the budget allows; separates the check from memory"
+    },
+    "det": {
+      "memory": false,
+      "checks": "deterministic",
+      "llm": false,
+      "note": "calibration and detectable upper bound, reported apart"
+    }
+  },
+  "prompt_sections": {
+    "all_llm_arms": {
+      "prompts/partb_task_info.md": "65e7713bdd112368493882601c8bea022b2077ee7c62d29be4089aacce949874"
+    },
+    "check_arms": {
+      "prompts/partb_checks.md": "0b031e1ea98f57dffd4e850fd37ea2f6be1e054b9cc4496d70be705ca0a9fe74"
+    },
+    "memory_arms": {
+      "prompts/memory_use.md": "749a6cb24157434002378483536f2791298fd34fa234fcde3e210c054c8f115c"
+    },
+    "verify": {
+      "prompts/verify.md": "4c61ca1637f1d2ae5e853fa2947719799dc1ed1fc45564973e0c23388ddd2735"
+    }
+  },
+  "replay": {
+    "workers": 4,
+    "judge_workers": 4,
+    "verify_budget": 0,
+    "max_turns": "min(300, max(120, 80 + 6 * proposals))",
+    "alias": "auto (model alias of the model)"
+  },
+  "orders": 3,
+  "memoryless_reuse": {
+    "arms": [
+      "b1",
+      "b1c",
+      "det"
+    ],
+    "rule": "their per-run output does not depend on order; each run is audited once and the same output is used in all three orders (pre-registered)"
+  },
+  "scoring": {
+    "script": "protocols/followup-v1/score_synthetic.py",
+    "rule": "credit only by a detection with current-run evidence on the instance trial that names the field; no semantic judge"
+  },
+  "budget": {
+    "verify_steps": {
+      "b1": 15,
+      "b1c": 15,
+      "ours2": 45,
+      "ours2c": 45,
+      "total": 120
+    },
+    "pipeline": "scan and adjudication of 15 runs x 20 trials, shared by all LLM arms through the content cache",
+    "measured_inputs": {
+      "scan_packet_chars_median_synthetic": 2155,
+      "scan_packet_chars_median_nika": 38102,
+      "ratio": 0.057,
+      "package_bytes_synthetic_batch": 2798005,
+      "package_bytes_one_nika_run": 43551668
+    },
+    "estimate": "Verify tokens cannot be measured without running the agent; NIKA's ~15M input tokens per step (85 larger trials) is not transferable. A development dry run (one step per LLM arm on partb-dev-7001) measures Verify tokens before the pilot; an arm whose median Verify input exceeds 1.6x B1's is flagged as not run at the same budget."
+  },
+  "commits": {
+    "code": "the commit that adds or last changes this file (git log -1 -- partb_config.json)"
+  }
+}

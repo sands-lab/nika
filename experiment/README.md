@@ -14,6 +14,7 @@ Run commands from the repository root after following the [installation guide](.
 | [Guest clock and DHCP](clock_restore/README.md) | Does advancing a restored clock change lease behavior? | Historical clock-step control; the no-clock-step comparison remains to be implemented |
 | [Submission audit](submission_audit/README.md) | How well does the audit pipeline recover labelled defects? | Retained labels, reference mapping and component evaluation |
 | [Audit evolution](audit_evolution/README.md) | Does accumulated audit knowledge improve later audits? | Sequential replay, baseline arms, planted defects and scoring |
+| [CoNEXT'27 experiments](conext27/README.md) | Which runs produced the numbers in the CoNEXT'27 paper? | Code of each frozen experiment package, kept as it ran |
 
 NetOpsBench and NetArena lifecycle collectors live in the separate [network-benchmark-experiments](https://github.com/zhihao1998/network-benchmark-experiments) repository. NIKA-specific collection and combined paper analysis stay here. The NetOpsBench trajectory adapter in `audit_evolution/` belongs to the audit experiment.
 

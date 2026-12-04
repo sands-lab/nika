@@ -59,6 +59,7 @@ def main() -> None:
 
     args.out.mkdir(parents=True, exist_ok=True)
     original_kubeconfig = os.environ.get("KUBECONFIG")
+    failed = False
     for index in range(1, 4):
         root = args.out / f"run_{index:02d}"
         root.mkdir()
@@ -139,12 +140,26 @@ def main() -> None:
             )
             policies = json.loads(
                 subprocess.check_output(
-                    ["kubectl", "get", "networkpolicies", "-o", "json"], text=True
+                    [
+                        "kubectl",
+                        "get",
+                        "-f",
+                        ",".join(
+                            str(root / "policies" / f"{name}.yaml")
+                            for name in POLICY_NAMES
+                        ),
+                        "-o",
+                        "json",
+                    ],
+                    text=True,
                 )
             )
-            if not set(POLICY_NAMES) <= {
-                row["metadata"]["name"] for row in policies["items"]
-            }:
+            installed = {
+                (row["metadata"].get("namespace", "default"), row["metadata"]["name"])
+                for row in policies["items"]
+                if row["kind"] == "NetworkPolicy"
+            }
+            if len(installed) != len(POLICY_NAMES):
                 raise RuntimeError("Healthy policy objects were not installed")
             (root / "networkpolicies.json").write_text(json.dumps(policies, indent=2))
             ready = time.monotonic()
@@ -172,9 +187,10 @@ def main() -> None:
 
             sample(root, ready, export)
             record["status"] = "complete"
-        except BaseException:
+        except Exception:
+            failed = True
             record.update(status="failed", error=traceback.format_exc())
-            raise
+            print(record["error"], flush=True)
         finally:
             try:
                 if created:
@@ -182,15 +198,19 @@ def main() -> None:
                         "cluster_delete",
                         lambda: command("kind", "delete", "cluster", "--name", name),
                     )
-            except BaseException:
-                record["cleanup_error"] = traceback.format_exc()
-                raise
+            except Exception:
+                failed = True
+                record.update(status="failed", cleanup_error=traceback.format_exc())
+                print(record["cleanup_error"], flush=True)
             finally:
                 (root / "result.json").write_text(json.dumps(record, indent=2))
                 if original_kubeconfig is None:
                     os.environ.pop("KUBECONFIG", None)
                 else:
                     os.environ["KUBECONFIG"] = original_kubeconfig
+
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

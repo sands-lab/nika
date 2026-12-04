@@ -411,14 +411,32 @@ def main() -> None:
     modes = (
         [args.mode]
         if args.mode
-        else [m for m in ("native", "firecracker") if (args.root / m).is_dir()]
+        else [m for m in ("native", "firecracker", "incus") if (args.root / m).is_dir()]
     )
     summary = {}
     for mode in modes:
         runs = load_runs(args.root, mode)
         if len(runs) < 2:
             continue
+        profiles = {
+            json.loads((args.root / mode / run / "meta.json").read_text())
+            .get("deployment_params", {})
+            .get("device_profile")
+            for run in runs
+        }
+        unsupported = profiles - {None, "frr", "nokia_srlinux"}
+        if unsupported:
+            raise ValueError(f"Unsupported FIB models: {sorted(unsupported)}")
+        if args.ecmp == "hash" and "nokia_srlinux" in profiles:
+            raise ValueError(
+                "SR Linux per-flow hashing is not modeled; use set semantics"
+            )
         drop = set().union(*(unusable_nodes(d) for d in runs.values()))
+        if drop:
+            raise ValueError(f"Incomplete FIB dumps for {mode}: {sorted(drop)}")
+        node_sets = {frozenset(d["nodes"]) for d in runs.values()}
+        if len(node_sets) != 1:
+            raise ValueError(f"Node inventory differs between {mode} runs")
         planes = {r: Plane(d, drop, args.ecmp) for r, d in runs.items()}
         classes: list[list[str]] = []
         diffs: dict[str, Any] = {}

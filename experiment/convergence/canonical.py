@@ -27,7 +27,7 @@ from experiment.convergence.collect import DELAYS
 from experiment.convergence.parse import failed_nodes, last_dump, parse_json, sections
 
 SAMPLE = 10
-MODES = ("native", "firecracker")
+MODES = ("native", "firecracker", "incus")
 
 
 def _has_ecmp(doc: dict) -> bool:

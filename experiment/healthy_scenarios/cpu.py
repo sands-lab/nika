@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 CPU_ENV = "NIKA_HEALTHY_CPUSET"
@@ -91,7 +92,46 @@ def process_usage(pid: int) -> dict:
         for name in ("cpu.stat", "memory.current", "hugetlb.2MB.current")
         if (path / name).exists()
     }
+    hierarchy = []
+    while path.is_relative_to("/sys/fs/cgroup"):
+        hierarchy.append(
+            {
+                "path": str(path),
+                **{
+                    name: (path / name).read_text().strip()
+                    for name in ("cpu.max", "cpuset.cpus", "cpuset.cpus.effective")
+                    if (path / name).exists()
+                },
+            }
+        )
+        path = path.parent
+    result["cpu_constraints"] = hierarchy
     return result
+
+
+def record_policy(phase: str, **details) -> None:
+    value = os.environ.get("NIKA_HEALTHY_PHASE_LOG")
+    if value:
+        path = Path(value)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as output:
+            output.write(
+                json.dumps(
+                    {
+                        "phase": phase,
+                        "epoch": time.time(),
+                        "clock_domain": os.environ.get(
+                            "NIKA_HEALTHY_CLOCK_DOMAIN", "host"
+                        ),
+                        "boot_id": Path("/proc/sys/kernel/random/boot_id")
+                        .read_text()
+                        .strip(),
+                        "pid": os.getpid(),
+                        **details,
+                    }
+                )
+                + "\n"
+            )
 
 
 @contextmanager
@@ -148,7 +188,17 @@ def install_hooks(mask: str) -> None:
 
     @functools.wraps(original_create)
     def create(client, config, *args, **kwargs):
-        config.setdefault("HostConfig", {})["CpusetCpus"] = mask
+        resources = config.setdefault("HostConfig", {})
+        resources["CpusetCpus"] = mask
+        resources["NanoCpus"] = len(parse_mask(mask)) * 10**9
+        resources.pop("CpuQuota", None)
+        resources.pop("CpuPeriod", None)
+        record_policy(
+            "container_resource_policy_before_create",
+            hostname=config.get("Hostname"),
+            cpuset=mask,
+            nano_cpus=resources["NanoCpus"],
+        )
         return original_create(client, config, *args, **kwargs)
 
     APIClient.create_container_from_config = create
@@ -161,7 +211,14 @@ def install_hooks(mask: str) -> None:
             document = yaml.safe_load(topology.read_text())
             for node in document["topology"]["nodes"].values():
                 node["cpu-set"] = mask
+                node["cpu"] = len(parse_mask(mask))
             topology.write_text(yaml.safe_dump(document, sort_keys=False))
+            record_policy(
+                "containerlab_resource_policy_before_deploy",
+                topology_path=str(topology),
+                topology_sha256=hashlib.sha256(topology.read_bytes()).hexdigest(),
+                topology=document,
+            )
         return original_clab(runtime, *args)
 
     ContainerlabRuntime._run_clab = clab
@@ -220,10 +277,14 @@ def alignment(mode: str):
     scopes = []
     record = {
         "mode": mode,
+        "started_epoch": time.time(),
         "cpus": sorted(target),
         "worker_original_cpus": sorted(original),
         "shared_services_before": service_usage(),
         "plugin_scopes": scopes,
+        "incus_daemon_spawn_mask_for_worker": mode == "incus",
+        "per_container_cpu_quota": len(target),
+        "cpu_scope": "Containers share one CPU set; quotas do not reserve separate CPUs",
     }
     path = Path(os.environ["NIKA_HEALTHY_PHASE_LOG"]).with_name(
         f"{mode}-cpu-{os.getpid()}.json"
@@ -232,6 +293,7 @@ def alignment(mode: str):
     try:
         os.sched_setaffinity(0, target)
         install_hooks(mask)
+        record["hooks_installed_epoch"] = time.time()
         if mode == "native":
             listed = subprocess.check_output(
                 ["docker", "plugin", "ls", "--format", "{{.Name}}"], text=True
@@ -281,7 +343,9 @@ def alignment(mode: str):
                         "Kathara network plugin CPU restriction did not take effect"
                     )
         path.write_text(json.dumps(record, indent=2))
-        yield
+        # Incus can replace QEMU after its start command returns.
+        with incus_spawn_affinity(mask) if mode == "incus" else nullcontext():
+            yield
     finally:
         for scope in reversed(scopes):
             scope["cpu_stat_after"] = (
@@ -360,10 +424,36 @@ def audit(session_id: str) -> dict | None:
                 raise RuntimeError(
                     f"Container {row['name']} was created with CPU set {actual}"
                 )
+            usage = process_usage(data["State"]["Pid"])
+            for constraint in usage["cpu_constraints"]:
+                quota = constraint.get("cpu.max", "max 100000").split()
+                if quota[0] != "max" and int(quota[0]) < len(target) * int(quota[1]):
+                    raise RuntimeError(
+                        f"Container {row['name']} has CPU quota below the shared budget: "
+                        f"{constraint}; Docker CPU settings="
+                        f"{ {k: data['HostConfig'].get(k) for k in ('NanoCpus', 'CpuQuota', 'CpuPeriod')} }"
+                    )
             nodes[row["name"]] = {
                 "cpuset": actual,
+                "cpu_limits": {
+                    key: data["HostConfig"].get(key)
+                    for key in ("NanoCpus", "CpuQuota", "CpuPeriod", "CpuShares")
+                },
                 "threads": thread_affinities(data["State"]["Pid"], target),
-                "usage": process_usage(data["State"]["Pid"]),
+                "usage": usage,
             }
         result["containers"] = nodes
+    if "vm_threads" in result:
+        from experiment.healthy_scenarios.collect import guest_command
+
+        online = guest_command(
+            "getconf _NPROCESSORS_ONLN; cat /sys/devices/system/cpu/online",
+            timeout=15,
+        ).splitlines()
+        result["guest_cpu_count"] = int(online[0])
+        result["guest_cpu_online"] = online[1]
+        if result["guest_cpu_count"] != len(target):
+            raise RuntimeError(
+                f"Guest exposes {result['guest_cpu_count']} CPUs; expected {len(target)}"
+            )
     return result

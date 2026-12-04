@@ -31,12 +31,12 @@ agent:
   # Output-token cap per model response. Not applied by Codex agents or SADE.
   max_tokens: 8192
   custom:
-    base_url: http://mcnode24:8000/v1
+    base_url: http://localhost:8000/v1
 
 # Configure NIKA runtime and lab behavior.
 nika:
   # Write run artifacts under this directory.
-  result_dir: /home/ubuntu/reset-exp/nika/results_native
+  result_dir: results_native
   remote:
     # Run lab operations on a remote NIKA server.
     enabled: false

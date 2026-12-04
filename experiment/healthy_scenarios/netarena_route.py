@@ -27,6 +27,7 @@ def main() -> None:
     parser.add_argument("--switches", type=int, required=True)
     parser.add_argument("--hosts", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--runs", type=int, choices=(1, 3), default=3)
     args = parser.parse_args()
     if not Path("/.dockerenv").exists():
         parser.error("Use a disposable container that owns its Mininet resources")
@@ -79,7 +80,8 @@ def main() -> None:
     trace(Mininet, "start", "mininet_start")
     trace(Mininet, "configHosts", "host_configuration")
     trace(Node, "setIP", "address_configuration")
-    for index in range(1, 4):
+    failed = False
+    for index in range(1, args.runs + 1):
         path = args.out / f"run_{index:02d}.json"
         if path.exists():
             raise FileExistsError(path)
@@ -111,12 +113,28 @@ def main() -> None:
                 "deployment",
                 lambda: initialize_network(args.hosts, args.switches, index),
             )
-            _observations, loss = timed(
-                "health_verification", lambda: parallelPing(net, timeout=0.1)
-            )
+
+            def wait_healthy():
+                started = time.monotonic()
+                attempts = record["health_attempts"] = []
+                while True:
+                    observations, loss = parallelPing(net, timeout=0.1)
+                    attempts.append(
+                        {
+                            "elapsed_sec": time.monotonic() - started,
+                            "loss_percent": loss,
+                            "observations": observations,
+                        }
+                    )
+                    if loss == 0 or time.monotonic() - started >= 60:
+                        return observations, loss
+                    time.sleep(1)
+
+            _observations, loss = timed("health_verification", wait_healthy)
             record.update(
                 loss_percent=loss, status="complete" if loss == 0 else "unhealthy"
             )
+            failed = failed or loss != 0
             ready = time.monotonic()
 
             def export():
@@ -136,18 +154,23 @@ def main() -> None:
                 ready,
                 export,
             )
-        except BaseException:
+        except Exception:
+            failed = True
             record.update(status="failed", error=traceback.format_exc())
-            raise
+            print(record["error"], flush=True)
         finally:
             try:
                 if net is not None:
                     timed("teardown", net.stop)
-            except BaseException:
-                record["cleanup_error"] = traceback.format_exc()
-                raise
+            except Exception:
+                failed = True
+                record.update(status="failed", cleanup_error=traceback.format_exc())
+                print(record["cleanup_error"], flush=True)
             finally:
                 path.write_text(json.dumps(record, indent=2))
+
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

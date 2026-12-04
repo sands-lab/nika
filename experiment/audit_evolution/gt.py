@@ -11,6 +11,7 @@ Writes ``<ROOT>/gt/gt.json``.
 
 from __future__ import annotations
 
+import os
 import json
 import subprocess
 import sys
@@ -22,8 +23,9 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as C  # noqa: E402
 
-PRODUCTION_KB = Path("/workspace/nika/src/nika/audit/kb_data/issues")
-GIT = Path("/workspace/nika")
+# The NIKA checkout whose production knowledge base and history define the ground truth.
+GIT = Path(os.environ.get("NIKA_CHECKOUT", Path(__file__).resolve().parents[2]))
+PRODUCTION_KB = GIT / "src" / "nika" / "audit" / "kb_data" / "issues"
 
 
 @cache

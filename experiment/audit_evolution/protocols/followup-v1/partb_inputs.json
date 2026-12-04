@@ -1,0 +1,35 @@
+{
+  "partb-dev-7001": {
+    "batch": "followup-v1/partb/dev-seed7001",
+    "manifest_sha256": "6ff88faeafd3c5deaca69f2cc125ff13b437ea29a19ef2546f2f51fe606464f9",
+    "validation": "followup-v1/partb/dev-seed7001.validation.json",
+    "role": "development"
+  },
+  "partb-pilot-9001": {
+    "batch": "followup-v1/partb/pilot-seed9001",
+    "manifest_sha256": "7b087a454d9f716ca874f51ac489c9f970e6b20384efc980b947e8a14f3ea3e4",
+    "validation": "followup-v1/partb/pilot-seed9001.validation.json",
+    "role": "pilot"
+  },
+  "partb-dev-7001-r1": {
+    "batch": "followup-v1/partb/dev-seed7001",
+    "manifest_sha256": "6ff88faeafd3c5deaca69f2cc125ff13b437ea29a19ef2546f2f51fe606464f9",
+    "validation": "followup-v1/partb/dev-seed7001.validation.json",
+    "role": "development",
+    "note": "repeatability alias of partb-dev-7001 (same batch and manifest)"
+  },
+  "partb-dev-7001-r2": {
+    "batch": "followup-v1/partb/dev-seed7001",
+    "manifest_sha256": "6ff88faeafd3c5deaca69f2cc125ff13b437ea29a19ef2546f2f51fe606464f9",
+    "validation": "followup-v1/partb/dev-seed7001.validation.json",
+    "role": "development",
+    "note": "repeatability alias of partb-dev-7001 (same batch and manifest)"
+  },
+  "partb-dev-7001-r3": {
+    "batch": "followup-v1/partb/dev-seed7001",
+    "manifest_sha256": "6ff88faeafd3c5deaca69f2cc125ff13b437ea29a19ef2546f2f51fe606464f9",
+    "validation": "followup-v1/partb/dev-seed7001.validation.json",
+    "role": "development",
+    "note": "repeatability alias of partb-dev-7001 (same batch and manifest)"
+  }
+}

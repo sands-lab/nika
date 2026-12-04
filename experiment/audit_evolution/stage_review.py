@@ -6,9 +6,9 @@ experiment changes applied by patching, not by editing the library:
 * Scan packets carry only the built-in checks' hits, so a trial's scan does not
   depend on the learned knowledge base and every arm and step shares one scan.
 * Scan and adjudication replies are cached across arms and steps, keyed by the
-  request content without the gateway alias (every alias serves one recipe).
-* Each request carries ``X-Gateway-Session`` derived from its prompt, so the three
-  samples of a trial reach the same replica and reuse its prefix cache.
+  request content without the model alias (every alias serves one recipe).
+* Each request carries a session key derived from its prompt (``prompt_cache_key``
+  on OpenAI), so the three samples of a trial can reuse one prefix cache.
 
 The work directory may already exist, so an interrupted review resumes.
 Run with the sandbox tree's Python.
@@ -35,7 +35,7 @@ from nika.audit.runner import audit_trajectories, write_report
 from nika.audit.scan import ScanConfig, chunks, scan_trials, system_prompt
 from nika.audit.trace import load_trial
 
-ROOT = Path(os.environ.get("AUDIT_EVO_ROOT", "/workspace/nika-audit-evolution"))
+ROOT = Path(os.environ.get("AUDIT_EVO_ROOT", "audit-evolution"))
 CACHE = ROOT / "cache" / os.environ.get("AUDIT_EVO_MODEL", "qwen3.8")
 EMPTY_KB = ROOT / "sandbox" / "tree" / "src" / "nika" / "audit" / "kb_data"
 BUILTIN = {i.id for i in load_kb(EMPTY_KB).issues}
@@ -173,7 +173,11 @@ def _adapt(url, kwargs) -> None:
             p["stream_options"] = {"include_usage": True}
         kwargs["json"] = p
     else:
-        kwargs["headers"] = {**(kwargs.get("headers") or {}), "X-Gateway-Session": sid}
+        extra = json.loads(os.environ.get("AUDIT_EVO_HEADERS") or "{}")
+        kwargs["headers"] = {
+            **(kwargs.get("headers") or {}),
+            **extra,
+        }
 
 
 _post, _stream = httpx.Client.post, httpx.Client.stream
@@ -201,6 +205,9 @@ def same_class_covered_by_signature(group, issues, trials, **kwargs):
     group, and a different defect in the same steps is never judged.
     """
     same = [i for i in issues if i.issue_class == group.get("class")]
+    if os.environ.get("AUDIT_EVO_ABSORB") == "builtin":
+        # Learned records do not absorb groups; the Verify agent decides recurrences.
+        same = [i for i in same if i.id in BUILTIN]
     return _covered_by_signature(group, same, trials, **kwargs)
 
 
@@ -218,6 +225,66 @@ def scan_config(samples: int, workers: int) -> ScanConfig:
         workers=workers,
         thinking=False,
     )
+
+
+def record_without_signature(workdir: Path, kb: Path) -> list[str]:
+    """Keep real groups whose signature could not be built as description-only records.
+
+    The pipeline drops a group judged real when no signature fires on its own
+    trials. The paper's knowledge base keeps such defects as records without a
+    signature: they go to Verify and count as findings, but Match cannot reuse them.
+    """
+    import yaml
+
+    groups = json.loads((workdir / "groups.json").read_text())
+    known = {f.stem for f in (kb / "issues").glob("*.yaml")}
+    # Cross-trial checks name groups after their check, not a defect class; skip them.
+    classes = {c.id for c in load_kb(kb).taxonomy}
+    written = []
+    for g in groups:
+        cur = g.get("curation") or {}
+        if (
+            g.get("class") not in classes
+            or g.get("verdict") != "real"
+            or cur.get("written")
+            or cur.get("recorded_by")
+            or g.get("recorded_by")
+        ):
+            continue
+        digest = (
+            hashlib.sha1(json.dumps([g["class"], g["claim"], g["refs"]]).encode())
+            .hexdigest()[:8]
+            .upper()
+        )
+        rid = f"{g['class'].upper().replace('_', '-')}-DESC-{digest}"
+        if rid in known:
+            continue
+        record = {
+            "id": rid,
+            "title": g["claim"][:120],
+            "class": g["class"],
+            "severity": "warn",
+            "status": "open",
+            "summary": g["claim"],
+            "guideline": "Recorded without a signature: "
+            + str(cur.get("why") or "no signature")
+            + ". Check the cited steps before counting a later trial.",
+            "detect": [],
+            "provenance": {
+                "source": f"audit of {workdir.parent.name}",
+                "date": "2026-11-16",
+                "refs": list(g.get("refs") or [])[:5],
+                "found_by": "agentic",
+            },
+        }
+        if g.get("verdict_reason"):
+            record["evidence"] = [g["verdict_reason"]]
+        (kb / "issues" / f"{rid}.yaml").write_text(
+            yaml.safe_dump(record, sort_keys=False, allow_unicode=True)
+        )
+        known.add(rid)
+        written.append(rid)
+    return written
 
 
 def judge_config(scan: ScanConfig, workers: int) -> ScanConfig:
@@ -251,6 +318,7 @@ def prejudge(pkg: Path, samples: int, scan_workers: int, judge_workers: int) -> 
         print("scan error:", e, flush=True)
     return {
         "scan_errors": len(errs),
+        "records": len(records),
         "groups": len(groups),
         "judge_errors": sum(bool(v.get("error")) for v in verdicts),
     }
@@ -283,6 +351,7 @@ def main() -> None:
         history=past,
         repo=a.repo,
     )
+    summary["description_only"] = record_without_signature(a.workdir, kb)
     load_kb(kb)
     write_report(
         audit_trajectories(a.trajectories, kb=load_kb(kb), history=past, repo=a.repo),

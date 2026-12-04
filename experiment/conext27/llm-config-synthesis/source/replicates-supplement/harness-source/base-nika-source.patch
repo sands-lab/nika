@@ -1,0 +1,156 @@
+diff --git a/src/nika/net_env/isp/netlab.py b/src/nika/net_env/isp/netlab.py
+index a50eb903d..e43a71381 100644
+--- a/src/nika/net_env/isp/netlab.py
++++ b/src/nika/net_env/isp/netlab.py
+@@ -339,7 +339,11 @@ def generate_netlab_configs(
+     if actual != expected:
+         raise ValueError("netlab-derived BGP sessions differ from the fixed sketch")
+     if bgp:
+-        origins = {(o.device, o.prefix) for o in bgp.originated}
++        origins = {
++            (node.device_name, origin.prefix)
++            for node in bgp.nodes
++            for origin in node.originated
++        }
+         advertised = {
+             (name, prefix["ipv4"])
+             for name, node in transformed["nodes"].items()
+diff --git a/src/nika/net_env/srl_validation.py b/src/nika/net_env/srl_validation.py
+index 729141c15..427375304 100644
+--- a/src/nika/net_env/srl_validation.py
++++ b/src/nika/net_env/srl_validation.py
+@@ -48,6 +48,32 @@ def selected_as_paths(data, prefix):
+     return paths
+ 
+ 
++def igp_adjacency_up(state, interface, adjacency):
++    """Match live adjacencies by router, area, and port instead of process name."""
++    if adjacency.protocol == "isis":
++        return any(
++            peer.get("state") == "up"
++            and peer.get("neighbor-ipv4") == adjacency.remote_address
++            for instance in state.get("instance", [])
++            for row in instance.get("interface", [])
++            if row.get("interface-name") == interface
++            for peer in row.get("adjacency", [])
++        )
++    return any(
++        peer.get("adjacency-state", "").split(":")[-1] == "full"
++        and peer.get("address") == adjacency.remote_address
++        and peer.get("router-id") == adjacency.remote_router_id
++        for instance in state.get("instance", [])
++        if not adjacency.local_router_id
++        or instance.get("router-id") == adjacency.local_router_id
++        for area in instance.get("area", [])
++        if area.get("area-id") == (adjacency.ospf_area or "0.0.0.0")
++        for row in area.get("interface", [])
++        if row.get("interface-name") == interface
++        for peer in row.get("neighbor", [])
++    )
++
++
+ def verify_srl_contract(runtime, *, contract, plan=None):
+     def request(intent):
+         if intent.bgp_route:
+@@ -189,43 +215,9 @@ def verify_srl_contract(runtime, *, contract, plan=None):
+                         for i in node.interfaces
+                         if i.address == adjacency.local_address
+                     ]
+-                    (instance,) = [
+-                        i for i in state["instance"] if i["name"] in {"default", "1"}
+-                    ]
+-                    if adjacency.protocol == "isis":
+-                        row = next(
+-                            (
+-                                r
+-                                for r in instance["interface"]
+-                                if r["interface-name"]
+-                                == srl_subinterface(interface.name)
+-                            ),
+-                            {},
+-                        )
+-                        up = any(
+-                            p.get("state") == "up"
+-                            and p.get("neighbor-ipv4") == adjacency.remote_address
+-                            for p in row.get("adjacency", [])
+-                        )
+-                    else:
+-                        area = next(
+-                            a for a in instance["area"] if a["area-id"] == "0.0.0.0"
+-                        )
+-                        row = next(
+-                            (
+-                                r
+-                                for r in area["interface"]
+-                                if r["interface-name"]
+-                                == srl_subinterface(interface.name)
+-                            ),
+-                            {},
+-                        )
+-                        up = any(
+-                            p.get("adjacency-state", "").split(":")[-1] == "full"
+-                            and p.get("address") == adjacency.remote_address
+-                            and p.get("router-id") == adjacency.remote_router_id
+-                            for p in row.get("neighbor", [])
+-                        )
++                    up = igp_adjacency_up(
++                        state, srl_subinterface(interface.name), adjacency
++                    )
+                     passed = up == (intent.expected == "established")
+             elif (
+                 intent.property in {"reachability", "isolation"}
+diff --git a/src/nika/net_env/synthesis/netlab_srl.py b/src/nika/net_env/synthesis/netlab_srl.py
+index 99e1ddfaa..0f7de5a62 100644
+--- a/src/nika/net_env/synthesis/netlab_srl.py
++++ b/src/nika/net_env/synthesis/netlab_srl.py
+@@ -331,20 +331,20 @@ def generate_srl_configs(env, parameters, directory: Path) -> dict[str, str]:
+ def retain_srl_attributes(configs, documents):
+     """Keep existing attributes unavailable in the pinned routing templates.
+ 
+-    The IPv4 routing generator owns peers, origins and policies. Preserve the
+-    sketch's IPv6 interface addressing and explicit IGP ECMP capacity; neither
+-    requires a second protocol or policy renderer.
++    The IPv4 routing generator owns peers, origins, and policies. Keep IPv6
++    addresses, link MTUs, and IGP ECMP capacity from the fixed sketch.
+     """
+     for name, text in configs.items():
+         output = yaml.safe_load(text)
+         for interface in documents[name]["srl_nokia-interfaces:interface"]:
+             for sub in interface["subinterface"]:
+-                if "ipv6" in sub:
++                attributes = {key: sub[key] for key in ("ipv6", "ip-mtu") if key in sub}
++                if attributes:
+                     output["operations"].append(
+                         {
+                             "operation": "update",
+                             "path": f"/interface[name={interface['name']}]/subinterface[index={sub['index']}]",
+-                            "value": {"ipv6": sub["ipv6"]},
++                            "value": attributes,
+                         }
+                     )
+         for instance in documents[name]["srl_nokia-network-instance:network-instance"]:
+diff --git a/src/nika/validation/batfish/srl_isp.py b/src/nika/validation/batfish/srl_isp.py
+index ba5158581..66a8e9fa7 100644
+--- a/src/nika/validation/batfish/srl_isp.py
++++ b/src/nika/validation/batfish/srl_isp.py
+@@ -74,7 +74,7 @@ def project_srl_isp(node, document, *, shutdown=(), require_igp=True):
+         if interface["admin-state"] != "enable":
+             raise ValueError("Disabled interfaces require explicit outage input")
+         for sub in interface["subinterface"]:
+-            _keys(sub, ["index", "ipv4"], ["admin-state"])
++            _keys(sub, ["index", "ipv4"], ["admin-state", "ip-mtu"])
+             _keys(sub["ipv4"], ["admin-state", "address"])
+             if sub.get("admin-state", "enable") != "enable":
+                 raise ValueError("Projection requires enabled subinterfaces")
+@@ -85,6 +85,11 @@ def project_srl_isp(node, document, *, shutdown=(), require_igp=True):
+                 raise ValueError("Unattached or duplicate interface")
+             interfaces[name] = native_interface(name)
+             lines.append(f"interface {interfaces[name]}")
++            if "ip-mtu" in sub:
++                mtu = sub["ip-mtu"]
++                if type(mtu) is not int or not 68 <= mtu <= 65535:
++                    raise ValueError("Invalid SR Linux IP MTU")
++                lines.append(f" ipv4 mtu {mtu}")
+             for row in sub["ipv4"]["address"]:
+                 _keys(row, ["ip-prefix"])
+                 addr = IPv4Interface(row["ip-prefix"])

@@ -11,9 +11,9 @@ This directory preserves the NIKA collectors and combined analysis for the Octob
 | `analyze.py` | Combine NIKA and external benchmark timings into `phases.csv` |
 | `setup_breakdown.py`, `make_figs.py` | Historical setup analysis and figures |
 
-NetOpsBench and NetArena collectors live in the separate `network-benchmark-experiments` Git repository. On xwangz-vm its checkout is `/home/ubuntu/network-benchmark-experiments`. Keep new collector outputs and upstream workspace results outside the source repository.
+NetOpsBench and NetArena collectors live in the separate `network-benchmark-experiments` Git repository. Keep new collector outputs and upstream workspace results outside the source repository.
 
-The author retired the historical raw data, trajectories, aggregates and figures on xwangz-vm on 2026-11-15 before restarting experiments. The old numbers remain historical placeholders in the notes and manuscript, pending new measurements.
+The author retired the historical raw data, trajectories, aggregates and figures on the run host on 2026-11-15 before restarting experiments. The old numbers remain historical placeholders in the notes and manuscript, pending new measurements.
 
 For new runs, adapt these historical collectors to the current runtime and derive the inventory and size groups from the frozen experiment configuration. The analysis reads artifact locations from `NIKA_RESET_RESULTS`, `NETOPSBENCH_RUNS` and `NIKA_FIRECRACKER_ROOT`. Its original size tiers, experiment groups and filters describe the retired study.
 

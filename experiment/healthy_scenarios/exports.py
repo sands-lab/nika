@@ -32,7 +32,18 @@ def export_script(capabilities) -> tuple[str, str]:
     if "nokia_srlinux" in caps or "srlinux" in caps:
         return "srlinux", ""
     if "sonic" in caps:
-        return "sonic", "\necho '@@@ sonic_rib'\nvtysh -c 'show ip route json'\n"
+        return "sonic", (
+            "\nsec rule4 ip -j -4 rule show\n"
+            "sec link_details ip -j -d link show\n"
+            "sec kernel_release uname -r\n"
+            "sec boot_id cat /proc/sys/kernel/random/boot_id\n"
+            "sec ecmp_hash_policy cat /proc/sys/net/ipv4/fib_multipath_hash_policy\n"
+            "sec ecmp_hash_seed cat /proc/sys/net/ipv4/fib_multipath_hash_seed\n"
+            "sec ecmp_hash_fields cat /proc/sys/net/ipv4/fib_multipath_hash_fields\n"
+            "sec ip_snmp cat /proc/net/snmp\n"
+            "sec ip_forward cat /proc/sys/net/ipv4/ip_forward\n"
+            "echo '@@@ sonic_rib'\nvtysh -c 'show ip route json'\n"
+        )
     if "ovs" in caps:
         return (
             "openflow",
@@ -49,4 +60,24 @@ def export_script(capabilities) -> tuple[str, str]:
         "echo '@@@ boot_id'\ncat /proc/sys/kernel/random/boot_id\n"
         "echo '@@@ ecmp_hash_policy'\ncat /proc/sys/net/ipv4/fib_multipath_hash_policy\n"
         "echo '@@@ ecmp_hash_seed'\ncat /proc/sys/net/ipv4/fib_multipath_hash_seed\n"
+        "echo '@@@ ecmp_hash_fields'\ncat /proc/sys/net/ipv4/fib_multipath_hash_fields\n"
+        "sec rule4 ip -j -4 rule show\n"
+        "sec link_details ip -j -d link show\n"
+        "if have iptables-save; then\n"
+        "sec nat4 iptables-save -c -t nat\n"
+        "sec filter4 iptables-save -c -t filter\n"
+        "sec mangle4 iptables-save -c -t mangle\n"
+        "fi\n"
+        "if have nft; then sec nft_rules nft -j list ruleset; fi\n"
+        "sec ip_snmp cat /proc/net/snmp\n"
+        "sec ip_forward cat /proc/sys/net/ipv4/ip_forward\n"
+        "if have bridge; then\n"
+        "sec bridge_vlans bridge -j vlan show\n"
+        "sec bridge_fdb bridge -j fdb show\n"
+        "fi\n"
+        "if have kubectl; then\n"
+        "sec k8s_nodes kubectl get nodes -o json --request-timeout=5s\n"
+        "sec k8s_services kubectl get services -A -o json --request-timeout=5s\n"
+        "sec k8s_endpoint_slices kubectl get endpointslices -A -o json --request-timeout=5s\n"
+        "fi\n"
     )

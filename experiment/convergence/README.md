@@ -19,18 +19,23 @@ Each run writes `<mode>/run_NN/meta.json` and one `dump_<t>.json` per dump delay
 
 ISP topologies take their routing variant as options, for example `--igp isis --bgp-mode ibgp_rr`. Add `--backend containerlab` to deploy SR Linux routers.
 
+For release-wide experiments, export the matrices with `experiment/snapshot_reset/manifest.py` using the selected runtime on `PYTHONPATH`. Each manifest entry contains complete deployment `params`, including telemetry, and references to its task rows. Save one entry's `params` as a JSON file and pass `--variant-json` instead of individual deployment flags. The collector records these parameters and the hashes of its collector and node-dump scripts.
+
 To collect Firecracker restores, set up Firecracker execution as in [Run benchmark trials in Firecracker](../../docs/operations/firecracker.md), point `NIKA_RUN_CONFIG` at a run config with `nika.execution.firecracker` settings, and pass `--mode firecracker`. The collector restores lab images directly, without the benchmark runner's admission control, so run one restore at a time whose `vm_memory` fits in the free huge pages.
+
+Incus collection uses `--mode incus --incus-base <instance>/installed`. The adapter under `experiment/incus/` ports the healthy-snapshot mechanism from PR #197 to the selected runtime's deployment parameters, resource sizing, session rebind and startup verification. Its base builder must run from the selected runtime checkout. Validate each backend before collecting paper measurements; historical Incus coverage does not establish compatibility with the current inventory.
+
+Each dump includes clocks, neighbors, next-hop objects, interface counters and the protocol or lease state available on the node. The collector also saves relative and guest-clock absolute queries to available Prometheus, syslog and NetFlow tools. Failed dumps and failed probes fail the run. Keep their `error.json` files and use a new run index for another attempt.
 
 ## Select a uniform sample
 
-Comparisons are only fair when every variant has the same number of runs, collected by the same code on one kernel boot. `canonical` lists the variants that are short of 10 qualifying runs and, with `--prune`, keeps the first 10 qualifying runs per variant and mode and deletes the rest:
+Declare the attempt count before measurement and collect with the same code on one kernel boot. Report failures against all attempted runs. `canonical` reports whether a variant has 10 qualifying runs for forwarding analysis:
 
 ```shell
 uv run python -m experiment.convergence.canonical runtime/convergence
-uv run python -m experiment.convergence.canonical runtime/convergence --prune
 ```
 
-A run qualifies when its `meta.json` records the kernel boot, it was dumped at the default delays, every node's dump succeeded and, for variants with ECMP routes, every probed node returned its probes. Collect more runs with `--start` until no variant is short, then prune.
+A run qualifies when its `meta.json` records the kernel boot, it was dumped at the default delays, every node's dump succeeded and, for variants with ECMP routes, every probed node returned its probes. Keep the original run IDs and all failure artifacts. The historical `--prune` option deletes and renumbers evidence; use the read-only report for this study.
 
 ## Decide data-plane equivalence
 
@@ -40,7 +45,7 @@ A run qualifies when its `meta.json` records the kernel boot, it was dumped at t
 uv run python -m experiment.convergence.netkat_equiv runtime/convergence/dc_clos_m --ecmp hash
 ```
 
-KATch runs in the `julesjacobs/katch` image that NIKA's NetKAT verifier pins. The encoding covers Linux and SR Linux FIBs. It excludes host management networks (Docker's default bridge and Containerlab's management subnets) and does not model NAT, policy routing beyond the main table, TTL or ARP. A node whose dump failed in any run is left out of every run's model.
+KATch runs in the `julesjacobs/katch` image that NIKA's NetKAT verifier pins. The encoding covers Linux and SR Linux FIBs. It excludes host management networks (Docker's default bridge and Containerlab's management subnets) and does not model NAT, policy routing beyond the main table, TTL or ARP. Analysis rejects incomplete node exports and changes in the node inventory. SR Linux uses set semantics; the Linux hash model does not establish per-flow equivalence for vendor datapaths.
 
 `flows` compares the probed forwarding decision of each flow with the first run of the same kernel boot; a flow that resolves in one run and is unreachable in another counts as changed. Its position agreement checks the hash model: within one boot, a flow that takes an ECMP member keeps its position in the next-hop list.
 

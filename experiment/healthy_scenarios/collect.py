@@ -94,7 +94,7 @@ async def dump_session(
     session_id: str, scenario: str, probe: bool = False, tools_path: Path | None = None
 ) -> dict:
     from nika.firecracker.base import GUEST_REPO
-    from experiment.healthy_scenarios.cpu import audit
+    from experiment.healthy_scenarios.cpu import audit, process_usage
 
     cpu_audit = audit(session_id)
 
@@ -141,12 +141,32 @@ async def dump_session(
     )
     from experiment.healthy_scenarios.exports import export_script
     from experiment.healthy_scenarios.normalize import normalize
+    from nika.runtime.shared.containers import docker_client
 
     collect._dump_node = dump_node
     _sid, _lab, rows = list_session_containers(session_id)
     environment = session_net_env(load_session_meta_for_close(session_id))
     identities = environment.machine_identities
     nodes = sorted({str(row.get("name") or "") for row in rows} - {""})
+    container_state = {}
+    for row in rows:
+        data = docker_client().api.inspect_container(row["container_id"])
+        config = data["HostConfig"]
+        container_state[row["name"]] = {
+            "image_id": data["Image"],
+            "effective_cpus": sorted(os.sched_getaffinity(data["State"]["Pid"])),
+            "cpu_constraints": process_usage(data["State"]["Pid"])["cpu_constraints"],
+            "cpu_limits": {
+                key: config.get(key)
+                for key in (
+                    "CpusetCpus",
+                    "NanoCpus",
+                    "CpuQuota",
+                    "CpuPeriod",
+                    "CpuShares",
+                )
+            },
+        }
     tool = AdministrativeTool(session_id)
     sem = asyncio.Semaphore(8)
 
@@ -160,8 +180,10 @@ async def dump_session(
                 value.update(
                     forwarding_model=model,
                     capabilities=list(capabilities),
+                    node_identity=identity.to_dict() if identity else None,
+                    container_state=container_state[node],
                     per_flow_probe="linux kernel ECMP"
-                    if model == "linux"
+                    if model in {"linux", "sonic"}
                     else "unsupported",
                 )
                 try:
@@ -179,7 +201,7 @@ async def dump_session(
             {
                 name: value
                 for name, value in results.items()
-                if value.get("forwarding_model") == "linux"
+                if value.get("forwarding_model") in {"linux", "sonic"}
             },
             sem,
         )

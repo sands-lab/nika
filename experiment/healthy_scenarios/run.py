@@ -30,6 +30,9 @@ def run_child(command: list[str], env: dict, log) -> int:
         raise
 
 
+TERMINAL = {"complete", "failed", "interrupted", "skipped"}
+
+
 def require_complete(root: Path, modes: list[str]) -> None:
     variants = sorted(path.parent for path in root.glob("*/params.json"))
     if not variants:
@@ -39,7 +42,7 @@ def require_complete(root: Path, modes: list[str]) -> None:
             receipt = variant / f"{mode}-process.json"
             if (
                 not receipt.exists()
-                or json.loads(receipt.read_text()).get("status") != "complete"
+                or json.loads(receipt.read_text()).get("status") not in TERMINAL
             ):
                 raise RuntimeError(f"Preceding measurement is incomplete: {receipt}")
 
@@ -50,6 +53,7 @@ def main() -> None:
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--variant", action="append")
+    parser.add_argument("--previous", type=Path)
     parser.add_argument(
         "--runs",
         type=int,
@@ -107,6 +111,29 @@ def main() -> None:
                 receipt = root / f"{mode}-process.json"
                 if receipt.exists():
                     raise FileExistsError(f"Preserve the existing attempt: {receipt}")
+                if args.previous:
+                    prior = args.previous / variant["id"] / f"{mode}-process.json"
+                    if prior.exists():
+                        old = json.loads(prior.read_text())
+                        runs = prior.parent / mode
+                        accounted = all(
+                            (runs / f"run_{index:02d}" / "meta.json").exists()
+                            or (runs / f"run_{index:02d}" / "error.json").exists()
+                            for index in range(1, args.runs + 1)
+                        )
+                        if old.get("status") in TERMINAL and accounted:
+                            receipt.write_text(
+                                json.dumps(
+                                    {
+                                        "status": "skipped",
+                                        "previous_receipt": str(prior),
+                                        "previous_status": old["status"],
+                                        "reason": "All repeats already have retained outcomes",
+                                    },
+                                    indent=2,
+                                )
+                            )
+                            continue
                 command = [
                     sys.executable,
                     "-m",
@@ -153,9 +180,19 @@ def main() -> None:
                         preparation += ["--incus-base", args.incus_base]
                     with (root / f"{mode}-build.log").open("w") as log:
                         if run_child(preparation, env, log):
-                            raise SystemExit(
-                                f"Snapshot preparation failed: {root / f'{mode}-build.log'}"
+                            receipt.write_text(
+                                json.dumps(
+                                    {
+                                        "status": "failed",
+                                        "phase": "prepare",
+                                        "finished_epoch": time.time(),
+                                        "log": str(root / f"{mode}-build.log"),
+                                        "skipped_repeats": args.runs,
+                                    },
+                                    indent=2,
+                                )
                             )
+                            continue
                 record = {
                     "command": command,
                     "source_root": str(source_root),
@@ -201,9 +238,7 @@ def main() -> None:
                 )
                 receipt.write_text(json.dumps(record, indent=2))
                 if returncode:
-                    raise SystemExit(
-                        f"Check the retained failure before continuing: {receipt}"
-                    )
+                    print(f"Retained failure; continuing: {receipt}", flush=True)
 
 
 if __name__ == "__main__":

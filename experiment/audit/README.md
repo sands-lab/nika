@@ -8,7 +8,7 @@ Prepare NIKA's native lab dependencies and images using the [installation guide]
 
 ```sh
 uv run python -m experiment.audit.matrix --help
-NIKA_AUDIT_RESULTS_DIR=/workspace/nika-audit-runs/new-run \
+NIKA_AUDIT_RESULTS_DIR=audit-runs/new-run \
   uv run python -m experiment.audit.matrix --scenario dc_clos --jobs 1 --repeats 1
 ```
 

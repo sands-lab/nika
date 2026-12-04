@@ -2,8 +2,7 @@
 
 A detection is a record (Ours, B1, B2) or finding (B3) together with the trials of
 the audited run it covers. Its candidate ground-truth defects in that run are those
-of the same class whose trials overlap it, plus same-class defects that have no
-trial evidence ("run" source). An LLM judge decides for each candidate whether the
+whose trials overlap it. An LLM judge decides for each candidate whether the
 two describe the same defect; the detection credits at most one defect, the judged
 match with the largest trial overlap. Judgements are cached and shared by all arms.
 
@@ -29,8 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as C  # noqa: E402
 
 JUDGE_MODEL = "openai/gpt-6-luna"
-JUDGE_CACHE = (
-    C.ROOT / "cache" / "judge"
+JUDGE_CACHE = C.dep(
+    "judge_cache", C.ROOT / "cache" / "judge"
 )  # shared across auditor models: it judges text only
 JUDGE_SYSTEM = (
     "You compare two descriptions of defects in a benchmark for network-troubleshooting "
@@ -41,16 +40,61 @@ JUDGE_SYSTEM = (
 )
 
 
+def truth_sources() -> list[str]:
+    """NetOpsBench reference sources scored: a snapshot fixes them in scoring.json;
+    otherwise AUDIT_EVO_TRUTH_SOURCES (comma-separated, default signature)."""
+    if C.FROZEN:
+        cfg = json.loads((C.FROZEN / "scoring.json").read_text())
+        return cfg.get("truth_sources", ["signature"])
+    return (os.environ.get("AUDIT_EVO_TRUTH_SOURCES") or "signature").split(",")
+
+
+def all_plants() -> bool:
+    """Whether the out-of-input plants are scored: a snapshot fixes it in
+    scoring.json; otherwise AUDIT_EVO_ALL_PLANTS decides."""
+    if C.FROZEN:
+        return bool(json.loads((C.FROZEN / "scoring.json").read_text())["all_plants"])
+    return bool(os.environ.get("AUDIT_EVO_ALL_PLANTS"))
+
+
 def load_truth(bench: str) -> dict[str, dict]:
-    truth = json.loads((C.ROOT / "gt" / "gt.json").read_text())
-    manifest = C.ROOT / "planted" / "manifest.yaml"
+    """Ground truth observable in trajectories: KB records whose signature fires on
+    the replayed trials, plus planted defects that change what the scanner reads.
+    Records known only from source reading or live reproduction are left out.
+
+    NetOpsBench has its own reference set (gt/netopsbench.json): ``signature``
+    records whose rule finds the defect in a trial, and ``scope`` records that cover
+    every trial of an affected fault type; truth_sources() chooses which count."""
+    if bench.startswith("netopsbench"):
+        nob = json.loads(
+            C.dep("gt/netopsbench.json", C.ROOT / "gt" / "netopsbench.json").read_text()
+        )
+        return {
+            k: v
+            for k, v in nob.items()
+            if v["source"] in truth_sources() and v.get("trials")
+        }
+    truth = {
+        k: v
+        for k, v in json.loads(
+            C.dep("gt/gt.json", C.ROOT / "gt" / "gt.json").read_text()
+        ).items()
+        if v["source"] == "signature"
+    }
+    manifest = C.dep("planted/manifest.yaml", C.ROOT / "planted" / "manifest.yaml")
     if "planted" in bench and manifest.exists():
-        excluded = C.ROOT / "planted" / "out_of_input.json"
+        excluded = C.dep(
+            "planted/out_of_input.json", C.ROOT / "planted" / "out_of_input.json"
+        )
         skip = (
             set(json.loads(excluded.read_text())["plants"])
             if excluded.exists()
             else set()
         )
+        # The Explore step reads run files the scanner does not; score those plants
+        # too when asked, and report them apart.
+        if all_plants():
+            skip = set()
         for p in yaml.safe_load(manifest.read_text())["plants"]:
             if p["id"] in skip:
                 continue
@@ -94,33 +138,49 @@ def detections(step: Path, arm: str) -> list[dict]:
     final = {}
     for f in (step / "review" / "kb" / "issues").glob("*.yaml"):
         d = yaml.safe_load(f.read_text())
-        refs = {r.split(":")[0] for r in (d.get("provenance") or {}).get("refs") or []}
-        patterns = [
-            str(s.get("pattern", "")) for s in d.get("detect") or [] if s.get("pattern")
-        ]
-        final[d["id"]] = {
-            "id": d["id"],
-            "class": d["class"],
-            "title": d["title"],
-            "summary": d.get("summary", ""),
-            "evidence": ("signature: " + " | ".join(patterns))[:600]
-            if patterns
-            else "",
-            "trials": refs,
-            "new": f.name in new or d["id"] not in before,
-        }
+        final[d["id"]] = _record(d, d["id"], f.name in new or d["id"] not in before)
     audit = step / "audit-final.json"
     if audit.exists():
         report = json.loads(audit.read_text())
         for hit in report["known_issues"] + report["leads"]:
             if hit["id"] in final:
                 final[hit["id"]]["trials"] |= set(hit["trials"])
+    # A proposal merged into an existing record is the audit recognising that defect
+    # again in this run: it counts as a detection here, but not as a new record.
+    actions = {}
+    if (step / "verify.json").exists():
+        for v in json.loads((step / "verify.json").read_text()):
+            if isinstance(v, dict):
+                actions[str(v.get("id", "")).removesuffix(".yaml")] = v.get("action")
+    for f in (step / "kb.pipeline" / "issues").glob("*.yaml"):
+        if f.name not in new or actions.get(f.stem) != "merge" or f.stem in final:
+            continue
+        final[f.stem] = _record(yaml.safe_load(f.read_text()), f.stem, False)
     return list(final.values())
+
+
+def _record(d: dict, rid: str, new: bool) -> dict:
+    """A KB issue as a detection: its text, its signature as evidence, and the
+    trials of its provenance refs. Used for final records and merged proposals alike."""
+    patterns = [
+        str(s.get("pattern", "")) for s in d.get("detect") or [] if s.get("pattern")
+    ]
+    return {
+        "id": rid,
+        "class": d["class"],
+        "title": d["title"],
+        "summary": d.get("summary", ""),
+        "evidence": ("signature: " + " | ".join(patterns))[:600] if patterns else "",
+        "trials": {
+            r.split(":")[0] for r in (d.get("provenance") or {}).get("refs") or []
+        },
+        "new": new,
+    }
 
 
 def previous_ids(step: Path) -> set[str]:
     done = json.loads((step / "done.json").read_text())
-    if done["arm"] != "ours" or done["index"] == 0:
+    if done["arm"] not in C.MEMORY_ARMS or done["index"] == 0:
         return set()
     prev = sorted(step.parent.glob(f"{done['index'] - 1:02d}_*"))[0]
     return {
@@ -142,19 +202,34 @@ def _pair_key(d: dict, gid: str, g: dict) -> str:
     return hashlib.sha256(json.dumps(text).encode()).hexdigest()
 
 
+def log_key(k: str) -> None:
+    """Record a consumed judge-cache key (AUDIT_EVO_JUDGE_LOG), to freeze exactly those."""
+    if os.environ.get("AUDIT_EVO_JUDGE_LOG"):
+        with open(os.environ["AUDIT_EVO_JUDGE_LOG"], "a") as f:
+            f.write(k + "\n")
+
+
 def judge(pairs: list[tuple[dict, str, dict]]) -> dict[str, bool]:
-    """Same-defect decisions for (detection, gt id, gt) pairs, cached by content."""
-    env = C.llm_env(JUDGE_MODEL)
+    """Same-defect decisions for (detection, gt id, gt) pairs, cached by content.
+
+    Credentials are read only when a verdict is missing and calls are allowed; a
+    snapshot (AUDIT_EVO_FROZEN) or AUDIT_EVO_JUDGE_CACHE_ONLY makes a miss an error.
+    """
     out: dict[str, bool] = {}
     todo = []
     for d, gid, g in pairs:
         k = _pair_key(d, gid, g)
         f = JUDGE_CACHE / k[:2] / f"{k}.json"
+        log_key(k)
         if f.exists():
             out[k] = json.loads(f.read_text())["same"]
         elif k not in out:
+            if C.FROZEN or os.environ.get("AUDIT_EVO_JUDGE_CACHE_ONLY"):
+                raise RuntimeError(f"judge cache has no verdict for {d['id']} / {gid}")
             out[k] = None
             todo.append((k, d, g))
+
+    env = C.llm_env(JUDGE_MODEL) if todo else {}
 
     def call(item):
         k, d, g = item
@@ -197,7 +272,14 @@ def judge(pairs: list[tuple[dict, str, dict]]) -> dict[str, bool]:
                         }
                     )
                 )
-                tmp.replace(f)
+                # The first verdict written stands: another scorer may have judged
+                # the same pair meanwhile, and the judge is not deterministic.
+                try:
+                    os.link(tmp, f)
+                except FileExistsError:
+                    return k, json.loads(f.read_text())["same"]
+                finally:
+                    tmp.unlink()
                 return k, bool(verdict.get("same"))
             except (httpx.HTTPError, json.JSONDecodeError, KeyError):
                 import time
@@ -212,16 +294,42 @@ def judge(pairs: list[tuple[dict, str, dict]]) -> dict[str, bool]:
 
 
 def candidates(d: dict, run: str, truth: dict[str, dict]) -> list[tuple[str, int]]:
-    """Same-class defects overlapping the detection in this run, with overlap size."""
+    """Defects whose trials overlap the detection in this run, with overlap size.
+
+    Classes overlap (a leaked fault name is both a shortcut and a label problem), so
+    the class is not a filter; the judge decides whether the mechanism is the same.
+    """
     out = []
     for gid, g in truth.items():
-        if g["class"] != d["class"]:
-            continue
         if g["trials"] is None:
             out.append((gid, 0))
         elif (ov := len(d["trials"] & set(g["trials"].get(run, [])))) > 0:
             out.append((gid, ov))
     return out
+
+
+def match(same_of: list[list[str]]) -> list[str | None]:
+    """Credit each record with at most one ground-truth defect it was judged to be,
+    and each defect at most once, maximizing the number of defects credited
+    (augmenting paths; each record tries its candidates by trial overlap)."""
+    owner: dict[str, int] = {}
+
+    def assign(i: int, seen: set[str]) -> bool:
+        for gid in same_of[i]:
+            if gid in seen:
+                continue
+            seen.add(gid)
+            if gid not in owner or assign(owner[gid], seen):
+                owner[gid] = i
+                return True
+        return False
+
+    for i in range(len(same_of)):
+        assign(i, set())
+    credit: list[str | None] = [None] * len(same_of)
+    for gid, i in owner.items():
+        credit[i] = gid
+    return credit
 
 
 def main() -> None:
@@ -253,16 +361,19 @@ def main() -> None:
     for step, run, ds in plan:
         found: set[str] = set()
         new_total = new_matched = undecided = 0
-        for d, cs in ds:
-            same = [
-                (ov, gid)
-                for gid, ov in cs
+        same_of = [
+            [
+                gid
+                for ov, gid in sorted(((ov, gid) for gid, ov in cs), reverse=True)
                 if decisions.get(_pair_key(d, gid, truth[gid]))
             ]
+            for d, cs in ds
+        ]
+        credits = match(same_of)
+        for (d, cs), credit in zip(ds, credits):
             undecided += sum(
                 decisions.get(_pair_key(d, gid, truth[gid])) is None for gid, _ in cs
             )
-            credit = max(same)[1] if same else None
             if credit:
                 found.add(credit)
             if d["new"]:

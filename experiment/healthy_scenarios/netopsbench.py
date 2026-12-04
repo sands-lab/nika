@@ -16,7 +16,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-UPSTREAM = "d121e55b51f317b9f6bc684be0745184457740b8"
+UPSTREAM = "b5e92c05a80c3fba7d7b6c08739ec2a838fa9e85"
 
 
 def main() -> None:
@@ -32,6 +32,11 @@ def main() -> None:
     if commit != UPSTREAM:
         parser.error(f"Expected upstream {UPSTREAM}, found {commit}")
     sys.path.insert(0, str(args.checkout.resolve()))
+    import netopsbench
+
+    loaded_checkout = Path(netopsbench.__file__).resolve().parent.parent
+    if loaded_checkout != args.checkout.resolve():
+        raise RuntimeError(f"NetOpsBench was imported from {loaded_checkout}")
     from netopsbench.sdk.runtimes import RuntimeManager
     from netopsbench.platform.observability.lifecycle import ensure_observability_core
     from experiment.healthy_scenarios.sample import SCRIPT, sample
@@ -49,6 +54,7 @@ def main() -> None:
             indent=2,
         )
     )
+    failed = False
     for index in range(1, 4):
         root = args.out / f"run_{index:02d}"
         root.mkdir()
@@ -123,20 +129,25 @@ def main() -> None:
                 for key, value in pool.stage_results.items()
             }
             record["status"] = "complete"
-        except BaseException:
+        except Exception:
+            failed = True
             record.update(status="failed", error=traceback.format_exc())
-            raise
+            print(record["error"], flush=True)
         finally:
             try:
                 if pool is not None:
                     timed("teardown", pool.teardown)
-            except BaseException:
-                record["cleanup_error"] = traceback.format_exc()
-                raise
+            except Exception:
+                failed = True
+                record.update(status="failed", cleanup_error=traceback.format_exc())
+                print(record["cleanup_error"], flush=True)
             finally:
                 (root / "result.json").write_text(
                     json.dumps(record, indent=2, default=str)
                 )
+
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

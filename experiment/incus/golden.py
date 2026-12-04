@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
-from nika.config import REPO_ROOT
+from nika.config import CACHE_DIR, REPO_ROOT
 from nika.firecracker.base import _repo_files
 from nika.firecracker.image import (
     code_fingerprint,
@@ -65,14 +65,17 @@ class Golden:
 def golden_key(params: dict[str, Any]) -> str:
     base = snapshot_settings().base
     instance, snapshot = base.split("/", 1)
+    identity = json.loads(
+        incus("query", f"/1.0/instances/{instance}/snapshots/{snapshot}")
+    )
+    # Incus updates storage usage after copies without changing snapshot content.
+    identity.pop("size", None)
     payload = {
         "variant": params,
         "lab_settings": lab_settings(),
         "code": code_fingerprint(),
         "base": base,
-        "base_snapshot": json.loads(
-            incus("query", f"/1.0/instances/{instance}/snapshots/{snapshot}")
-        ),
+        "base_snapshot": identity,
         "cpus": vm_cpus(params),
         "memory_mib": vm_memory_mib(params),
     }
@@ -177,6 +180,23 @@ def _build(name: str, key: str, params: dict[str, Any]) -> Golden:
     wait_agent(name)
     write_guest_lab_settings(name)
     sync_code(name)
+    from nika.net_env.utils.k8s_workload_cache import cache_scenario, cached_tar_paths
+
+    cache_scenario(params["scenario"])
+    archives = cached_tar_paths(params["scenario"])
+    if archives:
+        cache = f"{GUEST_REPO}/.nika_cache/k8s-images"
+        guest(name, f"mkdir -p {cache}")
+        for archive in archives:
+            incus("file", "push", str(archive), f"{name}{cache}/{archive.name}")
+        cache_root = f"{GUEST_REPO}/.nika_cache"
+        with io.BytesIO() as buffer:
+            with tarfile.open(fileobj=buffer, mode="w") as tar:
+                for metadata in sorted(CACHE_DIR.iterdir()):
+                    if metadata.name != "k8s-images":
+                        tar.add(metadata, arcname=metadata.name)
+            guest(name, f"tar -xf - -C {cache_root}", stdin=buffer.getvalue())
+        guest(name, f"chown -R ubuntu:docker {cache_root}")
     wait_http_ok(cid, DAEMON_PORT)
 
     from nika.remote.client import RemoteClient

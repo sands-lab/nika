@@ -1,0 +1,84 @@
+diff --git a/src/nika/net_env/srl_validation.py b/src/nika/net_env/srl_validation.py
+index c165b3a66..256c6b87b 100644
+--- a/src/nika/net_env/srl_validation.py
++++ b/src/nika/net_env/srl_validation.py
+@@ -48,6 +48,32 @@ def selected_as_paths(data, prefix):
+     return paths
+ 
+ 
++def igp_adjacency_up(state, interface, adjacency):
++    """Match live adjacencies by router, area, and port instead of process name."""
++    if adjacency.protocol == "isis":
++        return any(
++            peer.get("state") == "up"
++            and peer.get("neighbor-ipv4") == adjacency.remote_address
++            for instance in state.get("instance", [])
++            for row in instance.get("interface", [])
++            if row.get("interface-name") == interface
++            for peer in row.get("adjacency", [])
++        )
++    return any(
++        peer.get("adjacency-state", "").split(":")[-1] == "full"
++        and peer.get("address") == adjacency.remote_address
++        and peer.get("router-id") == adjacency.remote_router_id
++        for instance in state.get("instance", [])
++        if not adjacency.local_router_id
++        or instance.get("router-id") == adjacency.local_router_id
++        for area in instance.get("area", [])
++        if area.get("area-id") == (adjacency.ospf_area or "0.0.0.0")
++        for row in area.get("interface", [])
++        if row.get("interface-name") == interface
++        for peer in row.get("neighbor", [])
++    )
++
++
+ def verify_srl_contract(runtime, *, contract, plan=None):
+     def request(intent):
+         if intent.bgp_route:
+@@ -184,43 +210,9 @@ def verify_srl_contract(runtime, *, contract, plan=None):
+                         for i in node.interfaces
+                         if i.address == adjacency.local_address
+                     ]
+-                    (instance,) = [
+-                        i for i in state["instance"] if i["name"] in {"default", "1"}
+-                    ]
+-                    if adjacency.protocol == "isis":
+-                        row = next(
+-                            (
+-                                r
+-                                for r in instance["interface"]
+-                                if r["interface-name"]
+-                                == srl_subinterface(interface.name)
+-                            ),
+-                            {},
+-                        )
+-                        up = any(
+-                            p.get("state") == "up"
+-                            and p.get("neighbor-ipv4") == adjacency.remote_address
+-                            for p in row.get("adjacency", [])
+-                        )
+-                    else:
+-                        area = next(
+-                            a for a in instance["area"] if a["area-id"] == "0.0.0.0"
+-                        )
+-                        row = next(
+-                            (
+-                                r
+-                                for r in area["interface"]
+-                                if r["interface-name"]
+-                                == srl_subinterface(interface.name)
+-                            ),
+-                            {},
+-                        )
+-                        up = any(
+-                            p.get("adjacency-state", "").split(":")[-1] == "full"
+-                            and p.get("address") == adjacency.remote_address
+-                            and p.get("router-id") == adjacency.remote_router_id
+-                            for p in row.get("neighbor", [])
+-                        )
++                    up = igp_adjacency_up(
++                        state, srl_subinterface(interface.name), adjacency
++                    )
+                     passed = up == (intent.expected == "established")
+             elif (
+                 intent.property in {"reachability", "isolation"}

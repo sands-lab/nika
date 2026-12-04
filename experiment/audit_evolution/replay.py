@@ -23,9 +23,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as C  # noqa: E402
+import trial_table  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "protocols" / "followup-v1"))
+import fact_pass  # noqa: E402
+import fact_table  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-SEQUENTIAL = {"ours", "b2"}
+SEQUENTIAL = {"ours", "ours2", "ours2c", "b2"}
+# Arms that carry the accepted knowledge base and lessons from step to step.
+MEMORY = C.MEMORY_ARMS
+CHECKS = C.CHECK_ARMS
 RAW_HISTORY_CHARS = 120_000  # about 30k tokens of raw findings for b2
 
 
@@ -218,17 +226,24 @@ def run_claude(
     )
     env = C.llm_env(alias) | {
         "CLAUDE_CONFIG_DIR": str(cfg),
-        # Keep the agent's turns on one replica so they reuse its prefix cache.
-        "ANTHROPIC_CUSTOM_HEADERS": f"X-Gateway-Session: audit-evo-agent-{work.parent.parent.name}-{work.parent.name}-{work.name}"[
-            :200
-        ],
+        # Replicas come and go (preemption, idle release); retry a failed model request
+        # for about half an hour instead of ending the agent and redoing the step.
+        "CLAUDE_CODE_MAX_RETRIES": "60",
+        # Extra request headers for the endpoint (JSON object in AUDIT_EVO_HEADERS).
+        "ANTHROPIC_CUSTOM_HEADERS": "\n".join(
+            f"{k}: {v}"
+            for k, v in json.loads(
+                C.llm_env(alias).get("AUDIT_EVO_HEADERS") or "{}"
+            ).items()
+        ),
     }
     cmd = C.bwrap(readonly, [work], env) + [
         "--chdir",
         str(work),
         "claude",
+        # The prompt goes on stdin: with a grown knowledge base it exceeds the
+        # kernel's per-argument limit.
         "-p",
-        prompt,
         "--model",
         alias,
         "--output-format",
@@ -239,6 +254,11 @@ def run_claude(
         str(max_turns),
         "--strict-mcp-config",
     ]
+    if "Qwen" in alias:
+        # Qwen's vLLM 0.26 replicas reject Claude Code's default "high"; xhigh is that
+        # runtime's own default and vLLM 0.19 ignores the field, so every Qwen replica
+        # runs the model's default. DeepSeek accepts "high" and keeps it.
+        cmd += ["--effort", "xhigh"]
     per_msg: dict[
         str, dict
     ] = {}  # stream-json repeats a message's usage per content block
@@ -248,9 +268,15 @@ def run_claude(
     with (
         open(work / "agent.jsonl", "w") as log,
         subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=open(work / "agent.err", "w"), text=True
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=open(work / "agent.err", "w"),
+            text=True,
         ) as p,
     ):
+        p.stdin.write(prompt)
+        p.stdin.close()
         for line in p.stdout:
             log.write(line)
             try:
@@ -294,6 +320,40 @@ def run_claude(
     }
 
 
+def collect_decisions(work: Path) -> None:
+    """Put the Verify agent's decisions in ``work/verify.json`` as a list.
+
+    The agent works inside review/ and sometimes writes the file there or in the KB
+    directory, or wraps the list in an object; a stray copy in the KB is removed so it
+    is not carried into the next step.
+    """
+    target = work / "verify.json"
+    found = [
+        target,
+        work / "review" / "verify.json",
+        work / "review" / "kb" / "verify.json",
+    ]
+    data = None
+    for f in found:
+        if not f.exists():
+            continue
+        try:
+            d = json.loads(f.read_text())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(d, dict):
+            d = d.get("decisions")
+        # Skip the placeholder written when no decisions were found.
+        if isinstance(d, list) and any(
+            isinstance(x, dict) and x.get("action") != "undecided" for x in d
+        ):
+            data = d
+            break
+    if data is not None:
+        C.write_json(target, data)
+    (work / "review" / "kb" / "verify.json").unlink(missing_ok=True)
+
+
 def check_agent(work: Path, record: dict, output: str) -> None:
     """Fail the step if the agent hit API errors or left no output file.
 
@@ -313,6 +373,24 @@ def check_agent(work: Path, record: dict, output: str) -> None:
     )
     if record["agent"].get("stopped") == "budget":
         api_error = False
+    if not api_error and not (work / output).exists() and output == "findings.json":
+        # The open-ended auditor reported nothing; that is its result for this run.
+        C.write_json(work / output, [])
+        record["agent"]["no_findings_written"] = True
+    if output == "verify.json":
+        collect_decisions(work)
+    if not api_error and not (work / output).exists() and output == "verify.json":
+        # Out of turns, or ended without writing its decisions: the proposals stay, as
+        # auto-accept would keep them, and are marked undecided for scoring.
+        reason = "turn limit" if turn_limit else "no decisions written"
+        C.write_json(
+            work / output,
+            [
+                {"id": Path(f).stem, "action": "undecided", "reason": reason}
+                for f in record.get("proposals") or []
+            ],
+        )
+        record["agent"]["undecided"] = True
     if api_error or not (work / output).exists():
         record["agent"]["failure"] = {
             "api_error": api_error,
@@ -344,11 +422,17 @@ def pipeline_tokens(review: Path) -> dict:
     return tot
 
 
+def pick_alias(requested: str) -> str:
+    """A fixed alias, or with ``auto`` the model alias of the run's model."""
+    return C.ALIAS[C.MODEL_TAG] if requested == "auto" else requested
+
+
 def do_step(a, i: int, run: str, earlier: list[str]) -> Path:
     work = step_dir(a.bench, a.arm, a.seed, i, run)
     if (work / "done.json").exists():
         return work
     work.mkdir(parents=True, exist_ok=True)
+    a = argparse.Namespace(**{**vars(a), "alias": pick_alias(a.alias)})
     traj = C.benchmark_dir(a.bench) / run
     prev = step_dir(a.bench, a.arm, a.seed, i - 1, earlier[-1]) if earlier else None
     record = {
@@ -375,14 +459,15 @@ def do_step(a, i: int, run: str, earlier: list[str]) -> Path:
             work, prompt, a.alias, [C.TREE, C.REPO, traj], a.budget, a.max_turns
         )
         check_agent(work, record, "findings.json")
+        (work / "failed.json").unlink(missing_ok=True)
         C.write_json(work / "done.json", record)
         return work
 
     # Memory carried into this step.
-    kb_in = (prev / "review" / "kb") if (a.arm == "ours" and prev) else C.EMPTY_KB
+    kb_in = (prev / "review" / "kb") if (a.arm in MEMORY and prev) else C.EMPTY_KB
     lessons = work / "lessons.md"
     if not lessons.exists():
-        if a.arm == "ours" and prev and (prev / "lessons.md").exists():
+        if a.arm in MEMORY and prev and (prev / "lessons.md").exists():
             shutil.copy(prev / "lessons.md", lessons)
         else:
             lessons.write_text("# Audit lessons\n")
@@ -411,6 +496,8 @@ def do_step(a, i: int, run: str, earlier: list[str]) -> Path:
             cmd += ["--history", str(hist)]
         env = C.llm_env(a.alias) | {
             "PATH": "/usr/bin:/bin",
+            # ours2: only built-in signatures absorb groups before adjudication.
+            **({"AUDIT_EVO_ABSORB": "builtin"} if a.arm in ("ours2", "ours2c") else {}),
         }
         t0 = time.time()
         with open(work / "review.log", "w") as log:
@@ -422,6 +509,7 @@ def do_step(a, i: int, run: str, earlier: list[str]) -> Path:
             C.write_json(work / "failed.json", record)
             raise RuntimeError(f"review failed: {work}")
         shutil.copytree(review / "kb", work / "kb.pipeline", dirs_exist_ok=True)
+    C.check_partb_shared(a.bench, run, review, kb_in)
 
     before = {f.name for f in (kb_in / "issues").glob("*.yaml")}
     proposals = sorted(
@@ -430,9 +518,14 @@ def do_step(a, i: int, run: str, earlier: list[str]) -> Path:
         if f.name not in before
     )
     memory = ""
-    if a.arm == "ours":
+    if a.arm in MEMORY:
         memory = (
-            "\nKnowledge base before this run (accepted records):\n"
+            (
+                (HERE / "prompts" / "memory_use.md").read_text()
+                if a.arm in ("ours2", "ours2c")
+                else ""
+            )
+            + "\nKnowledge base before this run (accepted records):\n"
             + (kb_index(kb_in) or "(empty)")
             + "\n\nLessons from earlier audits:\n"
             + lessons.read_text()
@@ -445,8 +538,9 @@ def do_step(a, i: int, run: str, earlier: list[str]) -> Path:
         memory = "\nRaw findings from earlier audits (unreviewed, newest first):\n" + (
             text or "(none)"
         )
+    factpass = a.evidence == "factpass"
     prompt = (
-        (HERE / "prompts" / "verify.md")
+        (HERE / "prompts" / ("verify_fast.md" if factpass else "verify.md"))
         .read_text()
         .format(
             skill=C.SKILL,
@@ -459,6 +553,23 @@ def do_step(a, i: int, run: str, earlier: list[str]) -> Path:
             memory=memory,
         )
     )
+    partb_context = ""
+    if a.bench.startswith("partb"):
+        # Part B: public task information for every arm; the checks only for CHECKS.
+        partb_context = (HERE / "prompts" / "partb_task_info.md").read_text()
+        if a.arm in CHECKS:
+            partb_context += (HERE / "prompts" / "partb_checks.md").read_text()
+        if not factpass:
+            prompt += partb_context
+        if a.evidence == "facts":
+            # The same compact evidence for every arm of a facts run.
+            (work / "fact_table.tsv").write_text(fact_table.build(traj))
+            prompt += (
+                (HERE / "prompts" / "partb_fact_table.md").read_text().format(work=work)
+            )
+        record["evidence"] = a.evidence
+        record["phase_a"] = str(C.PHASE_A) if C.PHASE_A else None
+    (work / "trial_table.tsv").write_text(trial_table.build(traj))
     # A retried step starts the agent again from the pipeline's KB and the carried lessons.
     shutil.rmtree(review / "kb")
     shutil.copytree(work / "kb.pipeline", review / "kb")
@@ -466,36 +577,111 @@ def do_step(a, i: int, run: str, earlier: list[str]) -> Path:
         shutil.copy(work / "lessons.in.md", lessons)
     else:
         shutil.copy(lessons, work / "lessons.in.md")
-    record["agent"] = run_agent(
-        work,
-        prompt,
-        a.alias,
-        [C.TREE, C.REPO, traj],
-        a.verify_budget or None,
-        a.max_turns,
-    )
-    check_agent(work, record, "verify.json")
+    budget = a.verify_budget or None
+    if factpass:
+        # One program-checked structured judgment over the fact table comes first and
+        # spends from the same budget; the agent then reviews the proposals only.
+        env = C.llm_env(a.alias)
+        if not fact_pass.reusable(work, traj, env, partb_context + memory):
+            for f in (
+                "fact_pass.json",
+                "fact_pass.reply.txt",
+                "fact_pass.response.json",
+            ):
+                if (work / f).exists():
+                    (work / f).rename(work / f"{f}.stale-{int(time.time())}")
+            fact_pass.run(
+                work,
+                traj,
+                env,
+                partb_context + memory,
+                f"audit-evo-factpass-{C.MODEL_TAG}-{work.parent.name}-{work.name}"[
+                    :200
+                ],
+            )
+        fp = json.loads((work / "fact_pass.json").read_text())
+        record["fact_pass"] = {k: v for k, v in fp.items() if k != "kept_items"}
+        if fp["status"] != "valid":
+            # An unusable fact pass is not an empty answer: the step fails and stays
+            # out of scoring.
+            C.write_json(work / "failed.json", record)
+            raise RuntimeError(f"fact pass invalid: {fp['invalid']}: {work}")
+        used = (fp["usage"].get("prompt_tokens") or 0) + (
+            fp["usage"].get("completion_tokens") or 0
+        )
+        budget = budget - used if budget else None
+        if a.review_budget is not None:
+            # The proposal review has its own small threshold, accounted apart from the
+            # fact pass, whose checked output is already on disk and scorable.
+            budget = (
+                min(budget, a.review_budget) if budget is not None else a.review_budget
+            )
+        record["review_budget"] = a.review_budget
+    record["proposals"] = proposals
+    if budget is not None and budget <= 0:
+        # The fact pass spent the budget: no review agent runs; the proposals stay
+        # undecided and the step ends on the budget, not naturally.
+        record["agent"] = {
+            "skipped": "no review budget"
+            if a.review_budget == 0
+            else "budget spent by the fact pass",
+            "stopped": "budget",
+        }
+        C.write_json(
+            work / "verify.json",
+            [
+                {"id": Path(f).stem, "action": "undecided", "reason": "budget"}
+                for f in proposals
+            ],
+        )
+    else:
+        record["agent"] = run_agent(
+            work,
+            prompt,
+            a.alias,
+            [C.TREE, C.REPO, traj],
+            budget,
+            min(300, max(a.max_turns, 80 + 6 * len(proposals))),
+        )
+        check_agent(work, record, "verify.json")
     record["pipeline_tokens"] = pipeline_tokens(review)
     record["proposals"] = proposals
+
     # Auto-accept: the agent's edited KB is the next step's input. Fall back if it broke the KB.
-    ok = (
-        subprocess.run(
-            [
-                str(C.PYTHON),
-                "-m",
-                "nika.audit.cli",
-                "kb-validate",
-                "--kb",
-                str(review / "kb"),
-            ],
-            capture_output=True,
-        ).returncode
-        == 0
-    )
-    if not ok:
+    def kb_ok() -> bool:
+        return (
+            subprocess.run(
+                [
+                    str(C.PYTHON),
+                    "-m",
+                    "nika.audit.cli",
+                    "kb-validate",
+                    "--kb",
+                    str(review / "kb"),
+                ],
+                capture_output=True,
+            ).returncode
+            == 0
+        )
+
+    def add_facts() -> None:
+        if factpass:
+            record["fact_pass"]["records"] = fact_pass.records(
+                json.loads((work / "fact_pass.json").read_text())["kept_items"],
+                review / "kb",
+                run,
+            )
+
+    add_facts()
+    if not kb_ok():
+        # The agent broke the KB: restore the pipeline's, then add the fact records again.
         shutil.rmtree(review / "kb")
         shutil.copytree(work / "kb.pipeline", review / "kb")
         record["kb_restored"] = True
+        add_facts()
+        if not kb_ok():
+            C.write_json(work / "failed.json", record)
+            raise RuntimeError(f"KB invalid after adding the fact records: {work}")
     # Matches of the accepted KB on this run, the basis for scoring.
     cmd = [
         str(C.PYTHON),
@@ -515,6 +701,7 @@ def do_step(a, i: int, run: str, earlier: list[str]) -> Path:
     subprocess.run(
         cmd, stdout=subprocess.DEVNULL, stderr=open(work / "audit-final.err", "w")
     )
+    (work / "failed.json").unlink(missing_ok=True)
     C.write_json(work / "done.json", record)
     return work
 
@@ -530,9 +717,13 @@ def taxonomy_ids() -> list[str]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bench", default="nika-0.2.0")
-    ap.add_argument("--arm", choices=["ours", "b1", "b2", "b3"], required=True)
+    ap.add_argument(
+        "--arm",
+        choices=["ours", "ours2", "ours2c", "b1", "b1c", "b2", "b3"],
+        required=True,
+    )
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--alias", required=True, help="Gateway model alias.")
+    ap.add_argument("--alias", required=True, help="Model alias.")
     ap.add_argument(
         "--workers", type=int, default=16, help="Parallel LLM calls per review."
     )
@@ -547,7 +738,26 @@ def main() -> None:
     ap.add_argument("--limit", type=int, help="Audit only the first N runs.")
     ap.add_argument("--budget", type=int, help="Token budget per step (b3).")
     ap.add_argument("--max-turns", type=int, default=300)
+    ap.add_argument(
+        "--evidence",
+        choices=["raw", "facts", "factpass"],
+        default="raw",
+        help="Part B: facts adds fact_table.tsv and its prompt section for every arm; "
+        "factpass runs one program-checked judgment over the table, then a Verify "
+        "agent that reviews the proposals only (check arms).",
+    )
+    ap.add_argument(
+        "--review-budget",
+        type=int,
+        help="factpass: token threshold of the proposal-review agent (0 skips it).",
+    )
     a = ap.parse_args()
+    C.check_partb_bench(a.bench, a.arm)
+    C.check_partb_model(a.bench, pick_alias(a.alias))
+    if a.evidence != "raw" and not a.bench.startswith("partb-"):
+        raise SystemExit(f"--evidence {a.evidence} is defined for Part B benches only")
+    if a.evidence == "factpass" and a.arm not in CHECKS:
+        raise SystemExit("--evidence factpass is defined for check arms only")
     names = C.order(a.bench, a.seed)[: a.limit]
     if a.arm in SEQUENTIAL:
         for i, run in enumerate(names):

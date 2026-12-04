@@ -30,6 +30,7 @@ Usage:
 
 from __future__ import annotations
 
+import os
 import argparse
 import bisect
 import collections
@@ -44,7 +45,7 @@ from typing import Any
 
 import yaml
 
-ROOT = Path("/workspace/nika-audit-evolution")
+ROOT = Path(os.environ.get("AUDIT_EVO_ROOT", "audit-evolution"))
 HF_REPO = "yyyyyt/netopsbench-trace"
 GITHUB = "https://github.com/NetX-lab/NetOpsBench"
 COMMIT_BASIS = (

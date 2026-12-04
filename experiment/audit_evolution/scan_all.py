@@ -27,8 +27,8 @@ sys.path.insert(0, {here!r})
 import stage_review as S
 out = S.prejudge(Path({pkg!r}), {samples}, {scan_workers}, {judge_workers})
 print(json.dumps(out), flush=True)
-# A few groups whose judgement keeps failing are judged again, or left unclear, in phase B.
-sys.exit(1 if out["scan_errors"] or out["judge_errors"] > max(1, out["groups"] // 50) else 0)
+# A few scans or judgements that keep failing are retried, or left out, in phase B.
+sys.exit(1 if out["scan_errors"] > max(1, out["records"] // 100) or out["judge_errors"] > max(1, out["groups"] // 50) else 0)
 """
 
 
@@ -61,8 +61,14 @@ def main() -> None:
     ap.add_argument("--max-attempts", type=int, default=4)
     ap.add_argument("--runs", nargs="*")
     ap.add_argument(
+        "--exclude-alias",
+        action="append",
+        default=[],
+        help="Leave these aliases to other work.",
+    )
+    ap.add_argument(
         "--alias",
-        help="Fixed alias (e.g. openai/gpt-6-luna) instead of gateway replicas.",
+        help="Fixed alias (e.g. openai/gpt-6-luna) instead of the run model's alias.",
     )
     ap.add_argument(
         "--slots", type=int, default=6, help="Concurrent runs with --alias."
@@ -93,7 +99,8 @@ def main() -> None:
         with lock:
             if not pending and not any(busy.values()):
                 break
-        ready = {a.alias: a.slots} if a.alias else C.ready_replicas()
+        ready = {a.alias or C.ALIAS[C.MODEL_TAG]: a.slots}
+        ready = {k: v for k, v in ready.items() if k not in a.exclude_alias}
         with lock:
             for alias, n in sorted(
                 ready.items(),

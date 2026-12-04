@@ -4,12 +4,12 @@ Compare audits that accumulate knowledge with audits that start fresh. Each step
 
 ## Prepare the inputs
 
-Run from the repository root. NIKA's Python dependencies, Claude Code and `bubblewrap` must be available. Model calls use the KAUST gateway or a configured OpenAI model. Configure credentials through the paths and environment variables in `common.py`; keep credentials outside this repository.
+Run from the repository root. NIKA's Python dependencies, Claude Code and `bubblewrap` must be available. Model calls use an OpenAI-compatible endpoint (`AUDIT_EVO_LLM_URL`, token file `AUDIT_EVO_LLM_KEY_FILE`) or a configured OpenAI model. Configure credentials through the environment variables in `common.py`; keep credentials outside this repository.
 
 Set `AUDIT_EVO_ROOT` to the experiment artifact directory, and `AUDIT_EVO_MODEL` to a distinct output namespace for each auditor model:
 
 ```sh
-export AUDIT_EVO_ROOT=/workspace/nika-audit-evolution
+export AUDIT_EVO_ROOT=$PWD/audit-evolution
 export AUDIT_EVO_MODEL=auditor-model
 ```
 
@@ -24,7 +24,7 @@ Prepare and pin these inputs before starting replay:
 
 The sandbox exposes only selected input and work directories to the auditing agent. Ground truth and the production knowledge base remain outside that view. These scripts expect a prepared sandbox; they do not download the inputs or construct the entire sandbox automatically.
 
-`gt.py` also uses the fixed `/workspace/nika` checkout and its production knowledge base. Review those bindings before running on another host. The scorer's model and credential settings are defined in `score.py`.
+`gt.py` also reads the production knowledge base and git history of the NIKA checkout in `NIKA_CHECKOUT` (default: this repository). Review those bindings before running on another host. The scorer's model and credential settings are defined in `score.py`.
 
 ## Replay an experiment arm
 
@@ -61,6 +61,5 @@ Scoring reads the corresponding ground truth and completed steps. It writes cove
 | `scan_all.py` | Precompute repeated scans for a prepared benchmark dataset |
 | `stage_review.py` | Run scan, adjudication, verification and knowledge recording for one step |
 | `netopsbench.py` | Convert external trajectories and construct their reference set |
-| `spot_keeper.py` | Manage the experiment's gateway spot deployments |
 
-Use each module's `--help` where provided. `plant.py` rebuilds its configured destination, so use a dedicated artifact root. `spot_keeper.py` changes gateway deployments and is an operational helper, not part of replay or scoring. The historical `0.2.0` inputs and preparation bindings require review before this workflow can support a new dataset.
+Use each module's `--help` where provided. `plant.py` rebuilds its configured destination, so use a dedicated artifact root. The historical `0.2.0` inputs and preparation bindings require review before this workflow can support a new dataset.

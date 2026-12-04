@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-ROOT = Path(os.environ.get("AUDIT_EVO_ROOT", "/workspace/nika-audit-evolution"))
+ROOT = Path(os.environ.get("AUDIT_EVO_ROOT", "audit-evolution"))
 SRC = ROOT / "data" / "nika-0.2.0"
 DST = ROOT / "data" / "nika-0.2.0-planted"
 OUT = ROOT / "planted"
