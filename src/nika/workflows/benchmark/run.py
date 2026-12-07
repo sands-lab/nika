@@ -86,7 +86,6 @@ from nika.workflows.benchmark.outcomes import (
     RETRYABLE_OUTCOMES,
     classify_trial_failure,
     is_signal_exit_code,
-    trace_ends_in_llm_call,
 )
 from nika.evaluator.score_status import (
     is_infra_error_evidence,
@@ -790,7 +789,7 @@ def _finalize_timed_out_trial(
     result_dir: str | None,
     error: BaseException,
 ) -> None:
-    """After a watchdog kill, stamp a failure when the trial had become ready."""
+    """Finalize a stopped worker's trial if task setup completed."""
     results_root = resolve_results_root(result_dir)
     session_dir = trial_dir(results_root, trial.case_key, trial.trial_index)
     session_id = (
@@ -1368,6 +1367,29 @@ def _run_trial_case(
     )
 
 
+def _record_worker_crash(
+    results_root: Path,
+    session_dir: Path,
+    *,
+    exit_code: int | None,
+    last_error: str | None,
+) -> None:
+    signal_number = None
+    if exit_code is not None and is_signal_exit_code(exit_code):
+        signal_number = -exit_code if exit_code < 0 else exit_code - 128
+    crash = {"exit_code": exit_code, "signal": signal_number, "last_error": last_error}
+    # Resume clears the trial directory. Keep the latest crash at the run root.
+    report_path = results_root / "worker-crashes" / f"{session_dir.name}.json"
+    try:
+        write_json_atomic(report_path, crash)
+    except OSError as error:
+        print(f"WARNING: could not write worker crash report {report_path}: {error}")
+    try:
+        update_run_json(session_dir, lambda meta: meta.update(worker_crash=crash))
+    except OSError as error:
+        print(f"WARNING: could not record worker crash in {session_dir}: {error}")
+
+
 def _run_trial_with_timeout(
     trial: Trial,
     *,
@@ -1430,54 +1452,55 @@ def _run_trial_with_timeout(
         if _interrupt_cleanup_active:
             _stop_worker(proc)
             raise KeyboardInterrupt()
-        if case_timeout > 0 and proc.is_alive():
+        timed_out = proc.is_alive()
+        if timed_out:
             # SIGTERM runs the worker's cleanup (sandbox, gateway, lab).
             _stop_worker(proc)
+            if case_timeout <= 0:
+                raise RuntimeError(f"[{trial.trial_id}] trial worker did not exit")
+        exit_code = proc.exitcode
+        if not timed_out and exit_code in (0, None):
+            return
+        results_root = resolve_results_root(result_dir)
+        session_dir = trial_dir(results_root, trial.case_key, trial.trial_index)
+        logged = last_session_error(session_dir)
+        if timed_out:
             leak_hint = (
                 "Its VM copy is released when the worker exits."
                 if firecracker_enabled()
                 else "Its lab may be leaked — check `nika session ps`."
             )
-            timeout_error = RuntimeError(
+            error = RuntimeError(
                 f"[{trial.trial_id}] case exceeded --case-timeout ({case_timeout}s) "
                 f"and was killed. {leak_hint}"
             )
-            _finalize_timed_out_trial(trial, result_dir=result_dir, error=timeout_error)
-            raise timeout_error
-        if proc.is_alive():
-            _stop_worker(proc)
-            raise RuntimeError(f"[{trial.trial_id}] trial worker did not exit")
-        if proc.exitcode not in (0, None):
-            # Worker may have finalized already; if not and the trial was ready,
-            # classify the crash (agent never started / endpoint → retryable).
-            results_root = resolve_results_root(result_dir)
-            session_dir = trial_dir(results_root, trial.case_key, trial.trial_index)
-            # The worker logged the real cause before dying; surface it here so
-            # the run summary is actionable without opening each trial dir.
-            logged = last_session_error(session_dir)
-            crash_error = RuntimeError(
-                f"[{trial.trial_id}] trial worker exited with code {proc.exitcode}"
+        else:
+            error = RuntimeError(
+                f"[{trial.trial_id}] trial worker exited with code {exit_code}"
                 + (f": {logged}" if logged else "")
             )
-            # An external watchdog SIGTERM while a model request hangs is an
-            # endpoint failure: finalize it (retryable) even though the
-            # worker's SIGTERM handler marked the session aborted.
-            killed_mid_llm = is_signal_exit_code(
-                proc.exitcode
-            ) and trace_ends_in_llm_call(session_dir)
-            if trial_outcome(session_dir) == "aborted" and not killed_mid_llm:
-                # The worker handled SIGTERM/SIGINT and undeployed its lab;
-                # leave the slot incomplete for --resume.
-                raise crash_error
-            if not trial_ready(session_dir) or (
-                not is_valid_trial(session_dir)
-                and not heal_trial_outcome(session_dir)
-                and not is_finalized_failure(session_dir)
-            ):
-                _finalize_timed_out_trial(
-                    trial, result_dir=result_dir, error=crash_error
+        try:
+            if (
+                timed_out
+                or not trial_ready(session_dir)
+                or (
+                    not is_valid_trial(session_dir)
+                    and not is_finalized_failure(session_dir)
+                    and not (
+                        has_valid_submission(session_dir)
+                        and heal_trial_outcome(session_dir)
+                    )
                 )
-            raise crash_error
+            ):
+                _finalize_timed_out_trial(trial, result_dir=result_dir, error=error)
+        finally:
+            _record_worker_crash(
+                results_root,
+                session_dir,
+                exit_code=exit_code,
+                last_error=logged,
+            )
+        raise error
     finally:
         _unregister_trial_proc(proc)
         if firecracker_enabled():
@@ -2110,7 +2133,7 @@ def run_benchmark_trials(
         prebuild_images([trials[i] for i in initial_pending], max_parallel=batch_size)
 
     failures: list[str] = []
-    previous_pending: int | None = None
+    pending = initial_pending
     try:
         inspect_url = _maybe_start_inspect(results_root, output_mode=output_mode)
         with BenchmarkProgress(
@@ -2125,9 +2148,7 @@ def run_benchmark_trials(
             output_mode=output_mode,
         ) as progress:
             for attempt in range(retry_passes + 1):
-                if attempt == 0:
-                    pending = initial_pending
-                else:
+                if attempt > 0:
                     _root, pending = scan_trials(
                         trials=trials,
                         result_dir=results_root,
@@ -2143,20 +2164,10 @@ def run_benchmark_trials(
                     _finish_progress([])
                     break
                 if attempt > 0:
-                    if (
-                        previous_pending is not None
-                        and len(pending) >= previous_pending
-                    ):
-                        print(
-                            f"\nRetry made no progress ({len(pending)} trial(s) still "
-                            "incomplete); stopping retries."
-                        )
-                        break
                     print(
                         f"\n[retry {attempt}/{retry_passes}] retrying "
                         f"{len(pending)} incomplete trial(s)"
                     )
-                previous_pending = len(pending)
                 failures = _run_pending(pending, progress=progress)
                 # agent_failed trials count as complete; only incomplete remain.
                 # Read-only: a failed slot keeps its nika.jsonl so the user can
@@ -2181,6 +2192,12 @@ def run_benchmark_trials(
                     failures = [
                         f"incomplete trial {trials[i].trial_id}" for i in still_pending
                     ]
+                if attempt > 0 and len(still_pending) >= len(pending):
+                    print(
+                        f"\nRetry made no progress ({len(still_pending)} trial(s) still "
+                        "incomplete); stopping retries."
+                    )
+                    break
     except (KeyboardInterrupt, EndpointUnavailable) as error:
         print(
             "\nRun aborted. Cleaning up running benchmark sessions "

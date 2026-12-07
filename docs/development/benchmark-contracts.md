@@ -75,6 +75,23 @@ For a timed schedule, `fault_check` checks every currently active fault occurren
 
 The frontend records `ready: true` in the trial's `run.json` after `begin` returns. Failure handling and resume use that field to determine whether the agent received a valid task. The frontend asks the engine to score completed trials, including on resume when metrics are missing. It does not grade the answer itself. It sends an infrastructure failure it observed, or one recorded as the trial's `agent_error`, as the evidence flag. It then adds token, step, and tool-call counts and validity flags from the trial's traces, writes `eval_metrics.json`, and records `score_status` and `eval_metrics` in the trial's `run.json`.
 
+### Counted agent failures
+
+These rules apply when a batch trial fails after readiness. NIKA keeps the trial as `success` if it has a valid submission and any recorded schedule completed without errors. Otherwise, if the engine reported the failure with an outcome class, NIKA records that class, which can be `agent_failed`. Next, schedule failures, an endpoint failure recorded in the trace, sandbox failures, and trial worker exits make the trial `endpoint_failed` or `infra_failed`. NIKA infers `agent_failed` only if none of those apply, the trace shows that the agent started (an `agent_start` event plus model activity, tool activity, or a frozen diagnosis), and the error names one of these causes:
+
+* The agent finished without writing the required submission.
+* The agent CLI exited with a nonzero code that is not a signal. A nonzero exit from the sandboxed agent runner counts only when the runner also reported its own exception; a sandbox disconnect that returns a nonzero code is `infra_failed`.
+* The agent reached `max_steps` without an assistant report.
+* The agent produced no output or an empty report.
+* The agent used up `agent.timeout_sec` or `--case-timeout`. If the trace ends inside a model call and model calls account for at least 80% of the agent's wall time, the trial is `endpoint_failed` instead. NIKA measures that time up to when it classifies the trial. After `--case-timeout`, that happens once the worker has stopped, so the open call includes the worker's cleanup time.
+* The model rejected the agent's context as too long. A provider error showing that the requested completion budget alone fills the context window is a `max_tokens` misconfiguration and counts as `infra_failed`.
+
+NIKA checks the missing-submission and timeout causes in the top-level error first. If neither matches, an endpoint exception anywhere in the error makes the trial `endpoint_failed`; otherwise NIKA looks for the other causes anywhere in its exception chain. Any other failure is `endpoint_failed` or `infra_failed`, and `--resume` retries it. See [`outcomes.py`](../../src/nika/workflows/benchmark/outcomes.py) for the exact rules.
+
+Resume can also record `agent_failed` without one of these causes. A finished trial with a missing or unrecognized saved outcome and no valid submission becomes `agent_failed` when it already has all required artifacts, including `eval_metrics.json`, and its trace shows that the agent started. Otherwise resume retries it.
+
+An `agent_failed` trial scores zero with `score_status=no_submission`. If the frontend recorded infrastructure evidence, `score_status=infra_error` leaves its scores null.
+
 ### Trial states
 
 Environment startup can take minutes. Over HTTP, `start_trial`, `begin`, and `stop_trial` return a state while background work continues. `EngineClient` polls the HTTP-only `trial_status` operation and presents blocking lifecycle methods to callers.

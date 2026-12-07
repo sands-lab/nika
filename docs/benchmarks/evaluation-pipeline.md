@@ -177,24 +177,26 @@ The [root-cause evaluation reference](root-cause-evaluation.md) defines the exac
 
 ## When a trial counts
 
-The first question is whether an answer was recorded. `score_status` distinguishes an agent's failure to answer from a failure in the evaluation infrastructure.
+The first question is whether the trial completed. A trial with `outcome=endpoint_failed` or `outcome=infra_failed`, or one that stopped before readiness, is pending and `--resume` retries it, whatever its `score_status`. For a completed trial, `score_status` distinguishes an agent's failure to answer from a failure in the evaluation infrastructure.
 
 ```mermaid
 flowchart TD
-    Q{"Answer recorded?"}
+    O{"Trial completed?"}
+    O -->|"No: endpoint_failed, infra_failed, or stopped before readiness"| RT["pending: retry with --resume"]
+    O -->|"Yes: success or agent_failed"| Q{"Answer recorded?"}
     Q -->|Yes| G{"Grading succeeded?"}
     G -->|Yes| SC["scored: grade answer"]
     G -->|No| GE["grading_error: null score, regrade"]
     Q -->|No| I{"Infrastructure failure or setup incomplete?"}
-    I -->|Yes| IE["infra_error: null score, retry"]
+    I -->|Yes| IE["infra_error: null score"]
     I -->|No| NS["no_submission: zero score, no rerun"]
 ```
 
 | Status | Meaning | Effect |
 | --- | --- | --- |
 | `scored` | An answer was recorded and graded normally. | The trial's metrics use the answer and ground truth. |
-| `no_submission` | No answer was recorded, for example because of a timeout, step budget, crash, rejected submission, or mapper disagreement. | Scores are `0`. The trial is not rerun; failing to answer is the agent's result. |
-| `infra_error` | No answer was recorded because environment setup or injection did not complete, or because of a clear infrastructure, LLM API, or MCP failure. | Scores are `null`. The trial is retried automatically on resume or retry passes; an unresolved trial blocks leaderboard packing. |
+| `no_submission` | No answer was recorded, for example because of a timeout, step budget, crash, rejected submission, or mapper disagreement. | For a completed trial, scores are `0` and the trial is not rerun; failing to answer is the agent's result. An `endpoint_failed` attempt can also record this status without metrics, and `--resume` retries it. |
+| `infra_error` | No answer was recorded because environment setup or injection did not complete, or because of a clear infrastructure, LLM API, or MCP failure. | Scores are `null`. Resume retries a trial with `outcome=infra_failed`. Resume and retry passes rerun a completed trial with this status only while another selected trial is pending (see [Rerun trials with `infra_error`](../operations/cli-reference.md#rerun-infra-error-trials)); an unresolved trial blocks leaderboard packing. |
 | `grading_error` | An answer exists, but ground truth or scoring failed. | Scores are `null`. Regrade the trial rather than rerunning the agent; an unresolved trial blocks leaderboard packing. |
 
 > [!WARNING]

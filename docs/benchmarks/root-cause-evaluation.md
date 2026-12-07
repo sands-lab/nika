@@ -160,20 +160,20 @@ Each finished trial stores `score_status` on `run.json`. Decision order asks one
    - Grading succeeds → `scored` (score columns hold the computed `[0, 1]` values).
    - Ground truth missing/corrupt or the scorer raises → `grading_error` (score columns are `null`). Fix GT or scoring code and regrade. Do not re-run the agent.
 2. **No submission**
-   - Ground truth missing (env/inject never completed) or clear env / LLM API / MCP failure evidence → `infra_error` (score columns are `null`). Resume and `--retry-passes` re-run these trials. Any residual `infra_error` after retries rejects a leaderboard pack.
+   - Ground truth missing (env/inject never completed) or clear env / LLM API / MCP failure evidence → `infra_error` (score columns are `null`). A trial with `outcome=infra_failed` is still pending, so `--resume` retries it. Resume and `--retry-passes` rerun a completed trial with this status only while another selected trial is pending; see [Rerun trials with `infra_error`](../operations/cli-reference.md#rerun-infra-error-trials). Any residual `infra_error` after retries rejects a leaderboard pack.
    - Otherwise (timeout, max steps, crash, early exit, failed `submit` validation, unknown cause) → `no_submission` (score columns are explicit `0.0`). Do not re-run.
 
 | Status | Score columns | Primary contribution | Follow-up |
 | --- | --- | --- | --- |
 | `scored` | `[0, 1]` | actual value | — |
 | `no_submission` | `0.0` | 0 | do not re-run |
-| `infra_error` | `null` | 0 | auto-retry; residual rejects pack |
+| `infra_error` | `null` | 0 | [rerun](../operations/cli-reference.md#rerun-infra-error-trials); residual rejects pack |
 | `grading_error` | `null` | 0 | regrade; presence rejects pack |
 
-Lifecycle `outcome` stays `success` or `agent_failed` for resume and pack:
+Check `outcome` first: a trial with `outcome=infra_failed` or `outcome=endpoint_failed` is still pending, and `--resume` retries it. For completed trials, lifecycle `outcome` stays `success` or `agent_failed` for resume and pack:
 
 - `scored` / `grading_error` with a submission → `success`
-- `no_submission` / residual `infra_error` → `agent_failed`
+- `no_submission` / residual `infra_error` on a completed trial → `agent_failed`
 
 If the agent already wrote `submission.json` and cleanup later hits an infra fault, status stays on the submission path (`scored` or `grading_error`).
 

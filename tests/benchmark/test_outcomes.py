@@ -41,12 +41,37 @@ def _write_agent_start(session_dir: Path, ts: datetime) -> None:
     )
 
 
+def _chained(exc: Exception, cause: Exception) -> Exception:
+    exc.__cause__ = cause
+    return exc
+
+
 class TestClassifyTrialFailure:
-    def test_missing_submission_is_agent_failed(self) -> None:
+    def test_missing_submission_is_agent_failed_without_session(self) -> None:
         err = RuntimeError(
             "Agent completed without writing required submission: /tmp/x/submission.json"
         )
         assert classify_trial_failure(err) == "agent_failed"
+
+    @pytest.mark.parametrize(
+        ("agent_started", "event", "outcome"),
+        [
+            (False, "tool_start", "infra_failed"),
+            (True, "subprocess_start", "infra_failed"),
+            (True, "subprocess_stall", "endpoint_failed"),
+            (True, "tool_start", "agent_failed"),
+        ],
+    )
+    def test_missing_submission_uses_session_evidence(
+        self, tmp_path: Path, agent_started: bool, event: str, outcome: str
+    ) -> None:
+        if agent_started:
+            _write_agent_start(tmp_path, datetime.now(UTC))
+        _write_jsonl(tmp_path / "messages.jsonl", [{"event": event}])
+        err = RuntimeError(
+            "Agent completed without writing required submission: /tmp/x/submission.json"
+        )
+        assert classify_trial_failure(err, session_dir=tmp_path) == outcome
 
     def test_case_timeout_is_agent_failed_without_session(self) -> None:
         err = RuntimeError(
@@ -214,8 +239,10 @@ class TestClassifyTrialFailure:
         assert is_endpoint_exception(group)
         assert classify_trial_failure(group) == "endpoint_failed"
 
-    def test_generic_agent_crash_stays_agent_failed(self) -> None:
-        assert classify_trial_failure(RuntimeError("agent boom")) == "agent_failed"
+    def test_unexplained_failure_is_infra_failed(self) -> None:
+        assert (
+            classify_trial_failure(RuntimeError("unexpected failure")) == "infra_failed"
+        )
 
     def test_http_502_message_is_endpoint_failed(self) -> None:
         err = RuntimeError("Error code: 502 — Bad Gateway from vLLM endpoint")
@@ -242,7 +269,19 @@ class TestClassifyTrialFailure:
             "endpoint_failed"
         )
 
-    def test_failure_after_agent_turn_is_agent_failed(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            RuntimeError("MCP gateway rejected the session"),
+            ConnectionError("MCP gateway: connection refused"),
+            RuntimeError(
+                "Agent runner (diagnosis) exited with code 1:\nconnection closed"
+            ),
+        ],
+    )
+    def test_gateway_or_sandbox_failure_after_agent_turn_is_infra_failed(
+        self, tmp_path: Path, error: Exception
+    ) -> None:
         t0 = datetime(2026, 9, 23, 22, 0, 0, tzinfo=UTC)
         _write_agent_start(tmp_path, t0)
         # Claude CLI stream events count as agent activity (no llm_start).
@@ -250,8 +289,84 @@ class TestClassifyTrialFailure:
             tmp_path / "messages.jsonl",
             [{"timestamp": t0.isoformat(), "event": "assistant"}],
         )
-        err = RuntimeError("agent boom")
+        assert classify_trial_failure(error, session_dir=tmp_path) == "infra_failed"
+
+    @pytest.mark.parametrize(
+        ("message", "outcome"),
+        [
+            (
+                "ERROR: diagnosis phase exited with code 1. stderr: bad config",
+                "agent_failed",
+            ),
+            (
+                "Agent runner (diagnosis) exited with code 1:\nAgent runner failed: bad config",
+                "agent_failed",
+            ),
+            (
+                "ERROR: diagnosis phase exited with code -9. stderr: killed",
+                "infra_failed",
+            ),
+            ("Agent runner (diagnosis) exited with code 137:\nKilled", "infra_failed"),
+            (
+                "Agent runner (diagnosis) exited with code 1:\nAgent runner failed: ERROR: diagnosis phase exited with code 137.",
+                "infra_failed",
+            ),
+        ],
+    )
+    def test_agent_process_exit(
+        self, tmp_path: Path, message: str, outcome: str
+    ) -> None:
+        _write_agent_start(tmp_path, datetime.now(UTC))
+        _write_jsonl(tmp_path / "messages.jsonl", [{"event": "tool_start"}])
+        assert (
+            classify_trial_failure(RuntimeError(message), session_dir=tmp_path)
+            == outcome
+        )
+
+    @pytest.mark.parametrize(
+        "err",
+        [
+            # Claude SDK ``is_error`` result, raised by ``run_diagnosis``.
+            RuntimeError("ERROR: Prompt is too long"),
+            _chained(
+                RuntimeError("diagnosis failed"),
+                ValueError(
+                    "Error code: 400 - {'error': {'code': 'context_length_exceeded'}}"
+                ),
+            ),
+            RuntimeError(
+                "This model's maximum context length is 32768 tokens. However, you "
+                "requested 33792 tokens (32768 in the messages, 1024 in the "
+                "completion). Please reduce the length of the messages or completion."
+            ),
+        ],
+    )
+    def test_context_overflow_is_agent_failed(
+        self, tmp_path: Path, err: Exception
+    ) -> None:
+        _write_agent_start(tmp_path, datetime.now(UTC))
+        _write_jsonl(tmp_path / "messages.jsonl", [{"event": "llm_end"}])
         assert classify_trial_failure(err, session_dir=tmp_path) == "agent_failed"
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "This model's maximum context length is 8192 tokens. However, you "
+            "requested 8292 tokens (100 in the messages, 8192 in the completion).",
+            "'max_tokens' or 'max_completion_tokens' is too large: 16384. This "
+            "model's maximum context length is 8192 tokens and your request has "
+            "100 input tokens (16384 > 8192 - 100).",
+        ],
+    )
+    def test_completion_budget_filling_context_is_infra_failed(
+        self, tmp_path: Path, message: str
+    ) -> None:
+        _write_agent_start(tmp_path, datetime.now(UTC))
+        _write_jsonl(tmp_path / "messages.jsonl", [{"event": "llm_end"}])
+        assert (
+            classify_trial_failure(RuntimeError(message), session_dir=tmp_path)
+            == "infra_failed"
+        )
 
     def test_agent_turn_with_unicode_line_separator_is_agent_failed(
         self, tmp_path: Path
@@ -269,7 +384,7 @@ class TestClassifyTrialFailure:
                 }
             ],
         )
-        err = RuntimeError("agent boom")
+        err = RuntimeError("ERROR: diagnosis phase exited with code 1.")
         assert classify_trial_failure(err, session_dir=tmp_path) == "agent_failed"
 
     @pytest.mark.parametrize(
@@ -277,6 +392,7 @@ class TestClassifyTrialFailure:
         [
             RuntimeError("[t01] trial worker exited with code -15"),
             RuntimeError("[t01] trial worker exited with code 143"),
+            RuntimeError("[t01] trial worker exited with code -9: connection refused"),
             SystemExit(143),
         ],
     )
@@ -300,11 +416,13 @@ class TestClassifyTrialFailure:
         ]
         _write_jsonl(tmp_path / "messages.jsonl", in_llm)
         assert classify_trial_failure(err, session_dir=tmp_path) == "endpoint_failed"
-        # Killed during a tool call: the model answered, so it stays counted.
+        # A signal during a tool call leaves the trial incomplete.
         _write_jsonl(tmp_path / "messages.jsonl", in_llm[:3])
-        assert classify_trial_failure(err, session_dir=tmp_path) == "agent_failed"
+        assert classify_trial_failure(err, session_dir=tmp_path) == "infra_failed"
 
-    def test_nonsignal_crash_mid_llm_stays_agent_failed(self, tmp_path: Path) -> None:
+    def test_unexplained_worker_crash_mid_llm_is_infra_failed(
+        self, tmp_path: Path
+    ) -> None:
         t0 = datetime(2026, 9, 23, 22, 0, 0, tzinfo=UTC)
         _write_agent_start(tmp_path, t0)
         _write_jsonl(
@@ -312,7 +430,7 @@ class TestClassifyTrialFailure:
             [{"timestamp": t0.isoformat(), "event": "llm_start"}],
         )
         err = RuntimeError("[t01] trial worker exited with code 1")
-        assert classify_trial_failure(err, session_dir=tmp_path) == "agent_failed"
+        assert classify_trial_failure(err, session_dir=tmp_path) == "infra_failed"
 
     def test_codex_stall_waiting_on_model_is_endpoint_failed(
         self, tmp_path: Path
@@ -726,6 +844,43 @@ def _run_case_with_failing_agent(tmp_path: Path, agent_effect) -> Path:
 
 
 class TestPostInjectFinalize:
+    @pytest.mark.parametrize("schedule_status", [b"[]", b"\xff"])
+    def test_invalid_schedule_status_is_retryable_infrastructure_failure(
+        self, tmp_path: Path, schedule_status: bytes
+    ) -> None:
+        def agent(session_path: Path) -> None:
+            (session_path / "schedule-status.json").write_bytes(schedule_status)
+            _write_jsonl(
+                session_path / "messages.jsonl", [{"event": "subprocess_stall"}]
+            )
+            raise RuntimeError("model request stalled")
+
+        with pytest.raises(RuntimeError, match="model request stalled"):
+            _run_case_with_failing_agent(tmp_path, agent)
+
+        session_path = next((tmp_path / "run" / "trials").iterdir())
+        meta = json.loads((session_path / "run.json").read_text(encoding="utf-8"))
+        assert meta["outcome"] == "infra_failed"
+        assert not is_valid_trial(session_path)
+
+    def test_frontend_exception_after_agent_turn_is_retryable(
+        self, tmp_path: Path
+    ) -> None:
+        def agent(session_path: Path) -> None:
+            _write_agent_start(session_path, datetime.now(UTC))
+            _write_jsonl(session_path / "messages.jsonl", [{"event": "tool_start"}])
+            raise ValueError("frontend could not serialize the trial")
+
+        with pytest.raises(ValueError, match="frontend could not serialize"):
+            _run_case_with_failing_agent(tmp_path, agent)
+
+        session_path = next((tmp_path / "run" / "trials").iterdir())
+        meta = json.loads((session_path / "run.json").read_text(encoding="utf-8"))
+        assert meta["outcome"] == "infra_failed"
+        assert meta["score_status"] == "infra_error"
+        assert meta["agent_error"] == "frontend could not serialize the trial"
+        assert not is_valid_trial(session_path)
+
     @pytest.mark.parametrize(
         ("error", "outcome"),
         [

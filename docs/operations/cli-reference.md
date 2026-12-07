@@ -333,6 +333,8 @@ Release runs write `run.json` (and legacy `benchmark_job.json`) plus `RELEASE.lo
 
 The result-dir `run.json` records the run identity: `agent_type`, `model`, `llm_provider`, `max_steps`, `max_tokens`, `reasoning_effort`, `agent_timeout_sec`, `access_role`, `n_trials`, `case_timeout_sec`, `official`, and the release `benchmark_id` / `version` / `split`. A resume with a different value for any of these fails before the plan prints; use a new `--result_dir` instead. Each resume from a different git commit appends an entry to `nika_git_history`. The file also records `schema_version` and a `provenance` block (NIKA version, benchmark engine and its API version, and host Docker and kernel versions); a resume with different provenance appends an entry to `provenance_history`.
 
+After a `--case-timeout` or a nonzero exit from a spawned trial worker, NIKA records the worker's exit code, signal number, and last logged error when available in `worker-crashes/<trial-id>.json` under the run directory. A successful retry leaves the previous report in place. See [Trial timeouts and worker exits](#trial-timeouts-and-worker-exits).
+
 ### Console output
 
 `nika benchmark run` first prints a compact **Plan** with **Done** / **Pending** label lists (no full paths) and asks for confirmation. The plan shows run counts plus **cases × trials/case**; progress is over flattened runs.
@@ -353,14 +355,21 @@ Python library warnings are buffered and printed once afterward (Rich **Warnings
 
 ### Batch run options
 
-**`--resume` / `--no-resume`** (default: resume):
+**`--resume` / `--no-resume`** follows `benchmark.resume` in the active run configuration when neither flag is set. The shipped configuration enables resume. Pass `--resume` explicitly to preserve completed trials (except [trials eligible for `infra_error` rerun](#rerun-infra-error-trials)).
 
 | `--resume` | `--no-resume` |
 |------------|---------------|
-| Skip trials with `outcome` in `{success, agent_failed}` | Delete every trial slot under the run |
+| Skip complete `success` and `agent_failed` trials, subject to the exception below. | Delete and rerun only the trials selected by the current command. |
 | Delete and re-run `endpoint_failed` and `infra_failed` trials | |
-| Rebuild metrics if a finished dir still lacks `outcome` | Re-run all trials |
-| Delete incomplete / `running` dirs, then run the rest | |
+| Attempt to rebuild missing metrics for eligible finished trials. | |
+| Restore a missing outcome for eligible finished trials. | |
+| Delete and rerun incomplete or `running` trials, including trials with unrecoverable metrics. | |
+
+See [`trials.py`](../../src/nika/workflows/benchmark/trials.py) for the exact artifact and log checks for recovery.
+
+<a id="rerun-infra-error-trials"></a>
+
+**Rerun trials with `infra_error`.** If the plan lists a trial as **Done** and `<result_dir>/trials/<trial-id>/run.json` records `score_status=infra_error`, confirming the plan clears and reruns that trial when another selected trial is pending. Each `--retry-passes` pass applies the same rule: it clears and reruns such a trial when another selected trial is still pending after the previous pass. If no selected trial is pending, rerun only that trial. The rerun deletes the trial's existing artifacts, and the new attempt's results and metrics replace them. A release with an engine pin scores the new attempt with that engine. Every other run, including a release without an engine pin, uses the installed NIKA scorer, which can differ from the code that scored the original attempt. Rerun the original command with the same `--result_dir` and `--no-resume --task-id <trial-id>`, replacing any previous resume flag and task selectors. A trial with `outcome=infra_failed` is pending and an ordinary `--resume` retries it.
 
 Scoped to the current `--result_dir` only.
 
@@ -368,22 +377,16 @@ Scoped to the current `--result_dir` only.
 
 **`--heavy-batch-size`**: max concurrent heavy trials, meaning Containerlab, k8s/llmd/XRd, and topo_size `l` (default `1`). Heavy and light trials never overlap. With `1`, each heavy trial runs alone on the host. When a heavy trial reaches the front of the queue, NIKA stops starting light trials until the running ones finish, so heavy trials do not wait behind the whole light backlog. While heavy trials run, NIKA fills free heavy slots with later heavy trials in the queue. Example: `--batch-size 8 --heavy-batch-size 4`. Batch mode only.
 
-**`--case-timeout SECONDS`** (`benchmark.case_timeout_sec`, default **2400**; `0` disables): stop the trial worker when the budget expires. NIKA sends SIGTERM, waits up to 60 seconds for the worker to remove its sandbox, stop the MCP gateway, and undeploy the lab, then sends SIGKILL. If `ground_truth.json` exists, NIKA finalizes the trial:
+| Flag | Configured default | Behavior |
+|------|--------------------|----------|
+| `--case-timeout SECONDS` | `benchmark.case_timeout_sec` | Batch only. The wall-clock limit starts with the trial worker and includes environment setup in the worker. Initial Firecracker image builds happen before workers start and fall outside the limit. `0` disables the timeout. At expiry, NIKA sends SIGTERM, gives the worker up to 60 seconds to clean up, then sends SIGKILL if it is still running. |
+| `--retry-passes N` | `benchmark.retry_passes` | Run up to `N` retry passes after the first pass. A positive `N` overrides `--abort-on-error`. Retries stop when no selected trials remain pending or a retry pass does not reduce the pending count. See [which `infra_error` trials a retry pass replaces](#rerun-infra-error-trials). |
 
-| Condition | Outcome |
-|-----------|---------|
-| A valid `submission.json` exists | `success` (counted) |
-| The agent never started (no `agent_start` in `nika.jsonl`, or no model or tool event in `messages.jsonl`) | `infra_failed` (retryable) |
-| The kill landed mid-LLM and LLM calls dominated the wall clock | `endpoint_failed` (retryable) |
-| Otherwise | `agent_failed` (counted, scores 0.0) |
+Run `nika config show` to see the active defaults. Pass the same `--run-config PATH` if you use one for the benchmark run.
 
 **Inner no-response timeout**: `nika.mcp.read_timeout_sec` in `config/nika.yaml` (default **120**). Hung MCP calls fail on that timer, not the full case budget. Lab `exec` stays ~10s. `max_steps` caps LLM turns, not wall time. `agent.timeout_sec` (default **1800**; `0` disables) caps wall time for the whole agent run, for every agent type. NIKA then stops the agent and cleans up its sandbox before the case budget kills the trial worker.
 
-**`--continue-on-error` / `--abort-on-error`**: after a failed trial, either keep going (summarize at the end) or stop. Official `--release` defaults to continue; ad-hoc `--config` uses `benchmark.continue_on_error`. On abort, NIKA sends SIGTERM to trials still running, gives them the same 60-second cleanup window, and undeploys any session left under the run. With `--resume`, only incomplete trials retry (`agent_failed` stays finished; `endpoint_failed` and `infra_failed` are cleaned and retried).
-
-A failure after ground truth is written, but before the agent demonstrably started, is stamped `infra_failed`. Examples: `sbx` missing or not logged in, a missing `NIKA_MCP_GATEWAY_*` URL, a gateway bind failure, or a worker killed during agent setup. These trials are not scored.
-
-**`--retry-passes N`** (`benchmark.retry_passes`): after the first pass, retry incomplete trials up to `N` more times (implies `--continue-on-error`). Stops early if a pass finishes no new trial. `agent_failed` trials stay finished; `endpoint_failed` and `infra_failed` slots remain retryable.
+**`--continue-on-error` / `--abort-on-error`**: after a trial error, either keep going (summarize at the end) or stop. The flag acts on errors that reach the batch runner: a setup failure before readiness, a retryable `endpoint_failed` or `infra_failed` outcome, or a `--case-timeout` watchdog timeout or nonzero exit of the trial worker, even when NIKA saves the trial as `agent_failed`. When the worker records `agent_failed` and returns normally, the batch continues. Official `--release` defaults to continue; ad-hoc `--config` uses `benchmark.continue_on_error`. On abort, NIKA sends SIGTERM to trials still running, gives them the same 60-second cleanup window, and undeploys any session left under the run. See the [resume rules](#batch-run-options).
 
 **`--session-tag TAG`** (`benchmark.session_tag`): embed `TAG` in each session id (`YYYYMMDD-HHMMSS-TAG-{hex}`).
 
@@ -392,6 +395,25 @@ A failure after ground truth is written, but before the agent demonstrably start
 ```bash
 nika benchmark run --config benchmark/working/cases.yaml --batch-size 4 --retry-passes 2 --result_dir results/my-run
 ```
+
+#### Trial timeouts and worker exits
+
+For batch trials that run in spawned workers, check the console error to see whether `--case-timeout` expired. For exit details, inspect the [worker exit report](#run-layout-and-artifacts).
+
+NIKA reports a timeout or nonzero worker exit as a trial error even when the saved outcome is `success`. With `--abort-on-error` in effect, that error can stop the batch and cancel other in-flight trials. When `Ctrl+C` or a batch abort stops an in-flight worker, NIKA skips exit classification and crash-report writing. Incomplete interrupted trials remain eligible for retry under the [resume rules above](#batch-run-options).
+
+Check `outcome` in the trial's `run.json` and use the table below to decide whether to run `--resume`. If the trial stopped before setup completed and has no saved outcome or `outcome=error`, run `--resume` to rerun it. The [benchmark contract](../development/benchmark-contracts.md#counted-agent-failures) describes which failures count against the agent.
+
+See [Summary report output](#nika-eval-summary-report-output) for how the headline average accounts for ungraded and missing trials.
+
+| Outcome | Meaning & scoring | Next action |
+|---------|-------------------|-------------|
+| `success` | NIKA recorded a valid submission and any schedule finished without errors. Check `score_status` for grading. `score_status=grading_error` leaves scores `null`. | `--resume` skips complete trials, including those with a grading error, and can rebuild missing metrics when eligible. See [Batch run options](#batch-run-options). |
+| `agent_failed` | NIKA can record this when a trial finishes without a valid submission and the logs show agent activity. A missing submission alone is insufficient; see the [counted agent failures](../development/benchmark-contracts.md#counted-agent-failures). `score_status=no_submission` scores `0.0`. `score_status=infra_error` leaves scores `null` because of infrastructure evidence. | Check `score_status` to interpret the result. See [Rerun trials with `infra_error`](#rerun-infra-error-trials) for when those trials can be rerun. |
+| `endpoint_failed` | A logged or inferred model endpoint failure, including a worker that exited on a signal while its trace ends inside a model call. Without a logged endpoint failure, a worker stopped by `--case-timeout` is `endpoint_failed` only if model calls also took at least 80% of the agent's wall time. The trial stays ungraded until resolved. | Rerun with `--resume`. |
+| `infra_failed` | An infrastructure failure or a worker exit with no agent or endpoint cause, including after the agent starts. The trial stays ungraded until resolved. | Fix the cause, then rerun with `--resume`. If the fix changes the run identity, such as `max_tokens`, start a new run with a new `--result_dir`. |
+
+For the exact finalization and classification rules, see [`run.py`](../../src/nika/workflows/benchmark/run.py) and [`outcomes.py`](../../src/nika/workflows/benchmark/outcomes.py).
 
 ### Generate and select candidate cases
 
