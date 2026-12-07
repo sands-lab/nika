@@ -564,6 +564,225 @@ def overview() -> Presentation:
     return prs
 
 
+# ---------------------------------------------------------------------------
+# From a recording to a prompt
+# ---------------------------------------------------------------------------
+
+
+def sampling() -> Presentation:
+    import random
+
+    rnd = random.Random(7)
+    prs, s = new_slide()
+    text(s, 0.5, 0.35, 12.3, 0.6, "From a recording to a prompt", size=28, bold=True)
+    text(
+        s,
+        0.5,
+        0.95,
+        12.3,
+        0.4,
+        "A prompt shows a sample of one recording: 10 devices with 3 views each, plus network-wide tests.",
+        size=15,
+        color=MUTED,
+    )
+    grey = RGBColor(0xE5, 0xE7, 0xEB)
+    grey_dark = RGBColor(0x9C, 0xA3, 0xAF)
+    ev, ev_bg = RED, RED_BG
+    dec, dec_bg = AMBER, RGBColor(0xFE, 0xF3, 0xC7)
+
+    # Left: the whole recording, every device with all of its views.
+    box(s, 0.5, 1.65, 4.6, 5.0, GRAY_BG, radius=0.05)
+    text(s, 0.7, 1.8, 4.2, 0.35, "1  Full recording", size=15, bold=True)
+    text(
+        s,
+        0.7,
+        2.15,
+        4.2,
+        0.4,
+        "every device, every view (14 to 24 devices)",
+        size=11,
+        color=MUTED,
+    )
+    cols, rows = 5, 4
+    marks = {
+        (0, 1): "ev",
+        (1, 1): "ev",
+        (3, 1): "ev",
+        (1, 3): "dec",
+        (2, 3): "dec",
+        (4, 3): "dec",
+    }
+    picked = {
+        (0, 0),
+        (2, 0),
+        (4, 0),
+        (2, 1),
+        (0, 2),
+        (3, 2),
+        (0, 1),
+        (1, 1),
+        (3, 1),
+        (1, 3),
+        (2, 3),
+        (4, 3),
+    }
+    picked = set(list(picked)[:10]) | set(marks)
+    for r in range(rows):
+        for c in range(cols):
+            x, y = 0.8 + c * 0.86, 2.7 + r * 0.95
+            kind = marks.get((c, r))
+            edge = (
+                ev
+                if kind == "ev"
+                else dec
+                if kind == "dec"
+                else (grey_dark if (c, r) in picked else None)
+            )
+            box(s, x, y, 0.7, 0.8, WHITE, line=edge or grey, radius=0.12)
+            n = rnd.randint(5, 8)
+            for k in range(n):
+                bar = s.shapes.add_shape(
+                    MSO_SHAPE.RECTANGLE,
+                    Inches(x + 0.08),
+                    Inches(y + 0.08 + k * 0.085),
+                    Inches(0.54 * rnd.uniform(0.4, 1.0)),
+                    Inches(0.05),
+                )
+                bar.fill.solid()
+                bar.fill.fore_color.rgb = grey
+                bar.line.fill.background()
+    text(
+        s,
+        0.7,
+        6.55 - 0.15,
+        4.2,
+        0.3,
+        "outlined: devices this prompt samples",
+        size=10,
+        color=MUTED,
+    )
+
+    line(s, 5.15, 4.15, 5.75, 4.15, color=MUTED, width=2, arrow=True)
+    text(s, 5.0, 3.55, 0.9, 0.5, "sample", size=11, color=MUTED, align=PP_ALIGN.CENTER)
+
+    # Right: one prompt.
+    box(
+        s,
+        5.85,
+        1.65,
+        7.0,
+        5.0,
+        RGBColor(0xEE, 0xF2, 0xFF),
+        line=RGBColor(0xC7, 0xD2, 0xFE),
+        radius=0.05,
+    )
+    text(
+        s,
+        6.05,
+        1.8,
+        6.6,
+        0.35,
+        "2  One prompt (at most about 28,500 tokens)",
+        size=15,
+        bold=True,
+    )
+    box(
+        s,
+        6.05,
+        2.25,
+        6.6,
+        0.38,
+        WHITE,
+        line=RGBColor(0xC7, 0xD2, 0xFE),
+        radius=0.2,
+        label="Network description  ·  network tests before vs after the alert (whole network)",
+        size=11,
+    )
+
+    # 10 devices x 3 views
+    groups = ["ev", "ev", "ev", "dec", "dec", "dec", None, None, None, None]
+    order = [0, 6, 3, 1, 7, 8, 4, 2, 9, 5]
+    for i, gi in enumerate(order):
+        kind = groups[gi]
+        c, r = i % 5, i // 5
+        x, y = 6.1 + c * 1.31, 2.85 + r * 1.32
+        edge = ev if kind == "ev" else dec if kind == "dec" else grey_dark
+        box(s, x, y, 1.18, 1.18, WHITE, line=edge, radius=0.08)
+        text(
+            s,
+            x + 0.05,
+            y + 0.04,
+            1.1,
+            0.25,
+            "device",
+            size=9,
+            color=MUTED,
+            align=PP_ALIGN.CENTER,
+        )
+        for k in range(3):
+            fill = (
+                ev_bg
+                if (kind == "ev" and k == 0)
+                else dec_bg
+                if (kind == "dec" and k == 0)
+                else grey
+            )
+            b = s.shapes.add_shape(
+                MSO_SHAPE.ROUNDED_RECTANGLE,
+                Inches(x + 0.1),
+                Inches(y + 0.34 + k * 0.27),
+                Inches(0.98),
+                Inches(0.2),
+            )
+            b.fill.solid()
+            b.fill.fore_color.rgb = fill
+            b.line.fill.background()
+    box(
+        s,
+        6.05,
+        5.6,
+        6.6,
+        0.38,
+        WHITE,
+        line=RGBColor(0xC7, 0xD2, 0xFE),
+        radius=0.2,
+        label="List of fault types  ·  answer format",
+        size=11,
+    )
+
+    legend = [
+        (ev, "evidence group: proof views on the faulty device and 2 peers"),
+        (dec, "decoy group: another task's evidence pattern, mirrored the same way"),
+        (grey_dark, "random devices and views (no fault: two decoy groups)"),
+    ]
+    for i, (col, lbl) in enumerate(legend):
+        x = 0.6 + i * 4.25
+        dot = s.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(x),
+            Inches(6.88),
+            Inches(0.28),
+            Inches(0.2),
+        )
+        dot.fill.solid()
+        dot.fill.fore_color.rgb = WHITE
+        dot.line.color.rgb = col
+        dot.line.width = Pt(2)
+        text(s, x + 0.36, 6.82, 3.8, 0.45, lbl, size=10, color=INK)
+    text(
+        s,
+        0.5,
+        7.2,
+        12.3,
+        0.3,
+        "Colors are for this figure only: a prompt does not mark the groups, and every device looks the same. Each recording yields 10 prompts with different samples.",
+        size=10,
+        color=MUTED,
+        italic=True,
+    )
+    return prs
+
+
 def render(prs: Presentation, name: str) -> None:
     pptx = HERE / f"{name}.pptx"
     prs.save(pptx)
@@ -596,3 +815,4 @@ def render(prs: Presentation, name: str) -> None:
 if __name__ == "__main__":
     render(timeline(), "timeline")
     render(overview(), "overview")
+    render(sampling(), "sampling")

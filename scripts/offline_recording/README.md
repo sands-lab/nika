@@ -2,6 +2,11 @@
 
 This dataset lets you train and evaluate models that troubleshoot IP networks from recorded evidence, without running a network yourself. Each **task** is one recording of an emulated IP network. The network runs normally for about two minutes, then a **fault** is introduced, and recording continues for about four more minutes. Healthy tasks follow the same schedule without a fault. Device state, monitoring data, and network-test results are saved as plain files.
 
+The data comes in two forms:
+
+- **Full recordings**: everything recorded, from every device of the network. One task holds millions of tokens of text, so use them to build your own inputs or features.
+- **Prompts** of at most about 28,500 tokens: each prompt shows a sample of one recording (some devices and some of their views) that, when there is a fault, always contains its evidence. Use them to feed a language model directly. See [Prompts of about 30k tokens](#prompts-of-about-30k-tokens).
+
 A model reads a task's evidence and answers three questions; the labels hold the reference answers:
 
 1. Is something wrong? (yes/no)
@@ -123,20 +128,32 @@ pings = pd.read_json(task / "probes/pingmesh.jsonl", lines=True)
 Each Prometheus CSV has a `time` column and one column per device or interface, such as `client_1_1{device=eth0}`. Columns named `*_total` are cumulative counters: to get a rate, subtract consecutive values and divide by the time between them.
 
 > [!IMPORTANT]
-> A whole task is too large for a language-model prompt. In the sample, one task holds 5.6 to 30 MB of text (roughly 1.4 to 7.6 million tokens), mostly one-second counters, flow records, and, in programmable-switch networks, per-packet measurements. Select files, downsample the counters, or summarize them before building a prompt.
+> A whole task is too large for a language-model prompt. In the sample, one task holds 5.6 to 30 MB of text (roughly 1.4 to 7.6 million tokens), mostly one-second counters, flow records, and, in programmable-switch networks, per-packet measurements. Select files, downsample the counters, or summarize them before building a prompt, or use the [prompts](#prompts-of-about-30k-tokens) built for this.
 
-## Ready-made prompts of about 30k tokens
+## Prompts of about 30k tokens
 
-If you want text that fits a language model directly, the prompt variant turns each task into 10 prompts of at most about 28,500 tokens (counted with the `cl100k_base` tokenizer). Each prompt holds the network description, summaries of the network tests before and after the alert, 10 devices with 3 views each, the list of fault types, and the answer format. `prompts.jsonl` has one prompt per line with its `answer`, in the same format as the labels.
+A prompt does not contain the whole recording. It shows a **sample**: 10 devices with 3 views each, chosen from the task's recording, plus summaries that cover the whole network. The sample always contains the views that prove the fault, mixed with views that have nothing to do with it, so a model has to find the evidence the way an engineer would.
 
-The prompts are built so that the answer has to be read from the evidence, not guessed from the layout:
+![From a recording to a prompt: the full recording on the left, one prompt with 10 sampled devices and 3 views each on the right](figures/sampling.png)
 
-- The views that prove the fault are always included, and the same views are shown on two peer devices.
-- Every prompt also holds a decoy group: the evidence pattern of a task picked at random, placed on other devices and mirrored the same way. Prompts without a fault get two decoys, so prompts with and without a fault look alike.
-- Every device shows 3 views of similar size, chosen at random from the whole recording. Counters, logs and flows are summarized per device.
-- Run-specific values (times, ages, IDs, process numbers, MAC addresses, keys and passwords) are masked or replaced with names that are consistent within one prompt.
+Every prompt has the same four parts:
 
-The 10 prompts of a task come from the same recording, so split training and evaluation data by `task_id`, never by prompt.
+1. The network description.
+2. Network tests over the whole network (ping mesh, web and DNS checks, throughput tests), summarized before and after the alert.
+3. 10 devices with 3 views each. A view is one device-state file or a per-device summary of its counters, logs or flows. Every view is cut to a similar size, so no device stands out by the amount of text.
+4. The list of fault types and the answer format.
+
+The 10 devices are chosen in three ways:
+
+- **Evidence group**: the views that prove the fault, on the device that holds them, and the same views on 2 peer devices of the same role. They come from NIKA's reference diagnosis of the fault; for a wrong default gateway, for example, these are the PC's routes, neighbors and interfaces.
+- **Decoy group**: the evidence pattern of another task, picked at random, placed on other devices and mirrored the same way. It shows what an evidence group looks like when nothing is wrong there.
+- **Random devices and views** fill the remaining slots, chosen from the whole recording.
+
+A healthy task gets two decoy groups and no evidence group, so prompts with and without a fault have the same shape and length. Run-specific values (times, ages, IDs, process numbers, MAC addresses, keys and passwords) are masked or replaced with names that are consistent within one prompt.
+
+Each task yields 10 prompts that draw different samples. They share the evidence views, the network description and the network tests, so they are variants of one example, not 10 examples. Split training and evaluation data by `task_id`, never by prompt.
+
+The prompts are not part of the Hugging Face download yet; they are built with NIKA, in step 4 of [Record more tasks](#record-more-tasks). They are written to `prompts.jsonl`, one per line. Give the model only the `prompt` field and score its reply against `answer`, which has the format of the labels. The other fields record how the prompt was built, and some of them name the faulty device.
 
 ## Example: a wrong default gateway
 
