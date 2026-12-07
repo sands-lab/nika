@@ -89,7 +89,7 @@ export interface PromptSample {
 
 export interface RootCause {
   fault_type: string;
-  component: string;
+  resource_id: string;
 }
 
 export interface Label {

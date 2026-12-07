@@ -72,7 +72,7 @@ export function SidePanel() {
   const { task, selection, select, label, revealed } = useStore();
   const faultyDevices = useMemo(() => {
     if (!revealed || !label) return new Set<string>();
-    return new Set(label.root_causes.flatMap((r) => r.component.split(";").map((c) => parseComponent(c)?.device ?? "")));
+    return new Set(label.root_causes.flatMap((r) => r.resource_id.split(";").map((c) => parseComponent(c)?.device ?? "")));
   }, [label, revealed]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {

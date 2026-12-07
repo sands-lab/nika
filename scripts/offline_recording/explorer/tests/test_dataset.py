@@ -192,7 +192,7 @@ def dataset_dir(tmp_path):
         json.dumps(
             {
                 "is_anomaly": True,
-                "root_causes": [{"fault_type": FAULT, "component": "node/r1"}],
+                "root_causes": [{"fault_type": FAULT, "resource_id": "node/r1"}],
                 "fault_injected_at": "2026-01-01T00:00:01+00:00",
             }
         )

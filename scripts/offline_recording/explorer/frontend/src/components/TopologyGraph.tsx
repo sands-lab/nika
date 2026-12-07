@@ -236,7 +236,7 @@ export function TopologyGraph() {
   // Fault highlighting
   const faulty = useMemo(() => {
     if (!revealed || !label) return [];
-    return label.root_causes.flatMap((rc) => rc.component.split(";").map((c) => parseComponent(c)).filter((x): x is NonNullable<typeof x> => !!x));
+    return label.root_causes.flatMap((rc) => rc.resource_id.split(";").map((c) => parseComponent(c)).filter((x): x is NonNullable<typeof x> => !!x));
   }, [label, revealed]);
   useEffect(() => {
     const cy = cyRef.current;

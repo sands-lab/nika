@@ -134,7 +134,7 @@ rx = pd.read_csv(task / "telemetry/prometheus/node_network_receive_bytes_total.c
 pings = pd.read_json(task / "probes/pingmesh.jsonl", lines=True)
 ```
 
-`answer.json` has `is_anomaly`, `fault_category`, and `root_causes`, a list of `fault_type` and `component` pairs. A component is a device (`node/client_1_1`) or one of its interfaces (`interface/br1_edge/wg_hq`); a task can list several. A healthy task has `is_anomaly` set to `false`, an empty list, and `null` in the other fields. `fault_injected_at` is the fault time, and `oracle_input` records how the fault was introduced.
+`answer.json` has `is_anomaly`, `fault_category`, and `root_causes`, a list of `fault_type` and `resource_id` pairs. A `resource_id` names the faulty device (`node/client_1_1`) or one of its interfaces (`interface/br1_edge/wg_hq`); a task can list several. The prompts' `answer` uses the same format. A healthy task has `is_anomaly` set to `false`, an empty list, and `null` in the other fields. `fault_injected_at` is the fault time, and `oracle_input` records how the fault was introduced.
 
 Each Prometheus CSV has a `time` column and one column per device or interface, such as `client_1_1{device=eth0}`. Columns named `*_total` are cumulative counters: to get a rate, subtract consecutive values and divide by the time between them.
 

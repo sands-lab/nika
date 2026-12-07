@@ -49,7 +49,7 @@ export function Header() {
                 <span key={i} className="flex min-w-0 items-center gap-1 truncate font-mono text-[11px]">
                   <span className="font-semibold text-fault">{rc.fault_type}</span>
                   <span className="text-fg-3">@</span>
-                  <span className="truncate text-fg-2">{rc.component}</span>
+                  <span className="truncate text-fg-2">{rc.resource_id}</span>
                 </span>
               ))}
             </div>

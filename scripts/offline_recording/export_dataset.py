@@ -170,7 +170,7 @@ def export(run_dirs: list[Path], out: Path) -> None:
             "is_anomaly": gt.get("is_anomaly", False),
             "fault_category": gt.get("failure_domain") or None,
             "root_causes": [
-                {"fault_type": c["fault_type"], "component": c["resource_id"]}
+                {"fault_type": c["fault_type"], "resource_id": c["resource_id"]}
                 for c in gt.get("root_causes", [])
             ],
             "fault_injected_at": rec_meta.get("injection_finished"),

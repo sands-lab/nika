@@ -172,7 +172,7 @@ class Task:
     def faulty_devices(self) -> set[str]:
         out = set()
         for c in self.label["root_causes"]:
-            kind, _, rest = c["component"].partition("/")
+            kind, _, rest = c["resource_id"].partition("/")
             if kind == "node":
                 out.add(rest)
             elif kind == "interface":
@@ -798,7 +798,7 @@ def main() -> None:
         answer = {
             "is_anomaly": t.label["is_anomaly"],
             "root_causes": [
-                {"resource_id": c["component"], "fault_type": c["fault_type"]}
+                {"resource_id": c["resource_id"], "fault_type": c["fault_type"]}
                 for c in t.label["root_causes"]
             ],
         }

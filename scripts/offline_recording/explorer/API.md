@@ -6,7 +6,7 @@ The backend serves JSON under `/api` for a dataset folder with `index.csv` and o
 | --- | --- |
 | `GET /api/tasks` | Sorted by task ID: `[{task_id, network, topology_size, n_devices, n_segments, telemetry: [str], recording_start, alert_time, recording_end, has_label}]` |
 | `GET /api/tasks/{tid}` | Task detail, see below. |
-| `GET /api/tasks/{tid}/label` | The task's `answer.json` (`{is_anomaly, fault_category, root_causes: [{fault_type, component}], fault_injected_at, oracle_input}`) plus `fault_injected_at_ms`; 404 when there is no answer file. |
+| `GET /api/tasks/{tid}/label` | The task's `answer.json` (`{is_anomaly, fault_category, root_causes: [{fault_type, resource_id}], fault_injected_at, oracle_input}`) plus `fault_injected_at_ms`; 404 when there is no answer file. |
 | `GET /api/tasks/{tid}/devices/{dev}/views/{view}?phase=snapshot\|before_fault` | `{device, view, phase, text}` from `full/devices/` or `full/before_fault/devices/`; 404 when the file is missing. |
 | `GET /api/tasks/{tid}/prompts/{budget}/{sample}` | `{budget, sample, tokens, text}` from `prompts_{budget}/{sample}.txt`; `tokens` comes from `prompts_{budget}.jsonl` at the dataset root and is `null` when missing. |
 | `GET /api/tasks/{tid}/controllers/{name}` | `{name, text}` (JSON files are pretty-printed). |
