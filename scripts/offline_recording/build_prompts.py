@@ -37,14 +37,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prompt_text import (  # noqa: E402
     Pseudonyms,
     cap,
-    collapse_similar,
+    collapse_duplicates,
     compact_json,
     normalize,
 )
 
 MAX_TOKENS = 30_000
 TARGET_TOKENS = 28_500  # leaves room for tokenizer differences
-DEVICES_PER_PROMPT = 12
+DEVICES_PER_PROMPT = 10
 VIEWS_PER_DEVICE = 3
 MIRRORS = 2
 START_VIEW_CHARS = 6_000
@@ -54,6 +54,8 @@ FLOW_ROWS = 15
 ENCODING = "cl100k_base"
 DEVICE_TEXT_PERCENTILE = 30
 MIN_FILL_CHARS = 300
+MIN_VIEW_TEXT = 60  # shorter views are empty or near-empty and never sampled
+GROUP_DEVICE_SHARE = 0.75  # at most this share of a prompt's devices are in groups
 # Group views (evidence, its mirrors, healthy look-alikes) keep at least this.
 MIN_GROUP_CHARS = 2_500
 TIE_TOLERANCE = 0.05  # sizes within 5% of the largest count as tied in QA
@@ -109,10 +111,11 @@ HEADER = (
     "t=0. Decide whether the network actually has a fault and, if so, localize the faulty "
     "component and identify the root cause.\n\n## Network\n{description}\n\n"
     "## Evidence\nThe network was observed from about 2 minutes before to about 4 minutes after "
-    "the alert; times are relative to the alert. Network tests cover the whole period. Device "
-    "views show the state of a sample of devices at the end of the period, plus summaries of "
-    "their counters, logs and flows. Every device shows the same number of views. Most views are "
-    "unrelated to any fault, and the network may have no fault at all.\n"
+    "the alert; times are relative to the alert. A fault, if there is one, can start shortly "
+    "before the alert. The network tests below cover the whole period. Device views show the "
+    "state of a sample of devices at the end of the period, plus summaries of their counters, "
+    "logs and flows. Every device shows the same number of views. Most views are unrelated to "
+    "any fault, and the network may have no fault at all.\n"
 )
 FOOTER = (
     '\n## Fault types\n{faults}\n\n## Answer\nReturn JSON: {{"is_anomaly": true|false, '
@@ -202,6 +205,10 @@ class Task:
                 for pattern, view in COMMAND_VIEWS:
                     if pattern.search(command) and view in self.views[dev]:
                         pairs.append((dev, view))
+        # The faulty components' own devices show the same kinds of views.
+        names = {v for _, v in pairs}
+        for dev in sorted(self.faulty_devices):
+            pairs += [(dev, v) for v in sorted(names) if v in self.views.get(dev, {})]
         # A chained command can map to many views; keep the most specific ones
         # (tool views first, then COMMAND_VIEWS order) so every device shows
         # the same number of views as in tasks without a fault.
@@ -321,10 +328,32 @@ class Task:
             ):
                 if fn(dev):
                     names.append(name)
+            names = [n for n in names if len(self.clean(dev, n)) >= MIN_VIEW_TEXT]
             if names:
                 out[dev] = names
-        self._pool = out
-        return out
+        # A view with the same text on every device that has it says nothing
+        # about any one device (package defaults, shared configs).
+        holders = collections.defaultdict(list)
+        for dev, names in out.items():
+            for n in names:
+                holders[n].append(dev)
+        for n, devs in holders.items():
+            if len(devs) >= 3 and len({self.clean(d, n) for d in devs}) == 1:
+                for d in devs:
+                    out[d].remove(n)
+        self._pool = {d: n for d, n in out.items() if n}
+        return self._pool
+
+    def clean(self, dev: str, view: str) -> str:
+        """Normalized text of a view, for comparisons."""
+        key = (dev, view)
+        cache = self.__dict__.setdefault("_clean", {})
+        if key not in cache:
+            text = collapse_duplicates(
+                normalize(self.view_text(dev, view), self.window)
+            )
+            cache[key] = re.sub(r"(?:MAC|KEY)_\d+|\s+", " ", text).strip()
+        return cache[key]
 
     def view_text(self, dev: str, view: str) -> str:
         derived = {
@@ -409,65 +438,133 @@ class Task:
 
 
 # ------------------------------------------------------------------ selection
-def peers_of(
-    task: Task, dev: str, view: str, exclude: set[str], rng: random.Random
-) -> list[str]:
-    pool = task.pool()
-    role = task.devices[dev]["role"]
-    same_role = [
-        d
-        for d in pool
-        if d not in exclude and task.devices[d]["role"] == role and view in pool[d]
-    ]
-    rng.shuffle(same_role)
-    if len(same_role) >= MIRRORS:
-        return same_role[:MIRRORS]
-    other = [
-        d for d in pool if d not in exclude and d not in same_role and view in pool[d]
-    ]
-    rng.shuffle(other)
-    return (same_role + other)[:MIRRORS]
+Pattern = list[list[str]]  # view names per device of one evidence group
 
 
-def pseudo_evidence(
-    task: Task, rng: random.Random, shape: list[int]
-) -> list[tuple[str, str]]:
-    """Random groups with the shape of real evidence, for tasks without a fault."""
+def pattern_of(evidence: list[tuple[str, str]]) -> Pattern:
+    per_dev: dict[str, list[str]] = collections.defaultdict(list)
+    for dev, view in evidence:
+        per_dev[dev].append(view)
+    return [sorted(v) for v in per_dev.values()]
+
+
+def realize(
+    task: Task, pattern: Pattern, used: set[str], rng: random.Random
+) -> list[tuple[str, list[str]]] | None:
+    """Place a pattern on unused devices of ``task``; ``None`` if it cannot fit."""
     pool = task.pool()
-    devs = list(pool)
-    rng.shuffle(devs)
-    pairs = []
-    for n_views, dev in zip(shape, devs, strict=False):
-        names = list(pool[dev])
-        rng.shuffle(names)
-        pairs += [(dev, v) for v in names[:n_views]]
-    return pairs
+    placed: list[tuple[str, list[str]]] = []
+    taken = set(used)
+    for names in pattern:
+        options = [
+            (len(set(names) & set(pool[d])), d)
+            for d in pool
+            if d not in taken and set(names) & set(pool[d])
+        ]
+        if not options:
+            return None
+        best = max(n for n, _ in options)
+        dev = rng.choice([d for n, d in options if n == best])
+        placed.append((dev, [v for v in names if v in pool[dev]]))
+        taken.add(dev)
+    return placed
+
+
+def mirror(
+    task: Task,
+    spec: list[tuple[str, list[str]]],
+    used: set[str],
+    room: int,
+    rng: random.Random,
+) -> list[tuple[str, list[str]]]:
+    """Peers that show the same views as each device of ``spec``."""
+    pool = task.pool()
+    out = []
+    taken = set(used) | {d for d, _ in spec}
+    for dev, views in spec:
+        role = task.devices[dev]["role"]
+        cands = [d for d in pool if d not in taken and set(views) & set(pool[d])]
+        rng.shuffle(cands)
+        cands.sort(
+            key=lambda d: (
+                task.devices[d]["role"] != role,
+                -len(set(views) & set(pool[d])),
+            )
+        )
+        for peer in cands[:MIRRORS]:
+            if len(out) >= room:
+                return out
+            out.append((peer, [v for v in views if v in pool[peer]]))
+            taken.add(peer)
+    return out
+
+
+def control_plane(task: Task, rng: random.Random) -> list[tuple[str, list[str]]]:
+    """Controllers that alone hold a view; shown in every prompt of the network.
+
+    Each adds one of those views, chosen at random, and leaves its other
+    slots to groups and fill.
+    """
+    pool = task.pool()
+    holders = collections.Counter(v for names in pool.values() for v in set(names))
+    out = []
+    for dev, names in pool.items():
+        if task.devices[dev]["role"] != "controller":
+            continue
+        only = [v for v in names if holders[v] == 1]
+        if only:
+            out.append((dev, [rng.choice(only)]))
+    return out
 
 
 def select(
-    task: Task, evidence: list[tuple[str, str]], rng: random.Random
+    task: Task,
+    evidence: list[tuple[str, str]],
+    patterns: list[Pattern],
+    rng: random.Random,
 ) -> tuple[dict[str, list[str]], dict[str, set[str]]]:
-    """Devices and their views, plus each device's group views.
+    """Devices and their views, plus each device's protected (group) views.
 
-    Group views are the evidence and its mirrors (or, without a fault, the
-    random groups with the same shape); the rest are random fill.
+    Every prompt holds two groups: the evidence and one decoy for a faulty
+    task, two decoys otherwise. Decoys reuse real evidence patterns, and every
+    group's views are mirrored on peers.
     """
     pool = task.pool()
-
-    group: dict[str, list[str]] = collections.defaultdict(list)
-    for dev, view in evidence:
-        if view not in group[dev]:
-            group[dev].append(view)
-    for dev, view in list(evidence):
-        for peer in peers_of(task, dev, view, {d for d, _ in evidence}, rng):
-            if view not in group[peer]:
-                group[peer].append(view)
-    chosen = {dev: views[:VIEWS_PER_DEVICE] for dev, views in group.items()}
+    group_room = int(DEVICES_PER_PROMPT * GROUP_DEVICE_SHARE)
+    chosen: dict[str, list[str]] = {}
+    for dev, views in control_plane(task, rng):
+        chosen[dev] = list(views)
+    specs = []
+    real = [(d, v) for d, v in pattern_to_spec(evidence) if d in pool]
+    if real:
+        specs.append(real)
+    tries = 0
+    while len(specs) < 2 and tries < 50:
+        tries += 1
+        placed = realize(
+            task,
+            rng.choice(patterns),
+            set(chosen) | {d for sp in specs for d, _ in sp},
+            rng,
+        )
+        if (
+            placed
+            and len(placed) + len(chosen) + sum(len(sp) for sp in specs) <= group_room
+        ):
+            specs.append(placed)
+    for spec in specs:
+        for dev, views in spec:
+            chosen.setdefault(dev, [])
+            chosen[dev] += [v for v in views if v not in chosen[dev]]
+        room = group_room - len(chosen)
+        for dev, views in mirror(task, spec, set(chosen), max(0, room), rng):
+            chosen[dev] = list(views)
+    chosen = {d: v[:VIEWS_PER_DEVICE] for d, v in chosen.items()}
+    protected = {d: set(v) for d, v in chosen.items()}
     others = [d for d in pool if d not in chosen]
     rng.shuffle(others)
     for d in others[: max(0, DEVICES_PER_PROMPT - len(chosen))]:
         chosen[d] = []
-    protected = {dev: set(views) for dev, views in chosen.items()}
     for dev, views in chosen.items():
         rest = [v for v in pool[dev] if v not in views]
         rng.shuffle(rest)
@@ -476,6 +573,13 @@ def select(
     devs = list(chosen)
     rng.shuffle(devs)
     return {d: chosen[d] for d in devs}, protected
+
+
+def pattern_to_spec(evidence: list[tuple[str, str]]) -> list[tuple[str, list[str]]]:
+    per_dev: dict[str, list[str]] = collections.defaultdict(list)
+    for dev, view in evidence:
+        per_dev[dev].append(view)
+    return list(per_dev.items())
 
 
 # ------------------------------------------------------------------- assembly
@@ -520,7 +624,7 @@ def render(
         for view in views:
             text = pseudo.apply(task.view_text(dev, view))
             text = normalize(text, task.window)
-            texts[dev][view] = cap(collapse_similar(text).strip(), view_chars)
+            texts[dev][view] = cap(collapse_duplicates(text).strip(), view_chars)
     # Keep text per device similar: no device gets more text than a low
     # percentile of the devices in the prompt; larger devices give up text in
     # proportion to each view, so most devices end up the same size.
@@ -546,9 +650,14 @@ def render(
 
 
 def build(
-    task: Task, evidence: list[tuple[str, str]], rng: random.Random, faults: str, enc
+    task: Task,
+    evidence: list[tuple[str, str]],
+    patterns: list[Pattern],
+    rng: random.Random,
+    faults: str,
+    enc,
 ) -> tuple[str, dict]:
-    chosen, protected = select(task, evidence, rng)
+    chosen, protected = select(task, evidence, patterns, rng)
     pseudo = Pseudonyms()
     description = task.info["description"]
     tests = normalize(pseudo.apply(task.network_tests()), task.window)
@@ -589,12 +698,21 @@ def qa(task: Task, evidence, meta, prompt) -> dict:
         return sum(d in faulty for d in tied) / len(tied)
 
     counts = {d: len(v) for d, v in meta["chosen"].items()}
+    freq = collections.Counter(v for views in meta["chosen"].values() for v in views)
+    top_view = max(freq.values())
+    repeated = {
+        d: max(freq[v] for v in views) == top_view
+        for d, views in meta["chosen"].items()
+    }
     return {
         "proof_views": [f"{d}/{v}" for d, v in evidence],
         "proof_present": len(proof) == len(evidence) if evidence else None,
         "faulty_shown": (faulty <= shown) if faulty else None,
         "most_views_guess_acc": guess(counts),
         "most_chars_guess_acc": guess(meta["chars_by_device"]),
+        "repeated_view_guess_acc": guess({d: float(r) for d, r in repeated.items()}),
+        "top_view": freq.most_common(1)[0][0],
+        "top_view_count": top_view,
         "random_guess_acc": len(faulty & shown) / len(shown) if faulty else None,
     }
 
@@ -614,12 +732,8 @@ def main() -> None:
     ids = [r["task_id"] for r in csv.DictReader((args.dataset / "tasks.csv").open())]
     tasks = [Task(args.dataset, i) for i in ids]
     evidence = {t.id: t.evidence() if t.label["is_anomaly"] else [] for t in tasks}
-    # Shape of real evidence (views per evidence device), reused for healthy tasks.
-    shapes = []
-    for t in tasks:
-        per_dev = collections.Counter(d for d, _ in evidence[t.id])
-        if per_dev:
-            shapes.append(sorted(per_dev.values(), reverse=True))
+    # Real evidence patterns, reused as decoys in every prompt.
+    patterns = [pattern_of(evidence[t.id]) for t in tasks if evidence[t.id]]
     args.output.mkdir(parents=True, exist_ok=True)
     rows, review = [], collections.defaultdict(list)
     for t in tasks:
@@ -641,10 +755,7 @@ def main() -> None:
                     16,
                 )
             )
-            ev = evidence[t.id] or pseudo_evidence(
-                t, rng, rng.choice(shapes) if shapes else [1]
-            )
-            prompt, meta = build(t, ev, rng, faults, enc)
+            prompt, meta = build(t, evidence[t.id], patterns, rng, faults, enc)
             checks = qa(t, evidence[t.id], meta, prompt)
             row = {
                 "id": f"{t.id}__v{v}",

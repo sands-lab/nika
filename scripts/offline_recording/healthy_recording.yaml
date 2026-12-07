@@ -1,0 +1,89 @@
+cases:
+- scenario: campus_lan
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: p4_dc_fabric
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: p4_dc_gateway
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: sdn_l3_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: k8s_lab
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: isp_abilene
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
