@@ -6,7 +6,7 @@ import type { ThemeName } from "./theme";
 
 export type Selection = { kind: "device"; name: string } | { kind: "segment"; id: string } | null;
 export type TimeWindow = [number, number] | null;
-export type CollectorTab = "metrics" | "syslog" | "netflow" | "probes" | "int" | "controllers";
+export type CollectorTab = "metrics" | "syslog" | "netflow" | "probes" | "int" | "controllers" | `prompts:${string}`;
 export type Layout = "split" | "topology" | "collectors";
 
 interface Store {

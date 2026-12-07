@@ -7,6 +7,7 @@ import { NetflowView } from "./NetflowView";
 import { ProbesView } from "./ProbesView";
 import { IntView } from "./IntView";
 import { ControllersView } from "./ControllersView";
+import { PromptsView } from "./PromptsView";
 
 export function CollectorsPanel({ right }: { right?: React.ReactNode }) {
   const { task, collectorTab, setCollectorTab } = useStore();
@@ -19,9 +20,11 @@ export function CollectorsPanel({ right }: { right?: React.ReactNode }) {
     { key: "probes", label: "Probes", hidden: !hasProbes },
     { key: "int", label: "INT", hidden: !c?.int },
     { key: "controllers", label: `Controllers${task?.controllers.length ? ` (${task.controllers.length})` : ""}`, hidden: !task?.controllers.length },
+    ...(task?.prompts ?? []).map((p): TabDef<CollectorTab> => ({ key: `prompts:${p.budget}`, label: `Prompts (${p.budget})`, title: "Prompt samples built from this recording" })),
   ];
   const visible = tabs.filter((t) => !t.hidden);
   const active = visible.some((t) => t.key === collectorTab) ? collectorTab : visible[0]?.key;
+  const budget = active?.startsWith("prompts:") ? task?.prompts?.find((p) => `prompts:${p.budget}` === active) : undefined;
   useEffect(() => {
     if (active && active !== collectorTab) setCollectorTab(active);
   }, [active, collectorTab, setCollectorTab]);
@@ -40,6 +43,7 @@ export function CollectorsPanel({ right }: { right?: React.ReactNode }) {
             {active === "probes" && <ProbesView key={task.task_id} />}
             {active === "int" && <IntView key={task.task_id} />}
             {active === "controllers" && <ControllersView key={task.task_id} />}
+            {budget && <PromptsView key={`${task.task_id}/${budget.budget}`} budget={budget} />}
           </>
         )}
       </div>

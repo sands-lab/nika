@@ -10,6 +10,7 @@ import type {
   MetricInfo,
   NetflowData,
   PingmeshData,
+  PromptSample,
   SyslogData,
   TaskDetail,
   TaskSummary,
@@ -105,5 +106,7 @@ export const api = {
   iperf: (tid: string) => get<{ rows: IperfRow[] }>(`${t(tid)}/probes/iperf`),
   traceroute: (tid: string) => get<TracerouteEntry[]>(`${t(tid)}/probes/traceroute`),
   intSummary: (tid: string) => get<IntSummary>(`${t(tid)}/int/summary`),
+  prompt: (tid: string, budget: string, sample: string) =>
+    get<PromptSample>(`${t(tid)}/prompts/${encodeURIComponent(budget)}/${encodeURIComponent(sample)}`),
   intRecords: (tid: string, offset: number, limit: number) => get<IntRecords>(`${t(tid)}/int/records`, { offset, limit }),
 };

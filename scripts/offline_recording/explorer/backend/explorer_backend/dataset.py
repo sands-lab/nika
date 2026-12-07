@@ -116,11 +116,12 @@ def _read_jsonl(path: Path) -> Iterable[dict[str, Any]]:
 class Task:
     """One task directory; heavy files are read on first use and cached."""
 
-    def __init__(self, root: Path, task_id: str):
-        self.root = root
+    def __init__(self, dataset: "Dataset", task_id: str, instance: Path):
+        self.dataset = dataset
         self.task_id = task_id
-        self.dir = root / "tasks" / task_id
-        self.before_dir = root / "before_fault" / task_id
+        self.instance = instance
+        self.dir = instance / "full"
+        self.before_dir = self.dir / "before_fault"
         self._metric_index: list[dict[str, Any]] | None = None
         self._tables: dict[str, Any] = {}
 
@@ -147,7 +148,7 @@ class Task:
         return out
 
     def label(self) -> dict[str, Any] | None:
-        path = self.root / "labels" / f"{self.task_id}.json"
+        path = self.instance / "answer.json"
         if not path.exists():
             return None
         data = json.loads(path.read_text())
@@ -218,11 +219,52 @@ class Task:
             "timeline": self.timeline,
             "collectors": self.collectors,
             "controllers": self.controllers(),
-            "has_topology_png": (self.dir / "topology.png").is_file(),
+            "has_topology_png": self.topology_png is not None,
+            "prompts": self.prompt_budgets(),
             "netflow_exporters": sorted({r["exporter"] for r in self.netflow_rows}),
         }
 
     # ---- files ----------------------------------------------------------
+    @property
+    def topology_png(self) -> Path | None:
+        path = self.instance / "topology.png"
+        return path if path.is_file() else None
+
+    # ---- prompts --------------------------------------------------------
+    def prompt_budgets(self) -> list[dict[str, Any]]:
+        """Prompt samples per budget, from ``prompts_<budget>/sample_NN.txt``."""
+        out = []
+        for folder in sorted(self.instance.glob("prompts_*")):
+            if not folder.is_dir():
+                continue
+            budget = folder.name.removeprefix("prompts_")
+            tokens = self.dataset.prompt_tokens(budget)
+            samples = [
+                {
+                    "sample": path.stem,
+                    "tokens": tokens.get((self.task_id, _sample_number(path.stem))),
+                }
+                for path in sorted(folder.glob("sample_*.txt"))
+            ]
+            if samples:
+                out.append({"budget": budget, "samples": samples})
+        return out
+
+    def prompt(self, budget: str, sample: str) -> dict[str, Any] | None:
+        """Text and token count of one prompt sample, such as ``30k``/``sample_01``."""
+        if not sample.startswith("sample_"):
+            return None
+        path = _safe_child(self.instance, f"prompts_{budget}", f"{sample}.txt")
+        if not path or not path.is_file():
+            return None
+        tokens = self.dataset.prompt_tokens(budget)
+        return {
+            "budget": budget,
+            "sample": sample,
+            "tokens": tokens.get((self.task_id, _sample_number(sample))),
+            "text": path.read_text(errors="replace"),
+        }
+
     def view_text(self, device: str, view: str, phase: str = "snapshot") -> str | None:
         base = self.before_dir if phase == "before_fault" else self.dir
         path = _safe_child(base / "devices", device, f"{view}.txt")
@@ -752,6 +794,13 @@ def _int(value: str | None) -> int:
         return 0
 
 
+def _sample_number(stem: str) -> int | None:
+    try:
+        return int(stem.removeprefix("sample_"))
+    except ValueError:
+        return None
+
+
 def _safe_child(base: Path, *parts: str) -> Path | None:
     """Join path parts below ``base``, rejecting traversal."""
     for part in parts:
@@ -761,26 +810,58 @@ def _safe_child(base: Path, *parts: str) -> Path | None:
 
 
 class Dataset:
+    """Dataset folder with ``index.csv`` and one ``incidents/<fault>/<task>/`` folder per task."""
+
     def __init__(self, root: str | Path):
         self.root = Path(root).expanduser().resolve()
         self._tasks: dict[str, Task] = {}
+        self._tokens: dict[str, dict[tuple[str, int | None], int]] = {}
+
+    @cached_property
+    def instances(self) -> dict[str, Path]:
+        """Task id to instance folder, from the ``path`` column of ``index.csv``."""
+        index = self.root / "index.csv"
+        if not index.is_file():
+            return {}
+        out = {}
+        with index.open(newline="") as handle:
+            for row in csv.DictReader(handle):
+                tid, rel = row.get("task_id"), row.get("path")
+                if not tid or not rel:
+                    continue
+                folder = (self.root / rel).resolve()
+                if (
+                    self.root in folder.parents
+                    and (folder / "full" / "task.json").exists()
+                ):
+                    out[tid] = folder
+        return out
 
     def task_ids(self) -> list[str]:
-        folder = self.root / "tasks"
-        return (
-            sorted(p.name for p in folder.iterdir() if (p / "task.json").exists())
-            if folder.is_dir()
-            else []
-        )
+        return sorted(self.instances)
 
     def task(self, task_id: str) -> Task | None:
-        if _safe_child(self.root, task_id) is None or task_id not in self.task_ids():
+        folder = self.instances.get(task_id)
+        if folder is None:
             return None
         if task_id not in self._tasks:
-            self._tasks[task_id] = Task(self.root, task_id)
+            self._tasks[task_id] = Task(self, task_id, folder)
         return self._tasks[task_id]
 
+    def prompt_tokens(self, budget: str) -> dict[tuple[str, int | None], int]:
+        """Token count per ``(task_id, sample)`` from ``prompts_<budget>.jsonl``."""
+        if budget not in self._tokens:
+            path = _safe_child(self.root, f"prompts_{budget}.jsonl")
+            table: dict[tuple[str, int | None], int] = {}
+            if path and path.is_file():
+                for rec in _read_jsonl(path):
+                    if isinstance(rec.get("tokens"), int):
+                        table[(rec.get("task_id"), rec.get("sample"))] = rec["tokens"]
+            self._tokens[budget] = table
+        return self._tokens[budget]
+
     def list_tasks(self) -> list[dict[str, Any]]:
+        """Task summaries without the fault type, sorted by task id."""
         out = []
         for tid in self.task_ids():
             task = self.task(tid)
@@ -796,7 +877,7 @@ class Dataset:
                     "recording_start": tl.get("recording_start"),
                     "alert_time": tl.get("alert_time"),
                     "recording_end": tl.get("recording_end"),
-                    "has_label": (self.root / "labels" / f"{tid}.json").exists(),
+                    "has_label": (task.instance / "answer.json").exists(),
                 }
             )
         return out

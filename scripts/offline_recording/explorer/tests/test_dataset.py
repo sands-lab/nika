@@ -16,16 +16,37 @@ from explorer_backend.dataset import (
 
 pytestmark = pytest.mark.unit
 TID = "lab-0001"
+FAULT = "link_down"
 
 
 @pytest.fixture
 def dataset_dir(tmp_path):
-    task = tmp_path / "tasks" / TID
+    instance = tmp_path / "incidents" / FAULT / TID
+    task = instance / "full"
     (task / "devices" / "r1").mkdir(parents=True)
     (task / "devices" / "r1" / "routes.txt").write_text("10.0.0.0/24 via 10.0.1.2\n")
-    (tmp_path / "before_fault" / TID / "devices" / "r1").mkdir(parents=True)
-    (tmp_path / "before_fault" / TID / "devices" / "r1" / "routes.txt").write_text(
+    (task / "before_fault" / "devices" / "r1").mkdir(parents=True)
+    (task / "before_fault" / "devices" / "r1" / "routes.txt").write_text(
         "10.0.0.0/24 via 10.0.1.1\n"
+    )
+    (tmp_path / "index.csv").write_text(
+        "task_id,fault_type,network,path\n"
+        f"{TID},{FAULT},lab,incidents/{FAULT}/{TID}\n"
+        "gone-0002,healthy,lab,incidents/healthy/gone-0002\n"
+        "escape-0003,healthy,lab,../outside\n"
+    )
+    prompts = instance / "prompts_30k"
+    prompts.mkdir()
+    for n in (1, 2):
+        (prompts / f"sample_{n:02d}.txt").write_text(f"prompt {n}\n")
+    (prompts / "build_checks.jsonl").write_text(json.dumps({"fault_type": FAULT}))
+    (instance / "prompts_8k").mkdir()
+    (instance / "prompts_8k" / "sample_01.txt").write_text("short\n")
+    (tmp_path / "prompts_30k.jsonl").write_text(
+        "\n".join(
+            json.dumps({"task_id": TID, "sample": n, "tokens": 100 * n}) for n in (1, 2)
+        )
+        + "\n"
     )
     (task / "task.json").write_text(
         json.dumps(
@@ -167,12 +188,11 @@ def dataset_dir(tmp_path):
         )
         + "\n"
     )
-    (tmp_path / "labels").mkdir()
-    (tmp_path / "labels" / f"{TID}.json").write_text(
+    (instance / "answer.json").write_text(
         json.dumps(
             {
                 "is_anomaly": True,
-                "root_causes": [{"fault_type": "x", "component": "node/r1"}],
+                "root_causes": [{"fault_type": FAULT, "component": "node/r1"}],
                 "fault_injected_at": "2026-01-01T00:00:01+00:00",
             }
         )
@@ -292,3 +312,29 @@ def test_api_rejects_traversal(dataset_dir):
     )
     assert client.get(f"/api/tasks/{TID}/controllers/%2E%2E").status_code == 404
     assert client.get("/api/tasks/../labels").status_code == 404
+
+
+def test_task_list_hides_fault_type(dataset_dir):
+    data = Dataset(dataset_dir)
+    assert data.task_ids() == [TID]
+    assert FAULT not in json.dumps(data.list_tasks())
+    assert FAULT not in json.dumps(data.task(TID).detail())
+
+
+def test_prompt_samples(dataset_dir):
+    task = Dataset(dataset_dir).task(TID)
+    assert task.prompt_budgets() == [
+        {
+            "budget": "30k",
+            "samples": [
+                {"sample": "sample_01", "tokens": 100},
+                {"sample": "sample_02", "tokens": 200},
+            ],
+        },
+        {"budget": "8k", "samples": [{"sample": "sample_01", "tokens": None}]},
+    ]
+    client = TestClient(create_app(dataset_dir, static_dir=dataset_dir / "missing"))
+    body = client.get(f"/api/tasks/{TID}/prompts/30k/sample_02").json()
+    assert (body["tokens"], body["text"]) == (200, "prompt 2\n")
+    assert client.get(f"/api/tasks/{TID}/prompts/30k/build_checks").status_code == 404
+    assert client.get(f"/api/tasks/{TID}/prompts/..%2F30k/sample_01").status_code == 404

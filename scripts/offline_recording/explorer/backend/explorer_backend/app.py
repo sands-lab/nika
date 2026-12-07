@@ -68,8 +68,11 @@ def create_app(
 
     @app.get("/api/tasks/{tid}/topology.png")
     def topology_png(tid: str) -> FileResponse:
-        path = get_task(tid).dir / "topology.png"
-        return FileResponse(found(path if path.is_file() else None, "topology.png"))
+        return FileResponse(found(get_task(tid).topology_png, "topology.png"))
+
+    @app.get("/api/tasks/{tid}/prompts/{budget}/{sample}")
+    def prompt(tid: str, budget: str, sample: str) -> dict[str, Any]:
+        return found(get_task(tid).prompt(budget, sample), "prompt sample")
 
     @app.get("/api/tasks/{tid}/metrics")
     def metrics(tid: str) -> list[dict[str, Any]]:

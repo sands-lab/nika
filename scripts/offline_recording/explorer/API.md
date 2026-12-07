@@ -1,13 +1,14 @@
 # Explorer HTTP API
 
-The backend serves JSON under `/api`. All timestamps are returned both as ISO strings (where they appear in the dataset) and as epoch milliseconds (`*_ms`, `t`). Time-series use a shared `t` array of epoch milliseconds and one `values` array per series, aligned with `t`; missing samples are `null`.
+The backend serves JSON under `/api` for a dataset folder with `index.csv` and one `incidents/<fault_type>/<task_id>/` folder per task. Task IDs come from `index.csv`; no response exposes the fault type except `/label`. All timestamps are returned both as ISO strings (where they appear in the dataset) and as epoch milliseconds (`*_ms`, `t`). Time-series use a shared `t` array of epoch milliseconds and one `values` array per series, aligned with `t`; missing samples are `null`.
 
 | Endpoint | Response |
 | --- | --- |
-| `GET /api/tasks` | `[{task_id, network, topology_size, n_devices, n_segments, telemetry: [str], recording_start, alert_time, recording_end, has_label}]` |
+| `GET /api/tasks` | Sorted by task ID: `[{task_id, network, topology_size, n_devices, n_segments, telemetry: [str], recording_start, alert_time, recording_end, has_label}]` |
 | `GET /api/tasks/{tid}` | Task detail, see below. |
-| `GET /api/tasks/{tid}/label` | `{is_anomaly, fault_category, root_causes: [{fault_type, component}], fault_injected_at, fault_injected_at_ms}`; 404 when there is no label. |
-| `GET /api/tasks/{tid}/devices/{dev}/views/{view}?phase=snapshot\|before_fault` | `{device, view, phase, text}`; 404 when the file is missing. |
+| `GET /api/tasks/{tid}/label` | The task's `answer.json` (`{is_anomaly, fault_category, root_causes: [{fault_type, component}], fault_injected_at, oracle_input}`) plus `fault_injected_at_ms`; 404 when there is no answer file. |
+| `GET /api/tasks/{tid}/devices/{dev}/views/{view}?phase=snapshot\|before_fault` | `{device, view, phase, text}` from `full/devices/` or `full/before_fault/devices/`; 404 when the file is missing. |
+| `GET /api/tasks/{tid}/prompts/{budget}/{sample}` | `{budget, sample, tokens, text}` from `prompts_{budget}/{sample}.txt`; `tokens` comes from `prompts_{budget}.jsonl` at the dataset root and is `null` when missing. |
 | `GET /api/tasks/{tid}/controllers/{name}` | `{name, text}` (JSON files are pretty-printed). |
 | `GET /api/tasks/{tid}/topology.png` | Pre-rendered layered topology diagram (PNG) when the task has one (`has_topology_png`); 404 otherwise. |
 | `GET /api/tasks/{tid}/metrics` | `[{metric, kind: "counter"\|"gauge", devices: [str], n_series}]`, sorted by metric name. |
@@ -36,6 +37,9 @@ The backend serves JSON under `/api`. All timestamps are returned both as ISO st
   "collectors": {"prometheus": true, "syslog": true, "netflow": true, "int": false, "pingmesh": true, "http_dns": true, "iperf": true, "traceroute": true},
   "controllers": ["p4runtime_read.json"],
   "has_topology_png": true,
-  "netflow_exporters": ["r1"]
+  "netflow_exporters": ["r1"],
+  "prompts": [{"budget": "30k", "samples": [{"sample": "sample_01", "tokens": 25609}]}]
 }
 ```
+
+`prompts` has one entry per `prompts_<budget>/` folder of the task, sorted by budget name.

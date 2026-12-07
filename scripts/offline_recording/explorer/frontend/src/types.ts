@@ -71,6 +71,20 @@ export interface TaskDetail {
   /** Whether a pre-rendered diagram is served at /api/tasks/{tid}/topology.png. */
   has_topology_png?: boolean;
   netflow_exporters?: string[];
+  /** Prompt samples per budget, one entry per prompts_<budget>/ folder. */
+  prompts?: PromptBudget[];
+}
+
+export interface PromptBudget {
+  budget: string;
+  samples: { sample: string; tokens: number | null }[];
+}
+
+export interface PromptSample {
+  budget: string;
+  sample: string;
+  tokens: number | null;
+  text: string;
 }
 
 export interface RootCause {
