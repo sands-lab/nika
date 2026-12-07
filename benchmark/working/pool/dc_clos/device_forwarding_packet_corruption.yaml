@@ -16,6 +16,10 @@ failure:
     root_causes:
     - resource:
         kind: node
+        node: leaf_1
+      fault_type: device_forwarding_packet_corruption
+    - resource:
+        kind: node
         node: spine_1
       fault_type: device_forwarding_packet_corruption
   - topo_size: s
@@ -24,15 +28,13 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: spine_1
+      forwarding_device: leaf_1
       intf_name: eth0
-      observer_device: client_1_1
-      probe_dst_ip: 10.0.2.11
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: spine_1
+        node: leaf_1
       fault_type: device_forwarding_packet_corruption
   - topo_size: m
     traffic:
@@ -45,6 +47,10 @@ failure:
       probe_dst_ip: 10.0.2.11
       seed: '42'
     root_causes:
+    - resource:
+        kind: node
+        node: leaf_1
+      fault_type: device_forwarding_packet_corruption
     - resource:
         kind: node
         node: spine_1
@@ -60,6 +66,10 @@ failure:
       probe_dst_ip: 10.0.2.11
       seed: '42'
     root_causes:
+    - resource:
+        kind: node
+        node: leaf_1
+      fault_type: device_forwarding_packet_corruption
     - resource:
         kind: node
         node: spine_1

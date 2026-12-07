@@ -24,12 +24,25 @@ def _scenario_override(
     problem_name: str, scenario_name: str | None, release: str | None = None
 ) -> type[ProblemBase] | None:
     """Return a published implementation before applying current ID aliases."""
-    from nika.problems.compat import PUBLISHED_RELEASES
+    from nika.problems.compat import PUBLISHED_RELEASES, RELEASE_010
 
     if problem_name == "frr_service_down" and release in PUBLISHED_RELEASES:
         from nika.problems.compat.routing import FrrDown
 
         return FrrDown
+    if problem_name == "dns_lookup_latency" and release == RELEASE_010:
+        from nika.problems.compat.v010.dns_latency import DNSLookupLatency
+
+        return DNSLookupLatency
+    if (
+        problem_name == "device_forwarding_packet_corruption"
+        and release in PUBLISHED_RELEASES
+    ):
+        from nika.problems.compat.attribution import (
+            PublishedDeviceForwardingPacketCorruption,
+        )
+
+        return PublishedDeviceForwardingPacketCorruption
     if not scenario_name:
         return None
     from nika.problems.compat.v010 import (
@@ -165,6 +178,8 @@ def get_problem_instance(
     if not isinstance(problem_names, list) or len(problem_names) == 0:
         raise ValueError("problem_names should be a list of problem_names.")
 
+    if release is None:
+        release = kwargs.get("environment_release")
     resolved = [
         resolve_problem_name(name, scenario_name, release) for name in problem_names
     ]

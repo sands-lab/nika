@@ -93,6 +93,12 @@ class TestDeviceForwardingPacketCorruptionE2E(IntegrationTestCase):
                 problem.inject_fault(parsed)
                 verify = problem.verify_fault(parsed)
                 assert verify["verified"] is True, verify
+                for node in problem.net_env.lab.machines:
+                    filters = runtime.exec(
+                        node,
+                        'for d in /sys/class/net/*; do tc filter show dev "${d##*/}" egress; done',
+                    )
+                    assert "bpf" not in filters, (node, filters)
 
                 ok, symptom = evaluate_symptom(
                     runtime,

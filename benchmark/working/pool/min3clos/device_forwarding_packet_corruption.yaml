@@ -15,6 +15,10 @@ failure:
     root_causes:
     - resource:
         kind: node
+        node: leaf2
+      fault_type: device_forwarding_packet_corruption
+    - resource:
+        kind: node
         node: spine
       fault_type: device_forwarding_packet_corruption
   - device_profile: sonic
@@ -28,6 +32,10 @@ failure:
       probe_dst_ip: 10.0.0.27
       seed: '42'
     root_causes:
+    - resource:
+        kind: node
+        node: leaf2
+      fault_type: device_forwarding_packet_corruption
     - resource:
         kind: node
         node: spine

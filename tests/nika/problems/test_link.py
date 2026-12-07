@@ -19,6 +19,7 @@ from nika.problems.link_interface.link import (
     parse_ip_route_json,
     static_route_replace_command,
 )
+from nika.problems.support.tbf import tbf_shape
 from nika.runtime.base import RuntimeCapabilityError
 import nika.problems.link_interface.link as link_mod
 from nika.workflows.failure.inject import _refresh_injection_params
@@ -203,6 +204,38 @@ def test_link_detach_holder_follows_inject_outcome(monkeypatch, succeeds: bool) 
         problem.inject_fault(LinkDetachParams(host_name="leaf1", intf_name="eth1"))
     holder.remove.assert_called_with(force=True)
     assert problem._detach_holder is None
+
+
+def test_link_detach_preserves_interface_for_recovery_retry(monkeypatch):
+    runtime, holder = _detach_runtime(intf_present=True)
+    node = runtime.get_container("leaf1")
+    node.client.containers.get.return_value = holder
+    # At 18 Mbit/s tc displays a configured 2048-byte burst as 2047 bytes.
+    qdisc = '[{"kind":"tbf","root":true,"options":{"rate":2250000,"burst":2047,"limit":16384}}]'
+    problem = _problem(
+        LinkDetach, runtime, _detach_holder=holder.id, _saved_tbf=tbf_shape(qdisc)
+    )
+    runtime.exec = MagicMock(side_effect=["", qdisc.replace("2047", "2046"), qdisc])
+    restore_queue = MagicMock()
+    monkeypatch.setattr(link_mod, "checked_exec", restore_queue)
+    move = MagicMock(side_effect=[RuntimeError("move failed"), None])
+    monkeypatch.setattr(problem, "_move_netns", move)
+    monkeypatch.setattr(link_mod, "native_fault_ops", lambda *args: None)
+    monkeypatch.setattr(link_mod, "restore_endpoint_network", lambda *args: None)
+    params = LinkDetachParams(host_name="leaf1", intf_name="eth1")
+
+    with pytest.raises(RuntimeError, match="move failed"):
+        problem.recover_fault(params)
+    holder.remove.assert_not_called()
+    assert problem.recover_fault(params)["verified"]
+    assert move.call_count == 2
+    holder.remove.assert_called_once_with(force=True)
+    assert [
+        call.args[2].split("burst ")[1] for call in restore_queue.call_args_list
+    ] == [
+        "2047b limit 16384b",
+        "2048b limit 16384b",
+    ]
 
 
 def test_link_detach_verify_uses_nos_port_when_the_provider_follows_link(

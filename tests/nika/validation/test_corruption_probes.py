@@ -51,25 +51,32 @@ def _problem(net_env: SimpleNamespace) -> SimpleNamespace:
 
 
 @pytest.mark.parametrize(
-    ("sonic", "intf", "route", "keep"),
+    ("sonic", "intf", "egress", "crossing_sender", "expected_sender"),
     [
-        (True, "eth1", "10.0.2.2 via 10.0.1.1 dev Ethernet0 src 10.0.1.2", True),
-        (True, "eth1", "10.0.2.2 via 10.0.1.1 dev Ethernet4 src 10.0.1.2", False),
-        (False, "e1-1", "10.0.2.2 via 10.0.0.1 dev eth0 src 10.0.0.2", True),
+        (True, "eth1", "Ethernet0", "client1", "client1"),
+        (True, "eth1", "Ethernet0", "client2", "client2"),
+        (True, "eth1", "Ethernet0", None, None),
+        (True, "eth1", "Ethernet4", "client1", None),
+        (True, "eth1", "eth0", None, None),
+        (False, "e1-1", "eth0", None, "client1"),
     ],
 )
 def test_crossing_ends_matches_sonic_kernel_egress(
-    monkeypatch, sonic: bool, intf: str, route: str, keep: bool
+    monkeypatch, sonic, intf, egress, crossing_sender, expected_sender
 ) -> None:
     problem = _problem(_env(sonic=sonic))
     params = SimpleNamespace(forwarding_device="leaf1", intf_name=intf)
     declared = {"src": "client1", "dst": "10.0.2.2", "dst_host": "client2"}
     monkeypatch.setattr(cp, "_ends", lambda *_a, **_k: declared)
-    monkeypatch.setattr(
-        cp,
-        "exec_or_empty",
-        lambda _rt, _node, cmd, **_k: route if "route get" in cmd else "",
-    )
+
+    def exec_command(_runtime, node, command, **kwargs):
+        if "route get" in command:
+            return f"{command.split()[-1]} via 10.0.1.1 dev {egress}"
+        if command.startswith("traceroute"):
+            return "1 10.0.1.1" if node == crossing_sender else "1 10.0.1.254"
+        return ""
+
+    monkeypatch.setattr(cp, "exec_or_empty", exec_command)
     monkeypatch.setattr(
         cp,
         "lab_addresses",
@@ -80,7 +87,9 @@ def test_crossing_ends_matches_sonic_kernel_egress(
         },
     )
     ends = cp._crossing_ends(problem, params)
-    if keep:
+    if expected_sender == "client1":
         assert ends == declared
+    elif expected_sender == "client2":
+        assert ends == {"src": "client2", "dst": "10.0.1.2", "dst_host": "client1"}
     else:
         assert ends.get("error") == "no_end_host_path_leaves_the_device_port"

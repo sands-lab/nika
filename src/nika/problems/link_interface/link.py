@@ -33,6 +33,8 @@ from nika.problems.rca.inventory import (
     parse_endpoint,
     resolve_default_intf,
 )
+from nika.problems.support.tbf import tbf_shape
+from nika.problems.support.recovery import checked_exec
 from nika.problems.support.polling import wait_until
 from nika.problems.support.router_ops import native_fault_ops
 from nika.problems.support.benchmark_targets import (
@@ -1246,6 +1248,7 @@ class LinkDetach(ProblemBase):
         self._detach_holder: str | None = None
         self._saved_addrs: list[str] = []
         self._saved_routes: list[str] = []
+        self._saved_tbf = None
 
     def root_cause_resources(self, params: LinkDetachParams):
         return [interface_on(self.net_env, params.host_name, params.intf_name)]
@@ -1311,6 +1314,14 @@ class LinkDetach(ProblemBase):
         host = params.host_name
         native_fault_ops(self, host, "reattach_interface")
         self._save_l3_state(host, intf)
+        # Moving a device across namespaces discards its root queue.
+        self._saved_tbf = tbf_shape(
+            self.runtime.exec(host, f"tc -j -r qdisc show dev {intf}")
+        )
+        if self._saved_tbf and self._saved_tbf["limit_bytes"] is None:
+            raise RuntimeCapabilityError(
+                f"Cannot read the TBF queue limit on {host}:{intf}"
+            )
         node = self.runtime.get_container(host)
         holder = node.client.containers.run(
             nika_image("base"),
@@ -1436,15 +1447,35 @@ class LinkDetach(ProblemBase):
         if self._detach_holder:
             node = self.runtime.get_container(host)
             holder = node.client.containers.get(self._detach_holder)
-            try:
-                self._move_netns(node, f"container:{holder.id}", intf, node)
-            finally:
-                holder.remove(force=True)
-                self._detach_holder = None
+            self._move_netns(node, f"container:{holder.id}", intf, node)
+            holder.remove(force=True)
+            self._detach_holder = None
         self.runtime.exec(host, f"ip link set dev {intf} up 2>/dev/null || true")
+        if self._saved_tbf:
+            shape = self._saved_tbf
+            # tc rounds the kernel's burst duration down to whole bytes. The
+            # displayed size or the next byte reproduces that duration.
+            for burst in (shape["burst_bytes"], shape["burst_bytes"] + 1):
+                checked_exec(
+                    self.runtime,
+                    host,
+                    f"tc qdisc replace dev {intf} root tbf "
+                    f"rate {shape['rate_bps']}bit burst {burst}b limit {shape['limit_bytes']}b",
+                )
+                if (
+                    tbf_shape(
+                        self.runtime.exec(host, f"tc -j -r qdisc show dev {intf}")
+                    )
+                    == shape
+                ):
+                    break
+            else:
+                raise RuntimeError(
+                    f"Could not restore the TBF profile on {host}:{intf}"
+                )
+            self._saved_tbf = None
         self._restore_l3_state(host, intf)
         restore_endpoint_network(self.runtime, self.net_env, host)
-        self._detach_pid = None
         details = {"host": host, "intf": intf}
         restored = self.runtime.interface_exists(host, intf)
         ops = native_fault_ops(self, host, "reattach_interface")

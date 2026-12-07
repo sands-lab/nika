@@ -209,3 +209,69 @@ def test_oracle_reports_unavailable_archived_playbook(monkeypatch):
         in agent._report()
     )
     assert agent._submission(CONTEXT) is None
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    ("scenario", "server", "name"),
+    [
+        ("dc_clos", "web_1", "web-1.fabric"),
+        ("campus_lan", "dns_server", "web0.local"),
+    ],
+)
+def test_dns_latency_oracle_requires_a_successful_slow_local_answer(
+    scenario, server, name
+):
+    from nika.agents.oracle.plan import fault_plan
+
+    playbook = fault_plan(
+        "dns_lookup_latency",
+        scenario,
+        {"backend": "kathara", "topo_size": "s"},
+        {"host_name": server},
+    ).playbook
+    step = next(step for step in playbook.steps if "@127.0.0.1" in step.args["command"])
+    assert name in step.args["command"]
+    assert step.evidence
+    answer = f"{name}. 3600 IN A 192.0.2.1\n"
+
+    def lookups(*times):
+        return "".join(
+            f";; ->>HEADER<<- status: NOERROR\n{answer};; Query time: {ms} msec\n"
+            for ms in times
+        )
+
+    assert step.expect(lookups(1, 1, 1000, 1000))
+    assert not step.expect(lookups(1, 1, 1, 1000))
+    assert not step.expect(lookups(1, 1000, 1000))
+    assert not step.expect(lookups(1000, 1000, 1000, 1000))
+    wrong_authority = lookups(1, 1000, 1000, 1000).replace("192.0.2.1", "192.0.2.9", 1)
+    assert not step.expect(wrong_authority)
+
+
+@pytest.mark.contract
+def test_incast_oracle_checks_the_selected_queue_with_a_rate_override():
+    from nika.agents.oracle.plan import fault_plan
+
+    playbook = fault_plan(
+        "incast_traffic_network_limitation",
+        "p4_dc_fabric",
+        {"backend": "kathara", "topo_size": "s"},
+        {"host_name": "web_2", "port_rate": "18mbit"},
+    ).playbook
+    check = next(s.expect for s in playbook.steps if "tc -j" in s.args["command"])
+
+    def queue(dev, rate, limit):
+        return {
+            "kind": "tbf",
+            "root": True,
+            "dev": dev,
+            "options": {"rate": rate, "burst": 2048, "limit": limit},
+        }
+
+    shallow = queue("eth0", 2250000, 16384)
+    normal = queue("eth1", 2500000, 262144)
+    assert check(json.dumps([normal, shallow]))
+    assert not check(
+        json.dumps([{**shallow, "dev": "eth1"}, {**normal, "dev": "eth0"}])
+    )

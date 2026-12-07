@@ -404,11 +404,22 @@
         "title": "iproute2, tc-netem(8)",
         "url": "https://man7.org/linux/man-pages/man8/tc-netem.8.html",
         "locator": "OPTIONS, delay",
-        "excerpt": "delay",
+        "excerpt": "Delays the packets before sending.",
         "supports": "reference_implementation",
-        "correspondence": "NIKA installs a netem egress delay on the resolver interface, delaying DNS replies and any other packets leaving that interface. The manual defines the same delay operation; the injector does not select only DNS packets.",
-        "limitation": "The source documents delay injection. It does not demonstrate a DNS DoS attack or establish NIKA application-latency thresholds.",
-        "accessed": "2026-11-10"
+        "correspondence": "Releases 0.1.0 and pinned 0.2.0 install a netem egress delay on the resolver interface. The [release 0.1.0 DNS injector](../../src/nika/problems/compat/v010/dns_latency.py) and the [DNS injector pinned by release 0.2.0](https://github.com/sands-lab/nika/blob/543fcae713ea58f3c3021ac6a5f74333a180cad1/src/nika/problems/addressing_neighbor_naming/dns_latency.py#L76-L82) delay DNS replies and other packets leaving that interface.",
+        "limitation": "The manual establishes how netem delays outgoing packets. It gives no measurement of DNS lookup latency in NIKA.",
+        "accessed": "2026-12-09"
+      },
+      {
+        "source_type": "vendor_documentation",
+        "title": "BIND 9 Administrator Reference Manual",
+        "url": "https://bind9.readthedocs.io/en/v9.18.44/reference.html#namedconf-statement-forward",
+        "locator": "forward",
+        "excerpt": "Allows or disallows fallback to recursion if forwarding has failed",
+        "supports": "mechanism",
+        "correspondence": "BIND’s forward first policy permits recursive resolution after forwarding fails. The current NIKA checkout triggers this fallback with an unavailable upstream.",
+        "limitation": "The manual establishes when BIND can fall back to recursion. NIKA’s configuration directs that recursion to the local authoritative view. The manual gives no measurement of DNS lookup latency in NIKA.",
+        "accessed": "2026-12-07"
       }
     ]
   },
