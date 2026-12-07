@@ -3,8 +3,8 @@
     uv run python scripts/offline_recording/inspect_dataset.py dataset
 
 Every task of the same deployment (network, devices and their capabilities)
-must contain the same files; otherwise the file list alone could reveal the
-fault.
+must contain the same files in ``full/``; otherwise the file list alone could
+reveal the fault.
 """
 
 from __future__ import annotations
@@ -19,10 +19,10 @@ BAD_MARKERS = ("recorder_error", "[TIMEOUT]", "Error executing command", "probe_
 
 
 def main(root: Path) -> int:
-    rows = {r["task_id"]: r for r in csv.DictReader((root / "tasks.csv").open())}
+    rows = {r["task_id"]: r for r in csv.DictReader((root / "index.csv").open())}
     by_network: dict[str, list[tuple[str, set[str]]]] = collections.defaultdict(list)
     for task_id, row in sorted(rows.items()):
-        task = root / "tasks" / task_id
+        task = root / row["path"] / "full"
         files = [p for p in task.rglob("*") if p.is_file()]
         sizes: collections.Counter[str] = collections.Counter()
         bad = []
@@ -56,7 +56,7 @@ def main(root: Path) -> int:
     for network, items in by_network.items():
         ref_id, ref = items[0]
         for task_id, files in items[1:]:
-            diff = sorted((ref ^ files) - {"topology.png"})
+            diff = sorted(ref ^ files)
             if diff:
                 leaks += 1
                 print(

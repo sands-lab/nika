@@ -7,8 +7,9 @@
     uv run scripts/offline_recording/topology/draw_topology.py <dataset_dir>
     uv run scripts/offline_recording/topology/draw_topology.py --task <task_dir>
 
-Reads ``tasks/<task_id>/task.json`` (fields ``network``, ``description``,
-``devices`` and ``segments``) and writes ``tasks/<task_id>/topology.png``.
+Reads ``incidents/<fault_type>/<task_id>/full/task.json`` (fields ``network``,
+``description``, ``devices`` and ``segments``) and writes
+``incidents/<fault_type>/<task_id>/topology.png``.
 Labels are never read, so the figure does not reveal the fault.
 
 Layout is chosen from the graph structure, not from the network name:
@@ -1283,26 +1284,22 @@ def render(topo: Topo, out_path: Path) -> list[str]:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument(
-        "dataset", nargs="?", type=Path, help="dataset folder containing tasks/"
+        "dataset", nargs="?", type=Path, help="dataset folder containing incidents/"
     )
     ap.add_argument("--task", type=Path, help="draw a single task folder instead")
     args = ap.parse_args(argv)
     if args.task:
         task_dirs = [args.task]
     elif args.dataset:
-        root = (
-            args.dataset / "tasks"
-            if (args.dataset / "tasks").is_dir()
-            else args.dataset
-        )
-        task_dirs = sorted(p for p in root.iterdir() if (p / "task.json").is_file())
+        task_dirs = sorted(args.dataset.glob("incidents/*/*"))
     else:
         ap.error("give a dataset folder or --task <task_dir>")
+    task_dirs = [td for td in task_dirs if (td / "full" / "task.json").is_file()]
     if not task_dirs:
-        print("no task.json found", file=sys.stderr)
+        print("no full/task.json found", file=sys.stderr)
         return 1
     for td in task_dirs:
-        topo = load_task(td)
+        topo = load_task(td / "full")
         out = td / "topology.png"
         warns = render(topo, out)
         note = f"  ({'; '.join(warns)})" if warns else ""

@@ -6,12 +6,14 @@
 Layout written:
 
     dataset/
-      tasks.csv                  one row per task (no labels)
-      labels.csv                 one row per task: the answer
-      tasks/<task_id>/           model input
-      labels/<task_id>.json      answer and injection timing
-      before_fault/<task_id>/    device state 30 s before the fault (optional input)
+      index.csv                          one row per task (no answer besides fault_type)
+      incidents/<fault_type>/<task_id>/
+        answer.json                      answer, injection timing, oracle input
+        full/                            the whole recording (model input)
+          before_fault/devices/          device state 30 s before the fault (optional input)
 
+``<fault_type>`` joins several distinct fault types with ``+`` and is
+``healthy`` when there is no fault.
 Task IDs are ``<network>-<8 hex>``; they do not reveal the fault. When the same
 task was recorded in several run folders, the last folder given wins.
 """
@@ -141,19 +143,42 @@ def _copy_model_input(rec: Path, dest: Path) -> None:
             shutil.copy2(item, target)
 
 
+def _fault_type(root_causes: list[dict]) -> str:
+    return "+".join(sorted({c["fault_type"] for c in root_causes})) or "healthy"
+
+
 def export(run_dirs: list[Path], out: Path) -> None:
     if out.exists():
         shutil.rmtree(out)
-    (out / "tasks").mkdir(parents=True)
-    (out / "labels").mkdir()
-    task_rows, label_rows = [], []
+    (out / "incidents").mkdir(parents=True)
+    rows = []
     for trial_name, (trial, rec) in sorted(_recordings(run_dirs).items()):
         run = json.loads((trial / "run.json").read_text())
         network = run["scenario_name"]
         task_id = f"{network}-{hashlib.sha1(trial_name.encode()).hexdigest()[:8]}"
-        dest = out / "tasks" / task_id
-        dest.mkdir()
+
+        label_dir = rec / ("_label" if (rec / "_label").exists() else "_answer")
+        gt = json.loads((label_dir / "ground_truth.json").read_text())
+        rec_meta = json.loads((label_dir / "recording.json").read_text())
+        label = {
+            "task_id": task_id,
+            "is_anomaly": gt.get("is_anomaly", False),
+            "fault_category": gt.get("failure_domain") or None,
+            "root_causes": [
+                {"fault_type": c["fault_type"], "component": c["resource_id"]}
+                for c in gt.get("root_causes", [])
+            ],
+            "fault_injected_at": rec_meta.get("injection_finished"),
+            # Inputs of the reference diagnosis (nika.agents.oracle.plan.fault_plan).
+            "oracle_input": _oracle_input(trial, run),
+        }
+        fault_type = _fault_type(label["root_causes"])
+        path = posixpath.join("incidents", fault_type, task_id)
+        instance = out / path
+        dest = instance / "full"
+        dest.mkdir(parents=True)
         _copy_model_input(rec, dest)
+        (instance / "answer.json").write_text(json.dumps(label, indent=1) + "\n")
 
         # Older recordings skipped netflow.csv when no device exported flows;
         # write the placeholder newer recordings have, so file sets match.
@@ -171,25 +196,6 @@ def export(run_dirs: list[Path], out: Path) -> None:
         task["topology_size"] = run.get("scenario_topo_size")
         (dest / "task.json").write_text(json.dumps(task, indent=1) + "\n")
 
-        label_dir = rec / ("_label" if (rec / "_label").exists() else "_answer")
-        gt = json.loads((label_dir / "ground_truth.json").read_text())
-        rec_meta = json.loads((label_dir / "recording.json").read_text())
-        label = {
-            "task_id": task_id,
-            "is_anomaly": gt.get("is_anomaly", False),
-            "fault_category": gt.get("failure_domain") or None,
-            "root_causes": [
-                {"fault_type": c["fault_type"], "component": c["resource_id"]}
-                for c in gt.get("root_causes", [])
-            ],
-            "fault_injected_at": rec_meta.get("injection_finished"),
-            # Inputs of the reference diagnosis (nika.agents.oracle.plan.fault_plan).
-            "oracle_input": _oracle_input(trial, run),
-        }
-        (out / "labels" / f"{task_id}.json").write_text(
-            json.dumps(label, indent=1) + "\n"
-        )
-
         before = rec / (
             "_before_fault"
             if (rec / "_before_fault").exists()
@@ -197,14 +203,15 @@ def export(run_dirs: list[Path], out: Path) -> None:
         )
         if before.exists():
             src = before / ("devices" if (before / "devices").exists() else "nodes")
-            shutil.copytree(src, out / "before_fault" / task_id / "devices")
+            shutil.copytree(src, dest / "before_fault" / "devices")
 
         timeline = json.loads((dest / "timeline.json").read_text())
         timeline["note"] = timeline.get("note", "").replace("nodes/", "devices/")
         (dest / "timeline.json").write_text(json.dumps(timeline, indent=2) + "\n")
-        task_rows.append(
+        rows.append(
             {
                 "task_id": task_id,
+                "fault_type": fault_type,
                 "network": network,
                 "topology_size": task["topology_size"] or "",
                 "devices": len(task["devices"]),
@@ -213,28 +220,16 @@ def export(run_dirs: list[Path], out: Path) -> None:
                 "recording_start": timeline["recording_start"],
                 "alert_time": timeline["alert_time"],
                 "recording_end": timeline["recording_end"],
+                "path": path,
             }
         )
-        label_rows.append(
-            {
-                "task_id": task_id,
-                "is_anomaly": label["is_anomaly"],
-                "fault_category": label["fault_category"] or "",
-                "fault_type": ";".join(c["fault_type"] for c in label["root_causes"]),
-                "faulty_component": ";".join(
-                    c["component"] for c in label["root_causes"]
-                ),
-            }
-        )
-    for name, rows in (("tasks.csv", task_rows), ("labels.csv", label_rows)):
-        if not rows:
-            continue
-        with (out / name).open("w", newline="") as fh:
+    if rows:
+        with (out / "index.csv").open("w", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
     write_card(out)
-    print(f"wrote {len(task_rows)} tasks to {out}")
+    print(f"wrote {len(rows)} tasks to {out}")
 
 
 def main() -> None:

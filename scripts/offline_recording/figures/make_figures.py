@@ -517,11 +517,11 @@ def overview() -> Presentation:
     text(s, 9.55, 1.85, 3.2, 0.35, "3  One folder per task", size=15, bold=True)
     rows = [
         ("topology.png", "network diagram"),
-        ("task.json", "description, devices, links"),
-        ("devices/", "state of each device"),
-        ("telemetry/", "counters, syslog, flows"),
-        ("probes/", "network test results"),
-        ("timeline.json", "recording times, alert"),
+        ("full/task.json", "description, devices"),
+        ("full/devices/", "state of each device"),
+        ("full/telemetry/", "counters, syslog, flows"),
+        ("full/probes/", "network test results"),
+        ("prompts_30k/", "10 prompt samples"),
     ]
     for i, (name, what) in enumerate(rows):
         y = 2.35 + i * 0.52
@@ -556,7 +556,7 @@ def overview() -> Presentation:
         0.7,
         RGBColor(0x31, 0x2E, 0x81),
         radius=0.15,
-        label="labels.csv  (kept apart)\nfault yes/no · fault type · where",
+        label="answer.json  (kept apart)\nfault yes/no · fault type · where",
         size=11,
         color=WHITE,
         bold=True,

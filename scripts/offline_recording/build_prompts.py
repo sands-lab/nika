@@ -16,7 +16,11 @@ fault types, and the answer format.
   with the same shape, chosen at random.
 
     uv run --with tiktoken python scripts/offline_recording/build_prompts.py \
-        results/dataset -o results/dataset-30k --samples 10
+        results/dataset --samples 10
+
+Writes into the dataset folder: ``prompts_30k.jsonl`` with every sample, and
+for each task ``incidents/<fault_type>/<task_id>/prompts_30k/`` with the
+readable samples and their build checks.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ import hashlib
 import json
 import random
 import re
+import shutil
 import statistics
 import sys
 from datetime import datetime
@@ -43,6 +48,7 @@ from prompt_text import (  # noqa: E402
 )
 
 MAX_TOKENS = 30_000
+BUDGET_NAME = "30k"  # names the output files: prompts_30k.jsonl, prompts_30k/
 TARGET_TOKENS = 28_500  # leaves room for tokenizer differences
 DEVICES_PER_PROMPT = 10
 VIEWS_PER_DEVICE = 3
@@ -132,11 +138,12 @@ def _ts(value: str) -> float:
 
 
 class Task:
-    def __init__(self, root: Path, task_id: str) -> None:
+    def __init__(self, root: Path, task_id: str, path: str) -> None:
         self.id = task_id
-        self.dir = root / "tasks" / task_id
+        self.path = path
+        self.dir = root / path / "full"
         self.info = json.loads((self.dir / "task.json").read_text())
-        self.label = json.loads((root / "labels" / f"{task_id}.json").read_text())
+        self.label = json.loads((root / path / "answer.json").read_text())
         tl = json.loads((self.dir / "timeline.json").read_text())
         self.start, self.alert, self.end = (
             _ts(tl["recording_start"]),
@@ -720,15 +727,16 @@ def qa(task: Task, evidence, meta, prompt) -> dict:
 TRAINING_FIELDS = ("id", "task_id", "sample", "network", "fault_type", "tokens")
 
 
-def write_outputs(out: Path, rows: list[dict]) -> None:
-    """Training file, build checks, and readable copies grouped by incident type.
+def write_outputs(root: Path, name: str, rows: list[dict]) -> None:
+    """Training file, and per task the readable samples and their build checks.
 
-    prompts.jsonl uses the prompt-completion chat format (Hugging Face TRL):
-    ``prompt`` is the user message, ``completion`` the reference answer as an
-    assistant message, and ``answer`` the same answer as an object for reward
-    functions. Build checks name the faulty device, so they live apart.
+    prompts_<name>.jsonl uses the prompt-completion chat format (Hugging Face
+    TRL): ``prompt`` is the user message, ``completion`` the reference answer
+    as an assistant message, and ``answer`` the same answer as an object for
+    reward functions. Sample files hold the prompt only. Build checks name the
+    faulty device, so they stay out of the model input.
     """
-    with (out / "prompts.jsonl").open("w") as fh:
+    with (root / f"prompts_{name}.jsonl").open("w") as fh:
         for r in rows:
             example = {k: r[k] for k in TRAINING_FIELDS}
             example["prompt"] = [{"role": "user", "content": r["prompt"]}]
@@ -737,16 +745,22 @@ def write_outputs(out: Path, rows: list[dict]) -> None:
             ]
             example["answer"] = r["answer"]
             fh.write(json.dumps(example, ensure_ascii=False) + "\n")
-    with (out / "build_checks.jsonl").open("w") as fh:
-        for r in rows:
-            checks = {k: v for k, v in r.items() if k not in ("prompt", "answer")}
-            fh.write(json.dumps(checks, ensure_ascii=False) + "\n")
+    by_task: dict[str, list[dict]] = collections.defaultdict(list)
     for r in rows:
-        folder = out / "incidents" / r["fault_type"] / r["task_id"]
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"sample_{r['sample']:02d}.txt").write_text(
-            f"ANSWER: {json.dumps(r['answer'])}\n\n{r['prompt']}"
-        )
+        by_task[r["path"]].append(r)
+    for path, task_rows in by_task.items():
+        folder = root / path / f"prompts_{name}"
+        if folder.exists():
+            shutil.rmtree(folder)
+        folder.mkdir()
+        with (folder / "build_checks.jsonl").open("w") as fh:
+            for r in task_rows:
+                checks = {
+                    k: v for k, v in r.items() if k not in ("prompt", "answer", "path")
+                }
+                fh.write(json.dumps(checks, ensure_ascii=False) + "\n")
+        for r in task_rows:
+            (folder / f"sample_{r['sample']:02d}.txt").write_text(r["prompt"])
 
 
 def main() -> None:
@@ -756,7 +770,11 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("dataset", type=Path)
-    parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument(
+        "--name",
+        default=BUDGET_NAME,
+        help="token budget name used in the output names (prompts_<name>)",
+    )
     parser.add_argument(
         "--samples",
         type=int,
@@ -766,12 +784,11 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
     enc = tiktoken.get_encoding(ENCODING)
-    ids = [r["task_id"] for r in csv.DictReader((args.dataset / "tasks.csv").open())]
-    tasks = [Task(args.dataset, i) for i in ids]
+    index = list(csv.DictReader((args.dataset / "index.csv").open()))
+    tasks = [Task(args.dataset, r["task_id"], r["path"]) for r in index]
     evidence = {t.id: t.evidence() if t.label["is_anomaly"] else [] for t in tasks}
     # Real evidence patterns, reused as decoys in every prompt.
     patterns = [pattern_of(evidence[t.id]) for t in tasks if evidence[t.id]]
-    args.output.mkdir(parents=True, exist_ok=True)
     rows, review = [], collections.defaultdict(list)
     for t in tasks:
         faults = "\n".join(
@@ -804,6 +821,7 @@ def main() -> None:
                 "sample": v + 1,
                 "network": t.info.get("network"),
                 "fault_type": fault_type,
+                "path": t.path,
                 "prompt": prompt,
                 "answer": answer,
                 "tokens": meta["tokens"],
@@ -814,7 +832,7 @@ def main() -> None:
             }
             rows.append(row)
             review[t.id].append(row)
-    write_outputs(args.output, rows)
+    write_outputs(args.dataset, args.name, rows)
     print(f"{'task':28s} n  tokens min/max  proof  views  guess views/chars/random")
     for tid, lst in review.items():
         tok = [r["tokens"] for r in lst]

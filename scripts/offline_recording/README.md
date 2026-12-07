@@ -4,10 +4,10 @@ This dataset lets you train and evaluate models that troubleshoot IP networks fr
 
 The data comes in two forms:
 
-- **Full recordings**: everything recorded, from every device of the network. One task holds millions of tokens of text, so use them to build your own inputs or features.
-- **Prompts** of at most about 28,500 tokens: each prompt shows a sample of one recording (some devices and some of their views) that, when there is a fault, always contains its evidence. Use them to feed a language model directly. See [Prompts of about 30k tokens](#prompts-of-about-30k-tokens).
+- **Full recordings** (`full/`): everything recorded, from every device of the network. One task holds millions of tokens of text, so use them to build your own inputs or features.
+- **Prompts** (`prompts_30k.jsonl`) of at most about 28,500 tokens: each prompt shows a sample of one recording (some devices and some of their views) that, when there is a fault, always contains its evidence. Use them to feed a language model directly. See [Prompts of about 30k tokens](#prompts-of-about-30k-tokens).
 
-A model reads a task's evidence and answers three questions; the labels hold the reference answers:
+A model reads a task's evidence and answers three questions; each task's `answer.json` holds the reference answers:
 
 1. Is something wrong? (yes/no)
 2. Where is the fault? (a device, an interface, or a link)
@@ -34,8 +34,8 @@ Together they connect a cause to its effects. For example, a PC with a wrong def
 ![Timeline of one task: healthy period, fault, faulty period, snapshots, continuous monitoring and tests](figures/timeline.png)
 
 - Monitoring and network tests run for the whole task, so you can compare the healthy and faulty periods.
-- Device state is captured twice: shortly before the fault and at the end. Only the end state is part of the default model input (see [`before_fault/`](#dataset-layout)).
-- Each task has a simulated **alert time**, 10 to 40 seconds after the fault, marking when troubleshooting could start. Healthy tasks get an alert time on the same schedule, so its presence does not reveal a fault. The exact fault time is only in the labels.
+- Device state is captured twice: shortly before the fault and at the end. Only the end state is part of the default model input (see [`full/before_fault/`](#dataset-layout)).
+- Each task has a simulated **alert time**, 10 to 40 seconds after the fault, marking when troubleshooting could start. Healthy tasks get an alert time on the same schedule, so its presence does not reveal a fault. The exact fault time is only in `answer.json`.
 
 The default input covers the whole recording, so it supports diagnosis after the fact. To evaluate diagnosis at alert time instead, keep only measurements up to the alert time and leave out the final device state.
 
@@ -57,34 +57,41 @@ The recorded tasks are published on Hugging Face as [`nika-bench/nika-incident-r
    hf download nika-bench/nika-incident-recordings --repo-type dataset --local-dir dataset
    ```
 
-To fetch only some tasks, name what you need. This command fetches every task of one network plus the index files:
+To fetch only some tasks, name what you need. Tasks are grouped by fault type, so this command fetches every task of one fault type plus the index:
 
 ```bash
 hf download nika-bench/nika-incident-recordings --repo-type dataset --local-dir dataset \
-    --include "tasks/dc_clos-*" --include "labels/dc_clos-*" \
-    --include tasks.csv --include labels.csv
+    --include "incidents/bgp_hijacking/*" --include index.csv
 ```
+
+To fetch only the prompts and not the full recordings, use `--include prompts_30k.jsonl`.
 
 ## Dataset layout
 
 ```text
 dataset/
-├── README.md                  this page, with the figures in figures/
-├── tasks.csv                  one row per task: network, size, times
-├── labels.csv                 one row per task: the answer
-├── tasks/<task_id>/           everything a model may read
-│   ├── topology.png           network diagram
-│   ├── task.json              network description, devices and their roles, links
-│   ├── timeline.json          recording start and end, alert time
-│   ├── devices/<device>/      device state, one text file per command group
-│   ├── controllers/           SDN or programmable-switch controller state, when the network has one
-│   ├── telemetry/             prometheus/<metric>.csv, syslog.log, netflow.csv
-│   └── probes/                ping mesh, web and DNS checks, throughput tests, traceroutes
-├── labels/<task_id>.json      the answer, with the fault time
-└── before_fault/<task_id>/    device state 30 s before the fault
+├── README.md                        this page, with the figures in figures/
+├── index.csv                        one row per task: fault type, network, size, times, path
+├── prompts_30k.jsonl                all prompts, one example per line, ready for training
+└── incidents/<fault_type>/<task_id>/
+    ├── answer.json                  the answer, with the fault time
+    ├── topology.png                 network diagram
+    ├── full/                        the whole recording
+    │   ├── task.json                network description, devices and their roles
+    │   ├── timeline.json            recording start and end, alert time
+    │   ├── devices/<device>/        device state, one text file per command group
+    │   ├── controllers/             SDN or programmable-switch controller state, when the network has one
+    │   ├── telemetry/               prometheus/<metric>.csv, syslog.log, netflow.csv
+    │   ├── probes/                  ping mesh, web and DNS checks, throughput tests, traceroutes
+    │   └── before_fault/devices/    device state 30 s before the fault
+    └── prompts_30k/
+        ├── sample_01.txt ... sample_10.txt   the task's prompts, readable
+        └── build_checks.jsonl       how each prompt was built; names the faulty device
 ```
 
-Keep `labels.csv` and `labels/` out of the model input. Leave out `before_fault/` by default: comparing it with the end state makes configuration faults much easier to spot. Include it only when you evaluate diagnosis with a known pre-fault snapshot, and report that choice.
+`<fault_type>` is `healthy` for a task without a fault and joins several fault types with `+`. Because the folder path and `index.csv` name the fault type, feed a model the contents of `full/` or `prompts_30k/`, never file paths. Keep `answer.json` and `build_checks.jsonl` out of the model input as well.
+
+Leave out `full/before_fault/` by default: comparing it with the end state makes configuration faults much easier to spot. Include it only when you evaluate diagnosis with a known pre-fault snapshot, and report that choice.
 
 Task IDs such as `dc_clos-0cee4113` name the network, never the fault.
 
@@ -104,7 +111,7 @@ Then open <http://localhost:8050>.
 
 ## Use the dataset
 
-Load the task index, the answers for scoring, and one task's evidence with pandas:
+Load the task index, one task's answer for scoring, and its evidence with pandas:
 
 ```python
 import json
@@ -113,17 +120,19 @@ from pathlib import Path
 import pandas as pd
 
 root = Path("dataset")
-tasks = pd.read_csv(root / "tasks.csv")
-labels = pd.read_csv(root / "labels.csv")  # for scoring only, never model input
+tasks = pd.read_csv(root / "index.csv").set_index("task_id")
 
-task = root / "tasks" / "dc_clos-0cee4113"
+folder = root / tasks.loc["dc_clos-0cee4113", "path"]
+answer = json.loads((folder / "answer.json").read_text())  # for scoring only, never model input
+
+task = folder / "full"
 info = json.loads((task / "task.json").read_text())
 routes = (task / "devices" / "client_1_1" / "routes.txt").read_text()
 rx = pd.read_csv(task / "telemetry/prometheus/node_network_receive_bytes_total.csv", parse_dates=["time"])
 pings = pd.read_json(task / "probes/pingmesh.jsonl", lines=True)
 ```
 
-`labels.csv` has the columns `task_id`, `is_anomaly`, `fault_category`, `fault_type` and `faulty_component`. Healthy tasks have `is_anomaly` set to `False` and the fault columns empty. A task with several affected components lists them separated by `;`.
+`answer.json` has `is_anomaly`, `fault_category`, and `root_causes`, a list of `fault_type` and `component` pairs (for example `node/client_1_1`); a healthy task has `is_anomaly` set to `false` and an empty list. `fault_injected_at` is the fault time. `oracle_input` holds the inputs of NIKA's reference diagnosis, which the prompt builder uses.
 
 Each Prometheus CSV has a `time` column and one column per device or interface, such as `client_1_1{device=eth0}`. Columns named `*_total` are cumulative counters: to get a rate, subtract consecutive values and divide by the time between them.
 
@@ -153,17 +162,9 @@ A healthy task gets two decoy groups and no evidence group, so prompts with and 
 
 Each task yields 10 prompts that draw different samples. They share the evidence views, the network description and the network tests, so they are 10 samples of one example, not 10 independent examples. Split training and evaluation data by `task_id`, never by prompt.
 
-The prompts are not part of the Hugging Face download yet; they are built with NIKA, in step 4 of [Record more tasks](#record-more-tasks). They come as one training file plus readable copies:
+The prompts are built with NIKA, in step 4 of [Record more tasks](#record-more-tasks), and stored in the dataset folder: `prompts_30k.jsonl` holds every prompt with its answer, and each task's `prompts_30k/` folder holds readable copies of its prompts, without the answer, and `build_checks.jsonl`, which records how each prompt was built and names the faulty device.
 
-```text
-prompts/
-├── prompts.jsonl                     one example per line, ready for training
-├── build_checks.jsonl                how each prompt was built; names the faulty device
-└── incidents/<fault_type>/<task_id>/
-    └── sample_01.txt ... sample_10.txt   readable copy, answer on the first line
-```
-
-`prompts.jsonl` uses the prompt-completion chat format that Hugging Face TRL reads for supervised fine-tuning and for reinforcement learning:
+`prompts_30k.jsonl` uses the prompt-completion chat format that Hugging Face TRL reads for supervised fine-tuning and for reinforcement learning:
 
 | Field | Content |
 | --- | --- |
@@ -179,7 +180,7 @@ Load it and split by recording, so that no recording appears on both sides:
 ```python
 from datasets import load_dataset
 
-ds = load_dataset("json", data_files="prompts/prompts.jsonl", split="train")
+ds = load_dataset("json", data_files="dataset/prompts_30k.jsonl", split="train")
 tasks = sorted(set(ds["task_id"]))
 test_tasks = set(tasks[::4])  # pick your own; whole tasks only
 train = ds.filter(lambda x: x["task_id"] not in test_tasks)
@@ -192,17 +193,17 @@ Keep `build_checks.jsonl` out of the model input.
 
 ![Topology of the dc_clos network: two spines, four leaves, one web server and two clients per rack](figures/example-topology.png)
 
-In task `dc_clos-0cee4113`, the labels say that `client_1_1` was given a wrong default gateway. The evidence shows it from three sides:
+In task `dc_clos-0cee4113`, `answer.json` says that `client_1_1` was given a wrong default gateway. The evidence shows it from three sides:
 
-- **Device state** of `client_1_1`, from `devices/client_1_1/routes.txt` and `neighbors.txt`: the default route points to an address with no answering neighbor.
+- **Device state** of `client_1_1`, from `full/devices/client_1_1/routes.txt` and `neighbors.txt`: the default route points to an address with no answering neighbor.
 
   ```text
   default via 10.0.1.254 dev eth0
   10.0.1.254 dev eth0 INCOMPLETE
   ```
 
-- **Network tests**, from `probes/`: after the fault, the ping mesh reports 9 unreachable host pairs, all involving `client_1_1`, and web checks from `client_1_1` fail for every server except the one in its own rack.
-- **Monitoring**, from `telemetry/prometheus/node_network_transmit_packets_total.csv`: apart from throughput tests to its own rack, `client_1_1` sends about 150 packets per minute after the fault instead of several thousand.
+- **Network tests**, from `full/probes/`: after the fault, the ping mesh reports 9 unreachable host pairs, all involving `client_1_1`, and web checks from `client_1_1` fail for every server except the one in its own rack.
+- **Monitoring**, from `full/telemetry/prometheus/node_network_transmit_packets_total.csv`: apart from throughput tests to its own rack, `client_1_1` sends about 150 packets per minute after the fault instead of several thousand.
 
 Task `dc_clos-366c1886` records the same network without a fault and has the same files, which makes it a useful comparison.
 
@@ -247,10 +248,10 @@ This part is for whoever produces the dataset. Set up [NIKA](../../README.md) fi
    uv run scripts/offline_recording/topology/draw_topology.py dataset
    ```
 
-4. Build the prompt variant.
+4. Build the prompts. They are written into the dataset folder.
 
    ```bash
-   uv run --with tiktoken python scripts/offline_recording/build_prompts.py dataset -o prompts --variants 10
+   uv run --with tiktoken python scripts/offline_recording/build_prompts.py dataset --samples 10
    ```
 
 5. Publish the folder. You need a Hugging Face token with write access to `nika-bench`; an interrupted upload resumes when you run the command again.
