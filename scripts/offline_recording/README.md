@@ -132,7 +132,7 @@ Each Prometheus CSV has a `time` column and one column per device or interface, 
 
 ## Prompts of about 30k tokens
 
-A prompt does not contain the whole recording. It shows a **sample**: 10 devices with 3 views each, chosen from the task's recording, plus summaries that cover the whole network. The sample always contains the views that prove the fault, mixed with views that have nothing to do with it, so a model has to find the evidence the way an engineer would.
+A prompt does not contain the whole recording. It shows a **sample**: 10 devices with 3 views each, chosen from the task's recording, plus summaries that cover the whole network. When there is a fault, the sample always contains the views that prove it, mixed with views that have nothing to do with it, so a model has to find the evidence the way an engineer would.
 
 ![From a recording to a prompt: the full recording on the left, one prompt with 10 sampled devices and 3 views each on the right](figures/sampling.png)
 
@@ -151,7 +151,7 @@ The 10 devices are chosen in three ways:
 
 A healthy task gets two decoy groups and no evidence group, so prompts with and without a fault have the same shape and length. Run-specific values (times, ages, IDs, process numbers, MAC addresses, keys and passwords) are masked or replaced with names that are consistent within one prompt.
 
-Each task yields 10 prompts that draw different samples. They share the evidence views, the network description and the network tests, so they are variants of one example, not 10 examples. Split training and evaluation data by `task_id`, never by prompt.
+Each task yields 10 prompts that draw different samples. They share the evidence views, the network description and the network tests, so they are 10 samples of one example, not 10 independent examples. Split training and evaluation data by `task_id`, never by prompt.
 
 The prompts are not part of the Hugging Face download yet; they are built with NIKA, in step 4 of [Record more tasks](#record-more-tasks). They come as one training file plus readable copies:
 
