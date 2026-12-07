@@ -30,7 +30,7 @@ from nika.mcp.gateway.session_registry import get_session
 from nika.benchmark_engine.protocol import AgentAccess
 from nika.mcp.gateway.lifecycle import SANDBOX_GATEWAY_BIND_HOST, GatewayLeases
 from nika.runtime.factory import resolve_backend
-from nika.utils.agent_session_id import make_agent_session_id
+from nika.utils.agent_session_id import make_agent_session_id, resolve_agent_session_id
 from nika.utils.logger import bind_session_dir, log_event
 from nika.utils.session import Session
 from nika.utils.session_store import SessionStore
@@ -255,6 +255,7 @@ def handle_mcp_attach(session_id: str, request: McpAttachRequest) -> McpAttachRe
     meta = SessionStore().get_session(session_id)
     if meta.get("status") != "running":
         raise ValueError(f"Session '{session_id}' is not running.")
+    resolve_agent_session_id(meta)
     public_host = (request.public_host or "").strip() or "127.0.0.1"
     logger.info(
         "mcp attach begin session_id=%s scenario=%s policy_mode=%s public_host=%s",

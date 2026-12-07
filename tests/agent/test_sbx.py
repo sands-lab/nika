@@ -34,7 +34,7 @@ from nika.agents.sandbox.sbx.proxy import (
 from nika.agents.sandbox.workspace import collect_artifacts, prepare_workspace
 from nika.run_config import default_run_config, reset_run_config, set_run_config
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("isolate_sbx_locks")]
 
 
 def _sbx_config(**overrides):
@@ -401,6 +401,7 @@ def test_open_session_collects_artifacts_when_policy_cleanup_fails(
     session_dir.mkdir()
     session = SimpleNamespace(
         session_id="sess-cleanup-failure",
+        agent_session_id="20260101-120000-a-cceeaa",
         session_dir=str(session_dir),
         task_description="diagnose",
         scenario_name="simple_bgp",
@@ -485,6 +486,7 @@ def test_open_session_preserves_host_submission_on_collect(tmp_path) -> None:
     )
     session = SimpleNamespace(
         session_id="sess-preserve-submit",
+        agent_session_id="20260101-120000-a-cceebb",
         session_dir=str(session_dir),
         task_description="diagnose",
         scenario_name="simple_bgp",
@@ -564,6 +566,7 @@ def test_sandbox_manifest_omits_host_session_dir(tmp_path) -> None:
     store.create_session(
         {
             "session_id": session_id,
+            "agent_session_id": "20260101-120000-a-cceecc",
             "lab_name": "lab",
             "scenario_name": "simple_bgp",
             "scenario_topo_size": None,
@@ -575,6 +578,7 @@ def test_sandbox_manifest_omits_host_session_dir(tmp_path) -> None:
     )
     session = SimpleNamespace(
         session_id=session_id,
+        agent_session_id="20260101-120000-a-cceecc",
         session_dir=str(session_dir),
         task_description="diagnose",
         scenario_name="simple_bgp",
@@ -610,7 +614,7 @@ def test_sandbox_manifest_omits_host_session_dir(tmp_path) -> None:
             task_json=text,
             runtime_env={},
             enable_skills=False,
-            agent_session_id=session_id,
+            agent_session_id=session.agent_session_id,
             workspace_dir=session_dir.parent / "agent_workspace",
         )
         try:

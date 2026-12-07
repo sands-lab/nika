@@ -181,7 +181,12 @@ def test_mcp_attach_serves_the_session_backend() -> None:
     from nika.remote import handlers
     from nika.remote.protocol import McpAttachRequest
 
-    meta = {"status": "running", "scenario_name": "isp_pdh", "backend": "containerlab"}
+    meta = {
+        "status": "running",
+        "scenario_name": "isp_pdh",
+        "backend": "containerlab",
+        "agent_session_id": "20260101-120000-a-abcdef",
+    }
     state = handlers.RemoteHandlerState()
     with (
         patch.object(handlers, "SessionStore") as store,
@@ -473,6 +478,7 @@ def test_attach_preserves_controller_policy_and_budget():
             "status": "running",
             "scenario_name": "dc_clos",
             "backend": "kathara",
+            "agent_session_id": "20260101-120000-a-abcdef",
         }
         handlers.handle_mcp_attach("session", request)
     assert attach.call_args.kwargs["access"] == policy

@@ -181,7 +181,7 @@ class SandboxManager:
             # Parallel trials share the host process environment, so resolving
             # it later from NIKA_MCP_GATEWAY_* can pick up a sibling's value.
             mcp_servers=build_sandbox_mcp_servers(
-                session_id=agent_sid,
+                agent_session_id=agent_sid,
                 scenario_name=scenario_name,
                 backend=backend,
                 gateway_agent_url=mcp_gateway_agent_url.rstrip("/"),
@@ -267,10 +267,10 @@ class SandboxManager:
         gateway_port: int,
         stream_output: bool,
     ) -> Iterator[SandboxSession]:
+        agent_sid = resolve_agent_session_id(session)
         backend = self.backend
         backend.ensure_available()
         spec = get_agent_spec(agent_type)
-        agent_sid = resolve_agent_session_id(session)
         session_dir = Path(session.session_dir).resolve()
 
         try:

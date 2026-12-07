@@ -27,6 +27,17 @@ SESSION_SERVERS = {
 
 
 @pytest.fixture
+def isolate_sbx_locks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tests with a simulated sbx daemon off the host's sandbox locks."""
+    from nika.agents.sandbox.locks import host_file_lock
+
+    monkeypatch.setattr(
+        "nika.agents.sandbox.sbx.client.host_file_lock",
+        lambda path: host_file_lock(tmp_path / path.name),
+    )
+
+
+@pytest.fixture
 def agent_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Callable[..., Path]]:

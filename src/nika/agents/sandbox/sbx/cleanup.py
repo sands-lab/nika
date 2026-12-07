@@ -36,7 +36,7 @@ def cleanup_sbx_for_session(
     from nika.agents.sandbox.workspace import opaque_agent_workspace_dir
     from nika.utils.agent_session_id import resolve_agent_session_id
 
-    agent_sid = resolve_agent_session_id(session_meta)
+    agent_sid = resolve_agent_session_id(session_meta, allow_internal=True)
     if not agent_sid:
         return None
 

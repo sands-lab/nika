@@ -247,10 +247,12 @@ class BenchmarkEngine:
         from nika.runtime.factory import resolve_backend
         from nika.runtime.meta import device_profile_for
         from nika.telemetry import telemetry_for_session
+        from nika.utils.agent_session_id import resolve_agent_session_id
         from nika.utils.session_store import SessionStore
 
         session_id = handle.session_id
         row = SessionStore().get_session(session_id)
+        resolve_agent_session_id(row)
         scenario = str(row.get("scenario_name") or "")
         backend = resolve_backend(row)
         servers = select_diagnosis_servers(

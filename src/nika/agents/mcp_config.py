@@ -30,12 +30,14 @@ from nika.benchmark_engine.protocol import AgentEndpoints, GatewayRequest
 from nika.mcp.registry import select_diagnosis_servers
 from nika.runtime.meta import device_profile_for
 from nika.telemetry import telemetry_for_session
+from nika.utils.agent_session_id import resolve_agent_session_id
 
 __all__ = [
     "MCPServerConfig",
     "SESSION_HEADER",
     "SESSION_TOKEN_HEADER",
     "agent_facing_mcp_session_id",
+    "agent_http_headers",
     "begin_submission_mcp_phase",
     "client_mcp_config",
     "engine_gateway",
@@ -51,23 +53,18 @@ PHASE_TOKEN_HEADER = "NIKA-Phase-Token"
 ENV_GATEWAY_PHASE_TOKEN = "NIKA_MCP_GATEWAY_PHASE_TOKEN"
 
 
-def agent_facing_mcp_session_id(session_id: str) -> str:
-    """Return the opaque agent handle for MCP headers when available.
+def agent_facing_mcp_session_id(
+    session_id: str, *, allow_internal: bool = False
+) -> str:
+    """Resolve a stored session's opaque ID. Host tools may use legacy IDs."""
+    from nika.utils.session_store import SessionStore
 
-    Callers may pass the canonical SessionStore id or the opaque id (no store
-    row). Missing ``agent_session_id`` falls back to ``session_id`` for
-    in-flight / legacy sessions.
-    """
     sid = (session_id or "").strip()
-    if not sid:
-        return sid
     try:
-        from nika.utils.agent_session_id import resolve_agent_session_id
-        from nika.utils.session_store import SessionStore
-
-        return resolve_agent_session_id(SessionStore().get_session(sid))
+        row = SessionStore().get_session(sid)
     except FileNotFoundError:
-        return sid
+        row = None
+    return resolve_agent_session_id(row, session_id=sid, allow_internal=allow_internal)
 
 
 @contextmanager
@@ -149,7 +146,15 @@ def select_session_servers(
 
 
 def session_http_headers(session_id: str) -> dict[str, str]:
-    agent_sid = agent_facing_mcp_session_id(session_id)
+    """Build MCP headers for a host client, including legacy sessions."""
+    return agent_http_headers(
+        agent_facing_mcp_session_id(session_id, allow_internal=True)
+    )
+
+
+def agent_http_headers(agent_session_id: str) -> dict[str, str]:
+    """Build MCP headers from an already resolved agent ID."""
+    agent_sid = resolve_agent_session_id(agent_session_id=agent_session_id)
     return {
         SESSION_HEADER: agent_sid,
         SESSION_TOKEN_HEADER: gateway_session_token(agent_sid),
@@ -187,10 +192,11 @@ def mcp_read_timeout_seconds() -> float:
 
 
 class MCPServerConfig:
-    def __init__(self, session_id: str):
+    def __init__(self, session_id: str, *, for_agent: bool = False):
         if not session_id:
             raise ValueError("session_id is required to start MCP servers.")
         self.session_id = session_id
+        self.for_agent = for_agent
 
     def load_http_config(
         self, server_names: list[str], *, base_url: str | None = None
@@ -201,11 +207,16 @@ class MCPServerConfig:
         host-facing gateway, ``NIKA_MCP_GATEWAY_URL``).
         """
         base = (base_url or _gateway_base_url()).rstrip("/")
+        headers = (
+            agent_http_headers(agent_facing_mcp_session_id(self.session_id))
+            if self.for_agent
+            else session_http_headers(self.session_id)
+        )
         return {
             name: {
                 "transport": "http",
                 "url": f"{base}/mcp/{name}/mcp",
-                "headers": session_http_headers(self.session_id),
+                "headers": dict(headers),
             }
             for name in server_names
         }
@@ -258,18 +269,19 @@ def load_session_mcp_config(
     *,
     backend: str | None = None,
     phase: str | None = None,
+    for_agent: bool = False,
 ) -> dict:
     """Session-scoped HTTP MCP config for a client on the host.
 
     With *phase*, only that phase's servers are returned (see
     :func:`~agent.utils.mcp_client.filter_phase_servers`).
+    Set *for_agent* when the client belongs to a host-run agent.
     """
     # ISP scenarios support both lab backends, and telemetry is chosen per
     # session. The gateway only mounts servers for what was actually started.
-    servers = MCPServerConfig(session_id=session_id).load_session_http_config(
-        scenario_name,
-        backend=backend,
-    )
+    servers = MCPServerConfig(
+        session_id=session_id, for_agent=for_agent
+    ).load_session_http_config(scenario_name, backend=backend)
     return servers if phase is None else filter_phase_servers(servers, phase)
 
 
@@ -378,7 +390,7 @@ def begin_submission_mcp_phase(session_id: str, diagnosis_report: str = "") -> d
     agent's diagnosis and submission steps.
     """
     # Agents / HTTP paths use the opaque handle; freeze/advance accept either key.
-    mcp_session_id = agent_facing_mcp_session_id(session_id)
+    mcp_session_id = agent_facing_mcp_session_id(session_id, allow_internal=True)
     # The gateway runs on the benchmark engine (or a NIKA Remote lab host); it
     # freezes the report there.
     base = _rewrite_gateway_base_for_client(

@@ -309,11 +309,14 @@ def test_early_report_continues_observation_before_freezing(
         ready.set()
 
     state.wait_for_progress = progress
-    monkeypatch.setattr("nika.workflows.schedule.scheduler_for", lambda _: state)
+    host_session_id = "unit-trial"
+    monkeypatch.setattr(
+        "nika.workflows.schedule.scheduler_for", {host_session_id: state}.get
+    )
     frozen = []
     monkeypatch.setattr(
         "nika.agents.mcp_config.begin_submission_mcp_phase",
-        lambda sid, report: frozen.append(report) or {},
+        lambda sid, report: frozen.append((sid, report)) or {},
     )
     prompts = []
 
@@ -329,10 +332,12 @@ def test_early_report_continues_observation_before_freezing(
     agent = SimpleNamespace(
         session_id="unit-session", run_diagnosis=diagnose, run_submission=submit
     )
-    asyncio.run(run_pipeline(agent, "Inspect this network"))
+    asyncio.run(
+        run_pipeline(agent, "Inspect this network", host_session_id=host_session_id)
+    )
     assert len(prompts) == 2
     assert "report 1" in prompts[1]
-    assert frozen == ["report 2"]
+    assert frozen == [(agent.session_id, "report 2")]
 
 
 def test_materialized_schedule_preserves_identity_and_per_event_truth(tmp_path):

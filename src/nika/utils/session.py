@@ -82,8 +82,20 @@ class Session:
         self._write_run_json({k: v for k, v in self.__dict__.items() if k != "store"})
 
     def resolve_agent_session_id(self) -> str:
-        """Agent-facing session handle; falls back to canonical when legacy."""
+        """Return the required opaque ID for an agent run."""
         return resolve_agent_session_id(self)
+
+    def load_running_session_by_agent_id(self, agent_session_id: str):
+        """Load host metadata for a native agent using its opaque ID."""
+        row = self.store.find_by_agent_session_id(agent_session_id)
+        if (
+            row is None
+            or row.get("status") != "running"
+            or resolve_agent_session_id(row) != agent_session_id
+        ):
+            raise ValueError("No running session matches the agent_session_id.")
+        self._apply_session_meta(row)
+        return self
 
     def load_running_session(self, session_id: str | None = None):
         try:

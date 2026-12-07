@@ -23,31 +23,23 @@ def resolve_agent_session_id(
     *,
     session_id: str | None = None,
     agent_session_id: str | None = None,
+    allow_internal: bool = False,
 ) -> str:
-    """Return agent-facing id, falling back to canonical ``session_id`` when absent.
+    """Return the opaque session ID. Host tools can opt into the legacy ID.
 
     Accepts a Session-like object, a metadata mapping, or explicit kwargs.
-    Legacy / in-flight sessions without ``agent_session_id`` keep working.
     """
-    if agent_session_id and str(agent_session_id).strip():
-        return str(agent_session_id).strip()
+    if isinstance(session_or_meta, Mapping):
+        stored_opaque = session_or_meta.get("agent_session_id")
+        stored_internal = session_or_meta.get("session_id")
+    else:
+        stored_opaque = getattr(session_or_meta, "agent_session_id", None)
+        stored_internal = getattr(session_or_meta, "session_id", None)
 
-    if session_or_meta is not None:
-        if isinstance(session_or_meta, Mapping):
-            opaque = session_or_meta.get("agent_session_id")
-            if opaque and str(opaque).strip():
-                return str(opaque).strip()
-            canonical = session_or_meta.get("session_id")
-            if canonical and str(canonical).strip():
-                return str(canonical).strip()
-        else:
-            opaque = getattr(session_or_meta, "agent_session_id", None)
-            if opaque and str(opaque).strip():
-                return str(opaque).strip()
-            canonical = getattr(session_or_meta, "session_id", None)
-            if canonical and str(canonical).strip():
-                return str(canonical).strip()
-
-    if session_id and str(session_id).strip():
-        return str(session_id).strip()
-    raise ValueError("Cannot resolve agent session id: no session identity provided.")
+    opaque = str(agent_session_id or "").strip() or str(stored_opaque or "").strip()
+    internal = str(stored_internal or "").strip() or str(session_id or "").strip()
+    if opaque and opaque != internal:
+        return opaque
+    if allow_internal and internal:
+        return internal
+    raise ValueError("The session requires a non-blank, distinct agent_session_id.")

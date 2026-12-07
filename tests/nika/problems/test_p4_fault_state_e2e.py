@@ -77,7 +77,7 @@ def exercise_fault(session_id: str, name: str, overrides: dict) -> dict:
             assert ping_ok(problem.runtime, "client_1", peer.ip)
         broken, results["symptom"] = symptom(problem, params)
         assert broken, results
-        oracle = OracleAgent(session_id, stream_output=False)
+        oracle = OracleAgent(session.resolve_agent_session_id(), stream_output=False)
         with engine_gateway(session_id, session.session_dir, GatewayRequest()):
             asyncio.run(
                 oracle.diagnose(
@@ -104,7 +104,7 @@ def exercise_fault(session_id: str, name: str, overrides: dict) -> dict:
     assert not problem.verify_fault(params)["verified"]
     # Keep the old injection record, then ask the actual Oracle to diagnose the
     # recovered network through MCP. It must abstain on this negative control.
-    oracle = OracleAgent(session_id, stream_output=False)
+    oracle = OracleAgent(session.resolve_agent_session_id(), stream_output=False)
     with engine_gateway(session_id, session.session_dir, GatewayRequest()):
         asyncio.run(oracle.diagnose("Diagnose the network using the available tools."))
     results["recovered_oracle"] = json.loads(

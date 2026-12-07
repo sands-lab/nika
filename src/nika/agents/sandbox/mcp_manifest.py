@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from nika.agents.mcp_config import select_session_servers, session_http_headers
+from nika.agents.mcp_config import agent_http_headers, select_session_servers
 
 
 def build_sandbox_mcp_servers(
     *,
-    session_id: str,
+    agent_session_id: str,
     scenario_name: str,
     backend: str | None,
     gateway_agent_url: str,
@@ -24,7 +24,7 @@ def build_sandbox_mcp_servers(
         telemetry=telemetry,
         device_profile=device_profile,
     )
-    headers = session_http_headers(session_id)
+    headers = agent_http_headers(agent_session_id)
     return {
         name: {
             "transport": "http",

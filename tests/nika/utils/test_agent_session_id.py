@@ -22,7 +22,10 @@ def test_make_agent_session_id_is_opaque_tagged() -> None:
 
 def test_resolve_falls_back_to_session_id_when_missing() -> None:
     assert (
-        resolve_agent_session_id({"session_id": "campus_lan__dhcp_missing_subnet__t01"})
+        resolve_agent_session_id(
+            {"session_id": "campus_lan__dhcp_missing_subnet__t01"},
+            allow_internal=True,
+        )
         == "campus_lan__dhcp_missing_subnet__t01"
     )
 
