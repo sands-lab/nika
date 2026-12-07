@@ -16,7 +16,7 @@ fault types, and the answer format.
   with the same shape, chosen at random.
 
     uv run --with tiktoken python scripts/offline_recording/build_prompts.py \
-        results/dataset -o results/dataset-30k --variants 5
+        results/dataset -o results/dataset-30k --samples 10
 """
 
 from __future__ import annotations
@@ -717,6 +717,38 @@ def qa(task: Task, evidence, meta, prompt) -> dict:
     }
 
 
+TRAINING_FIELDS = ("id", "task_id", "sample", "network", "fault_type", "tokens")
+
+
+def write_outputs(out: Path, rows: list[dict]) -> None:
+    """Training file, build checks, and readable copies grouped by incident type.
+
+    prompts.jsonl uses the prompt-completion chat format (Hugging Face TRL):
+    ``prompt`` is the user message, ``completion`` the reference answer as an
+    assistant message, and ``answer`` the same answer as an object for reward
+    functions. Build checks name the faulty device, so they live apart.
+    """
+    with (out / "prompts.jsonl").open("w") as fh:
+        for r in rows:
+            example = {k: r[k] for k in TRAINING_FIELDS}
+            example["prompt"] = [{"role": "user", "content": r["prompt"]}]
+            example["completion"] = [
+                {"role": "assistant", "content": json.dumps(r["answer"])}
+            ]
+            example["answer"] = r["answer"]
+            fh.write(json.dumps(example, ensure_ascii=False) + "\n")
+    with (out / "build_checks.jsonl").open("w") as fh:
+        for r in rows:
+            checks = {k: v for k, v in r.items() if k not in ("prompt", "answer")}
+            fh.write(json.dumps(checks, ensure_ascii=False) + "\n")
+    for r in rows:
+        folder = out / "incidents" / r["fault_type"] / r["task_id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"sample_{r['sample']:02d}.txt").write_text(
+            f"ANSWER: {json.dumps(r['answer'])}\n\n{r['prompt']}"
+        )
+
+
 def main() -> None:
     import tiktoken
 
@@ -725,7 +757,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("dataset", type=Path)
     parser.add_argument("-o", "--output", type=Path, required=True)
-    parser.add_argument("--variants", type=int, default=5)
+    parser.add_argument(
+        "--samples",
+        type=int,
+        default=10,
+        help="prompts per task, each a different sample",
+    )
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
     enc = tiktoken.get_encoding(ENCODING)
@@ -748,7 +785,11 @@ def main() -> None:
                 for c in t.label["root_causes"]
             ],
         }
-        for v in range(args.variants):
+        fault_type = (
+            "+".join(sorted({c["fault_type"] for c in answer["root_causes"]}))
+            or "healthy"
+        )
+        for v in range(args.samples):
             rng = random.Random(
                 int(
                     hashlib.sha256(f"{args.seed}:{t.id}:{v}".encode()).hexdigest()[:12],
@@ -758,9 +799,11 @@ def main() -> None:
             prompt, meta = build(t, evidence[t.id], patterns, rng, faults, enc)
             checks = qa(t, evidence[t.id], meta, prompt)
             row = {
-                "id": f"{t.id}__v{v}",
+                "id": f"{t.id}__sample_{v + 1:02d}",
                 "task_id": t.id,
+                "sample": v + 1,
                 "network": t.info.get("network"),
+                "fault_type": fault_type,
                 "prompt": prompt,
                 "answer": answer,
                 "tokens": meta["tokens"],
@@ -771,16 +814,7 @@ def main() -> None:
             }
             rows.append(row)
             review[t.id].append(row)
-    with (args.output / "prompts.jsonl").open("w") as fh:
-        for r in rows:
-            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-    (args.output / "review").mkdir(exist_ok=True)
-    for tid, lst in review.items():
-        with (args.output / "review" / f"{tid}.txt").open("w") as fh:
-            for r in lst:
-                fh.write(
-                    f"\n\n======== {r['id']}  ANSWER={json.dumps(r['answer'])}\n{r['prompt']}"
-                )
+    write_outputs(args.output, rows)
     print(f"{'task':28s} n  tokens min/max  proof  views  guess views/chars/random")
     for tid, lst in review.items():
         tok = [r["tokens"] for r in lst]

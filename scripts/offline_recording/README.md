@@ -153,7 +153,40 @@ A healthy task gets two decoy groups and no evidence group, so prompts with and 
 
 Each task yields 10 prompts that draw different samples. They share the evidence views, the network description and the network tests, so they are variants of one example, not 10 examples. Split training and evaluation data by `task_id`, never by prompt.
 
-The prompts are not part of the Hugging Face download yet; they are built with NIKA, in step 4 of [Record more tasks](#record-more-tasks). They are written to `prompts.jsonl`, one per line. Give the model only the `prompt` field and score its reply against `answer`, which has the format of the labels. The other fields record how the prompt was built, and some of them name the faulty device.
+The prompts are not part of the Hugging Face download yet; they are built with NIKA, in step 4 of [Record more tasks](#record-more-tasks). They come as one training file plus readable copies:
+
+```text
+prompts/
+├── prompts.jsonl                     one example per line, ready for training
+├── build_checks.jsonl                how each prompt was built; names the faulty device
+└── incidents/<fault_type>/<task_id>/
+    └── sample_01.txt ... sample_10.txt   readable copy, answer on the first line
+```
+
+`prompts.jsonl` uses the prompt-completion chat format that Hugging Face TRL reads for supervised fine-tuning and for reinforcement learning:
+
+| Field | Content |
+| --- | --- |
+| `prompt` | the prompt as one user message |
+| `completion` | the reference answer as one assistant message (JSON text) |
+| `answer` | the same answer as an object, for reward functions |
+| `task_id`, `sample` | the recording and the sample number (1 to 10) |
+| `network`, `fault_type` | for grouping; `fault_type` is `healthy` when there is no fault |
+| `tokens` | prompt length in `cl100k_base` tokens |
+
+Load it and split by recording, so that no recording appears on both sides:
+
+```python
+from datasets import load_dataset
+
+ds = load_dataset("json", data_files="prompts/prompts.jsonl", split="train")
+tasks = sorted(set(ds["task_id"]))
+test_tasks = set(tasks[::4])  # pick your own; whole tasks only
+train = ds.filter(lambda x: x["task_id"] not in test_tasks)
+test = ds.filter(lambda x: x["task_id"] in test_tasks)
+```
+
+Keep `build_checks.jsonl` out of the model input.
 
 ## Example: a wrong default gateway
 
