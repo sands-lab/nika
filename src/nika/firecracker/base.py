@@ -569,10 +569,10 @@ def _containerd_store() -> bool:
 
 
 def _vendor_images() -> list[str]:
-    """Router images this host prepared outside a registry pull.
+    """Local router images the Firecracker guest copies from the host.
 
-    RouterOS and XRd come from ``install.sh --with-vendor-images``; the SONiC
-    virtual switch is a build-pipeline download (``nika images prepare``).
+    ``install.sh --with-vendor-images`` prepares RouterOS and XRd.
+    ``nika images prepare`` pulls and tags the SONiC virtual switch.
     """
     from nika.net_env.utils.routeros.common import IMAGE as ROUTEROS_IMAGE
     from nika.net_env.utils.iosxr.common import IMAGE as XRD_IMAGE
