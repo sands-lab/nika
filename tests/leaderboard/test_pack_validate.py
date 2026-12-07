@@ -297,7 +297,7 @@ def _identity_path(package: Path) -> Path:
     return package / RESULTS_DIRNAME / IDENTITY_FILENAME
 
 
-def test_absent_fault_rejects_pack_and_trajectory_validation(mini_release_env) -> None:
+def test_absent_fault_warns_and_preserves_scores(mini_release_env) -> None:
     from nika.workflows.leaderboard.validate_trajectories import (
         validate_trajectory_package,
     )
@@ -325,28 +325,26 @@ def test_absent_fault_rejects_pack_and_trajectory_validation(mini_release_env) -
     with (session / "nika.jsonl").open("a") as handle:
         handle.write(event)
     original_metrics = (session / "eval_metrics.json").read_bytes()
-    with pytest.raises(LeaderboardPackError, match="fault_absent_at_cleanup"):
-        _pack(result_dir)
-    assert (session / "eval_metrics.json").read_bytes() == original_metrics
 
-    # Independent trajectory validation must catch an absent fault even when
-    # the scores package still contains clean flags.
     trajectory = packed.trajectories_dir / "trials" / session.name / "nika.jsonl"
     with trajectory.open("a") as handle:
         handle.write(event)
     report = validate_trajectory_package(packed.trajectories_dir)
-    assert not report.ok
-    assert any("fault_absent_at_cleanup" in error for error in report.errors)
+    assert report.ok, report.errors
+    assert any("WARNING_FAULT_ABSENT" in warning for warning in report.warnings)
 
+    repacked = pack_leaderboard_submission(
+        result_dir, metadata=_FULL_METADATA, readme_text=_DEFAULT_README
+    )
+    assert (session / "eval_metrics.json").read_bytes() == original_metrics
     result_path = (
-        packed.scores_dir / RESULTS_DIRNAME / "trials" / session.name / "result.json"
+        repacked.scores_dir / RESULTS_DIRNAME / "trials" / session.name / "result.json"
     )
     result = json.loads(result_path.read_text())
-    result["validity_flags"] = ["fault_absent_at_cleanup"]
-    _write_json(result_path, result)
-    report = validate_leaderboard_submission(packed.scores_dir, max_harness_rate=1.0)
-    assert not report.ok
-    assert any("fault_absent_at_cleanup" in error for error in report.errors)
+    assert "fault_absent_at_cleanup" in result["validity_flags"]
+    report = validate_leaderboard_submission(repacked.scores_dir)
+    assert report.ok, report.errors
+    assert any("WARNING_FAULT_ABSENT" in warning for warning in report.warnings)
 
 
 def test_cli_submit_generates_metadata_and_validates_offline(
@@ -1241,6 +1239,55 @@ def test_review_workflow_preserves_kb_and_reports_failures(
     assert (out / "audit-candidate.json").is_file()
     with pytest.raises(FileExistsError):
         review.review_trajectories(result_dir, out, command="reviewer")
+
+
+@pytest.mark.parametrize("opt_in", [None, "false", "true"])
+def test_ci_review_publishes_candidates_only_on_request(
+    mini_release_env, tmp_path, monkeypatch, opt_in
+):
+    from nika.audit import ci
+
+    _, result_dir = mini_release_env
+    scores = _pack(result_dir)
+    revision = "a" * 40
+    source = {"repo": "test/trajectories", "revision": revision, "path": scores.name}
+    trajectories = scores.parent / f"{scores.name}_trajectories"
+    out = tmp_path / "audit"
+    publications = []
+
+    def fetch(slug, release, destination, *, repo, revision):
+        (destination / "fetch-source.json").write_text(json.dumps(source))
+        return trajectories
+
+    def review(path, review_out, **kwargs):
+        review_out.mkdir()
+        summary = {"complete": True, "written": ["TEST-CANDIDATE"]}
+        (review_out / "summary.json").write_text(json.dumps(summary))
+        return summary
+
+    monkeypatch.setattr(ci, "fetch_trajectories", fetch)
+    monkeypatch.setattr(ci, "review_trajectories", review)
+    monkeypatch.setattr(
+        ci, "publish_proposals", lambda *args: publications.append(args)
+    )
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    if opt_in is None:
+        monkeypatch.delenv("AUDIT_PUBLISH_PROPOSALS", raising=False)
+    else:
+        monkeypatch.setenv("AUDIT_PUBLISH_PROPOSALS", opt_in)
+
+    assert ci.audit_package(
+        scores,
+        out,
+        REPO_ROOT,
+        trajectories_repo=source["repo"],
+        revision=revision,
+        review=True,
+    )
+    assert (out / "review/summary.json").is_file()
+    assert publications == (
+        [(scores, source, out / "review", trajectories)] if opt_in == "true" else []
+    )
 
 
 def test_ci_publication_deduplicates_issues_and_preserves_git_history(

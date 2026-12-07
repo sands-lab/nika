@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 
+from agent.cli.dsh.dsh_worker import sanitize_mcp_server_name
 from nika.audit.cohort import METRICS
 from nika.audit.kb import load_kb
 from nika.mcp.registry import MCP_SERVER_SPECS
@@ -25,3 +26,7 @@ def test_policy_allows_every_nika_mcp_server() -> None:
     policy = load_kb().policy
     for name in MCP_SERVER_SPECS:
         assert policy.server_regex.fullmatch(name), name
+        short = sanitize_mcp_server_name(name)
+        assert policy.server_regex.fullmatch(short), short
+    for unlisted in ("claude_ai_Gmail", "github", "filesystem", "task_extra"):
+        assert not policy.server_regex.fullmatch(unlisted), unlisted
