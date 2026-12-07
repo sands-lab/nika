@@ -155,6 +155,13 @@ def export(run_dirs: list[Path], out: Path) -> None:
         dest.mkdir()
         _copy_model_input(rec, dest)
 
+        # Older recordings skipped netflow.csv when no device exported flows;
+        # write the placeholder newer recordings have, so file sets match.
+        flows = dest / "telemetry" / "netflow.csv"
+        if (dest / "telemetry").exists() and not flows.exists():
+            flows.write_text(
+                "(no flow records: no device in this network exports flows)\n"
+            )
         task = json.loads((dest / "task.json").read_text())
         if "nodes" in task:
             task["devices"] = task.pop("nodes")

@@ -125,6 +125,19 @@ Each Prometheus CSV has a `time` column and one column per device or interface, 
 > [!IMPORTANT]
 > A whole task is too large for a language-model prompt. In the sample, one task holds 5.6 to 30 MB of text (roughly 1.4 to 7.6 million tokens), mostly one-second counters, flow records, and, in programmable-switch networks, per-packet measurements. Select files, downsample the counters, or summarize them before building a prompt.
 
+## Ready-made prompts of about 30k tokens
+
+If you want text that fits a language model directly, the prompt variant turns each task into 10 prompts of at most about 28,500 tokens (counted with the `cl100k_base` tokenizer). Each prompt holds the network description, summaries of the network tests before and after the alert, 10 devices with 3 views each, the list of fault types, and the answer format. `prompts.jsonl` has one prompt per line with its `answer`, in the same format as the labels.
+
+The prompts are built so that the answer has to be read from the evidence, not guessed from the layout:
+
+- The views that prove the fault are always included, and the same views are shown on two peer devices.
+- Every prompt also holds a decoy group: the evidence pattern of a task picked at random, placed on other devices and mirrored the same way. Prompts without a fault get two decoys, so prompts with and without a fault look alike.
+- Every device shows 3 views of similar size, chosen at random from the whole recording. Counters, logs and flows are summarized per device.
+- Run-specific values (times, ages, IDs, process numbers, MAC addresses, keys and passwords) are masked or replaced with names that are consistent within one prompt.
+
+The 10 prompts of a task come from the same recording, so split training and evaluation data by `task_id`, never by prompt.
+
 ## Example: a wrong default gateway
 
 ![Topology of the dc_clos network: two spines, four leaves, one web server and two clients per rack](figures/example-topology.png)
@@ -184,7 +197,13 @@ This part is for whoever produces the dataset. Set up [NIKA](../../README.md) fi
    uv run scripts/offline_recording/topology/draw_topology.py dataset
    ```
 
-4. Publish the folder. You need a Hugging Face token with write access to `nika-bench`; an interrupted upload resumes when you run the command again.
+4. Build the prompt variant.
+
+   ```bash
+   uv run --with tiktoken python scripts/offline_recording/build_prompts.py dataset -o prompts --variants 10
+   ```
+
+5. Publish the folder. You need a Hugging Face token with write access to `nika-bench`; an interrupted upload resumes when you run the command again.
 
    ```bash
    hf auth login
