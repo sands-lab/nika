@@ -163,6 +163,7 @@ class PhaseGateMiddleware:
                         tool_name=tool_name,
                         arguments=arguments,
                         node_roles=entry.node_roles,
+                        collector_nodes=entry.collector_nodes,
                     )
                     allowed, reason = decision.allowed, decision.reason
                 if allowed:

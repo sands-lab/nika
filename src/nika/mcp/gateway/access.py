@@ -6,14 +6,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from nika.benchmark_engine.protocol import AccessPolicy, AgentAccess
-from nika.runtime.spec import NodeRole
+from nika.runtime.spec import MachineInventory, NodeRole
 
 
 # MCP tool names are globally unique today.  The entries name every argument
 # that selects a lab node (string or list of strings); the gateway checks all
 # supplied targets before the server receives the call.  Tools that touch no
 # lab node map to ``()``.  A tool missing from this map is denied whenever the
-# role policy restricts nodes (fail closed).
+# policy or collector protection restricts nodes.
 TOOL_NODE_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "curl_web_test": ("host_name",),
     "iperf_test": ("client_host_name", "server_host_name"),
@@ -96,13 +96,14 @@ def decide_diagnosis_access(
     tool_name: str,
     arguments: dict[str, Any],
     node_roles: dict[str, str],
+    collector_nodes: frozenset[str] = frozenset(),
 ) -> AccessDecision:
     if not _matches(tool_name, list(policy.get("tools") or [])):
         return AccessDecision(False, "tool_not_allowed")
     allowed_ids = set(policy.get("node_ids") or [])
     allowed_roles = list(policy.get("node_roles") or [])
     unrestricted = "*" in allowed_roles
-    if tool_name not in TOOL_NODE_ARGUMENTS and not unrestricted:
+    if tool_name not in TOOL_NODE_ARGUMENTS and (not unrestricted or collector_nodes):
         return AccessDecision(False, "tool_targets_unknown")
     names: list[str] = []
     for key in TOOL_NODE_ARGUMENTS.get(tool_name, ()):
@@ -111,10 +112,12 @@ def decide_diagnosis_access(
             if not _argument_targets(value):
                 return AccessDecision(False, "explicit_targets_required")
         names.extend(_argument_targets(value))
-    # Under ``*`` every value passes, including IP addresses and names the
-    # scenario did not declare (the tool reports its own errors). A restricted
-    # policy can only vouch for declared nodes, so it denies anything else,
-    # explicit IP addresses included.
+    # Fixed targets let telemetry tools query collectors through their service
+    # APIs. Callers cannot select a collector as a direct target.
+    if collector_nodes.intersection(names):
+        return AccessDecision(False, "collector_target_denied", tuple(names))
+    # Wildcard roles allow undeclared targets such as IP addresses. Restricted
+    # roles require a declared identity.
     for name in () if unrestricted else names:
         role = node_roles.get(name)
         if role is None:
@@ -133,17 +136,28 @@ def decide_diagnosis_access(
     return AccessDecision(True, targets=targets)
 
 
-def node_roles_for_session(session_id: str) -> dict[str, str]:
-    """Load scenario-declared NodeRole identities without querying ground truth."""
-    from nika.utils.session_store import SessionStore
-    from nika.problems.rca.inventory import load_session_offline_net_env
+def session_node_access(row: dict) -> tuple[dict[str, str], frozenset[str]]:
+    """Read node roles and collector targets from the deployed lab metadata."""
+    metadata = row.get("metadata") or {}
+    if inventory := metadata.get("machine_identities"):
+        identities = MachineInventory.from_dict(inventory).nodes
+    else:
+        from nika.problems.rca.inventory import load_session_offline_net_env
 
-    env = load_session_offline_net_env(SessionStore().get_session(session_id))
-    return {
-        name: identity.role.value
-        for name, identity in getattr(env, "machine_identities", {}).items()
-        if identity.role in set(NodeRole)
+        identities = load_session_offline_net_env(row).machine_identities
+
+    # Shared telemetry records its collector in the deployment plan. INT
+    # collectors declare the telemetry capability as infrastructure nodes.
+    collectors = {
+        name
+        for name, identity in identities.items()
+        if identity.role is NodeRole.INFRASTRUCTURE
+        and "telemetry" in identity.capabilities
     }
+    if collector := (metadata.get("telemetry") or {}).get("collector"):
+        collectors.add(collector)
+    roles = {name: identity.role.value for name, identity in identities.items()}
+    return roles, frozenset(collectors)
 
 
 def configured_access() -> AgentAccess:

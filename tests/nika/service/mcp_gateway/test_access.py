@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from nika.mcp.gateway.access import decide_diagnosis_access
+from nika.benchmark_engine.protocol import AccessPolicy
+from nika.mcp.gateway.access import decide_diagnosis_access, session_node_access
 
 pytestmark = pytest.mark.unit
 
@@ -61,6 +62,124 @@ _RESTRICTED = {"tools": ["*"], "node_roles": ["host"], "node_ids": []}
 _ROLES = {"pc1": "host", "pc2": "host", "router1": "router", "onos": "controller"}
 
 
+@pytest.fixture
+def deployed_node_access() -> dict:
+    roles, collectors = session_node_access(
+        {
+            "metadata": {
+                "telemetry": {"collector": "telemetry_collector"},
+                "machine_identities": {
+                    "telemetry_collector": {
+                        "role": "infrastructure",
+                        "capabilities": ["linux", "netflow", "prometheus"],
+                    },
+                    "collector": {
+                        "role": "infrastructure",
+                        "capabilities": ["linux", "telemetry"],
+                    },
+                    "router1": {"role": "router"},
+                    "pc1": {"role": "host"},
+                    "switch1": {"role": "switch", "capabilities": ["telemetry"]},
+                    "telemetry_switch": {"role": "infrastructure"},
+                    "controller": {"role": "controller"},
+                    "dns": {"role": "service", "service_type": "dns"},
+                    "dhcp": {"role": "service", "service_type": "dhcp"},
+                    "routinator": {"role": "infrastructure", "capabilities": ["rtr"]},
+                },
+            },
+        }
+    )
+    return {"node_roles": roles, "collector_nodes": collectors}
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("exec_shell", {"host_name": "telemetry_collector"}),
+        ("sonic_exec_cli", {"device_name": "telemetry_collector"}),
+        ("iosxr_exec", {"router_name": "telemetry_collector"}),
+        ("packet_capture_start", {"device": "telemetry_collector"}),
+        ("run_pingmesh_snapshot", {"sources": ["pc1", "collector"]}),
+        ("exec_shell", {"host_name": "collector"}),
+    ],
+)
+def test_default_policy_denies_direct_collector_targets(
+    deployed_node_access, tool, arguments
+) -> None:
+    decision = decide_diagnosis_access(
+        policy=AccessPolicy().model_dump(),
+        tool_name=tool,
+        arguments=arguments,
+        **deployed_node_access,
+    )
+    assert (decision.allowed, decision.reason) == (False, "collector_target_denied")
+
+
+@pytest.mark.parametrize(
+    ("tool", "collector"),
+    [
+        ("prometheus_query", "telemetry_collector"),
+        ("netflow_query", "telemetry_collector"),
+        ("syslog_query", "telemetry_collector"),
+        ("int_query_telemetry", "collector"),
+    ],
+)
+def test_collector_queries_honor_tool_and_role_allowlists(
+    deployed_node_access, tool, collector
+) -> None:
+    def decide(policy: AccessPolicy):
+        return decide_diagnosis_access(
+            policy=policy.model_dump(),
+            tool_name=tool,
+            arguments={},
+            **deployed_node_access,
+        )
+
+    default = decide(AccessPolicy())
+    assert (default.allowed, default.targets) == (True, (collector,))
+    assert decide(AccessPolicy(tools=[tool], node_roles=["infrastructure"])).allowed
+    assert decide(AccessPolicy(tools=["exec_shell"])).reason == "tool_not_allowed"
+    assert decide(AccessPolicy(node_roles=["router"])).reason == "node_not_allowed"
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        "router1",
+        "pc1",
+        "switch1",
+        "telemetry_switch",
+        "controller",
+        "dns",
+        "dhcp",
+        "routinator",
+    ],
+)
+def test_default_policy_allows_shell_on_lab_devices(deployed_node_access, node) -> None:
+    assert decide_diagnosis_access(
+        policy=AccessPolicy().model_dump(),
+        tool_name="exec_shell",
+        arguments={"host_name": node},
+        **deployed_node_access,
+    ).allowed
+
+
+def test_collector_protection_applies_with_explicit_node_id(
+    deployed_node_access,
+) -> None:
+    decision = decide_diagnosis_access(
+        policy=AccessPolicy(
+            tools=["exec_shell"],
+            node_roles=["router"],
+            node_ids=["telemetry_collector"],
+        ).model_dump(),
+        tool_name="exec_shell",
+        arguments={"host_name": "telemetry_collector"},
+        **deployed_node_access,
+    )
+    assert (decision.allowed, decision.reason) == (False, "collector_target_denied")
+
+
 def test_every_registered_tool_declares_its_targets() -> None:
     """Unmapped tools are denied under restricted policies, so map them all."""
     from importlib import import_module
@@ -78,11 +197,21 @@ def test_every_registered_tool_declares_its_targets() -> None:
                 assert arg in tool.parameters["properties"], (tool.name, arg)
 
 
-def test_restricted_policy_fails_closed_for_unmapped_tool() -> None:
+def test_unmapped_tools_require_unrestricted_node_access(deployed_node_access) -> None:
     decision = decide_diagnosis_access(
         policy=_RESTRICTED, tool_name="new_tool", arguments={}, node_roles=_ROLES
     )
     assert (decision.allowed, decision.reason) == (False, "tool_targets_unknown")
+    with_collectors = decide_diagnosis_access(
+        policy=AccessPolicy().model_dump(),
+        tool_name="new_tool",
+        arguments={},
+        **deployed_node_access,
+    )
+    assert (with_collectors.allowed, with_collectors.reason) == (
+        False,
+        "tool_targets_unknown",
+    )
     assert decide_diagnosis_access(
         policy={"tools": ["*"], "node_roles": ["*"], "node_ids": []},
         tool_name="new_tool",

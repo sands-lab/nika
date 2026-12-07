@@ -25,7 +25,6 @@ def int_query_telemetry(
     """Return a bounded page of INT-MX traces, newest page first.
 
     Follow next_offset with the same filters and a fixed end_time to read older traces.
-    Inspect oversized traces on the collector with exec_shell and select the required hop fields.
     """
     rows = KatharaTelemetryAPI(lab_name=get_lab_name()).int_query_telemetry(
         start_time=start_time,
@@ -45,7 +44,7 @@ def int_query_telemetry(
     while rows and len(json.dumps(page, indent=2)) > 7000:
         if len(rows) == 1:
             return {
-                "error": "Trace exceeds the output budget; use exec_shell on the collector to inspect selected hop fields",
+                "error": "Trace exceeds the output budget.",
                 "trace": {
                     key: rows[0].get(key)
                     for key in (

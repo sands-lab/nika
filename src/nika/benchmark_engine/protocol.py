@@ -198,7 +198,7 @@ class FaultCheck(_Reply):
 
 
 class AccessPolicy(_Request):
-    """What the agent may touch during diagnosis; ``*`` allows everything."""
+    """Diagnosis tool and node allowlists. The gateway protects collector targets."""
 
     tools: list[str] = Field(default_factory=lambda: ["*"])
     node_roles: list[str] = Field(default_factory=lambda: ["*"])
