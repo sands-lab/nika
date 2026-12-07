@@ -4,8 +4,8 @@ This dataset lets you train and evaluate models that troubleshoot IP networks fr
 
 The data comes in two forms:
 
-- **Full recordings** (`full/`): everything recorded, from every device of the network. One task holds millions of tokens of text, so use them to build your own inputs or features.
-- **Prompts** (`prompts_30k.jsonl`) of at most about 28,500 tokens: each prompt shows a sample of one recording (some devices and some of their views) that, when there is a fault, always contains its evidence. Use them to feed a language model directly. See [Prompts of about 30k tokens](#prompts-of-about-30k-tokens).
+- **Full recordings**: everything recorded, from every device of the network. One task holds millions of tokens of text, so use them to build your own inputs or features.
+- **Prompts** of up to about 28,500 tokens, ready for a language model: each prompt shows a sample of one recording, a subset of its devices, that always contains the evidence of the fault when there is one. Each task has 10 prompts with different samples. See [Prompts of about 30k tokens](#prompts-of-about-30k-tokens).
 
 A model reads a task's evidence and answers three questions; each task's `answer.json` holds the reference answers:
 
@@ -64,7 +64,7 @@ hf download nika-bench/nika-incident-recordings --repo-type dataset --local-dir 
     --include "incidents/bgp_hijacking/*" --include index.csv
 ```
 
-To fetch only the prompts and not the full recordings, use `--include prompts_30k.jsonl`.
+To fetch only the prompts, without the full recordings, use `--include prompts_30k.jsonl` instead.
 
 ## Dataset layout
 
@@ -72,7 +72,7 @@ To fetch only the prompts and not the full recordings, use `--include prompts_30
 dataset/
 ├── README.md                        this page, with the figures in figures/
 ├── index.csv                        one row per task: fault type, network, size, times, path
-├── prompts_30k.jsonl                all prompts, one example per line, ready for training
+├── prompts_30k.jsonl                all prompts with their answers, one per line
 └── incidents/<fault_type>/<task_id>/
     ├── answer.json                  the answer, with the fault time
     ├── topology.png                 network diagram
@@ -85,19 +85,21 @@ dataset/
     │   ├── probes/                  ping mesh, web and DNS checks, throughput tests, traceroutes
     │   └── before_fault/devices/    device state 30 s before the fault
     └── prompts_30k/
-        ├── sample_01.txt ... sample_10.txt   the task's prompts, readable
+        ├── sample_01.txt ... sample_10.txt   the task's 10 prompts as plain text, without the answer
         └── build_checks.jsonl       how each prompt was built; names the faulty device
 ```
 
-`<fault_type>` is `healthy` for a task without a fault and joins several fault types with `+`. Because the folder path and `index.csv` name the fault type, feed a model the contents of `full/` or `prompts_30k/`, never file paths. Keep `answer.json` and `build_checks.jsonl` out of the model input as well.
+`<fault_type>` is `healthy` for a task without a fault; a task with several faults joins their types with `+`. Task IDs such as `dc_clos-0cee4113` name the network, never the fault.
 
-Leave out `full/before_fault/` by default: comparing it with the end state makes configuration faults much easier to spot. Include it only when you evaluate diagnosis with a known pre-fault snapshot, and report that choice.
+Keep out of the model input:
 
-Task IDs such as `dc_clos-0cee4113` name the network, never the fault.
+- `answer.json` and `build_checks.jsonl`, which hold the answer.
+- File paths and `index.csv`, which name the fault type. Give a model file contents only.
+- `full/before_fault/`, by default: comparing it with the end state makes configuration faults much easier to spot. Include it only when you evaluate diagnosis with a known pre-fault snapshot, and report that choice.
 
 ## Explore it in your browser
 
-The dataset explorer shows each task's topology, device state, and charts on a shared time axis, and keeps the answer hidden until you reveal it. Build it with Docker straight from GitHub and point it at the downloaded folder:
+The dataset explorer is a local web dashboard. It shows each task's topology, device state, monitoring data and network tests on a shared time axis, and its prompts, and keeps the answer hidden until you reveal it. Build it with Docker straight from GitHub and point it at the downloaded folder:
 
 ```bash
 docker build -t nika-dataset-explorer \
@@ -105,11 +107,11 @@ docker build -t nika-dataset-explorer \
 docker run --rm -p 8050:8050 -v "$PWD/dataset:/data:ro" nika-dataset-explorer
 ```
 
-Then open <http://localhost:8050>.
+Then open <http://localhost:8050>. The [explorer README](explorer/README.md) explains how to run it without Docker and what you can do in it.
 
 ![Dataset explorer: task list, topology graph, timeline with the alert, and per-second traffic rates](explorer/docs/screenshots/overview.png)
 
-## Use the dataset
+## Use the full recordings
 
 Load the task index, one task's answer for scoring, and its evidence with pandas:
 
@@ -132,7 +134,7 @@ rx = pd.read_csv(task / "telemetry/prometheus/node_network_receive_bytes_total.c
 pings = pd.read_json(task / "probes/pingmesh.jsonl", lines=True)
 ```
 
-`answer.json` has `is_anomaly`, `fault_category`, and `root_causes`, a list of `fault_type` and `component` pairs (for example `node/client_1_1`); a healthy task has `is_anomaly` set to `false` and an empty list. `fault_injected_at` is the fault time. `oracle_input` holds the inputs of NIKA's reference diagnosis, which the prompt builder uses.
+`answer.json` has `is_anomaly`, `fault_category`, and `root_causes`, a list of `fault_type` and `component` pairs. A component is a device (`node/client_1_1`) or one of its interfaces (`interface/br1_edge/wg_hq`); a task can list several. A healthy task has `is_anomaly` set to `false`, an empty list, and `null` in the other fields. `fault_injected_at` is the fault time, and `oracle_input` records how the fault was introduced.
 
 Each Prometheus CSV has a `time` column and one column per device or interface, such as `client_1_1{device=eth0}`. Columns named `*_total` are cumulative counters: to get a rate, subtract consecutive values and divide by the time between them.
 
@@ -141,7 +143,7 @@ Each Prometheus CSV has a `time` column and one column per device or interface, 
 
 ## Prompts of about 30k tokens
 
-A prompt does not contain the whole recording. It shows a **sample**: 10 devices with 3 views each, chosen from the task's recording, plus summaries that cover the whole network. When there is a fault, the sample always contains the views that prove it, mixed with views that have nothing to do with it, so a model has to find the evidence the way an engineer would.
+A whole recording does not fit in a prompt, so each prompt shows a **sample** of it: 10 devices with 3 **views** each, plus summaries that cover the whole network. A view is one device-state file, such as the routing table, or a summary of one device's counters, logs or flows. When there is a fault, the sample always contains the views that prove it, mixed with views that have nothing to do with it, so a model has to find the evidence the way an engineer would.
 
 ![From a recording to a prompt: the full recording on the left, one prompt with 10 sampled devices and 3 views each on the right](figures/sampling.png)
 
@@ -149,12 +151,12 @@ Every prompt has the same four parts:
 
 1. The network description.
 2. Network tests over the whole network (ping mesh, web and DNS checks, throughput tests), summarized before and after the alert.
-3. 10 devices with 3 views each. A view is one device-state file or a per-device summary of its counters, logs or flows. Every view is cut to a similar size, so no device stands out by the amount of text.
+3. The 10 sampled devices with 3 views each. Every view is cut to a similar size, so no device stands out by the amount of text.
 4. The list of fault types and the answer format.
 
 The 10 devices are chosen in three ways:
 
-- **Evidence group**: the views that prove the fault, on the device that holds them, and the same views on 2 peer devices of the same role. They come from NIKA's reference diagnosis of the fault; for a wrong default gateway, for example, these are the PC's routes, neighbors and interfaces.
+- **Evidence group**: the views that prove the fault, on the device that holds them, and the same views on 2 peer devices of the same role. They are the views an engineer would check to confirm this fault; for a wrong default gateway, for example, the PC's routes, neighbors and interfaces.
 - **Decoy group**: the evidence pattern of another task, picked at random, placed on other devices and mirrored the same way. It shows what an evidence group looks like when nothing is wrong there.
 - **Random devices and views** fill the remaining slots, chosen from the whole recording.
 
@@ -162,20 +164,18 @@ A healthy task gets two decoy groups and no evidence group, so prompts with and 
 
 Each task yields 10 prompts that draw different samples. They share the evidence views, the network description and the network tests, so they are 10 samples of one example, not 10 independent examples. Split training and evaluation data by `task_id`, never by prompt.
 
-The prompts are built with NIKA, in step 4 of [Record more tasks](#record-more-tasks), and stored in the dataset folder: `prompts_30k.jsonl` holds every prompt with its answer, and each task's `prompts_30k/` folder holds readable copies of its prompts, without the answer, and `build_checks.jsonl`, which records how each prompt was built and names the faulty device.
-
 `prompts_30k.jsonl` uses the prompt-completion chat format that Hugging Face TRL reads for supervised fine-tuning and for reinforcement learning:
 
 | Field | Content |
 | --- | --- |
 | `prompt` | the prompt as one user message |
 | `completion` | the reference answer as one assistant message (JSON text) |
-| `answer` | the same answer as an object, for reward functions |
-| `task_id`, `sample` | the recording and the sample number (1 to 10) |
+| `answer` | the same answer as an object, for reward functions: `is_anomaly` and `root_causes` with `resource_id` and `fault_type` |
+| `id`, `task_id`, `sample` | the prompt, its task and the sample number (1 to 10) |
 | `network`, `fault_type` | for grouping; `fault_type` is `healthy` when there is no fault |
 | `tokens` | prompt length in `cl100k_base` tokens |
 
-Load it and split by recording, so that no recording appears on both sides:
+Load it with Hugging Face `datasets` and split by task, so that no task appears on both sides:
 
 ```python
 from datasets import load_dataset
@@ -186,8 +186,6 @@ test_tasks = set(tasks[::4])  # pick your own; whole tasks only
 train = ds.filter(lambda x: x["task_id"] not in test_tasks)
 test = ds.filter(lambda x: x["task_id"] in test_tasks)
 ```
-
-Keep `build_checks.jsonl` out of the model input.
 
 ## Example: a wrong default gateway
 
@@ -205,21 +203,23 @@ In task `dc_clos-0cee4113`, `answer.json` says that `client_1_1` was given a wro
 - **Network tests**, from `full/probes/`: after the fault, the ping mesh reports 9 unreachable host pairs, all involving `client_1_1`, and web checks from `client_1_1` fail for every server except the one in its own rack.
 - **Monitoring**, from `full/telemetry/prometheus/node_network_transmit_packets_total.csv`: apart from throughput tests to its own rack, `client_1_1` sends about 150 packets per minute after the fault instead of several thousand.
 
-Task `dc_clos-366c1886` records the same network without a fault and has the same files, which makes it a useful comparison.
+Task `dc_clos-366c1886` records the same network without a fault and has the same files, which makes it a useful comparison. Every network in the sample has such a healthy task.
 
 ## Networks in the sample
 
-| Task | Network | Fault |
-| --- | --- | --- |
-| `dc_clos-366c1886` | Data center leaf-spine fabric with BGP | none (healthy) |
-| `dc_clos-0cee4113` | Data center leaf-spine fabric with BGP | wrong default gateway on a PC |
-| `campus_lan-37b38822` | Campus network with OSPF, DHCP, DNS, web servers and a load balancer | rogue DHCP options point PCs to a wrong DNS server |
-| `enterprise_branch-f34d86d9` | Branch offices connected by WireGuard VPN tunnels | wrong VPN peer key |
-| `isp_abilene-f4518f14` | Internet-provider backbone modeled on the US Abilene network (IS-IS, SONiC routers) | IS-IS authentication mismatch between two routers |
-| `k8s_lab-b7b160ba` | Kubernetes cluster behind a BGP data center network | cluster DNS cut off by a firewall rule |
-| `p4_dc_fabric-e5ae4e69` | Data center fabric of programmable (P4) switches | missing forwarding table entry |
-| `p4_dc_gateway-289fb50c` | Programmable (P4) gateway with load balancing and packet-level measurements | TCP SYN flood from a client |
-| `sdn_l3_clos-3f56d2a0` | Switches programmed by a central controller (OpenFlow, ONOS) | a higher-priority forwarding rule hides the intended one |
+The sample holds 18 tasks. Each row pairs a task with a fault and a healthy task of the same network.
+
+| Network | Task with a fault | Fault | Healthy task |
+| --- | --- | --- | --- |
+| Data center leaf-spine fabric (BGP) | `dc_clos-0cee4113` | wrong default gateway on a PC | `dc_clos-366c1886` |
+| Campus network with DHCP, DNS, web servers and a load balancer (OSPF) | `campus_lan-37b38822` | rogue DHCP options point PCs to a wrong DNS server | `campus_lan-18c9eca7` |
+| Branch offices connected by VPN tunnels (WireGuard) | `enterprise_branch-f34d86d9` | wrong VPN peer key | `enterprise_branch-90e02097` |
+| Internet-provider backbone modeled on the US Abilene network (IS-IS, SONiC routers) | `isp_abilene-f4518f14` | IS-IS authentication mismatch between two routers | `isp_abilene-4c3b2e97` |
+| The same backbone with BGP between its routers (IS-IS, BGP, FRRouting routers) | `isp_abilene-da4e0cf1` | a router announces a prefix it does not own (BGP hijack) | `isp_abilene-d10d5706` |
+| Kubernetes cluster behind a data center network (BGP) | `k8s_lab-b7b160ba` | cluster DNS cut off by a firewall rule | `k8s_lab-32804999` |
+| Data center fabric of programmable switches (P4) | `p4_dc_fabric-e5ae4e69` | missing forwarding table entry | `p4_dc_fabric-ca84867b` |
+| Programmable gateway with load balancing and packet-level measurements (P4) | `p4_dc_gateway-289fb50c` | TCP SYN flood from a client | `p4_dc_gateway-5f284e9d` |
+| Switches programmed by a central controller (OpenFlow, ONOS) | `sdn_l3_clos-3f56d2a0` | a higher-priority forwarding rule hides the intended one | `sdn_l3_clos-87fe5603` |
 
 ---
 
@@ -234,14 +234,14 @@ This part is for whoever produces the dataset. Set up [NIKA](../../README.md) fi
        dc_clos:host_incorrect_gateway:s dc_clos:healthy:s -o recording.yaml
    ```
 
-2. Record them. The first variable turns on one-second monitoring.
+2. Record them. `NIKA_TELEMETRY_PROFILE=fine` turns on one-second monitoring.
 
    ```bash
    NIKA_TELEMETRY_PROFILE=fine uv run nika benchmark run \
        --config recording.yaml --agent recorder --result_dir results/recording -y
    ```
 
-3. Build the dataset folder and draw the topologies. The export also writes the Hugging Face dataset card (`README.md`) and copies the figures it needs.
+3. Build the dataset folder and draw the topologies. The export accepts several result folders, and also writes the Hugging Face dataset card (`README.md`) with the figures it needs.
 
    ```bash
    uv run python scripts/offline_recording/export_dataset.py results/recording -o dataset
@@ -261,4 +261,4 @@ This part is for whoever produces the dataset. Set up [NIKA](../../README.md) fi
    hf upload nika-bench/nika-incident-recordings dataset . --repo-type dataset
    ```
 
-The [dry-run task list](dryrun.yaml) is the selection behind the sample. [`figures/make_figures.py`](figures/make_figures.py) redraws the figures on this page from their PowerPoint sources.
+The task lists [`dryrun.yaml`](dryrun.yaml), [`healthy_recording.yaml`](healthy_recording.yaml) and [`isp_recording.yaml`](isp_recording.yaml) are the selection behind the sample. [`figures/make_figures.py`](figures/make_figures.py) redraws the figures on this page from their PowerPoint sources.

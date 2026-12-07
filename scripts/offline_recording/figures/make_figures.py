@@ -354,7 +354,7 @@ def timeline() -> Presentation:
         cy + 0.06,
         5.6,
         0.6,
-        "Healthy tasks get an alert on the same schedule.\nThe exact fault time is only in the labels.",
+        "Healthy tasks get an alert on the same schedule.\nThe exact fault time is only in answer.json.",
         size=11,
         color=MUTED,
     )
