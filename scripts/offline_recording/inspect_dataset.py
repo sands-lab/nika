@@ -2,14 +2,16 @@
 
     uv run python scripts/offline_recording/inspect_dataset.py dataset
 
-Every task of the same network must contain the same files; otherwise the
-file list alone could reveal the fault.
+Every task of the same deployment (network, devices and their capabilities)
+must contain the same files; otherwise the file list alone could reveal the
+fault.
 """
 
 from __future__ import annotations
 
 import collections
 import csv
+import json
 import sys
 from pathlib import Path
 
@@ -40,7 +42,14 @@ def main(root: Path) -> int:
             print(f"    {key:28s} ~{size / 4e3:8.0f} k tokens")
         if bad:
             print(f"    files with failed commands: {bad[:10]}")
-        by_network[row["network"]].append(
+        info = json.loads((task / "task.json").read_text())
+        deployment = (
+            row["network"],
+            tuple(
+                sorted((d["name"], *sorted(d["capabilities"])) for d in info["devices"])
+            ),
+        )
+        by_network[deployment].append(
             (task_id, {str(f.relative_to(task)) for f in files})
         )
     leaks = 0
@@ -51,10 +60,10 @@ def main(root: Path) -> int:
             if diff:
                 leaks += 1
                 print(
-                    f"FILE-SET DIFFERENCE {network}: {ref_id} vs {task_id}: {diff[:8]}"
+                    f"FILE-SET DIFFERENCE {network[0]}: {ref_id} vs {task_id}: {diff[:8]}"
                 )
     print(
-        "file sets identical within each network"
+        "file sets identical within each deployment"
         if not leaks
         else f"{leaks} file-set differences"
     )

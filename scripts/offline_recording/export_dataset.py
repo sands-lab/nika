@@ -112,6 +112,24 @@ def _segments(description: str) -> list[list[dict[str, str]]]:
     return _topology_segments(description)
 
 
+def _oracle_input(trial: Path, run: dict) -> list[dict]:
+    """Failure, environment parameters, and inject parameters of each injected fault."""
+    try:
+        plan = json.loads((trial / "schedule.json").read_text())
+    except (OSError, ValueError):
+        return []
+    return [
+        {
+            "problem": event["problem"],
+            "scenario": run["scenario_name"],
+            "scenario_params": run.get("scenario_params") or {},
+            "inject": event.get("inject") or {},
+        }
+        for event in plan.get("events") or []
+        if event.get("problem")
+    ]
+
+
 def _copy_model_input(rec: Path, dest: Path) -> None:
     for item in rec.iterdir():
         if item.name.startswith("_"):
@@ -158,6 +176,8 @@ def export(run_dirs: list[Path], out: Path) -> None:
                 for c in gt.get("root_causes", [])
             ],
             "fault_injected_at": rec_meta.get("injection_finished"),
+            # Inputs of the reference diagnosis (nika.agents.oracle.plan.fault_plan).
+            "oracle_input": _oracle_input(trial, run),
         }
         (out / "labels" / f"{task_id}.json").write_text(
             json.dumps(label, indent=1) + "\n"

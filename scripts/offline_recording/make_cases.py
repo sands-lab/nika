@@ -32,7 +32,13 @@ DEPLOY_KEYS = (
 )
 
 
-def _pool_case(scenario: str, failure: str, size: str | None, index: int) -> dict:
+def _pool_case(
+    scenario: str,
+    failure: str,
+    size: str | None,
+    index: int,
+    profile: str | None = None,
+) -> dict:
     path = POOL / scenario / f"{failure}.yaml"
     doc = yaml.safe_load(path.read_text())
     block = doc.get("failure") or doc.get("healthy") or doc
@@ -45,6 +51,9 @@ def _pool_case(scenario: str, failure: str, size: str | None, index: int) -> dic
         raise SystemExit(f"{path}: no cases")
     # Licensed vendor images (IOS XR, RouterOS) are left out of recordings.
     cases = [c for c in cases if c.get("device_profile") not in LICENSED]
+    if profile:
+        # Cases without a device profile run the environment's default (FRR on Kathara).
+        cases = [c for c in cases if c.get("device_profile", "frr") == profile]
     matches = [
         c for c in cases if size in (None, "") or c.get("topo_size") in (size, None)
     ]
@@ -55,9 +64,14 @@ def _pool_case(scenario: str, failure: str, size: str | None, index: int) -> dic
 
 
 def recording_task(
-    scenario: str, failure: str, size: str | None, index: int, baseline: int
+    scenario: str,
+    failure: str,
+    size: str | None,
+    index: int,
+    baseline: int,
+    profile: str | None = None,
 ) -> dict:
-    case = _pool_case(scenario, failure, size, index)
+    case = _pool_case(scenario, failure, size, index, profile)
     task: dict = {"scenario": scenario}
     task.update({k: case[k] for k in DEPLOY_KEYS if k in case})
     if case.get("traffic"):
@@ -81,6 +95,9 @@ def main() -> None:
     parser.add_argument("selectors", nargs="+", help="scenario:failure[:size[:index]]")
     parser.add_argument("-o", "--output", required=True)
     parser.add_argument("--baseline", type=int, default=BASELINE_SEC)
+    parser.add_argument(
+        "--device-profile", help="only pick cases with this router platform, e.g. frr"
+    )
     args = parser.parse_args()
     tasks = []
     for sel in args.selectors:
@@ -88,7 +105,11 @@ def main() -> None:
         scenario, failure = parts[0], parts[1]
         size = parts[2] if len(parts) > 2 else None
         index = int(parts[3]) if len(parts) > 3 else 0
-        tasks.append(recording_task(scenario, failure, size, index, args.baseline))
+        tasks.append(
+            recording_task(
+                scenario, failure, size, index, args.baseline, args.device_profile
+            )
+        )
     Path(args.output).write_text(yaml.safe_dump({"cases": tasks}, sort_keys=False))
     print(f"wrote {len(tasks)} recording tasks to {args.output}")
 
