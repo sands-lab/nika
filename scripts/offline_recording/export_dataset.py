@@ -124,7 +124,12 @@ def _oracle_input(trial: Path, run: dict) -> list[dict]:
         {
             "problem": event["problem"],
             "scenario": run["scenario_name"],
-            "scenario_params": run.get("scenario_params") or {},
+            # The run's local working directory is not needed and names the host's paths.
+            "scenario_params": {
+                k: v
+                for k, v in (run.get("scenario_params") or {}).items()
+                if k != "runtime_workdir"
+            },
             "inject": event.get("inject") or {},
         }
         for event in plan.get("events") or []
