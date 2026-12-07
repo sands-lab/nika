@@ -37,13 +37,24 @@ header int_mx_h {
     bit<8> originalProtocol; bit<16> flowId; bit<16> packetId;
 }
 
+// Only the local egress mirror emits this header.
+header hop_report_h {
+    bit<16> ingress; bit<16> egress; bit<8> flags; bit<8> depth; bit<48> latencyUs;
+}
 struct headers {
+    hop_report_h report;
     ethernet_h ethernet; ipv4_h ipv4; tcp_h tcp; udp_h udp; icmp_h icmp; int_mx_h int_mx;
     ipv4_h icmp_quote_ipv4; l4_head_h icmp_quote_l4;
 }
 struct metadata {
     bit<16> srcPort; bit<16> dstPort; bit<8> role;
     bit<32> flowHash; bit<32> flowHash1; bit<32> flowHash2; bit<32> flowHash3;
+    bit<1> sinkReport;
+    @field_list(1) bit<16> reportIngress;
+    @field_list(1) bit<16> reportEgress;
+    @field_list(1) bit<8> reportDepth;
+    @field_list(1) bit<8> reportFlags;
+    @field_list(1) bit<48> reportLatency;
     bit<1> watched; bit<16> intMtu;
     bit<16> egressMtu; bit<1> icmpSent; bit<32> ecnThreshold;
     bit<32> lbFlowIndex; ipv4_t lbFlowDip; mac_t rxSrcMac; mac_t rxDstMac;
@@ -201,7 +212,14 @@ control GatewayIngress(inout headers hdr, inout metadata meta,
                 lbFlowDip.write(meta.lbFlowIndex, 0);
             }
         }
+        meta.reportFlags = 0;
+        if (hdr.int_mx.isValid()) {
+            meta.reportFlags[7:7] = hdr.int_mx.m;
+            meta.reportFlags[6:6] = hdr.int_mx.e;
+        }
+        meta.sinkReport = 0;
         if (meta.role == ROLE_LEAF && hdr.int_mx.isValid()) {
+            meta.sinkReport = 1;
             hdr.ipv4.protocol = hdr.int_mx.originalProtocol;
             hdr.ipv4.totalLen = hdr.ipv4.totalLen - 7;
             hdr.int_mx.setInvalid();
@@ -305,6 +323,17 @@ control GatewayEgress(inout headers hdr, inout metadata meta,
         default_action = NoAction();
     }
     apply {
+        if (standard_metadata.instance_type == 2) { // BMv2 egress clone
+            hdr.report.setValid();
+            hdr.report.ingress = meta.reportIngress;
+            hdr.report.egress = meta.reportEgress;
+            hdr.report.depth = meta.reportDepth;
+            hdr.report.flags = meta.reportFlags;
+            hdr.report.latencyUs = meta.reportLatency;
+            hdr.ethernet.etherType = 0x88b5;
+            truncate(128); // The exporter needs only the headers.
+            return;
+        }
         egressCounter.count((bit<32>)standard_metadata.egress_port);
         bit<32> port = (bit<32>)standard_metadata.egress_port;
         bit<48> now = standard_metadata.egress_global_timestamp;
@@ -322,6 +351,14 @@ control GatewayEgress(inout headers hdr, inout metadata meta,
         if (meta.ecnThreshold > 0 && depth >= meta.ecnThreshold &&
             (hdr.ipv4.diffserv[1:0] == 1 || hdr.ipv4.diffserv[1:0] == 2)) {
             hdr.ipv4.diffserv[1:0] = 3;
+            meta.reportFlags[0:0] = 1;
+        }
+        if (hdr.int_mx.isValid() || meta.sinkReport == 1) {
+            meta.reportIngress = (bit<16>)standard_metadata.ingress_port;
+            meta.reportEgress = (bit<16>)port;
+            meta.reportDepth = (bit<8>)depth;
+            meta.reportLatency = now - standard_metadata.ingress_global_timestamp;
+            clone_preserving_field_list(CloneType.E2E, 1, 1);
         }
     }
 }
@@ -341,7 +378,7 @@ control Compute(inout headers hdr, inout metadata meta) {
         hdr.icmp.checksum, HashAlgorithm.csum16); }
 }
 control GatewayDeparser(packet_out packet, in headers hdr) {
-    apply { packet.emit(hdr.ethernet); packet.emit(hdr.ipv4); packet.emit(hdr.int_mx); packet.emit(hdr.tcp); packet.emit(hdr.udp); packet.emit(hdr.icmp);
+    apply { packet.emit(hdr.ethernet); packet.emit(hdr.report); packet.emit(hdr.ipv4); packet.emit(hdr.int_mx); packet.emit(hdr.tcp); packet.emit(hdr.udp); packet.emit(hdr.icmp);
              packet.emit(hdr.icmp_quote_ipv4); packet.emit(hdr.icmp_quote_l4); }
 }
 V1Switch(GatewayParser(), Verify(), GatewayIngress(), GatewayEgress(), Compute(), GatewayDeparser()) main;

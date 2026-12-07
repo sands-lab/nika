@@ -18,6 +18,7 @@ from nika.net_env.p4_dc_fabric.lab import _switch_startup
 from nika.net_env.p4_dc_gateway.topology_model import (
     BASE_IMAGE,
     CLIENT_ACCESS_MTU,
+    INT_MIRROR_PORT,
     COLLECTOR_IMAGE,
     COLLECTOR_TELEMETRY_IP,
     CONTROLLER_IMAGE,
@@ -173,7 +174,18 @@ class P4DcGateway(NetworkEnvBase):
         for name, machine in switches.items():
             info = self.model.switch_info[name]
             ports = self.model.ports[name]
-            cmds = _switch_startup(ports, info.device_id, len(ports), info.oob_ip)
+            cmds = _switch_startup(
+                ports,
+                info.device_id,
+                len(ports),
+                info.oob_ip,
+                extra_interfaces=f"-i {INT_MIRROR_PORT}@int-mirror",
+            )
+            cmds[:0] = [
+                "ip link add int-mirror type veth peer name int-reports",
+                "ip link set int-mirror up",
+                "ip link set int-reports up",
+            ]
             telemetry_eth = len(ports) + 1
             cmds.insert(
                 -2, f"ip addr add {info.telemetry_ip}/24 dev eth{telemetry_eth}"
@@ -182,15 +194,14 @@ class P4DcGateway(NetworkEnvBase):
             machine.create_file_from_path(
                 str(_PKG / "hop_exporter.py"), "hop_exporter.py"
             )
-            port_map = {port.name: port.bmv2_port for port in ports}
             cmds.append(
                 "python3 hop_exporter.py "
-                f"--switch-id {info.device_id} --role {info.role} "
+                f"--switch-id {info.device_id} --switch-name {name} --role {info.role} "
                 f"--collector {COLLECTOR_TELEMETRY_IP} "
-                f"--ports '{json.dumps(port_map)}' "
                 ">/tmp/hop-exporter.log 2>&1 &"
             )
             if info.role == "gateway":
+                port_names = sorted(port.name for port in ports)
                 machine.create_file_from_path(str(_PKG / "lb_agent.py"), "lb_agent.py")
                 cmds.append(
                     f"python3 {LB_AGENT} serve --device-id {info.device_id} "
@@ -199,7 +210,7 @@ class P4DcGateway(NetworkEnvBase):
                     f"--max-connections {CONN_TABLE_CAPACITY} "
                     f"--update-interval {POOL_UPDATE_INTERVAL_SEC} "
                     f"--config {LB_AGENT_CONFIG} --status {LB_AGENT_STATUS} "
-                    f"--ports '{json.dumps(sorted(port_map))}' "
+                    f"--ports '{json.dumps(port_names)}' "
                     ">/tmp/lb-agent.log 2>&1 &"
                 )
             self.lab.create_file_from_list(cmds, f"{name}.startup")

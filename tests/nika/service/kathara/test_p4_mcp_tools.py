@@ -37,6 +37,9 @@ async def test_p4_mcp_tool_schemas() -> None:
         "packet_id",
         "limit",
         "offset",
+        "summary",
+        "path_switch_id",
+        "egress_switch",
     } == set(schema["properties"])
 
 
@@ -107,6 +110,9 @@ def test_int_query_telemetry_tool_forwards_filters(monkeypatch) -> None:
             "packet_id": "packet-1",
             "limit": 5,
             "offset": 0,
+            "summary": False,
+            "path_switch_id": None,
+            "egress_switch": None,
         }
     ]
 
@@ -182,28 +188,32 @@ def test_exec_shell_reads_tc_statistics(monkeypatch) -> None:
     assert calls == [("gateway_1", "tc -s qdisc show dev eth2")]
 
 
-def test_collapse_traces_keeps_latest_and_hides_in_flight() -> None:
-    from nika.service.kathara.telemetry_api import collapse_traces
+def test_raw_page_keeps_reused_ids_and_hides_in_flight(tmp_path, monkeypatch) -> None:
+    from nika.net_env.p4_dc_gateway import collector
 
-    def rec(pid: str, ts: int, complete: bool) -> dict:
+    def rec(pid: str, ts: int, complete: bool, hops: int = 1) -> dict:
         return {
             "flow_id": "f",
             "packet_id": pid,
             "packet_timestamp": ts,
             "trace_complete": complete,
+            "hop_sequence": [{}] * hops,
         }
 
     now = 10_000_000_000
-    rows = collapse_traces(
-        [
-            rec("a", 1, False),
-            rec("a", 2, True),  # completed: only this one survives
-            rec("b", now - 100, False),  # in flight: hidden
-            rec("c", now - 5_000_000_000, False),  # stale partial: reported
-        ],
-        now,
-    )
-    assert [(r["packet_id"], r["trace_complete"]) for r in rows] == [
-        ("a", True),
-        ("c", False),
+    updates = [
+        rec("a", 1, False),
+        rec("a", 2, True, hops=2),
+        rec("a", 3, True),
+        rec("b", now - 100, False),
+        rec("c", now - 5_000_000_000, False),
+    ]
+    path = tmp_path / "reports.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in updates))
+    monkeypatch.setattr(collector.time, "time_ns", lambda: now)
+    rows = collector.query_page(path, 0, now, 10, 0)
+    assert [(r["packet_id"], r["packet_timestamp"]) for r in rows] == [
+        ("c", now - 5_000_000_000),
+        ("a", 3),
+        ("a", 2),
     ]

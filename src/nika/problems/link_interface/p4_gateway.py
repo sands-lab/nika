@@ -1,5 +1,7 @@
 """Link-interface failures for the P4 gateway benchmark."""
 
+import json
+
 from pydantic import BaseModel, Field
 
 from nika.problems.base import FailureDomain, ProblemBase, build_verify_result
@@ -11,13 +13,12 @@ from nika.problems.support.benchmark_targets import (
 from nika.problems.support.p4_oracle import (
     bmv2_ports,
     summary_regex,
-    int_path_rows,
-    int_path_summary,
 )
 from nika.problems.support.oracle import (
     p4rt,
     Check,
     OraclePlaybook,
+    OracleStep,
     all_of,
     contains,
     shell,
@@ -126,7 +127,6 @@ class SilentEgressPacketLoss(ProblemBase):
     def oracle_playbook(self, params: SilentEgressPacketLossParams) -> OraclePlaybook:
         switch, intf, port = params.host_name, params.intf_name, params.bmv2_port
         model = self.net_env.model
-        device_id = model.switch_info[switch].device_id
         sources = (
             [model.client_on_gateway(switch).name]
             if switch in model.gateways
@@ -147,15 +147,18 @@ class SilentEgressPacketLoss(ProblemBase):
         ]
 
         def gray_loss_on_port(output: str) -> bool:
-            rows = [r for r in int_path_rows(output) if r[0] == device_id]
-            here = [r for r in rows if r[1] == port]
-            ok, lost = sum(r[3] for r in here), sum(r[4] for r in here)
-            rate = lost / max(1, ok + lost)
-            other_ok = sum(r[3] for r in rows if r[1] != port)
-            other_lost = sum(r[4] for r in rows if r[1] != port)
+            rows = json.loads(output)["records"]
+            here = next((row for row in rows if row["egress_port"] == port), None)
+            if not here:
+                return False
+            lost = here["ended_here"]
+            rate = lost / max(1, here["with_sink"] + lost)
+            others = [row for row in rows if row["egress_port"] != port]
+            other_ok = sum(row["with_sink"] for row in others)
+            other_lost = sum(row["ended_here"] for row in others)
             return (
                 lost >= 3
-                and len({r[2] for r in here if r[4]}) >= 2
+                and here["ended_here_destinations"] >= 2
                 and rate <= 0.2
                 and other_ok > 0
                 and other_lost < rate * (other_ok + other_lost) / 2
@@ -195,17 +198,21 @@ class SilentEgressPacketLoss(ProblemBase):
                     ),
                 ),
                 *traffic,
-                int_path_summary(
-                    device_id,
-                    180,
+                OracleStep(
+                    f"Compare INT trace endings across the egress ports of {switch}.",
+                    "int_query_telemetry",
+                    {
+                        "start_time": "-180",
+                        "summary": True,
+                        "egress_switch": switch,
+                    },
                     Check(
                         f"a few percent of INT traces to several destinations end "
-                        f"at switch_id {device_id} port {port}, at over twice the "
+                        f"at {switch} port {port}, at over twice the "
                         "loss rate of the switch's other ports",
                         gray_loss_on_port,
                     ),
-                    f"Count delivered and lost INT traces per egress port (switch_id "
-                    f"{device_id} is {switch}).",
+                    evidence=True,
                     attempts=4,
                     interval_sec=30,
                 ),

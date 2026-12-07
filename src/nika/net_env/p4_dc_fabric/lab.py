@@ -70,7 +70,12 @@ class HostMeta:
 
 
 def _switch_startup(
-    ports: list, device_id: int, oob_eth: int, oob_ip: str
+    ports: list,
+    device_id: int,
+    oob_eth: int,
+    oob_ip: str,
+    *,
+    extra_interfaces: str = "",
 ) -> list[str]:
     cmds = [
         "sysctl -w net.ipv6.conf.all.disable_ipv6=1 || true",
@@ -85,7 +90,7 @@ def _switch_startup(
         port_args.append(f"-i {port.bmv2_port}@{eth}")
     cmds.append(f"ip addr add {oob_ip}/16 dev eth{oob_eth}")
     cmds.append(f"ip link set eth{oob_eth} up")
-    iface = " ".join(port_args)
+    iface = " ".join([*port_args, extra_interfaces]).strip()
     cmds.append(
         f"simple_switch_grpc {iface} --device-id {device_id} "
         f"--no-p4 -- --grpc-server-addr 0.0.0.0:9559 >/dev/null 2>&1 &"

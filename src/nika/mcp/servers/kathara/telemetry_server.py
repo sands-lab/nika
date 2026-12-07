@@ -21,10 +21,17 @@ def int_query_telemetry(
     packet_id: str | None = None,
     limit: int = 20,
     offset: int = 0,
+    summary: bool = False,
+    path_switch_id: int | None = None,
+    egress_switch: str | None = None,
 ) -> dict:
     """Return a bounded page of INT-MX traces, newest page first.
 
-    Follow next_offset with the same filters and a fixed end_time to read older traces.
+    Set summary=true to query ten-second per-port statistics over the last 15 minutes.
+    Summaries group received reports in whole buckets overlapping the requested interval.
+    Add egress_switch (switch name) or path_switch_id to summarize finalized
+    traces per egress port on that switch.
+    Follow next_offset with fixed absolute time bounds, mode and filters.
     """
     rows = KatharaTelemetryAPI(lab_name=get_lab_name()).int_query_telemetry(
         start_time=start_time,
@@ -38,15 +45,24 @@ def int_query_telemetry(
         packet_id=packet_id,
         limit=min(max(limit, 1), 1000),
         offset=offset,
+        summary=summary,
+        path_switch_id=path_switch_id,
+        egress_switch=egress_switch,
     )
 
-    page = {"records": rows, "offset": offset, "next_offset": None}
-    while rows and len(json.dumps(page, indent=2)) > 7000:
-        if len(rows) == 1:
+    records = []
+    page = {"records": records, "offset": offset, "next_offset": None}
+    for row in reversed(rows):
+        records.append(row)
+        page["next_offset"] = offset + len(records)
+        if len(json.dumps(page, indent=2)) <= 7000:
+            continue
+        records.pop()
+        if not records:
             return {
                 "error": "Trace exceeds the output budget.",
                 "trace": {
-                    key: rows[0].get(key)
+                    key: row.get(key)
                     for key in (
                         "flow_id",
                         "packet_id",
@@ -56,12 +72,12 @@ def int_query_telemetry(
                         "trace_complete",
                     )
                 },
-                "hop_count": len(rows[0].get("hop_sequence", [])),
+                "hop_count": len(row.get("hop_sequence", [])),
                 "offset": offset,
             }
-        rows.pop(0)
-    if rows:
-        page["next_offset"] = offset + len(rows)
+        page["next_offset"] -= 1
+        break
+    records.reverse()
     return page
 
 
