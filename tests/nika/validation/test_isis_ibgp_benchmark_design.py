@@ -107,12 +107,12 @@ def test_selected_isis_ibgp_benchmark_failures_preserve_original_design():
         ]
         assert selected_cases
         for case in selected_cases:
-            failure = next(
+            # The same failure can have different targets in different revisions.
+            (failure,) = (
                 check
                 for check in spec.failure_checks
-                if check.problem == case["problem"]
+                if check.problem == case["problem"] and check.params == case["inject"]
             )
-            assert failure.params == case["inject"]
             assert set(failure.expected_failed_ids) <= healthy_ids
             if case["problem"] == "bgp_acl_block":
                 target = case["inject"]["host_name"]
@@ -147,6 +147,7 @@ def test_selected_isis_ibgp_benchmark_failures_preserve_original_design():
                     if intent.adjacency and intent.adjacency.protocol == "bgp"
                 }
                 expected_blocked = set()
+                expected_uncertain = set()
                 for identifier, adjacency in healthy_adjacencies.items():
                     paths = [
                         path
@@ -158,10 +159,16 @@ def test_selected_isis_ibgp_benchmark_failures_preserve_original_design():
                     assert paths
                     if all(target in path for path in paths):
                         expected_blocked.add(identifier)
+                    elif any(target in path for path in paths):
+                        expected_uncertain.add(identifier)
                 actual_blocked = (
                     set(failure.expected_failed_ids) & healthy_adjacencies.keys()
                 )
                 assert actual_blocked == expected_blocked
+                assert (
+                    set(failure.unconstrained_ids) & healthy_adjacencies.keys()
+                    == expected_uncertain
+                )
                 transit_acl_seen |= any(
                     target not in (adjacency.local_node, adjacency.remote_node)
                     for identifier in actual_blocked

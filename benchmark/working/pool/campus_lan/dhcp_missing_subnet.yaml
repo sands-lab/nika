@@ -10,7 +10,6 @@ failure:
     inject:
       host_name: dhcp_server
       host_name_2: pc_1_1_1_1
-      subnet: 10.1.1.0
     root_causes:
     - resource:
         kind: node
@@ -24,7 +23,6 @@ failure:
     inject:
       host_name: dhcp_server
       host_name_2: pc_1_1_1_1
-      subnet: 10.1.1.0
     root_causes:
     - resource:
         kind: node
@@ -38,7 +36,6 @@ failure:
     inject:
       host_name: dhcp_server
       host_name_2: pc_1_1_1_1
-      subnet: 10.1.1.0
     root_causes:
     - resource:
         kind: node
@@ -50,8 +47,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: dhcp_server
-      host_name_2: pc_1_1_1_1
-      subnet: 10.1.1.0
+      host_name_2: pc_1_1_2_1
     root_causes:
     - resource:
         kind: node
@@ -63,8 +59,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: dhcp_server
-      host_name_2: pc_1_1_1_1
-      subnet: 10.1.1.0
+      host_name_2: pc_2_3_3_4
     root_causes:
     - resource:
         kind: node

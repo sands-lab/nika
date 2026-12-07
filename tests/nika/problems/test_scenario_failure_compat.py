@@ -143,8 +143,8 @@ COMPAT_SWEEPS = (
 )
 
 
-def _p4_fabric_smoke(runtime, model) -> dict[str, bool]:
-    src = model.client_endpoints()[0]
+def _p4_fabric_smoke(runtime, model, observer=None) -> dict[str, bool]:
+    src, _, _ = model.probe_endpoints(observer)
     dst = next(w for w in model.web_endpoints() if w.leaf_id != src.leaf_id)
     same = model.web_endpoints()[0]
     return {
@@ -429,8 +429,6 @@ class TestScenarioFailureCompat(IntegrationTestCase):
 
             for problem in failures:
                 params = _resolve_compat_params(problem, sweep.scenario)
-                if problem == "p4runtime_pipeline_mismatch":
-                    params["host_name"] = "gateway_1"
                 inject_failure_workflow(
                     [problem], session_id=session_id, param_overrides=params
                 )
@@ -466,8 +464,10 @@ class TestP4RuntimePipelineMismatchStability(IntegrationTestCase):
 
             for cycle in range(3):
                 params = _resolve_compat_params(problem, "p4_dc_fabric")
-                assert params["host_name"] == "leaf_1", params
-                smoke_before = _p4_fabric_smoke(runtime, model)
+                assert params["host_name"] in model.leaves, params
+                smoke_before = _p4_fabric_smoke(
+                    runtime, model, params["observer_device"]
+                )
                 assert smoke_before["cross_rack_ping"], smoke_before
 
                 inject_failure_workflow(
@@ -493,13 +493,15 @@ class TestP4RuntimePipelineMismatchStability(IntegrationTestCase):
                 )
                 assert symptom_ok, f"cycle {cycle}: {symptom}"
 
-                smoke_after = _p4_fabric_smoke(runtime, model)
+                smoke_after = _p4_fabric_smoke(
+                    runtime, model, params["observer_device"]
+                )
                 assert not smoke_after["cross_rack_ping"], (
                     f"cycle {cycle}: ping still ok"
                 )
 
                 reconcile_fabric(runtime, model)
-                restored = _p4_fabric_smoke(runtime, model)
+                restored = _p4_fabric_smoke(runtime, model, params["observer_device"])
                 assert restored["cross_rack_ping"], f"cycle {cycle}: restore failed"
         finally:
             self._close_session(session_id)

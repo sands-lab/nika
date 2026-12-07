@@ -283,6 +283,58 @@ failure:
         kind: node
         node: client_4_2
       fault_type: host_incorrect_gateway
+  - topo_size: s
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_1
+    root_causes:
+    - resource:
+        kind: node
+        node: web_1
+      fault_type: host_incorrect_gateway
+  - topo_size: s
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_2
+    root_causes:
+    - resource:
+        kind: node
+        node: web_2
+      fault_type: host_incorrect_gateway
+  - topo_size: s
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_3
+    root_causes:
+    - resource:
+        kind: node
+        node: web_3
+      fault_type: host_incorrect_gateway
+  - topo_size: s
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_4
+    root_causes:
+    - resource:
+        kind: node
+        node: web_4
+      fault_type: host_incorrect_gateway
   - topo_size: m
     traffic:
       pattern: uniform
@@ -546,6 +598,422 @@ failure:
     - resource:
         kind: node
         node: client_8_3
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_1_1
+    root_causes:
+    - resource:
+        kind: node
+        node: client_1_1
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_1_2
+    root_causes:
+    - resource:
+        kind: node
+        node: client_1_2
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_1_3
+    root_causes:
+    - resource:
+        kind: node
+        node: client_1_3
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_2_1
+    root_causes:
+    - resource:
+        kind: node
+        node: client_2_1
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_2_2
+    root_causes:
+    - resource:
+        kind: node
+        node: client_2_2
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_2_3
+    root_causes:
+    - resource:
+        kind: node
+        node: client_2_3
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_3_1
+    root_causes:
+    - resource:
+        kind: node
+        node: client_3_1
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_3_2
+    root_causes:
+    - resource:
+        kind: node
+        node: client_3_2
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_3_3
+    root_causes:
+    - resource:
+        kind: node
+        node: client_3_3
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_4_1
+    root_causes:
+    - resource:
+        kind: node
+        node: client_4_1
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_4_2
+    root_causes:
+    - resource:
+        kind: node
+        node: client_4_2
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_4_3
+    root_causes:
+    - resource:
+        kind: node
+        node: client_4_3
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_5_1
+    root_causes:
+    - resource:
+        kind: node
+        node: client_5_1
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_5_2
+    root_causes:
+    - resource:
+        kind: node
+        node: client_5_2
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_5_3
+    root_causes:
+    - resource:
+        kind: node
+        node: client_5_3
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_6_1
+    root_causes:
+    - resource:
+        kind: node
+        node: client_6_1
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_6_2
+    root_causes:
+    - resource:
+        kind: node
+        node: client_6_2
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_6_3
+    root_causes:
+    - resource:
+        kind: node
+        node: client_6_3
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_7_1
+    root_causes:
+    - resource:
+        kind: node
+        node: client_7_1
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_7_2
+    root_causes:
+    - resource:
+        kind: node
+        node: client_7_2
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_7_3
+    root_causes:
+    - resource:
+        kind: node
+        node: client_7_3
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_8_1
+    root_causes:
+    - resource:
+        kind: node
+        node: client_8_1
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_8_2
+    root_causes:
+    - resource:
+        kind: node
+        node: client_8_2
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: client_8_3
+    root_causes:
+    - resource:
+        kind: node
+        node: client_8_3
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_1
+    root_causes:
+    - resource:
+        kind: node
+        node: web_1
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_2
+    root_causes:
+    - resource:
+        kind: node
+        node: web_2
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_3
+    root_causes:
+    - resource:
+        kind: node
+        node: web_3
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_4
+    root_causes:
+    - resource:
+        kind: node
+        node: web_4
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_5
+    root_causes:
+    - resource:
+        kind: node
+        node: web_5
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_6
+    root_causes:
+    - resource:
+        kind: node
+        node: web_6
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_7
+    root_causes:
+    - resource:
+        kind: node
+        node: web_7
+      fault_type: host_incorrect_gateway
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_8
+    root_causes:
+    - resource:
+        kind: node
+        node: web_8
       fault_type: host_incorrect_gateway
   - topo_size: l
     traffic:
@@ -1074,4 +1542,212 @@ failure:
     - resource:
         kind: node
         node: client_9_3
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_1
+    root_causes:
+    - resource:
+        kind: node
+        node: web_1
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_10
+    root_causes:
+    - resource:
+        kind: node
+        node: web_10
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_11
+    root_causes:
+    - resource:
+        kind: node
+        node: web_11
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_12
+    root_causes:
+    - resource:
+        kind: node
+        node: web_12
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_13
+    root_causes:
+    - resource:
+        kind: node
+        node: web_13
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_14
+    root_causes:
+    - resource:
+        kind: node
+        node: web_14
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_15
+    root_causes:
+    - resource:
+        kind: node
+        node: web_15
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_16
+    root_causes:
+    - resource:
+        kind: node
+        node: web_16
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_2
+    root_causes:
+    - resource:
+        kind: node
+        node: web_2
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_3
+    root_causes:
+    - resource:
+        kind: node
+        node: web_3
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_4
+    root_causes:
+    - resource:
+        kind: node
+        node: web_4
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_5
+    root_causes:
+    - resource:
+        kind: node
+        node: web_5
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_6
+    root_causes:
+    - resource:
+        kind: node
+        node: web_6
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_7
+    root_causes:
+    - resource:
+        kind: node
+        node: web_7
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_8
+    root_causes:
+    - resource:
+        kind: node
+        node: web_8
+      fault_type: host_incorrect_gateway
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: web_9
+    root_causes:
+    - resource:
+        kind: node
+        node: web_9
       fault_type: host_incorrect_gateway

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from nika.net_env.isp.inject_targets import (
     DEFAULT_HIJACK_PREFIX,
-    first_link_endpoint,
-    first_originator,
-    first_router,
+    link_endpoint,
+    originator_target,
+    router_target,
     hijack_speaker_and_prefix,
     isp_inject_params,
 )
@@ -35,10 +37,12 @@ def test_containerlab_ospf_cut_edges_keep_active_igp_links() -> None:
 def test_link_and_router_targets_polska() -> None:
     plan = compile_isp_plan(IspConfig(topology="polska"))
     inv = plan.inventory
-    device, iface = first_link_endpoint(inv)
+    device, iface = link_endpoint(inv, rng=random.Random(42))
     assert device
     assert iface.startswith("eth")
-    assert first_router(inv) == sorted(n["device"] for n in inv["nodes"])[0]
+    assert {router_target(inv, random.Random(seed)) for seed in range(256)} == {
+        n["device"] for n in inv["nodes"]
+    }
     params = isp_inject_params("link_down", inv)
     assert params == {"host_name": device, "intf_name": iface}
     assert isp_inject_params("link_capacity_bottleneck", inv) == {
@@ -53,7 +57,7 @@ def test_link_and_router_targets_polska() -> None:
         "routing_service_down", inv
     )
     assert isp_inject_params("routing_service_down", inv) == {
-        "host_name": first_router(inv)
+        "host_name": router_target(inv, random.Random(42))
     }
 
 
@@ -69,7 +73,7 @@ def test_isp_link_symptom_targets_abilene() -> None:
         pop_node_ids=tuple(n.node_id for n in plan.nodes),
     )
     inv = attachment.plan.inventory
-    device, iface = first_link_endpoint(inv)
+    device, iface = link_endpoint(inv, rng=random.Random(42))
     targets = isp_link_symptom_targets(inv, device, iface)
     assert targets["symptom_host"].startswith("pc_")
     assert targets["peer_host"].startswith("pc_")
@@ -82,7 +86,7 @@ def test_bgp_originator_and_hijack() -> None:
         bgp = compile_bgp_plan(isp_plan, mode)
         assert bgp is not None
         bgp_inv = bgp.inventory
-        origin = first_originator(bgp_inv)
+        origin = originator_target(bgp_inv, random.Random(42))
         assert origin in {o["device"] for o in bgp_inv["originated"]}
         assert isp_inject_params("bgp_asn_misconfig", isp_plan.inventory, bgp_inv) == {
             "host_name": origin
@@ -103,6 +107,31 @@ def test_bgp_originator_and_hijack() -> None:
         originators = {o["device"] for o in bgp_inv["originated"]}
         if len(bgp_inv["nodes"]) > len(originators):
             assert speaker not in originators
+
+
+def test_bgp_targets_ignore_rpki_content_prefixes() -> None:
+    # The RPKI profile originates its content prefixes; they are not business routes.
+    inventory = {
+        "nodes": [{"device": d} for d in ("r1", "r2", "r3")],
+        "originated": [
+            {"device": "r1", "prefix": "198.51.100.0/24"},
+            {"device": "r2", "prefix": "203.0.113.0/24"},
+            {"device": "r1", "prefix": "192.0.2.0/24"},
+        ],
+        "leak_prefixes": ["203.0.113.0/24", "192.0.2.0/24"],
+    }
+    business = {
+        **inventory,
+        "originated": inventory["originated"][:1],
+        "leak_prefixes": [],
+    }
+    for seed in range(8):
+        assert originator_target(inventory, random.Random(seed)) == "r1"
+    assert hijack_speaker_and_prefix(inventory) == hijack_speaker_and_prefix(business)
+    for problem in ("bgp_missing_route_advertisement", "bgp_hijacking"):
+        assert isp_inject_params(problem, {}, inventory) == isp_inject_params(
+            problem, {}, business
+        )
 
 
 def test_bgp_rpki_leak_target_from_inventory() -> None:

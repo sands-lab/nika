@@ -16,7 +16,6 @@ from nika.config import pkg_path
 from nika.net_env.campus_lan.verify import web_server_dns_name
 from nika.problems.base import FailureDomain, ProblemBase, build_verify_result
 from nika.problems.rca import node_resource
-from nika.problems.support.benchmark_targets import prefer_named
 from nika.problems.support.oracle import (
     Check,
     OraclePlaybook,
@@ -264,15 +263,9 @@ class TlsCertificateExpired(ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        pcs = [h for h in ctx.host_pool if h.startswith("pc_")] or list(ctx.host_pool)
-        webs = list(ctx.servers.get("web") or [])
-        host = prefer_named(webs, "web_server_0", "web_server_0")
-        others = [w for w in webs if w != host]
-        return {
-            "host_name": host,
-            "client_host": prefer_named(pcs, "pc_1_1_1_1", ctx.host0),
-            "control_host": prefer_named(others, "web_server_1", "web_server_1"),
-        }
+        # The campus CA signs the named web servers; a distinct one serves as control.
+        host, control = ctx.rng.sample(list(ctx.servers["web"]), 2)
+        return {"host_name": host, "client_host": ctx.host0, "control_host": control}
 
     def __init__(self, scenario_name: str | None = None, **kwargs):
         super().__init__(scenario_name, **kwargs)

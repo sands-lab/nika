@@ -10,8 +10,8 @@ failure:
       corruption_percentage: '8'
       host_name: client1
       intf_name: eth1
-      observer_device: client1
-      probe_dst_ip: 10.0.0.27
+      observer_device: client2
+      probe_dst_ip: 10.0.0.25
     root_causes:
     - resource:
         kind: link
@@ -24,8 +24,8 @@ failure:
       corruption_percentage: '8'
       host_name: client2
       intf_name: eth1
-      observer_device: client1
-      probe_dst_ip: 10.0.0.27
+      observer_device: client2
+      probe_dst_ip: 10.0.0.25
     root_causes:
     - resource:
         kind: link
@@ -38,8 +38,8 @@ failure:
       corruption_percentage: '8'
       host_name: leaf1
       intf_name: e1-1
-      observer_device: client1
-      probe_dst_ip: 10.0.0.27
+      observer_device: client2
+      probe_dst_ip: 10.0.0.25
     root_causes:
     - resource:
         kind: link
@@ -52,8 +52,8 @@ failure:
       corruption_percentage: '8'
       host_name: leaf2
       intf_name: e1-1
-      observer_device: client1
-      probe_dst_ip: 10.0.0.27
+      observer_device: client2
+      probe_dst_ip: 10.0.0.25
     root_causes:
     - resource:
         kind: link
@@ -67,8 +67,8 @@ failure:
       corruption_percentage: '8'
       host_name: client1
       intf_name: eth1
-      observer_device: client1
-      probe_dst_ip: 10.0.0.27
+      observer_device: client2
+      probe_dst_ip: 10.0.0.25
     root_causes:
     - resource:
         kind: link
@@ -82,8 +82,8 @@ failure:
       corruption_percentage: '8'
       host_name: client2
       intf_name: eth1
-      observer_device: client1
-      probe_dst_ip: 10.0.0.27
+      observer_device: client2
+      probe_dst_ip: 10.0.0.25
     root_causes:
     - resource:
         kind: link
@@ -97,8 +97,8 @@ failure:
       corruption_percentage: '8'
       host_name: leaf1
       intf_name: eth1
-      observer_device: client1
-      probe_dst_ip: 10.0.0.27
+      observer_device: client2
+      probe_dst_ip: 10.0.0.25
     root_causes:
     - resource:
         kind: link
@@ -112,8 +112,8 @@ failure:
       corruption_percentage: '8'
       host_name: leaf2
       intf_name: eth1
-      observer_device: client1
-      probe_dst_ip: 10.0.0.27
+      observer_device: client2
+      probe_dst_ip: 10.0.0.25
     root_causes:
     - resource:
         kind: link

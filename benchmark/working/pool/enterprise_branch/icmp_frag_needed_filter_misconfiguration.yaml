@@ -8,11 +8,11 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_edge
+      host_name: br2_edge
     root_causes:
     - resource:
         kind: node
-        node: br1_edge
+        node: br2_edge
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: s
     device_profile: iosxr
@@ -20,11 +20,11 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_edge
+      host_name: br2_edge
     root_causes:
     - resource:
         kind: node
-        node: br1_edge
+        node: br2_edge
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: s
     device_profile: routeros
@@ -32,31 +32,31 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_edge
+      host_name: br2_edge
     root_causes:
     - resource:
         kind: node
-        node: br1_edge
+        node: br2_edge
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: m
     traffic:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_edge
+      host_name: br3_edge
     root_causes:
     - resource:
         kind: node
-        node: br1_edge
+        node: br3_edge
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: l
     traffic:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_edge
+      host_name: br8_edge
     root_causes:
     - resource:
         kind: node
-        node: br1_edge
+        node: br8_edge
       fault_type: icmp_frag_needed_filter_misconfiguration

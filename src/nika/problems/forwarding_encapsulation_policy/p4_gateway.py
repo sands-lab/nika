@@ -140,7 +140,7 @@ class IcmpFragNeededFilterMisconfiguration(ProblemBase):
     @classmethod
     def benchmark_inject_params(cls, ctx):
         if ctx.scenario == "p4_dc_gateway":
-            return {"host_name": "gateway_1"}
+            return {"host_name": ctx.rng.choice(ctx.net_env.model.gateways)}
         # Linux / FRR path: drop Frag Needed on an intermediate router.
         mtu_target = resolve_path_mtu_target(
             ctx.scenario, ctx.net_env, ctx.rng, list(ctx.router_pool), ctx.backend

@@ -13,9 +13,9 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: n1
+      host_name: n13
     root_causes:
     - resource:
         kind: node
-        node: n1
+        node: n13
       fault_type: icmp_frag_needed_filter_misconfiguration

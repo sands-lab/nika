@@ -8,18 +8,15 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: hq_edge
-      intf_name: eth4
+      forwarding_device: br1_edge
+      intf_name: eth0
+      observer_device: br1_corp_pc
       probe_dst_ip: 10.0.20.2
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: hq_edge
-      fault_type: device_forwarding_packet_corruption
-    - resource:
-        kind: node
-        node: isp2_core
+        node: br1_edge
       fault_type: device_forwarding_packet_corruption
   - topo_size: s
     device_profile: iosxr
@@ -27,13 +24,15 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: hq_edge
+      forwarding_device: br2_edge
       intf_name: eth0
+      observer_device: br2_corp_pc
+      probe_dst_ip: 10.0.20.2
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: hq_edge
+        node: br2_edge
       fault_type: device_forwarding_packet_corruption
   - topo_size: s
     device_profile: routeros
@@ -41,18 +40,15 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: hq_edge
-      intf_name: eth4
+      forwarding_device: br2_edge
+      intf_name: eth0
+      observer_device: br2_corp_pc
       probe_dst_ip: 10.0.20.2
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: hq_edge
-      fault_type: device_forwarding_packet_corruption
-    - resource:
-        kind: node
-        node: isp2_core
+        node: br2_edge
       fault_type: device_forwarding_packet_corruption
   - topo_size: m
     traffic:
@@ -60,17 +56,12 @@ failure:
       load_mbps: 1.0
     inject:
       forwarding_device: hq_edge
-      intf_name: eth5
-      probe_dst_ip: 10.0.20.2
+      intf_name: eth1
       seed: '42'
     root_causes:
     - resource:
         kind: node
         node: hq_edge
-      fault_type: device_forwarding_packet_corruption
-    - resource:
-        kind: node
-        node: isp2_core
       fault_type: device_forwarding_packet_corruption
   - topo_size: l
     traffic:
@@ -78,15 +69,10 @@ failure:
       load_mbps: 1.0
     inject:
       forwarding_device: hq_edge
-      intf_name: eth5
-      probe_dst_ip: 10.0.20.2
+      intf_name: eth1
       seed: '42'
     root_causes:
     - resource:
         kind: node
         node: hq_edge
-      fault_type: device_forwarding_packet_corruption
-    - resource:
-        kind: node
-        node: isp2_core
       fault_type: device_forwarding_packet_corruption

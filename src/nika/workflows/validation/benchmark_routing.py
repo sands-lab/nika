@@ -10,7 +10,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
-from nika.net_env.isp.igp.frr import ISIS_PROCESS
+from nika.net_env.isp.igp.frr import ISIS_PROCESS, render_frr_conf
 from nika.net_env.isp.igp.ifaces import clab_eth_name, srl_e1_name
 from ipaddress import IPv4Address, IPv4Network
 
@@ -948,12 +948,11 @@ def build_benchmark_isp_experiment(
                                 "BGP ACL requires declared session transport paths"
                             )
                         hits = [target in path for path in paths]
-                        if any(hits) != all(hits):
-                            raise ValueError(
-                                "BGP ACL with mixed filtered/unfiltered ECMP paths requires flow-hash semantics"
-                            )
                         if all(hits):
                             blocked.add(intent.id)
+                        elif any(hits):
+                            # The session's ECMP hash determines whether its TCP flow hits the ACL.
+                            uncertain.add(intent.id)
                     failed = tuple(
                         sorted(
                             blocked | {i for i in failed if not i.startswith("adj.")}
@@ -1227,7 +1226,11 @@ def build_benchmark_isp_experiment(
         )
         name = "benchmark-area-" + target
 
-        config = nodes[target].frr_conf
+        config = env.sonic_routers[target].frr_conf if sonic else nodes[target].frr_conf
+        if srl:
+            # Static analysis renders this native router from its routing plan.
+            node = nodes[target]
+            config = render_frr_conf(node, igp=plan.igp, interfaces=node.interfaces)
         old = (
             "router ospf\n"
             + config.split("router ospf\n", 1)[1].split("\n!", 1)[0]

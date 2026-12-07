@@ -13,11 +13,11 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: atlam5
+      host_name: losang
     root_causes:
     - resource:
         kind: node
-        node: atlam5
+        node: losang
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: s
     igp: isis
@@ -29,11 +29,11 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: atlam5
+      host_name: snvang
     root_causes:
     - resource:
         kind: node
-        node: atlam5
+        node: snvang
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: s
     igp: isis
@@ -45,11 +45,11 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: atlam5
+      host_name: iplsng
     root_causes:
     - resource:
         kind: node
-        node: atlam5
+        node: iplsng
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: s
     igp: isis
@@ -61,9 +61,9 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: atlam5
+      host_name: atlang
     root_causes:
     - resource:
         kind: node
-        node: atlam5
+        node: atlang
       fault_type: icmp_frag_needed_filter_misconfiguration

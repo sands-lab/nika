@@ -8,31 +8,31 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: gateway_1
+      host_name: gateway_2
     root_causes:
     - resource:
         kind: node
-        node: gateway_1
+        node: gateway_2
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: m
     traffic:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: gateway_1
+      host_name: gateway_4
     root_causes:
     - resource:
         kind: node
-        node: gateway_1
+        node: gateway_4
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: l
     traffic:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: gateway_1
+      host_name: gateway_5
     root_causes:
     - resource:
         kind: node
-        node: gateway_1
+        node: gateway_5
       fault_type: icmp_frag_needed_filter_misconfiguration

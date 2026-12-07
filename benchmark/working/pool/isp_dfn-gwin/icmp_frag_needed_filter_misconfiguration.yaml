@@ -13,9 +13,9 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: berlin
+      host_name: frankfurt
     root_causes:
     - resource:
         kind: node
-        node: berlin
+        node: frankfurt
       fault_type: icmp_frag_needed_filter_misconfiguration

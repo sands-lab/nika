@@ -9,8 +9,8 @@ failure:
     inject:
       forwarding_device: spine
       intf_name: e1-2
-      observer_device: client1
-      probe_dst_ip: 10.0.0.27
+      observer_device: client2
+      probe_dst_ip: 10.0.0.25
       seed: '42'
     root_causes:
     - resource:
@@ -28,8 +28,8 @@ failure:
     inject:
       forwarding_device: spine
       intf_name: eth2
-      observer_device: client1
-      probe_dst_ip: 10.0.0.27
+      observer_device: client2
+      probe_dst_ip: 10.0.0.25
       seed: '42'
     root_causes:
     - resource:

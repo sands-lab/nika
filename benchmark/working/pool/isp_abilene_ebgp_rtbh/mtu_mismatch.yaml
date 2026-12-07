@@ -10,12 +10,12 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: atlam5
-      intf_name: eth0
+      host_name: dnvrng
+      intf_name: eth2
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: atlam5
-        name: eth0
+        node: dnvrng
+        name: eth2
       fault_type: mtu_mismatch

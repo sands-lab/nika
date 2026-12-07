@@ -45,7 +45,7 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      client_host: br1_corp_pc
+      client_host: br1_corp_pc2
       cpu_quota: '0.05'
       dst_ip: 10.0.20.2
       duration: '3600'
@@ -63,7 +63,7 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      client_host: br1_corp_pc
+      client_host: br1_corp_pc2
       cpu_quota: '0.05'
       dst_ip: 10.0.20.2
       duration: '3600'

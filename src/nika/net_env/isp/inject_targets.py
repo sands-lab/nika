@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import random
 from typing import Any, Mapping
 
 # Synthetic prefix permitted by BGP policy but unowned in the healthy baseline.
@@ -105,7 +106,7 @@ def isp_default_probe_path(
     """
     from nika.net_env.base import ProbePath
 
-    device, iface = first_link_endpoint(isp_inventory, asn_of)
+    device, iface = link_endpoint(isp_inventory, asn_of)
     targets = isp_link_symptom_targets(isp_inventory, device, iface)
     return ProbePath(
         src_host=targets["symptom_host"],
@@ -147,10 +148,13 @@ def isp_topology_probe_path(topo: str, bgp_mode: str | None = None):
     return isp_default_probe_path(attachment.plan.inventory, asn_of)
 
 
-def first_link_endpoint(
-    isp_inventory: Mapping[str, Any], asn_of: Mapping[str, int] | None = None
+def link_endpoint(
+    isp_inventory: Mapping[str, Any],
+    asn_of: Mapping[str, int] | None = None,
+    *,
+    rng: random.Random | None = None,
 ) -> tuple[str, str]:
-    """Return (device, iface) for the first inventory link endpoint_a.
+    """Return (device, iface) for the selected backbone link endpoint.
 
     ``asn_of`` restricts the choice to links whose two ends share an AS.
     """
@@ -164,47 +168,49 @@ def first_link_endpoint(
         ]
     if not links:
         raise ValueError("ISP inventory has no links")
-    link = sorted(links, key=lambda item: str(item.get("link_id") or ""))[0]
-    ep = link.get("endpoint_a") or {}
+    links.sort(key=lambda item: str(item.get("link_id") or ""))
+    # The topology-wide default probe is stable. Fault probes follow their selected endpoint.
+    link = rng.choice(links) if rng else links[0]
+    side = rng.choice(("endpoint_a", "endpoint_b")) if rng else "endpoint_a"
+    ep = link.get(side) or {}
     device = ep.get("device")
     iface = ep.get("iface")
     if not device or not iface:
-        raise ValueError(
-            f"link {link.get('link_id')!r} missing endpoint_a device/iface"
-        )
+        raise ValueError(f"link {link.get('link_id')!r} missing {side} device/iface")
     return str(device), str(iface)
 
 
-def first_router(isp_inventory: Mapping[str, Any]) -> str:
-    nodes = list(isp_inventory.get("nodes") or [])
-    if not nodes:
-        raise ValueError("ISP inventory has no nodes")
-    devices = sorted(str(n["device"]) for n in nodes if n.get("device"))
+def router_target(inventory: Mapping[str, Any], rng: random.Random) -> str:
+    devices = sorted(
+        {n["device"] for n in inventory.get("nodes") or [] if n.get("device")}
+    )
     if not devices:
-        raise ValueError("ISP inventory nodes lack device names")
-    return devices[0]
+        raise ValueError("ISP inventory has no router devices")
+    return rng.choice(devices)
 
 
-def first_originator(bgp_inventory: Mapping[str, Any] | None) -> str:
-    if not bgp_inventory:
+def _business_originated(
+    bgp_inventory: Mapping[str, Any] | None,
+) -> list[Mapping[str, Any]]:
+    """Originated business prefixes, without the RPKI profile's content prefixes.
+
+    Default fault targets then stay the same with and without the profile.
+    """
+    overlay = set(map(str, (bgp_inventory or {}).get("leak_prefixes") or ()))
+    return [
+        item
+        for item in (bgp_inventory or {}).get("originated") or []
+        if str(item.get("prefix") or "") not in overlay
+    ]
+
+
+def originator_target(inventory: Mapping[str, Any] | None, rng: random.Random) -> str:
+    if not inventory:
         raise ValueError("bgp inventory required for BGP inject targets")
-    originated = list(bgp_inventory.get("originated") or [])
-    if originated:
-        rows = sorted(
-            originated,
-            key=lambda item: (
-                str(item.get("device") or ""),
-                str(item.get("prefix") or ""),
-            ),
-        )
-        device = rows[0].get("device")
-        if device:
-            return str(device)
-    nodes = list(bgp_inventory.get("nodes") or [])
-    devices = sorted(str(n["device"]) for n in nodes if n.get("device"))
-    if not devices:
-        raise ValueError("bgp inventory has no devices")
-    return devices[0]
+    devices = sorted(
+        {row["device"] for row in _business_originated(inventory) if row.get("device")}
+    )
+    return rng.choice(devices) if devices else router_target(inventory, rng)
 
 
 def hijack_speaker_and_prefix(
@@ -217,7 +223,7 @@ def hijack_speaker_and_prefix(
         raise ValueError("bgp inventory required for bgp_hijacking")
     originators = {
         str(item["device"])
-        for item in (bgp_inventory.get("originated") or [])
+        for item in _business_originated(bgp_inventory)
         if item.get("device")
     }
     nodes = sorted(
@@ -251,21 +257,6 @@ def customer_route_session(
     }
 
 
-def _router_backbone_link(
-    isp_inventory: Mapping[str, Any], router_device: str
-) -> tuple[str, str] | None:
-    """Return ``(router_device, iface)`` for the first backbone link involving ``router_device``."""
-    for link in sorted(
-        isp_inventory.get("links") or [],
-        key=lambda item: str(item.get("link_id") or ""),
-    ):
-        for side in ("endpoint_a", "endpoint_b"):
-            ep = link.get(side) or {}
-            if ep.get("device") == router_device and ep.get("iface"):
-                return str(router_device), str(ep["iface"])
-    return None
-
-
 def _originated_prefix_for_device(
     bgp_inventory: Mapping[str, Any] | None, router_device: str
 ) -> str | None:
@@ -274,7 +265,7 @@ def _originated_prefix_for_device(
     rows = sorted(
         (
             item
-            for item in (bgp_inventory.get("originated") or [])
+            for item in _business_originated(bgp_inventory)
             if str(item.get("device") or "") == router_device and item.get("prefix")
         ),
         key=lambda item: str(item.get("prefix") or ""),
@@ -379,18 +370,28 @@ def isp_inject_params(
     problem: str,
     isp_inventory: Mapping[str, Any],
     bgp_inventory: Mapping[str, Any] | None = None,
+    *,
+    rng: random.Random | None = None,
 ) -> dict[str, str]:
     """Build ``--set``-style inject overrides for an ISP-compatible problem."""
     from nika.problems.registry import resolve_problem_name
 
+    rng = rng or random.Random(42)
     problem = resolve_problem_name(problem)
     if problem in LINK_INTF_PROBLEMS or problem in LINK_BACKBONE_PROBLEMS:
-        device, iface = first_link_endpoint(isp_inventory)
+        # The stub-to-stub probe can traverse only intra-AS links under eBGP.
+        bgp = bgp_inventory or {}
+        asn_of = (
+            {n["device"]: n["asn"] for n in bgp["nodes"]}
+            if bgp.get("bgp_mode") == "ebgp"
+            else None
+        )
+        device, iface = link_endpoint(isp_inventory, asn_of, rng=rng)
         return {"host_name": device, "intf_name": iface}
     if problem in LINK_HOST_ONLY_PROBLEMS:
-        return {"host_name": first_router(isp_inventory)}
+        return {"host_name": router_target(isp_inventory, rng)}
     if problem in BGP_ORIGINATOR_PROBLEMS:
-        host = first_originator(bgp_inventory)
+        host = originator_target(bgp_inventory, rng)
         out: dict[str, str] = {"host_name": host}
         if problem == "bgp_missing_route_advertisement":
             prefix = _originated_prefix_for_device(bgp_inventory, host)
@@ -405,6 +406,7 @@ def isp_inject_params(
             raise ValueError(
                 "bgp_rpki_invalid_route_leak requires ISP eBGP RPKI inventory"
             )
+        # The profile provisions the policy and test prefix on its designated speaker.
         leaker = bgp_inventory.get("leaker_device")
         if not leaker:
             raise ValueError("bgp inventory missing leaker_device")
@@ -414,6 +416,7 @@ def isp_inject_params(
             raise ValueError(
                 "bgp_blackhole_community_leak requires ISP eBGP RTBH inventory"
             )
+        # The profile provisions the policy and test prefix on its designated speaker.
         leaker = bgp_inventory.get("leaker_device")
         if not leaker:
             raise ValueError("bgp inventory missing leaker_device")

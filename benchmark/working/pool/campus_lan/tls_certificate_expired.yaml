@@ -8,13 +8,13 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      client_host: pc_1_1_1_1
+      client_host: pc_2_1_1_1
       control_host: web_server_1
-      host_name: web_server_0
+      host_name: web_server_2
     root_causes:
     - resource:
         kind: node
-        node: web_server_0
+        node: web_server_2
       fault_type: tls_certificate_expired
   - topo_size: s
     device_profile: iosxr
@@ -22,13 +22,13 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      client_host: pc_1_1_1_1
+      client_host: pc_2_1_1_1
       control_host: web_server_1
-      host_name: web_server_0
+      host_name: web_server_3
     root_causes:
     - resource:
         kind: node
-        node: web_server_0
+        node: web_server_3
       fault_type: tls_certificate_expired
   - topo_size: s
     device_profile: routeros
@@ -37,12 +37,12 @@ failure:
       load_mbps: 1.0
     inject:
       client_host: pc_1_1_1_1
-      control_host: web_server_1
-      host_name: web_server_0
+      control_host: web_server_0
+      host_name: web_server_3
     root_causes:
     - resource:
         kind: node
-        node: web_server_0
+        node: web_server_3
       fault_type: tls_certificate_expired
   - topo_size: m
     traffic:
@@ -50,23 +50,23 @@ failure:
       load_mbps: 1.0
     inject:
       client_host: pc_1_1_1_1
-      control_host: web_server_1
-      host_name: web_server_0
+      control_host: web_server_2
+      host_name: web_server_3
     root_causes:
     - resource:
         kind: node
-        node: web_server_0
+        node: web_server_3
       fault_type: tls_certificate_expired
   - topo_size: l
     traffic:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      client_host: pc_1_1_1_1
-      control_host: web_server_1
-      host_name: web_server_0
+      client_host: pc_2_4_1_1
+      control_host: web_server_3
+      host_name: web_server_1
     root_causes:
     - resource:
         kind: node
-        node: web_server_0
+        node: web_server_1
       fault_type: tls_certificate_expired

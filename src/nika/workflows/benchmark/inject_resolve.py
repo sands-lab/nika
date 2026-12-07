@@ -21,7 +21,6 @@ from nika.problems.support.benchmark_targets import (
     all_device_names as _all_device_names,
     choice as _choice,
     device_interfaces as _device_interfaces,
-    first as _first,
     workload_exercises,
 )
 from nika.workflows.benchmark.isp_options import (
@@ -208,8 +207,8 @@ def _resolve(
     host_pool = pools.get("hosts") or hosts
     router_pool = pools.get("routers") or routers
 
-    host0 = _choice(rng, host_pool, _first(hosts) or "pc1")
-    router0 = _choice(rng, router_pool, _first(routers) or host0)
+    host0 = _choice(rng, host_pool, "pc1")
+    router0 = _choice(rng, router_pool, host0)
     dns0 = _choice(rng, servers.get("dns"), host0)
     dhcp0 = _choice(rng, servers.get("dhcp"), dns0)
     web0 = _choice(rng, pools.get("web") or servers.get("web"), host0)

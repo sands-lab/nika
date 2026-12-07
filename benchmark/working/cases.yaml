@@ -1,10 +1,10 @@
 selection:
   seed: 42
 cases:
-- scenario: p4_dc_gateway
+- scenario: campus_lan
   problem: arp_acl_block
   inject:
-    host_name: client_1
+    host_name: pc_1_1_1_1
   topo_size: s
   traffic:
     pattern: uniform
@@ -12,12 +12,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: client_1
+      node: pc_1_1_1_1
     fault_type: arp_acl_block
 - scenario: min3clos
   problem: arp_cache_poisoning
   inject:
-    host_name: client1
+    host_name: client2
   device_profile: sonic
   traffic:
     pattern: uniform
@@ -25,12 +25,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: client1
+      node: client2
     fault_type: arp_cache_poisoning
-- scenario: isp_ta1
+- scenario: isp_geant
   problem: bgp_acl_block
   inject:
-    host_name: n1
+    host_name: hr1_hr
   topo_size: m
   igp: isis
   bgp_mode: ibgp_rr
@@ -43,12 +43,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: n1
+      node: hr1_hr
     fault_type: bgp_acl_block
-- scenario: isp_giul39
+- scenario: isp_india35
   problem: bgp_asn_misconfig
   inject:
-    host_name: n1
+    host_name: n_15
   topo_size: l
   igp: isis
   bgp_mode: ibgp_rr
@@ -61,15 +61,15 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: n1
+      node: n_15
     fault_type: bgp_asn_misconfig
-- scenario: isp_abilene_ebgp_rtbh
+- scenario: isp_dfn-bwin_ebgp_rtbh
   problem: bgp_blackhole_community_leak
   inject:
-    host_name: kscyng
-    peer_host: pc_kscyng
+    host_name: frankfurt
+    peer_host: pc_frankfurt
     probe_dst_ip: 198.51.100.1
-    symptom_host: iplsng
+    symptom_host: hamburg
   topo_size: s
   backend: kathara
   device_profile: frr
@@ -79,16 +79,16 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: kscyng
+      node: frankfurt
     fault_type: bgp_blackhole_community_leak
-- scenario: isp_norway
+- scenario: isp_newyork
   problem: bgp_hijacking
   inject:
-    host_name: n10
-    observer_host: pc_n11
-    probe_dst_ip: 203.0.114.1
-    symptom_host: n11
-    target_network: 203.0.114.0/24
+    host_name: n7
+    observer_host: pc_n1
+    probe_dst_ip: 203.0.115.1
+    symptom_host: n1
+    target_network: 203.0.115.0/24
   topo_size: m
   igp: isis
   bgp_mode: ibgp_rr
@@ -101,16 +101,16 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: n10
+      node: n7
     fault_type: bgp_hijacking
-- scenario: isp_geant
+- scenario: isp_abilene
   problem: bgp_max_prefix_exceeded
   inject:
     flood_count: '120'
-    neighbor_ip: 10.0.0.35
-    peer_name: nl1_nl
-    receiver_name: de1_de
-  topo_size: m
+    neighbor_ip: 10.0.0.23
+    peer_name: kscyng
+    receiver_name: iplsng
+  topo_size: s
   igp: ospf
   bgp_mode: ebgp
   rpki: false
@@ -122,38 +122,35 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: de1_de
+      node: iplsng
     fault_type: bgp_max_prefix_exceeded
   - resource:
       kind: node
-      node: nl1_nl
+      node: kscyng
     fault_type: bgp_max_prefix_exceeded
-- scenario: isp_dfn-bwin
+- scenario: dc_clos
   problem: bgp_md5_password_mismatch
   inject:
-    host_name: muenchen
-  topo_size: s
-  igp: isis
-  bgp_mode: ibgp_rr
-  rpki: false
-  backend: kathara
-  device_profile: frr
+    host_name: leaf_2
+  topo_size: m
+  backend: containerlab
+  device_profile: sonic
   traffic:
-    pattern: gravity
+    pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: muenchen
+      node: leaf_2
     fault_type: bgp_md5_password_mismatch
-- scenario: isp_germany50
+- scenario: isp_brain
   problem: bgp_missing_route_advertisement
   inject:
-    host_name: ulm
-    peer_host: pc_ulm
+    host_name: zib97
+    peer_host: pc_zib97
     prefix: 203.0.113.0/24
     probe_dst_ip: 203.0.113.1
-    symptom_host: aachen
+    symptom_host: adh
   topo_size: l
   igp: isis
   bgp_mode: ibgp_rr
@@ -166,12 +163,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: ulm
+      node: zib97
     fault_type: bgp_missing_route_advertisement
 - scenario: enterprise_branch
   problem: bgp_prefix_list_length_mismatch
   inject:
-    host_name: br1_edge
+    host_name: br7_edge
   topo_size: l
   traffic:
     pattern: uniform
@@ -179,7 +176,7 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: br1_edge
+      node: br7_edge
     fault_type: bgp_prefix_list_length_mismatch
 - scenario: isp_abilene_ebgp_rpki
   problem: bgp_rpki_invalid_route_leak
@@ -196,10 +193,10 @@ cases:
       kind: node
       node: kscyng
     fault_type: bgp_rpki_invalid_route_leak
-- scenario: isp_janos-us
+- scenario: isp_norway
   problem: bgp_ttl_security_mismatch
   inject:
-    host_name: charlotte
+    host_name: n13
   topo_size: m
   igp: ospf
   bgp_mode: ebgp
@@ -212,12 +209,13 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: charlotte
+      node: n13
     fault_type: bgp_ttl_security_mismatch
 - scenario: p4_dc_fabric
   problem: bmv2_switch_down
   inject:
-    host_name: leaf_1
+    host_name: leaf_8
+    observer_device: client_8_1
   topo_size: l
   traffic:
     pattern: uniform
@@ -225,15 +223,14 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: leaf_8
     fault_type: bmv2_switch_down
 - scenario: min3clos
   problem: device_flow_blackhole
   inject:
     forwarding_device: leaf2
-    intf_name: eth2
+    intf_name: e1-2
     seed: '42'
-  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -242,13 +239,13 @@ cases:
       kind: node
       node: leaf2
     fault_type: device_flow_blackhole
-- scenario: dc_clos
+- scenario: sdn_l3_clos
   problem: device_forwarding_packet_corruption
   inject:
-    forwarding_device: spine_1
+    forwarding_device: leaf_4
     intf_name: eth0
     observer_device: client_1_1
-    probe_dst_ip: 10.0.2.11
+    probe_dst_ip: 10.0.4.11
     seed: '42'
   topo_size: s
   traffic:
@@ -257,18 +254,13 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
-    fault_type: device_forwarding_packet_corruption
-  - resource:
-      kind: node
-      node: spine_1
+      node: leaf_4
     fault_type: device_forwarding_packet_corruption
 - scenario: campus_lan
   problem: dhcp_missing_subnet
   inject:
     host_name: dhcp_server
-    host_name_2: pc_1_1_1_1
-    subnet: 10.1.1.0
+    host_name_2: pc_1_1_2_1
   topo_size: m
   traffic:
     pattern: uniform
@@ -282,7 +274,7 @@ cases:
   problem: dhcp_service_down
   inject:
     host_name: dhcp_server
-    host_name_2: pc_1_1_1_1
+    host_name_2: pc_1_1_3_3
   topo_size: l
   traffic:
     pattern: uniform
@@ -296,7 +288,7 @@ cases:
   problem: dhcp_spoofed_dns
   inject:
     host_name: dhcp_server
-    host_name_2: pc_1_1_1_1
+    host_name_2: pc_2_1_1_1
   topo_size: s
   traffic:
     pattern: uniform
@@ -310,7 +302,7 @@ cases:
   problem: dhcp_spoofed_gateway
   inject:
     host_name: dhcp_server
-    host_name_2: pc_1_1_1_1
+    host_name_2: pc_1_2_4_4
   topo_size: l
   traffic:
     pattern: uniform
@@ -353,23 +345,25 @@ cases:
 - scenario: dc_clos
   problem: dns_port_blocked
   inject:
-    host_name: web_1
-  topo_size: m
+    host_name: web_5
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: web_1
+      node: web_5
     fault_type: dns_port_blocked
 - scenario: dc_clos
   problem: dns_record_error
   inject:
     host_name: web_1
     target_domain: fabric
-    target_website: web-12
-  topo_size: l
+    target_website: web-1
+  topo_size: m
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -381,7 +375,7 @@ cases:
 - scenario: dc_clos
   problem: dns_service_down
   inject:
-    host_name: web_1
+    host_name: web_3
   topo_size: s
   traffic:
     pattern: uniform
@@ -389,12 +383,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: web_1
+      node: web_3
     fault_type: dns_service_down
 - scenario: sdn_l3_clos
   problem: flow_rule_loop
   inject:
-    host_name: leaf_1
+    host_name: leaf_6
     host_name_2: spine_2
     port_name: eth5
     port_name_2: eth5
@@ -405,12 +399,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: leaf_6
     fault_type: flow_rule_loop
 - scenario: sdn_l3_clos
   problem: flow_rule_shadowing
   inject:
-    host_name: spine_1
+    host_name: spine_8
   topo_size: l
   traffic:
     pattern: uniform
@@ -418,25 +412,28 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: spine_1
+      node: spine_8
     fault_type: flow_rule_shadowing
 - scenario: dc_clos
   problem: host_incorrect_dns
   inject:
-    host_name: client_1_1
+    host_name: client_3_1
   topo_size: s
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: client_1_1
+      node: client_3_1
     fault_type: host_incorrect_dns
 - scenario: k8s_lab
   problem: host_incorrect_gateway
   inject:
     host_name: client
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -449,6 +446,7 @@ cases:
   problem: host_incorrect_ip
   inject:
     host_name: client
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -461,23 +459,8 @@ cases:
 - scenario: enterprise_branch
   problem: host_incorrect_netmask
   inject:
-    host_name: br1_corp_pc
+    host_name: br2_corp_pc
     netmask_prefix: '8'
-  topo_size: m
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: interface
-      node: br1_corp_pc
-      name: eth0
-    fault_type: host_incorrect_netmask
-- scenario: sdn_l3_clos
-  problem: host_ip_conflict
-  inject:
-    host_name: client_1_1
-    host_name_2: client_1_2
   topo_size: s
   traffic:
     pattern: uniform
@@ -485,7 +468,22 @@ cases:
   root_causes:
   - resource:
       kind: interface
-      node: client_1_2
+      node: br2_corp_pc
+      name: eth0
+    fault_type: host_incorrect_netmask
+- scenario: llmd_lab
+  problem: host_ip_conflict
+  inject:
+    host_name: web
+    host_name_2: client
+  topo_size: m
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: interface
+      node: client
       name: eth0
     fault_type: host_ip_conflict
 - scenario: p4_dc_gateway
@@ -503,11 +501,11 @@ cases:
       node: client_3
       name: eth0
     fault_type: host_missing_ip
-- scenario: isp_nobel-germany
+- scenario: isp_dfn-bwin
   problem: host_static_blackhole
   inject:
-    host_name: berlin
-  topo_size: m
+    host_name: stuttgart
+  topo_size: s
   igp: isis
   bgp_mode: ibgp_rr
   rpki: false
@@ -519,25 +517,25 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: berlin
+      node: stuttgart
     fault_type: host_static_blackhole
 - scenario: p4_dc_fabric
   problem: http_acl_block
   inject:
-    host_name: client_1_1
-  topo_size: s
+    host_name: client_2_3
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: client_1_1
+      node: client_2_3
     fault_type: http_acl_block
-- scenario: isp_zib54
+- scenario: isp_ta2
   problem: icmp_acl_block
   inject:
-    host_name: pc_n1
+    host_name: pc_n51
   topo_size: l
   igp: isis
   bgp_mode: none
@@ -550,13 +548,13 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: pc_n1
+      node: pc_n51
     fault_type: icmp_acl_block
-- scenario: isp_geant_ebgp_rpki
+- scenario: isp_abilene_ebgp_rtbh
   problem: icmp_frag_needed_filter_misconfiguration
   inject:
-    host_name: at1_at
-  topo_size: m
+    host_name: iplsng
+  topo_size: s
   backend: kathara
   device_profile: frr
   traffic:
@@ -565,14 +563,14 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: at1_at
+      node: iplsng
     fault_type: icmp_frag_needed_filter_misconfiguration
-- scenario: p4_dc_fabric
+- scenario: p4_dc_gateway
   problem: incast_traffic_network_limitation
   inject:
-    host_name: web_2
-    observer_device: client_1_1
-    probe_dst_ip: 10.0.2.11
+    host_name: service_1_1
+    observer_device: client_1
+    probe_dst_ip: 10.0.1.11
   topo_size: m
   traffic:
     pattern: uniform
@@ -580,30 +578,30 @@ cases:
   root_causes:
   - resource:
       kind: interface
-      node: leaf_2
-      name: eth0
+      node: leaf_1
+      name: eth4
     fault_type: incast_traffic_network_limitation
 - scenario: p4_dc_gateway
   problem: int_insufficient_mtu_headroom
   inject:
-    bmv2_port: '2'
-    host_name: gateway_1
+    bmv2_port: '3'
+    host_name: gateway_2
     int_mtu: '1480'
-    intf_name: eth1
-  topo_size: m
+    intf_name: eth2
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: interface
-      node: gateway_1
-      name: eth1
+      node: gateway_2
+      name: eth2
     fault_type: int_insufficient_mtu_headroom
-- scenario: isp_janos-us-ca
+- scenario: isp_giul39
   problem: isis_authentication_mismatch
   inject:
-    host_name: atlanta
+    host_name: n38
   topo_size: l
   igp: isis
   bgp_mode: none
@@ -616,13 +614,13 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: atlanta
+      node: n38
     fault_type: isis_authentication_mismatch
-- scenario: isp_nobel-us
+- scenario: isp_nobel-germany
   problem: isis_circuit_level_mismatch
   inject:
-    host_name: ann_arbor
-  topo_size: s
+    host_name: dortmund
+  topo_size: m
   igp: isis
   bgp_mode: none
   rpki: false
@@ -634,12 +632,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: ann_arbor
+      node: dortmund
     fault_type: isis_circuit_level_mismatch
-- scenario: isp_ta2
+- scenario: isp_pioro40
   problem: isis_metric_style_mismatch
   inject:
-    host_name: n1
+    host_name: n24
   topo_size: l
   igp: isis
   bgp_mode: none
@@ -652,25 +650,27 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: n1
+      node: n24
     fault_type: isis_metric_style_mismatch
 - scenario: k8s_lab
   problem: k8s_clusterip_routing_broken
   inject:
     control_node: controller
-    node_name: controller
+    node_name: worker1
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: controller
+      node: worker1
     fault_type: k8s_clusterip_routing_broken
-- scenario: llmd_lab
+- scenario: k8s_lab
   problem: k8s_coredns_forward_loop
   inject:
     control_node: controller
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -685,6 +685,7 @@ cases:
     control_node: controller
     node_name: controller
     symptom_host: worker1
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -693,10 +694,11 @@ cases:
       kind: node
       node: controller
     fault_type: k8s_coredns_isolated
-- scenario: k8s_lab
+- scenario: llmd_lab
   problem: k8s_deployment_replicas_zero
   inject:
     control_node: controller
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -709,6 +711,7 @@ cases:
   problem: k8s_ingress_class_mismatch
   inject:
     control_node: controller
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -721,6 +724,7 @@ cases:
   problem: k8s_ingress_rate_limit_misconfig
   inject:
     control_node: controller
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -738,6 +742,7 @@ cases:
     pod_selector: gateway.networking.k8s.io/gateway-name=llm-d-gateway
     symptom_host: client
     symptom_url: http://llmd/v1/models
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -753,6 +758,7 @@ cases:
   inject:
     control_node: controller
     node_name: worker1
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -765,6 +771,7 @@ cases:
   problem: k8s_readiness_probe_misconfig
   inject:
     control_node: controller
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -777,6 +784,7 @@ cases:
   problem: k8s_service_selector_mismatch
   inject:
     control_node: controller
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -785,10 +793,11 @@ cases:
       kind: node
       node: controller
     fault_type: k8s_service_selector_mismatch
-- scenario: llmd_lab
+- scenario: k8s_lab
   problem: k8s_service_target_port_mismatch
   inject:
     control_node: controller
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -797,37 +806,40 @@ cases:
       kind: node
       node: controller
     fault_type: k8s_service_target_port_mismatch
-- scenario: k8s_lab
+- scenario: llmd_lab
   problem: k8s_vxlan_neighbor_stale
   inject:
     control_node: controller
-    node_name: controller
-    peer_name: worker3
+    node_name: worker5
+    peer_name: worker1
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: controller
+      node: worker5
     fault_type: k8s_vxlan_neighbor_stale
-- scenario: llmd_lab
+- scenario: k8s_lab
   problem: k8s_worker_apiserver_partition
   inject:
     control_node: controller
-    node_name: worker1
+    node_name: worker2
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: worker1
+      node: worker2
     fault_type: k8s_worker_apiserver_partition
 - scenario: k8s_lab
   problem: lb_advertisement_missing
   inject:
     control_node: controller
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -839,23 +851,8 @@ cases:
 - scenario: p4_dc_gateway
   problem: lb_connection_state_exhaustion
   inject:
-    host_name: gateway_1
+    host_name: gateway_5
     max_connections: '4'
-  topo_size: s
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: gateway_1
-    fault_type: lb_connection_state_exhaustion
-- scenario: p4_dc_gateway
-  problem: lb_pending_connection_update_race
-  inject:
-    host_name: gateway_1
-    learning_delay_ms: '8000'
-    seed: '42'
   topo_size: l
   traffic:
     pattern: uniform
@@ -863,23 +860,35 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: gateway_1
+      node: gateway_5
+    fault_type: lb_connection_state_exhaustion
+- scenario: p4_dc_gateway
+  problem: lb_pending_connection_update_race
+  inject:
+    host_name: gateway_2
+    learning_delay_ms: '8000'
+    seed: '42'
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: gateway_2
     fault_type: lb_pending_connection_update_race
-- scenario: isp_polska
+- scenario: isp_geant_ebgp_rpki
   problem: link_capacity_bottleneck
   inject:
     burst: 16kb
-    host_name: bialystok
+    host_name: ch1_ch
     intf_name: eth0
     limit: 32kb
-    peer_host: pc_gdansk
-    probe_dst_ip: 10.254.0.10
+    peer_host: pc_at1_at
+    probe_dst_ip: 10.254.0.2
     rate: 512kbit
-    symptom_host: pc_bialystok
-  topo_size: s
-  igp: isis
-  bgp_mode: none
-  rpki: false
+    symptom_host: pc_ch1_ch
+  topo_size: m
   backend: kathara
   device_profile: frr
   traffic:
@@ -888,17 +897,17 @@ cases:
   root_causes:
   - resource:
       kind: link
-      name: bialystok:eth0--gdansk:eth2
+      name: at1_at:eth0--ch1_ch:eth0
     fault_type: link_capacity_bottleneck
-- scenario: isp_sun
+- scenario: isp_cost266
   problem: link_detach
   inject:
-    host_name: n10
+    host_name: lyon
     intf_name: eth0
-    peer_host: pc_n9
-    probe_dst_ip: 10.254.0.106
-    symptom_host: pc_n10
-  topo_size: m
+    peer_host: pc_marseille
+    probe_dst_ip: 10.254.0.86
+    symptom_host: pc_lyon
+  topo_size: l
   igp: isis
   bgp_mode: none
   rpki: false
@@ -910,41 +919,17 @@ cases:
   root_causes:
   - resource:
       kind: interface
-      node: n10
+      node: lyon
       name: eth0
     fault_type: link_detach
-- scenario: isp_cost266
+- scenario: isp_pdh
   problem: link_down
   inject:
-    host_name: amsterdam
-    intf_name: eth0
-    peer_host: pc_brussels
-    probe_dst_ip: 10.254.0.30
-    symptom_host: pc_amsterdam
-  topo_size: l
-  igp: isis
-  bgp_mode: none
-  rpki: false
-  backend: kathara
-  device_profile: frr
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: link
-      name: amsterdam:eth0--brussels:eth0
-    fault_type: link_down
-- scenario: isp_pdh
-  problem: link_flap
-  inject:
-    down_time: '1'
-    host_name: n10
-    intf_name: eth1
-    peer_host: pc_n9
-    probe_dst_ip: 10.254.0.42
-    symptom_host: pc_n10
-    up_time: '1'
+    host_name: n1
+    intf_name: eth3
+    peer_host: pc_n8
+    probe_dst_ip: 10.254.0.38
+    symptom_host: pc_n1
   topo_size: s
   igp: isis
   bgp_mode: none
@@ -957,17 +942,18 @@ cases:
   root_causes:
   - resource:
       kind: link
-      name: n10:eth1--n9:eth1
-    fault_type: link_flap
-- scenario: isp_france
-  problem: link_packet_corruption
+      name: n1:eth3--n8:eth2
+    fault_type: link_down
+- scenario: isp_janos-us
+  problem: link_flap
   inject:
-    corruption_percentage: '10'
-    host_name: n01
-    intf_name: eth0
-    peer_host: pc_n02
-    probe_dst_ip: 10.254.0.6
-    symptom_host: pc_n01
+    down_time: '1'
+    host_name: chicago
+    intf_name: eth5
+    peer_host: pc_indianapolis
+    probe_dst_ip: 10.254.0.46
+    symptom_host: pc_chicago
+    up_time: '1'
   topo_size: m
   igp: isis
   bgp_mode: none
@@ -980,7 +966,30 @@ cases:
   root_causes:
   - resource:
       kind: link
-      name: n01:eth0--n02:eth0
+      name: chicago:eth5--indianapolis:eth1
+    fault_type: link_flap
+- scenario: isp_germany50
+  problem: link_packet_corruption
+  inject:
+    corruption_percentage: '10'
+    host_name: kiel
+    intf_name: eth0
+    peer_host: pc_schwerin
+    probe_dst_ip: 10.254.0.174
+    symptom_host: pc_kiel
+  topo_size: l
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: link
+      name: kiel:eth0--schwerin:eth4
     fault_type: link_packet_corruption
 - scenario: campus_lan
   problem: load_balancer_overload
@@ -1000,7 +1009,7 @@ cases:
     probe_requests: '60'
     vip_url: http://web99.local/small
     warmup_sec: '5'
-  topo_size: m
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -1009,40 +1018,41 @@ cases:
       kind: node
       node: load_balancer
     fault_type: load_balancer_overload
-- scenario: llmd_lab
+- scenario: dc_clos
   problem: mac_address_conflict
   inject:
-    host_name: client
-    host_name_2: web
+    host_name: web_3
+    host_name_2: client_3_3
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: interface
-      node: client
+      node: web_3
       name: eth0
     fault_type: mac_address_conflict
-- scenario: isp_abilene
+- scenario: isp_dfn-gwin
   problem: mtu_mismatch
   inject:
-    host_name: atlam5
-    intf_name: eth0
+    host_name: hamburg
+    intf_name: eth8
     mtu: '500'
   topo_size: s
   igp: isis
   bgp_mode: none
   rpki: false
-  backend: kathara
-  device_profile: frr
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: gravity
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: interface
-      node: atlam5
-      name: eth0
+      node: hamburg
+      name: eth8
     fault_type: mtu_mismatch
 - scenario: enterprise_branch
   problem: nat_mapping_removed_without_drain
@@ -1051,8 +1061,8 @@ cases:
     nat_ip_a: 198.18.1.10
     nat_ip_b: 198.18.1.11
     source_prefix: 10.1.40.0/24
-    wan_interface: eth2
-  topo_size: s
+    wan_interface: eth3
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -1061,10 +1071,10 @@ cases:
       kind: node
       node: br1_edge
     fault_type: nat_mapping_removed_without_drain
-- scenario: isp_brain
+- scenario: isp_zib54
   problem: ospf_acl_block
   inject:
-    host_name: adh
+    host_name: n20
   topo_size: l
   igp: ospf
   bgp_mode: none
@@ -1077,12 +1087,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: adh
+      node: n20
     fault_type: ospf_acl_block
-- scenario: isp_india35
+- scenario: isp_janos-us-ca
   problem: ospf_area_misconfiguration
   inject:
-    host_name: n_0
+    host_name: nashville
   topo_size: l
   igp: ospf
   bgp_mode: none
@@ -1095,60 +1105,26 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: n_0
+      node: nashville
     fault_type: ospf_area_misconfiguration
 - scenario: campus_lan
   problem: ospf_area_range_suppression
   inject:
     area: 0.0.0.1
-    host_name: router_core_2
-  topo_size: m
+    host_name: router_core_1
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: router_core_2
+      node: router_core_1
     fault_type: ospf_area_range_suppression
-- scenario: isp_pioro40
+- scenario: isp_nobel-eu
   problem: ospf_duplicate_router_id
   inject:
-    host_name: n0
-  topo_size: l
-  igp: ospf
-  bgp_mode: none
-  rpki: false
-  backend: kathara
-  device_profile: frr
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: n0
-    fault_type: ospf_duplicate_router_id
-- scenario: isp_abilene_ebgp_rpki
-  problem: ospf_hello_interval_mismatch
-  inject:
-    host_name: hstnng
-    intf_name: eth0
-  topo_size: s
-  backend: kathara
-  device_profile: frr
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: hstnng
-    fault_type: ospf_hello_interval_mismatch
-- scenario: isp_newyork
-  problem: ospf_neighbor_missing
-  inject:
-    host_name: n1
+    host_name: madrid
   topo_size: m
   igp: ospf
   bgp_mode: none
@@ -1161,10 +1137,10 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: n1
-    fault_type: ospf_neighbor_missing
+      node: madrid
+    fault_type: ospf_duplicate_router_id
 - scenario: isp_ta2
-  problem: ospf_network_type_mismatch
+  problem: ospf_hello_interval_mismatch
   inject:
     host_name: n35
     intf_name: eth2
@@ -1179,23 +1155,57 @@ cases:
     load_mbps: 1.0
   root_causes:
   - resource:
-      kind: interface
+      kind: node
       node: n35
-      name: eth2
+    fault_type: ospf_hello_interval_mismatch
+- scenario: isp_polska
+  problem: ospf_neighbor_missing
+  inject:
+    host_name: poznan
+  topo_size: s
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: poznan
+    fault_type: ospf_neighbor_missing
+- scenario: isp_geant_ebgp_rpki
+  problem: ospf_network_type_mismatch
+  inject:
+    host_name: fr1_fr
+    intf_name: eth3
+  topo_size: m
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: interface
+      node: fr1_fr
+      name: eth3
     fault_type: ospf_network_type_mismatch
 - scenario: campus_lan
   problem: ospf_stub_area_mismatch
   inject:
-    host_name: router_core_2
-    intf_name: eth2
-  topo_size: s
+    host_name: router_dist_1_3
+    intf_name: eth0
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: router_core_2
+      node: router_dist_1_3
     fault_type: ospf_stub_area_mismatch
 - scenario: enterprise_branch
   problem: overlay_qos_ef_undersized
@@ -1204,7 +1214,7 @@ cases:
     host_name: hq_edge
     intf_name: wg_br1
     src_host: hq_corp_pc
-  topo_size: l
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -1216,7 +1226,20 @@ cases:
 - scenario: p4_dc_fabric
   problem: p4_action_selector_member_misconfig
   inject:
-    host_name: leaf_1
+    host_name: leaf_2
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_2
+    fault_type: p4_action_selector_member_misconfig
+- scenario: p4_dc_fabric
+  problem: p4_ecmp_group_member_missing
+  inject:
+    host_name: leaf_2
   topo_size: m
   traffic:
     pattern: uniform
@@ -1224,29 +1247,16 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
-    fault_type: p4_action_selector_member_misconfig
-- scenario: p4_dc_fabric
-  problem: p4_ecmp_group_member_missing
-  inject:
-    host_name: leaf_1
-  topo_size: s
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: leaf_1
+      node: leaf_2
     fault_type: p4_ecmp_group_member_missing
 - scenario: p4_dc_gateway
   problem: p4_ecn_threshold_misconfiguration
   inject:
-    bmv2_port: '2'
+    bmv2_port: '7'
     host_name: gateway_1
-    intf_name: eth1
+    intf_name: eth6
     threshold: '1024'
-  topo_size: s
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -1254,14 +1264,14 @@ cases:
   - resource:
       kind: interface
       node: gateway_1
-      name: eth1
+      name: eth6
     fault_type: p4_ecn_threshold_misconfiguration
 - scenario: p4_dc_fabric
   problem: p4_table_entry_misconfig
   inject:
-    host_name: leaf_1
-    observer_device: client_1_1
-    probe_dst_ip: 10.0.2.11
+    host_name: leaf_8
+    observer_device: client_8_1
+    probe_dst_ip: 10.0.1.11
   topo_size: m
   traffic:
     pattern: uniform
@@ -1269,14 +1279,14 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: leaf_8
     fault_type: p4_table_entry_misconfig
 - scenario: p4_dc_fabric
   problem: p4_table_entry_missing
   inject:
-    host_name: leaf_1
-    observer_device: client_1_1
-    probe_dst_ip: 10.0.2.11
+    host_name: leaf_10
+    observer_device: client_10_3
+    probe_dst_ip: 10.0.1.11
   topo_size: l
   traffic:
     pattern: uniform
@@ -1284,53 +1294,27 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: leaf_10
     fault_type: p4_table_entry_missing
 - scenario: p4_dc_gateway
   problem: p4_table_resource_exhaustion
   inject:
-    host_name: leaf_1
-  topo_size: m
+    host_name: leaf_2
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: leaf_2
     fault_type: p4_table_resource_exhaustion
 - scenario: p4_dc_gateway
   problem: p4_tcam_entry_corruption
   inject:
     control_source: client_2
-    host_name: gateway_4
-    target_ip: 10.0.3.12
-  topo_size: l
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: gateway_4
-    fault_type: p4_tcam_entry_corruption
-- scenario: p4_dc_fabric
-  problem: p4runtime_partial_write
-  inject:
-    host_name: leaf_1
-  topo_size: s
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: leaf_1
-    fault_type: p4runtime_partial_write
-- scenario: p4_dc_fabric
-  problem: p4runtime_pipeline_mismatch
-  inject:
-    host_name: leaf_1
+    host_name: gateway_3
+    target_ip: 10.0.4.11
   topo_size: m
   traffic:
     pattern: uniform
@@ -1338,40 +1322,53 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
-    fault_type: p4runtime_pipeline_mismatch
-- scenario: llmd_lab
-  problem: receiver_resource_contention
+      node: gateway_3
+    fault_type: p4_tcam_entry_corruption
+- scenario: p4_dc_fabric
+  problem: p4runtime_partial_write
   inject:
-    duration: '3600'
-    host_name: client
+    host_name: leaf_4
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: client
-    fault_type: receiver_resource_contention
-- scenario: isp_dfn-bwin_ebgp_rtbh
-  problem: rib_fib_inconsistency
+      node: leaf_4
+    fault_type: p4runtime_partial_write
+- scenario: p4_dc_fabric
+  problem: p4runtime_pipeline_mismatch
   inject:
-    host_name: berlin
+    host_name: leaf_2
+    observer_device: client_2_2
   topo_size: s
-  backend: kathara
-  device_profile: frr
   traffic:
-    pattern: gravity
+    pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: berlin
-    fault_type: rib_fib_inconsistency
-- scenario: isp_nobel-eu
-  problem: routing_service_down
+      node: leaf_2
+    fault_type: p4runtime_pipeline_mismatch
+- scenario: sdn_l3_clos
+  problem: receiver_resource_contention
   inject:
-    host_name: amsterdam
+    duration: '3600'
+    host_name: client_8_1
+  topo_size: m
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: client_8_1
+    fault_type: receiver_resource_contention
+- scenario: isp_france
+  problem: rib_fib_inconsistency
+  inject:
+    host_name: n15
   topo_size: m
   igp: isis
   bgp_mode: none
@@ -1384,7 +1381,25 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: amsterdam
+      node: n15
+    fault_type: rib_fib_inconsistency
+- scenario: isp_atlanta
+  problem: routing_service_down
+  inject:
+    host_name: n10
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: n10
     fault_type: routing_service_down
 - scenario: sdn_l3_clos
   problem: sdn_controller_crash
@@ -1402,7 +1417,7 @@ cases:
 - scenario: enterprise_branch
   problem: sender_resource_contention
   inject:
-    client_host: br1_corp_pc
+    client_host: br1_corp_pc2
     cpu_quota: '0.05'
     dst_ip: 10.0.20.2
     duration: '3600'
@@ -1422,9 +1437,9 @@ cases:
 - scenario: p4_dc_gateway
   problem: silent_egress_packet_loss
   inject:
-    bmv2_port: '2'
+    bmv2_port: '3'
     host_name: gateway_1
-    intf_name: eth1
+    intf_name: eth2
     loss_basis_points: '200'
     seed: '42'
   topo_size: s
@@ -1435,16 +1450,16 @@ cases:
   - resource:
       kind: interface
       node: gateway_1
-      name: eth1
+      name: eth2
     fault_type: silent_egress_packet_loss
 - scenario: enterprise_branch
   problem: snat_port_pool_exhaustion
   inject:
-    host_name: br1_edge
+    host_name: br4_edge
     port_end: '40063'
     port_start: '40000'
-    public_ip: 198.18.1.10
-    source_prefix: 10.1.40.0/24
+    public_ip: 198.18.4.10
+    source_prefix: 10.4.40.0/24
   topo_size: m
   traffic:
     pattern: uniform
@@ -1452,14 +1467,14 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: br1_edge
+      node: br4_edge
     fault_type: snat_port_pool_exhaustion
 - scenario: sdn_l3_clos
   problem: southbound_port_block
   inject:
     host_name: onos
     southbound_port: '6653'
-  topo_size: s
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -1474,7 +1489,7 @@ cases:
     host_name: onos
     mismatched_port: '6633'
     original_port: '6653'
-  topo_size: m
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -1486,20 +1501,20 @@ cases:
 - scenario: sdn_l3_clos
   problem: switch_datapath_id_conflict
   inject:
-    host_name: spine_1
-  topo_size: l
+    host_name: leaf_4
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: spine_1
+      node: leaf_4
     fault_type: switch_datapath_id_conflict
 - scenario: enterprise_branch
   problem: tcp_receive_window_limited
   inject:
-    host_name: br1_corp_pc2
+    host_name: br1_corp_pc
     large_url: http://10.0.20.2/large.bin
     sender_host: hq_srv
     sender_ip: 10.0.20.2
@@ -1511,12 +1526,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: br1_corp_pc2
+      node: br1_corp_pc
     fault_type: tcp_receive_window_limited
 - scenario: p4_dc_gateway
   problem: tcp_syn_flood_attack
   inject:
-    attacker_device: client_1
+    attacker_device: client_2
     duration: '3600'
     flows: '100'
     rate_pps: '1000'
@@ -1530,8 +1545,23 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: client_1
+      node: client_2
     fault_type: tcp_syn_flood_attack
+- scenario: campus_lan
+  problem: tls_certificate_expired
+  inject:
+    client_host: pc_2_1_1_1
+    control_host: web_server_1
+    host_name: web_server_2
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: web_server_2
+    fault_type: tls_certificate_expired
 - scenario: enterprise_branch
   problem: vrf_dscp_remarking
   inject:
@@ -1568,11 +1598,11 @@ cases:
 - scenario: dc_clos
   problem: web_dos_attack
   inject:
-    attacker_device: client_4_2
+    attacker_device: client_8_3
     host_name: web_2
     observer_device: client_1_1
     probe_url: http://10.0.2.11/
-  topo_size: s
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -1584,17 +1614,17 @@ cases:
 - scenario: enterprise_branch
   problem: wireguard_allowed_ips_misconfiguration
   inject:
-    host_name: br1_edge
+    host_name: br7_edge
     intf_name: wg_hq
     target_prefix: 10.0.20.0/24
-  topo_size: m
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: interface
-      node: br1_edge
+      node: br7_edge
       name: wg_hq
     fault_type: wireguard_allowed_ips_misconfiguration
 - scenario: enterprise_branch
@@ -1602,7 +1632,7 @@ cases:
   inject:
     host_name: br1_edge
     intf_name: wg_hq
-  topo_size: l
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -1622,53 +1652,40 @@ cases:
       node: br1_edge
       name: wg_hq_b
     fault_type: wireguard_peer_key_misconfiguration
-- scenario: sdn_l3_clos
+- scenario: dc_clos
   problem: arp_acl_block
   inject:
-    host_name: client_1_1
-  topo_size: s
+    host_name: web_8
+  topo_size: m
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: client_1_1
+      node: web_8
     fault_type: arp_acl_block
-- scenario: k8s_lab
+- scenario: dc_clos
   problem: arp_cache_poisoning
   inject:
-    host_name: client
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: client
-    fault_type: arp_cache_poisoning
-- scenario: isp_dfn-gwin
-  problem: bgp_acl_block
-  inject:
-    host_name: berlin
-  topo_size: s
-  igp: isis
-  bgp_mode: ibgp_rr
-  rpki: false
+    host_name: web_9
+  topo_size: l
   backend: containerlab
   device_profile: nokia_srlinux
   traffic:
-    pattern: gravity
+    pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: berlin
-    fault_type: bgp_acl_block
+      node: web_9
+    fault_type: arp_cache_poisoning
 - scenario: isp_di-yuan
-  problem: bgp_asn_misconfig
+  problem: bgp_acl_block
   inject:
-    host_name: n_1
+    host_name: n_7
   topo_size: s
   igp: isis
   bgp_mode: ibgp_rr
@@ -1681,15 +1698,33 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: n_1
+      node: n_7
+    fault_type: bgp_acl_block
+- scenario: isp_nobel-us
+  problem: bgp_asn_misconfig
+  inject:
+    host_name: pittsburgh
+  topo_size: s
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: pittsburgh
     fault_type: bgp_asn_misconfig
-- scenario: isp_dfn-bwin_ebgp_rtbh
+- scenario: isp_abilene_ebgp_rtbh
   problem: bgp_blackhole_community_leak
   inject:
-    host_name: frankfurt
-    peer_host: pc_frankfurt
+    host_name: kscyng
+    peer_host: pc_kscyng
     probe_dst_ip: 198.51.100.1
-    symptom_host: hamburg
+    symptom_host: iplsng
   topo_size: s
   backend: kathara
   device_profile: frr
@@ -1699,17 +1734,17 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: frankfurt
+      node: kscyng
     fault_type: bgp_blackhole_community_leak
-- scenario: isp_atlanta
+- scenario: isp_ta1
   problem: bgp_hijacking
   inject:
-    host_name: n10
-    observer_host: pc_n1
+    host_name: n7
+    observer_host: pc_n15
     probe_dst_ip: 203.0.115.1
-    symptom_host: n1
+    symptom_host: n15
     target_network: 203.0.115.0/24
-  topo_size: s
+  topo_size: m
   igp: isis
   bgp_mode: ibgp_rr
   rpki: false
@@ -1721,16 +1756,16 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: n10
+      node: n7
     fault_type: bgp_hijacking
-- scenario: isp_abilene
+- scenario: isp_geant
   problem: bgp_max_prefix_exceeded
   inject:
     flood_count: '120'
-    neighbor_ip: 10.0.0.23
-    peer_name: kscyng
-    receiver_name: iplsng
-  topo_size: s
+    neighbor_ip: 10.0.0.35
+    peer_name: nl1_nl
+    receiver_name: de1_de
+  topo_size: m
   igp: ospf
   bgp_mode: ebgp
   rpki: false
@@ -1742,44 +1777,22 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: iplsng
+      node: de1_de
     fault_type: bgp_max_prefix_exceeded
   - resource:
       kind: node
-      node: kscyng
+      node: nl1_nl
     fault_type: bgp_max_prefix_exceeded
-- scenario: isp_abilene
+- scenario: isp_dfn-bwin
   problem: bgp_md5_password_mismatch
   inject:
-    host_name: snvang
-  topo_size: s
-  igp: isis
-  bgp_mode: ibgp_rr
-  rpki: false
-  backend: containerlab
-  device_profile: sonic
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: snvang
-    fault_type: bgp_md5_password_mismatch
-- scenario: isp_dfn-bwin
-  problem: bgp_missing_route_advertisement
-  inject:
     host_name: muenchen
-    peer_host: pc_muenchen
-    prefix: 203.0.113.0/24
-    probe_dst_ip: 203.0.113.1
-    symptom_host: berlin
   topo_size: s
   igp: isis
   bgp_mode: ibgp_rr
   rpki: false
-  backend: containerlab
-  device_profile: sonic
+  backend: kathara
+  device_profile: frr
   traffic:
     pattern: gravity
     load_mbps: 1.0
@@ -1787,11 +1800,33 @@ cases:
   - resource:
       kind: node
       node: muenchen
+    fault_type: bgp_md5_password_mismatch
+- scenario: isp_sun
+  problem: bgp_missing_route_advertisement
+  inject:
+    host_name: n7
+    peer_host: pc_n7
+    prefix: 203.0.113.0/24
+    probe_dst_ip: 203.0.113.1
+    symptom_host: n1
+  topo_size: m
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: n7
     fault_type: bgp_missing_route_advertisement
 - scenario: enterprise_branch
   problem: bgp_prefix_list_length_mismatch
   inject:
-    host_name: br1_edge
+    host_name: br2_edge
   topo_size: m
   traffic:
     pattern: uniform
@@ -1799,7 +1834,7 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: br1_edge
+      node: br2_edge
     fault_type: bgp_prefix_list_length_mismatch
 - scenario: isp_geant_ebgp_rpki
   problem: bgp_rpki_invalid_route_leak
@@ -1816,28 +1851,26 @@ cases:
       kind: node
       node: es1_es
     fault_type: bgp_rpki_invalid_route_leak
-- scenario: isp_dfn-bwin
+- scenario: dc_clos
   problem: bgp_ttl_security_mismatch
   inject:
-    host_name: berlin
-  topo_size: s
-  igp: ospf
-  bgp_mode: ebgp
-  rpki: false
+    host_name: leaf_4
+  topo_size: l
   backend: containerlab
   device_profile: sonic
   traffic:
-    pattern: gravity
+    pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: berlin
+      node: leaf_4
     fault_type: bgp_ttl_security_mismatch
 - scenario: p4_dc_gateway
   problem: bmv2_switch_down
   inject:
-    host_name: gateway_1
+    host_name: gateway_4
+    observer_device: client_4
   topo_size: l
   traffic:
     pattern: uniform
@@ -1845,51 +1878,54 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: gateway_1
+      node: gateway_4
     fault_type: bmv2_switch_down
 - scenario: dc_clos
   problem: device_flow_blackhole
   inject:
-    forwarding_device: leaf_1
-    intf_name: eth0
+    forwarding_device: leaf_8
+    intf_name: e1-1
     seed: '42'
   topo_size: l
+  backend: containerlab
+  device_profile: nokia_srlinux
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: leaf_8
     fault_type: device_flow_blackhole
-- scenario: min3clos
+- scenario: dc_clos
   problem: device_forwarding_packet_corruption
   inject:
-    forwarding_device: spine
-    intf_name: eth2
-    observer_device: client1
-    probe_dst_ip: 10.0.0.27
+    forwarding_device: spine_8
+    intf_name: e1-10
+    observer_device: client_4_3
+    probe_dst_ip: 10.0.10.11
     seed: '42'
-  device_profile: sonic
+  topo_size: l
+  backend: containerlab
+  device_profile: nokia_srlinux
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: leaf2
+      node: leaf_10
     fault_type: device_forwarding_packet_corruption
   - resource:
       kind: node
-      node: spine
+      node: spine_8
     fault_type: device_forwarding_packet_corruption
 - scenario: campus_lan
   problem: dhcp_missing_subnet
   inject:
     host_name: dhcp_server
     host_name_2: pc_1_1_1_1
-    subnet: 10.1.1.0
-  topo_size: l
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -1903,7 +1939,7 @@ cases:
   inject:
     host_name: dhcp_server
     host_name_2: pc_1_1_1_1
-  topo_size: m
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -1916,8 +1952,8 @@ cases:
   problem: dhcp_spoofed_dns
   inject:
     host_name: dhcp_server
-    host_name_2: pc_1_1_1_1
-  topo_size: m
+    host_name_2: pc_2_3_4_4
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -1930,7 +1966,7 @@ cases:
   problem: dhcp_spoofed_gateway
   inject:
     host_name: dhcp_server
-    host_name_2: pc_1_1_1_1
+    host_name_2: pc_2_1_1_2
   topo_size: m
   traffic:
     pattern: uniform
@@ -1955,33 +1991,37 @@ cases:
       kind: node
       node: dhcp_server
     fault_type: dhcp_spoofed_subnet
-- scenario: campus_lan
+- scenario: dc_clos
   problem: dns_lookup_latency
   inject:
     delay_ms: '1000'
-    host_name: dns_server
+    host_name: web_3
     intf_name: eth0
-  topo_size: l
+  topo_size: s
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: dns_server
+      node: web_3
     fault_type: dns_lookup_latency
-- scenario: campus_lan
+- scenario: dc_clos
   problem: dns_port_blocked
   inject:
-    host_name: dns_server
+    host_name: web_2
   topo_size: m
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: dns_server
+      node: web_2
     fault_type: dns_port_blocked
 - scenario: campus_lan
   problem: dns_record_error
@@ -1998,23 +2038,25 @@ cases:
       kind: node
       node: dns_server
     fault_type: dns_record_error
-- scenario: campus_lan
+- scenario: dc_clos
   problem: dns_service_down
   inject:
-    host_name: dns_server
-  topo_size: m
+    host_name: client_1_2
+  topo_size: s
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: dns_server
+      node: client_1_2
     fault_type: dns_service_down
 - scenario: sdn_l3_clos
   problem: flow_rule_loop
   inject:
-    host_name: leaf_10
+    host_name: leaf_3
     host_name_2: spine_4
     port_name: eth7
     port_name_2: eth6
@@ -2025,12 +2067,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_10
+      node: leaf_3
     fault_type: flow_rule_loop
 - scenario: sdn_l3_clos
   problem: flow_rule_shadowing
   inject:
-    host_name: leaf_1
+    host_name: leaf_3
   topo_size: m
   traffic:
     pattern: uniform
@@ -2038,45 +2080,50 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: leaf_3
     fault_type: flow_rule_shadowing
 - scenario: campus_lan
   problem: host_incorrect_dns
   inject:
-    host_name: pc_1_1_1_1
-  topo_size: l
+    host_name: pc_2_1_1_1
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: pc_1_1_1_1
+      node: pc_2_1_1_1
     fault_type: host_incorrect_dns
 - scenario: dc_clos
   problem: host_incorrect_gateway
   inject:
-    host_name: client_1_1
+    host_name: client_3_1
   topo_size: m
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: client_1_1
+      node: client_3_1
     fault_type: host_incorrect_gateway
-- scenario: k8s_lab
+- scenario: dc_clos
   problem: host_incorrect_ip
   inject:
-    host_name: client
+    host_name: client_6_3
+  topo_size: l
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: interface
-      node: client
+      node: client_6_3
       name: eth0
     fault_type: host_incorrect_ip
 - scenario: dc_clos
@@ -2084,7 +2131,9 @@ cases:
   inject:
     host_name: client_3_2
     netmask_prefix: '8'
-  topo_size: l
+  topo_size: s
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2094,41 +2143,140 @@ cases:
       node: client_3_2
       name: eth0
     fault_type: host_incorrect_netmask
-- scenario: llmd_lab
+- scenario: dc_clos
   problem: host_ip_conflict
   inject:
-    host_name: client
-    host_name_2: web
+    host_name: client_4_2
+    host_name_2: client_4_1
+  topo_size: m
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: interface
-      node: web
+      node: client_4_1
       name: eth0
     fault_type: host_ip_conflict
-- scenario: k8s_lab
+- scenario: dc_clos
   problem: host_missing_ip
   inject:
-    host_name: client
+    host_name: client_2_2
     intf_name: eth0
+  topo_size: l
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: interface
-      node: client
+      node: client_2_2
       name: eth0
     fault_type: host_missing_ip
-- scenario: isp_dfn-bwin
+- scenario: dc_clos
   problem: host_static_blackhole
   inject:
-    host_name: berlin
+    host_name: leaf_3
+  topo_size: s
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_3
+    fault_type: host_static_blackhole
+- scenario: dc_clos
+  problem: http_acl_block
+  inject:
+    host_name: client_2_3
+  topo_size: m
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: client_2_3
+    fault_type: http_acl_block
+- scenario: dc_clos
+  problem: icmp_acl_block
+  inject:
+    host_name: client_10_2
+  topo_size: l
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: client_10_2
+    fault_type: icmp_acl_block
+- scenario: dc_clos
+  problem: icmp_frag_needed_filter_misconfiguration
+  inject:
+    host_name: leaf_4
+  topo_size: s
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_4
+    fault_type: icmp_frag_needed_filter_misconfiguration
+- scenario: p4_dc_fabric
+  problem: incast_traffic_network_limitation
+  inject:
+    host_name: web_2
+    observer_device: client_1_1
+    probe_dst_ip: 10.0.2.11
+  topo_size: m
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: interface
+      node: leaf_2
+      name: eth0
+    fault_type: incast_traffic_network_limitation
+- scenario: p4_dc_gateway
+  problem: int_insufficient_mtu_headroom
+  inject:
+    bmv2_port: '4'
+    host_name: gateway_5
+    int_mtu: '1480'
+    intf_name: eth3
+  topo_size: l
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: interface
+      node: gateway_5
+      name: eth3
+    fault_type: int_insufficient_mtu_headroom
+- scenario: isp_dfn-bwin
+  problem: isis_authentication_mismatch
+  inject:
+    host_name: karlsruhe
   topo_size: s
   igp: isis
-  bgp_mode: ibgp_rr
+  bgp_mode: none
   rpki: false
   backend: containerlab
   device_profile: sonic
@@ -2138,24 +2286,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: berlin
-    fault_type: host_static_blackhole
-- scenario: llmd_lab
-  problem: http_acl_block
-  inject:
-    host_name: client
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: client
-    fault_type: http_acl_block
+      node: karlsruhe
+    fault_type: isis_authentication_mismatch
 - scenario: isp_dfn-bwin
-  problem: icmp_acl_block
+  problem: isis_circuit_level_mismatch
   inject:
-    host_name: pc_berlin
+    host_name: karlsruhe
   topo_size: s
   igp: isis
   bgp_mode: none
@@ -2168,12 +2304,12 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: pc_berlin
-    fault_type: icmp_acl_block
+      node: karlsruhe
+    fault_type: isis_circuit_level_mismatch
 - scenario: isp_dfn-bwin
-  problem: icmp_frag_needed_filter_misconfiguration
+  problem: isis_metric_style_mismatch
   inject:
-    host_name: berlin
+    host_name: karlsruhe
   topo_size: s
   igp: isis
   bgp_mode: none
@@ -2186,112 +2322,27 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: berlin
-    fault_type: icmp_frag_needed_filter_misconfiguration
-- scenario: p4_dc_gateway
-  problem: incast_traffic_network_limitation
+      node: karlsruhe
+    fault_type: isis_metric_style_mismatch
+- scenario: llmd_lab
+  problem: k8s_clusterip_routing_broken
   inject:
-    host_name: service_1_1
-    observer_device: client_1
-    probe_dst_ip: 10.0.1.11
+    control_node: controller
+    node_name: worker3
   topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
-      kind: interface
-      node: leaf_1
-      name: eth4
-    fault_type: incast_traffic_network_limitation
-- scenario: p4_dc_gateway
-  problem: int_insufficient_mtu_headroom
-  inject:
-    bmv2_port: '2'
-    host_name: gateway_1
-    int_mtu: '1480'
-    intf_name: eth1
-  topo_size: l
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: interface
-      node: gateway_1
-      name: eth1
-    fault_type: int_insufficient_mtu_headroom
-- scenario: isp_dfn-bwin
-  problem: isis_authentication_mismatch
-  inject:
-    host_name: berlin
-  topo_size: s
-  igp: isis
-  bgp_mode: none
-  rpki: false
-  backend: containerlab
-  device_profile: sonic
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes:
-  - resource:
       kind: node
-      node: berlin
-    fault_type: isis_authentication_mismatch
-- scenario: isp_dfn-bwin
-  problem: isis_circuit_level_mismatch
-  inject:
-    host_name: berlin
-  topo_size: s
-  igp: isis
-  bgp_mode: none
-  rpki: false
-  backend: containerlab
-  device_profile: sonic
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: berlin
-    fault_type: isis_circuit_level_mismatch
-- scenario: isp_dfn-bwin
-  problem: isis_metric_style_mismatch
-  inject:
-    host_name: berlin
-  topo_size: s
-  igp: isis
-  bgp_mode: none
-  rpki: false
-  backend: containerlab
-  device_profile: sonic
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: berlin
-    fault_type: isis_metric_style_mismatch
-- scenario: llmd_lab
-  problem: k8s_clusterip_routing_broken
-  inject:
-    control_node: controller
-    node_name: controller
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: controller
+      node: worker3
     fault_type: k8s_clusterip_routing_broken
-- scenario: k8s_lab
+- scenario: llmd_lab
   problem: k8s_coredns_forward_loop
   inject:
     control_node: controller
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2306,6 +2357,7 @@ cases:
     control_node: controller
     node_name: controller
     symptom_host: worker1
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2314,10 +2366,11 @@ cases:
       kind: node
       node: controller
     fault_type: k8s_coredns_isolated
-- scenario: llmd_lab
+- scenario: k8s_lab
   problem: k8s_deployment_replicas_zero
   inject:
     control_node: controller
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2327,6 +2380,32 @@ cases:
       node: controller
     fault_type: k8s_deployment_replicas_zero
 - scenario: k8s_lab
+  problem: k8s_ingress_class_mismatch
+  inject:
+    control_node: controller
+  topo_size: l
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: controller
+    fault_type: k8s_ingress_class_mismatch
+- scenario: k8s_lab
+  problem: k8s_ingress_rate_limit_misconfig
+  inject:
+    control_node: controller
+  topo_size: m
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: controller
+    fault_type: k8s_ingress_rate_limit_misconfig
+- scenario: k8s_lab
   problem: k8s_networkpolicy_deny
   inject:
     control_node: controller
@@ -2335,6 +2414,7 @@ cases:
     pod_selector: app=word
     symptom_host: client
     symptom_url: http://datacenter.com/word
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2346,9 +2426,24 @@ cases:
       k8s_kind: NetworkPolicy
     fault_type: k8s_networkpolicy_deny
 - scenario: k8s_lab
+  problem: k8s_node_noexecute_taint
+  inject:
+    control_node: controller
+    node_name: worker1
+  topo_size: m
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: worker1
+    fault_type: k8s_node_noexecute_taint
+- scenario: k8s_lab
   problem: k8s_readiness_probe_misconfig
   inject:
     control_node: controller
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2361,6 +2456,7 @@ cases:
   problem: k8s_service_selector_mismatch
   inject:
     control_node: controller
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2369,10 +2465,11 @@ cases:
       kind: node
       node: controller
     fault_type: k8s_service_selector_mismatch
-- scenario: k8s_lab
+- scenario: llmd_lab
   problem: k8s_service_target_port_mismatch
   inject:
     control_node: controller
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2381,25 +2478,13 @@ cases:
       kind: node
       node: controller
     fault_type: k8s_service_target_port_mismatch
-- scenario: llmd_lab
+- scenario: k8s_lab
   problem: k8s_vxlan_neighbor_stale
   inject:
     control_node: controller
-    node_name: controller
-    peer_name: worker2
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: controller
-    fault_type: k8s_vxlan_neighbor_stale
-- scenario: k8s_lab
-  problem: k8s_worker_apiserver_partition
-  inject:
-    control_node: controller
     node_name: worker1
+    peer_name: worker2
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2407,11 +2492,26 @@ cases:
   - resource:
       kind: node
       node: worker1
+    fault_type: k8s_vxlan_neighbor_stale
+- scenario: llmd_lab
+  problem: k8s_worker_apiserver_partition
+  inject:
+    control_node: controller
+    node_name: worker2
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: worker2
     fault_type: k8s_worker_apiserver_partition
 - scenario: llmd_lab
   problem: lb_advertisement_missing
   inject:
     control_node: controller
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2425,7 +2525,7 @@ cases:
   inject:
     host_name: gateway_1
     max_connections: '4'
-  topo_size: m
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2437,98 +2537,29 @@ cases:
 - scenario: p4_dc_gateway
   problem: lb_pending_connection_update_race
   inject:
-    host_name: gateway_1
+    host_name: gateway_7
     learning_delay_ms: '8000'
     seed: '42'
-  topo_size: m
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: gateway_1
+      node: gateway_7
     fault_type: lb_pending_connection_update_race
 - scenario: isp_dfn-bwin
   problem: link_capacity_bottleneck
   inject:
     burst: 16kb
     host_name: frankfurt
-    intf_name: e1-4
+    intf_name: eth8
     limit: 32kb
-    peer_host: pc_koeln
-    probe_dst_ip: 10.254.0.22
+    peer_host: pc_karlsruhe
+    probe_dst_ip: 10.254.0.18
     rate: 512kbit
     symptom_host: pc_frankfurt
-  topo_size: s
-  igp: isis
-  bgp_mode: none
-  rpki: false
-  backend: containerlab
-  device_profile: nokia_srlinux
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: link
-      name: frankfurt:e1-4--koeln:e1-2
-    fault_type: link_capacity_bottleneck
-- scenario: isp_dfn-bwin
-  problem: link_detach
-  inject:
-    host_name: berlin
-    intf_name: e1-1
-    peer_host: pc_frankfurt
-    probe_dst_ip: 10.254.0.6
-    symptom_host: pc_berlin
-  topo_size: s
-  igp: isis
-  bgp_mode: none
-  rpki: false
-  backend: containerlab
-  device_profile: nokia_srlinux
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: interface
-      node: berlin
-      name: e1-1
-    fault_type: link_detach
-- scenario: isp_dfn-bwin
-  problem: link_down
-  inject:
-    host_name: berlin
-    intf_name: e1-1
-    peer_host: pc_frankfurt
-    probe_dst_ip: 10.254.0.6
-    symptom_host: pc_berlin
-  topo_size: s
-  igp: isis
-  bgp_mode: none
-  rpki: false
-  backend: containerlab
-  device_profile: nokia_srlinux
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: link
-      name: berlin:e1-1--frankfurt:e1-1
-    fault_type: link_down
-- scenario: isp_dfn-bwin
-  problem: link_flap
-  inject:
-    down_time: '1'
-    host_name: berlin
-    intf_name: eth1
-    peer_host: pc_frankfurt
-    probe_dst_ip: 10.254.0.6
-    symptom_host: pc_berlin
-    up_time: '12'
   topo_size: s
   igp: isis
   bgp_mode: none
@@ -2541,30 +2572,83 @@ cases:
   root_causes:
   - resource:
       kind: link
-      name: berlin:eth1--frankfurt:eth1
-    fault_type: link_flap
-- scenario: isp_dfn-bwin
-  problem: link_packet_corruption
+      name: frankfurt:eth8--karlsruhe:eth2
+    fault_type: link_capacity_bottleneck
+- scenario: dc_clos
+  problem: link_detach
   inject:
-    corruption_percentage: '10'
-    host_name: berlin
-    intf_name: e1-1
-    peer_host: pc_frankfurt
-    probe_dst_ip: 10.254.0.6
-    symptom_host: pc_berlin
-  topo_size: s
-  igp: isis
-  bgp_mode: none
-  rpki: false
+    host_name: client_8_3
+    intf_name: eth0
+    observer_device: client_6_1
+    probe_dst_ip: 10.0.1.11
+  topo_size: m
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: interface
+      node: client_8_3
+      name: eth0
+    fault_type: link_detach
+- scenario: dc_clos
+  problem: link_down
+  inject:
+    host_name: leaf_16
+    intf_name: e1-7
+    observer_device: client_5_1
+    probe_dst_ip: 10.0.1.11
+  topo_size: l
   backend: containerlab
   device_profile: nokia_srlinux
   traffic:
-    pattern: gravity
+    pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: link
-      name: berlin:e1-1--frankfurt:e1-1
+      name: leaf_16:e1-7--spine_3:e1-16
+    fault_type: link_down
+- scenario: dc_clos
+  problem: link_flap
+  inject:
+    down_time: '1'
+    host_name: leaf_3
+    intf_name: e1-8
+    observer_device: client_6_1
+    probe_dst_ip: 10.0.1.11
+    up_time: '1'
+  topo_size: m
+  backend: containerlab
+  device_profile: nokia_srlinux
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: link
+      name: leaf_3:e1-8--spine_4:e1-3
+    fault_type: link_flap
+- scenario: dc_clos
+  problem: link_packet_corruption
+  inject:
+    corruption_percentage: '12'
+    host_name: leaf_15
+    intf_name: e1-9
+    observer_device: client_14_3
+    probe_dst_ip: 10.0.1.11
+  topo_size: l
+  backend: containerlab
+  device_profile: nokia_srlinux
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: link
+      name: leaf_15:e1-9--spine_5:e1-15
     fault_type: link_packet_corruption
 - scenario: campus_lan
   problem: load_balancer_overload
@@ -2584,7 +2668,7 @@ cases:
     probe_requests: '60'
     vip_url: http://web99.local/small
     warmup_sec: '5'
-  topo_size: l
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2596,38 +2680,37 @@ cases:
 - scenario: dc_clos
   problem: mac_address_conflict
   inject:
-    host_name: client_10_1
-    host_name_2: client_10_2
-  topo_size: l
+    host_name: client_3_2
+    host_name_2: client_3_1
+  topo_size: s
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: interface
-      node: client_10_1
+      node: client_3_2
       name: eth0
     fault_type: mac_address_conflict
-- scenario: isp_dfn-bwin
+- scenario: isp_abilene_ebgp_rpki
   problem: mtu_mismatch
   inject:
-    host_name: berlin
-    intf_name: eth1
+    host_name: atlam5
+    intf_name: eth0
     mtu: '500'
   topo_size: s
-  igp: isis
-  bgp_mode: none
-  rpki: false
-  backend: containerlab
-  device_profile: sonic
+  backend: kathara
+  device_profile: frr
   traffic:
     pattern: gravity
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: interface
-      node: berlin
-      name: eth1
+      node: atlam5
+      name: eth0
     fault_type: mtu_mismatch
 - scenario: enterprise_branch
   problem: nat_mapping_removed_without_drain
@@ -2637,7 +2720,7 @@ cases:
     nat_ip_b: 198.18.1.11
     source_prefix: 10.1.40.0/24
     wan_interface: eth3
-  topo_size: m
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2649,7 +2732,7 @@ cases:
 - scenario: isp_dfn-bwin
   problem: ospf_acl_block
   inject:
-    host_name: berlin
+    host_name: frankfurt
   topo_size: s
   igp: ospf
   bgp_mode: none
@@ -2662,12 +2745,44 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: berlin
+      node: frankfurt
     fault_type: ospf_acl_block
 - scenario: isp_dfn-bwin
   problem: ospf_area_misconfiguration
   inject:
-    host_name: berlin
+    host_name: hannover
+  topo_size: s
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: nokia_srlinux
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: hannover
+    fault_type: ospf_area_misconfiguration
+- scenario: campus_lan
+  problem: ospf_area_range_suppression
+  inject:
+    area: 0.0.0.1
+    host_name: router_core_2
+  topo_size: m
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: router_core_2
+    fault_type: ospf_area_range_suppression
+- scenario: isp_dfn-bwin
+  problem: ospf_duplicate_router_id
+  inject:
+    host_name: hamburg
   topo_size: s
   igp: ospf
   bgp_mode: none
@@ -2680,39 +2795,7 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: berlin
-    fault_type: ospf_area_misconfiguration
-- scenario: campus_lan
-  problem: ospf_area_range_suppression
-  inject:
-    area: 0.0.0.1
-    host_name: router_core_2
-  topo_size: l
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: router_core_2
-    fault_type: ospf_area_range_suppression
-- scenario: isp_dfn-bwin
-  problem: ospf_duplicate_router_id
-  inject:
-    host_name: berlin
-  topo_size: s
-  igp: ospf
-  bgp_mode: none
-  rpki: false
-  backend: containerlab
-  device_profile: nokia_srlinux
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: berlin
+      node: hamburg
     fault_type: ospf_duplicate_router_id
 - scenario: isp_abilene
   problem: ospf_hello_interval_mismatch
@@ -2736,7 +2819,7 @@ cases:
 - scenario: isp_dfn-bwin
   problem: ospf_neighbor_missing
   inject:
-    host_name: berlin
+    host_name: muenchen
   topo_size: s
   igp: ospf
   bgp_mode: none
@@ -2749,7 +2832,7 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: berlin
+      node: muenchen
     fault_type: ospf_neighbor_missing
 - scenario: isp_abilene
   problem: ospf_network_type_mismatch
@@ -2792,7 +2875,7 @@ cases:
     host_name: hq_edge
     intf_name: wg_br1
     src_host: hq_corp_pc
-  topo_size: m
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2804,7 +2887,7 @@ cases:
 - scenario: p4_dc_gateway
   problem: p4_action_selector_member_misconfig
   inject:
-    host_name: leaf_1
+    host_name: leaf_6
   topo_size: l
   traffic:
     pattern: uniform
@@ -2812,27 +2895,27 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: leaf_6
     fault_type: p4_action_selector_member_misconfig
 - scenario: p4_dc_gateway
   problem: p4_ecmp_group_member_missing
   inject:
-    host_name: leaf_1
-  topo_size: l
+    host_name: leaf_4
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: leaf_4
     fault_type: p4_ecmp_group_member_missing
 - scenario: p4_dc_gateway
   problem: p4_ecn_threshold_misconfiguration
   inject:
-    bmv2_port: '2'
-    host_name: gateway_1
-    intf_name: eth1
+    bmv2_port: '8'
+    host_name: spine_1
+    intf_name: eth7
     threshold: '1024'
   topo_size: m
   traffic:
@@ -2841,13 +2924,13 @@ cases:
   root_causes:
   - resource:
       kind: interface
-      node: gateway_1
-      name: eth1
+      node: spine_1
+      name: eth7
     fault_type: p4_ecn_threshold_misconfiguration
 - scenario: p4_dc_gateway
   problem: p4_table_entry_misconfig
   inject:
-    host_name: leaf_1
+    host_name: leaf_4
   topo_size: l
   traffic:
     pattern: uniform
@@ -2855,12 +2938,25 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: leaf_4
     fault_type: p4_table_entry_misconfig
 - scenario: p4_dc_gateway
   problem: p4_table_entry_missing
   inject:
-    host_name: leaf_1
+    host_name: gateway_2
+  topo_size: l
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: gateway_2
+    fault_type: p4_table_entry_missing
+- scenario: p4_dc_fabric
+  problem: p4_table_resource_exhaustion
+  inject:
+    host_name: leaf_3
   topo_size: m
   traffic:
     pattern: uniform
@@ -2868,40 +2964,14 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
-    fault_type: p4_table_entry_missing
-- scenario: p4_dc_fabric
-  problem: p4_table_resource_exhaustion
-  inject:
-    host_name: leaf_1
-  topo_size: l
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: leaf_1
+      node: leaf_3
     fault_type: p4_table_resource_exhaustion
 - scenario: p4_dc_gateway
   problem: p4_tcam_entry_corruption
   inject:
     control_source: client_2
-    host_name: gateway_3
-    target_ip: 10.0.4.11
-  topo_size: m
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: node
-      node: gateway_3
-    fault_type: p4_tcam_entry_corruption
-- scenario: p4_dc_gateway
-  problem: p4runtime_partial_write
-  inject:
-    host_name: leaf_1
+    host_name: gateway_4
+    target_ip: 10.0.3.12
   topo_size: l
   traffic:
     pattern: uniform
@@ -2909,13 +2979,27 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: gateway_4
+    fault_type: p4_tcam_entry_corruption
+- scenario: p4_dc_gateway
+  problem: p4runtime_partial_write
+  inject:
+    host_name: leaf_2
+  topo_size: m
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_2
     fault_type: p4runtime_partial_write
 - scenario: p4_dc_gateway
   problem: p4runtime_pipeline_mismatch
   inject:
     host_name: gateway_1
-  topo_size: m
+    observer_device: client_1
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -2924,25 +3008,29 @@ cases:
       kind: node
       node: gateway_1
     fault_type: p4runtime_pipeline_mismatch
-- scenario: p4_dc_fabric
+- scenario: dc_clos
   problem: receiver_resource_contention
   inject:
     duration: '3600'
-    host_name: client_1_1
-    stress_cpus: '16'
+    host_name: client_2_2
+    large_url: http://10.0.1.11/large.bin
+    peer_host: web_1
+    stress_cpus: '4'
   topo_size: m
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: client_1_1
+      node: client_2_2
     fault_type: receiver_resource_contention
 - scenario: isp_pioro40
   problem: rib_fib_inconsistency
   inject:
-    host_name: n0
+    host_name: n38
   topo_size: l
   igp: isis
   bgp_mode: none
@@ -2955,25 +3043,22 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: n0
+      node: n38
     fault_type: rib_fib_inconsistency
-- scenario: isp_dfn-bwin
+- scenario: dc_clos
   problem: routing_service_down
   inject:
-    host_name: berlin
+    host_name: leaf_4
   topo_size: s
-  igp: isis
-  bgp_mode: none
-  rpki: false
   backend: containerlab
   device_profile: sonic
   traffic:
-    pattern: gravity
+    pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: berlin
+      node: leaf_4
     fault_type: routing_service_down
 - scenario: sdn_l3_clos
   problem: sdn_controller_crash
@@ -2988,35 +3073,37 @@ cases:
       kind: node
       node: onos
     fault_type: sdn_controller_crash
-- scenario: sdn_l3_clos
+- scenario: dc_clos
   problem: sender_resource_contention
   inject:
-    client_host: client_2_1
+    client_host: client_1_3
     cpu_quota: '0.05'
-    dst_ip: 10.0.1.11
+    dst_ip: 10.0.4.11
     duration: '3600'
-    host_name: web_1
-    large_url: http://10.0.1.11/large.bin
-    small_url: http://10.0.1.11/small.bin
+    host_name: web_4
+    large_url: http://10.0.4.11/large.bin
+    small_url: http://10.0.4.11/small.bin
     stress_cpus: '16'
-  topo_size: s
+  topo_size: l
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: web_1
+      node: web_4
     fault_type: sender_resource_contention
 - scenario: p4_dc_gateway
   problem: silent_egress_packet_loss
   inject:
-    bmv2_port: '10'
+    bmv2_port: '5'
     host_name: spine_1
-    intf_name: eth9
+    intf_name: eth4
     loss_basis_points: '200'
     seed: '42'
-  topo_size: l
+  topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -3024,31 +3111,31 @@ cases:
   - resource:
       kind: interface
       node: spine_1
-      name: eth9
+      name: eth4
     fault_type: silent_egress_packet_loss
 - scenario: enterprise_branch
   problem: snat_port_pool_exhaustion
   inject:
-    host_name: br1_edge
+    host_name: hq_edge
     port_end: '40063'
     port_start: '40000'
-    public_ip: 198.18.1.10
-    source_prefix: 10.1.40.0/24
-  topo_size: l
+    public_ip: 198.18.0.10
+    source_prefix: 10.0.40.0/24
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: br1_edge
+      node: hq_edge
     fault_type: snat_port_pool_exhaustion
 - scenario: sdn_l3_clos
   problem: southbound_port_block
   inject:
     host_name: onos
     southbound_port: '6653'
-  topo_size: m
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -3075,20 +3162,20 @@ cases:
 - scenario: sdn_l3_clos
   problem: switch_datapath_id_conflict
   inject:
-    host_name: leaf_1
-  topo_size: m
+    host_name: spine_3
+  topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: leaf_1
+      node: spine_3
     fault_type: switch_datapath_id_conflict
 - scenario: enterprise_branch
   problem: tcp_receive_window_limited
   inject:
-    host_name: br1_corp_pc2
+    host_name: br1_corp_pc
     large_url: http://10.0.20.2/large.bin
     sender_host: hq_srv
     sender_ip: 10.0.20.2
@@ -3100,18 +3187,33 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: br1_corp_pc2
+      node: br1_corp_pc
     fault_type: tcp_receive_window_limited
 - scenario: p4_dc_gateway
   problem: tcp_syn_flood_attack
   inject:
-    attacker_device: client_1
+    attacker_device: client_4
     duration: '3600'
     flows: '100'
     rate_pps: '1000'
     seed: '42'
-    target_ip: 10.0.4.12
+    target_ip: 10.0.1.12
     target_port: '80'
+  topo_size: m
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: node
+      node: client_4
+    fault_type: tcp_syn_flood_attack
+- scenario: campus_lan
+  problem: tls_certificate_expired
+  inject:
+    client_host: pc_2_4_1_1
+    control_host: web_server_3
+    host_name: web_server_1
   topo_size: l
   traffic:
     pattern: uniform
@@ -3119,8 +3221,8 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: client_1
-    fault_type: tcp_syn_flood_attack
+      node: web_server_1
+    fault_type: tls_certificate_expired
 - scenario: enterprise_branch
   problem: vrf_dscp_remarking
   inject:
@@ -3130,7 +3232,7 @@ cases:
     host_name: hq_edge
     intf_name: wg_br1
     src_host: hq_corp_pc
-  topo_size: l
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -3143,25 +3245,27 @@ cases:
 - scenario: enterprise_branch
   problem: vrf_route_target_mismatch
   inject:
-    host_name: br4_edge
+    host_name: br1_edge
     vrf_name: vrf_corp
-  topo_size: m
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
       kind: node
-      node: br4_edge
+      node: br1_edge
     fault_type: vrf_route_target_mismatch
-- scenario: p4_dc_fabric
+- scenario: dc_clos
   problem: web_dos_attack
   inject:
-    attacker_device: client_16_3
+    attacker_device: client_8_3
     host_name: web_2
     observer_device: client_1_1
     probe_url: http://10.0.2.11/
-  topo_size: l
+  topo_size: m
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -3173,9 +3277,24 @@ cases:
 - scenario: enterprise_branch
   problem: wireguard_allowed_ips_misconfiguration
   inject:
-    host_name: br1_edge
+    host_name: br2_edge
     intf_name: wg_hq
     target_prefix: 10.0.20.0/24
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes:
+  - resource:
+      kind: interface
+      node: br2_edge
+      name: wg_hq
+    fault_type: wireguard_allowed_ips_misconfiguration
+- scenario: enterprise_branch
+  problem: wireguard_peer_key_misconfiguration
+  inject:
+    host_name: br5_edge
+    intf_name: wg_hq
   topo_size: l
   traffic:
     pattern: uniform
@@ -3183,32 +3302,17 @@ cases:
   root_causes:
   - resource:
       kind: interface
-      node: br1_edge
-      name: wg_hq
-    fault_type: wireguard_allowed_ips_misconfiguration
-- scenario: enterprise_branch
-  problem: wireguard_peer_key_misconfiguration
-  inject:
-    host_name: br1_edge
-    intf_name: wg_hq
-  topo_size: m
-  traffic:
-    pattern: uniform
-    load_mbps: 1.0
-  root_causes:
-  - resource:
-      kind: interface
-      node: br1_edge
+      node: br5_edge
       name: wg_dc2
     fault_type: wireguard_peer_key_misconfiguration
   - resource:
       kind: interface
-      node: br1_edge
+      node: br5_edge
       name: wg_hq
     fault_type: wireguard_peer_key_misconfiguration
   - resource:
       kind: interface
-      node: br1_edge
+      node: br5_edge
       name: wg_hq_b
     fault_type: wireguard_peer_key_misconfiguration
 - scenario: campus_lan
@@ -3246,6 +3350,26 @@ cases:
 - scenario: dc_clos
   problem: healthy
   inject: {}
+  topo_size: l
+  backend: containerlab
+  device_profile: nokia_srlinux
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes: []
+- scenario: dc_clos
+  problem: healthy
+  inject: {}
+  topo_size: l
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes: []
+- scenario: dc_clos
+  problem: healthy
+  inject: {}
   topo_size: m
   traffic:
     pattern: uniform
@@ -3254,7 +3378,37 @@ cases:
 - scenario: dc_clos
   problem: healthy
   inject: {}
+  topo_size: m
+  backend: containerlab
+  device_profile: nokia_srlinux
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes: []
+- scenario: dc_clos
+  problem: healthy
+  inject: {}
+  topo_size: m
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes: []
+- scenario: dc_clos
+  problem: healthy
+  inject: {}
   topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes: []
+- scenario: dc_clos
+  problem: healthy
+  inject: {}
+  topo_size: s
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: uniform
     load_mbps: 1.0
@@ -3287,37 +3441,11 @@ cases:
   problem: healthy
   inject: {}
   topo_size: s
-  igp: isis
-  bgp_mode: ibgp_rr
-  rpki: false
-  backend: containerlab
-  device_profile: sonic
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes: []
-- scenario: isp_abilene
-  problem: healthy
-  inject: {}
-  topo_size: s
-  igp: isis
-  bgp_mode: none
-  rpki: false
-  backend: kathara
-  device_profile: frr
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes: []
-- scenario: isp_abilene
-  problem: healthy
-  inject: {}
-  topo_size: s
   igp: ospf
   bgp_mode: ebgp
   rpki: false
-  backend: containerlab
-  device_profile: sonic
+  backend: kathara
+  device_profile: frr
   traffic:
     pattern: gravity
     load_mbps: 1.0
@@ -3360,10 +3488,10 @@ cases:
   inject: {}
   topo_size: s
   igp: isis
-  bgp_mode: ibgp_rr
+  bgp_mode: none
   rpki: false
-  backend: containerlab
-  device_profile: sonic
+  backend: kathara
+  device_profile: frr
   traffic:
     pattern: gravity
     load_mbps: 1.0
@@ -3372,8 +3500,8 @@ cases:
   problem: healthy
   inject: {}
   topo_size: l
-  igp: ospf
-  bgp_mode: none
+  igp: isis
+  bgp_mode: ibgp_rr
   rpki: false
   backend: kathara
   device_profile: frr
@@ -3390,19 +3518,6 @@ cases:
   rpki: false
   backend: kathara
   device_profile: frr
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes: []
-- scenario: isp_dfn-bwin
-  problem: healthy
-  inject: {}
-  topo_size: s
-  igp: isis
-  bgp_mode: ibgp_rr
-  rpki: false
-  backend: containerlab
-  device_profile: sonic
   traffic:
     pattern: gravity
     load_mbps: 1.0
@@ -3439,19 +3554,6 @@ cases:
   topo_size: s
   igp: isis
   bgp_mode: none
-  rpki: false
-  backend: containerlab
-  device_profile: sonic
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes: []
-- scenario: isp_dfn-bwin
-  problem: healthy
-  inject: {}
-  topo_size: s
-  igp: ospf
-  bgp_mode: ebgp
   rpki: false
   backend: containerlab
   device_profile: sonic
@@ -3500,10 +3602,10 @@ cases:
   inject: {}
   topo_size: s
   igp: isis
-  bgp_mode: ibgp_rr
+  bgp_mode: none
   rpki: false
   backend: containerlab
-  device_profile: nokia_srlinux
+  device_profile: sonic
   traffic:
     pattern: gravity
     load_mbps: 1.0
@@ -3538,11 +3640,24 @@ cases:
   problem: healthy
   inject: {}
   topo_size: m
-  igp: ospf
-  bgp_mode: ebgp
+  igp: isis
+  bgp_mode: ibgp_rr
   rpki: false
   backend: kathara
   device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  root_causes: []
+- scenario: isp_geant
+  problem: healthy
+  inject: {}
+  topo_size: m
+  igp: ospf
+  bgp_mode: ebgp
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: gravity
     load_mbps: 1.0
@@ -3562,7 +3677,7 @@ cases:
   inject: {}
   topo_size: l
   igp: isis
-  bgp_mode: ibgp_rr
+  bgp_mode: none
   rpki: false
   backend: kathara
   device_profile: frr
@@ -3575,7 +3690,7 @@ cases:
   inject: {}
   topo_size: l
   igp: isis
-  bgp_mode: ibgp_rr
+  bgp_mode: none
   rpki: false
   backend: kathara
   device_profile: frr
@@ -3587,8 +3702,8 @@ cases:
   problem: healthy
   inject: {}
   topo_size: l
-  igp: ospf
-  bgp_mode: none
+  igp: isis
+  bgp_mode: ibgp_rr
   rpki: false
   backend: kathara
   device_profile: frr
@@ -3600,8 +3715,8 @@ cases:
   problem: healthy
   inject: {}
   topo_size: m
-  igp: ospf
-  bgp_mode: ebgp
+  igp: isis
+  bgp_mode: none
   rpki: false
   backend: kathara
   device_profile: frr
@@ -3613,7 +3728,7 @@ cases:
   problem: healthy
   inject: {}
   topo_size: l
-  igp: isis
+  igp: ospf
   bgp_mode: none
   rpki: false
   backend: kathara
@@ -3626,8 +3741,8 @@ cases:
   problem: healthy
   inject: {}
   topo_size: m
-  igp: ospf
-  bgp_mode: none
+  igp: isis
+  bgp_mode: ibgp_rr
   rpki: false
   backend: kathara
   device_profile: frr
@@ -3639,7 +3754,7 @@ cases:
   problem: healthy
   inject: {}
   topo_size: m
-  igp: isis
+  igp: ospf
   bgp_mode: none
   rpki: false
   backend: kathara
@@ -3653,7 +3768,7 @@ cases:
   inject: {}
   topo_size: m
   igp: isis
-  bgp_mode: ibgp_rr
+  bgp_mode: none
   rpki: false
   backend: kathara
   device_profile: frr
@@ -3666,10 +3781,10 @@ cases:
   inject: {}
   topo_size: s
   igp: isis
-  bgp_mode: none
+  bgp_mode: ibgp_rr
   rpki: false
-  backend: kathara
-  device_profile: frr
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: gravity
     load_mbps: 1.0
@@ -3678,8 +3793,8 @@ cases:
   problem: healthy
   inject: {}
   topo_size: m
-  igp: isis
-  bgp_mode: ibgp_rr
+  igp: ospf
+  bgp_mode: ebgp
   rpki: false
   backend: kathara
   device_profile: frr
@@ -3713,24 +3828,11 @@ cases:
     pattern: gravity
     load_mbps: 1.0
   root_causes: []
-- scenario: isp_pioro40
-  problem: healthy
-  inject: {}
-  topo_size: l
-  igp: ospf
-  bgp_mode: none
-  rpki: false
-  backend: kathara
-  device_profile: frr
-  traffic:
-    pattern: gravity
-    load_mbps: 1.0
-  root_causes: []
 - scenario: isp_polska
   problem: healthy
   inject: {}
   topo_size: s
-  igp: isis
+  igp: ospf
   bgp_mode: none
   rpki: false
   backend: kathara
@@ -3744,10 +3846,10 @@ cases:
   inject: {}
   topo_size: m
   igp: isis
-  bgp_mode: none
+  bgp_mode: ibgp_rr
   rpki: false
-  backend: kathara
-  device_profile: frr
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: gravity
     load_mbps: 1.0
@@ -3759,8 +3861,8 @@ cases:
   igp: isis
   bgp_mode: ibgp_rr
   rpki: false
-  backend: kathara
-  device_profile: frr
+  backend: containerlab
+  device_profile: sonic
   traffic:
     pattern: gravity
     load_mbps: 1.0
@@ -3795,7 +3897,7 @@ cases:
   problem: healthy
   inject: {}
   topo_size: l
-  igp: isis
+  igp: ospf
   bgp_mode: none
   rpki: false
   backend: kathara
@@ -3807,11 +3909,52 @@ cases:
 - scenario: k8s_lab
   problem: healthy
   inject: {}
+  topo_size: l
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes: []
+- scenario: k8s_lab
+  problem: healthy
+  inject: {}
+  topo_size: m
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes: []
+- scenario: k8s_lab
+  problem: healthy
+  inject: {}
+  topo_size: s
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes: []
 - scenario: llmd_lab
+  problem: healthy
+  inject: {}
+  topo_size: l
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes: []
+- scenario: llmd_lab
+  problem: healthy
+  inject: {}
+  topo_size: m
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes: []
+- scenario: llmd_lab
+  problem: healthy
+  inject: {}
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  root_causes: []
+- scenario: min3clos
   problem: healthy
   inject: {}
   traffic:

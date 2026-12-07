@@ -235,19 +235,23 @@ def test_params_accept_an_ipv6_literal() -> None:
 
 
 def test_benchmark_params_pick_a_different_control_server() -> None:
+    import random
+
     ctx = SimpleNamespace(
+        rng=random.Random(42),
         host_pool=["pc_1_1_1_1", "pc_2_1_1_1"],
         host0="pc_1_1_1_1",
         servers={"web": ["web_server_0", "web_server_1", "web_server_2"]},
     )
     chosen = TlsCertificateExpired.benchmark_inject_params(ctx)
-    assert chosen == {
-        "host_name": "web_server_0",
-        "client_host": "pc_1_1_1_1",
-        "control_host": "web_server_1",
-    }
+    host, control = chosen["host_name"], chosen["control_host"]
+    assert host != control
+    assert {host, control} <= set(ctx.servers["web"])
     params = TlsCertificateExpiredParams(**chosen)
-    assert (params.https_url, params.control_https_url) == (_HTTPS, _CONTROL)
+    assert params.https_url == f"https://web{host.split('_')[-1]}.local/small"
+    assert (
+        params.control_https_url == f"https://web{control.split('_')[-1]}.local/small"
+    )
 
 
 def test_inject_verify_recover_round_trip() -> None:

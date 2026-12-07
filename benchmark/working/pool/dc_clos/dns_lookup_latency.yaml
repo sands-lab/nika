@@ -44,6 +44,21 @@ failure:
         kind: node
         node: web_1
       fault_type: dns_lookup_latency
+  - topo_size: s
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      delay_ms: '1000'
+      host_name: web_3
+      intf_name: eth0
+    root_causes:
+    - resource:
+        kind: node
+        node: web_3
+      fault_type: dns_lookup_latency
   - topo_size: m
     traffic:
       pattern: uniform
@@ -57,6 +72,21 @@ failure:
         kind: node
         node: web_1
       fault_type: dns_lookup_latency
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      delay_ms: '1000'
+      host_name: client_5_2
+      intf_name: eth0
+    root_causes:
+    - resource:
+        kind: node
+        node: client_5_2
+      fault_type: dns_lookup_latency
   - topo_size: l
     traffic:
       pattern: uniform
@@ -69,4 +99,19 @@ failure:
     - resource:
         kind: node
         node: web_1
+      fault_type: dns_lookup_latency
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      delay_ms: '1000'
+      host_name: client_1_1
+      intf_name: eth0
+    root_causes:
+    - resource:
+        kind: node
+        node: client_1_1
       fault_type: dns_lookup_latency
