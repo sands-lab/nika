@@ -186,11 +186,11 @@ def loaded_inventory(net_env: Any) -> dict[str, Any]:
 
 
 def device_interfaces(net_env) -> dict[str, list[str]]:
-    from nika.problems.rca.inventory import parse_endpoint
+    from nika.problems.rca.inventory import parse_endpoint, topology_for_targets
 
     mapping: dict[str, set[str]] = defaultdict(set)
 
-    topo = net_env.get_topology()
+    topo = topology_for_targets(net_env)
     if topo:
         for link in topo:
             for endpoint in link:
@@ -284,10 +284,12 @@ def resolve_link_flap_params(
             return params
 
     if scenario == "min3clos":
+        from nika.problems.rca.inventory import topology_for_targets
+
         # leaf1's port toward client1; its name depends on the router platform.
         leaf_port = next(
             end.split(":", 1)[1]
-            for link in net_env.get_topology()
+            for link in topology_for_targets(net_env)
             if "client1:eth1" in link
             for end in link
             if end.startswith("leaf1:")

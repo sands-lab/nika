@@ -54,3 +54,25 @@ def test_pmtu_combination_selects_eligible_native_deployment_targets():
             validate_benchmark_case(
                 "campus_lan", name, inject, "s", isp_options=options, net_env=env
             )
+
+
+def test_shared_deployment_matches_fresh_failure_generation(monkeypatch):
+    problems = ["link_down", "host_missing_ip", "link_down"]
+    specs = [(problem, "dc_clos", "s", None) for problem in problems]
+    fresh = [
+        generate.build_failure_cases(
+            problem=problem, scenario="dc_clos", topo_size="s", isp_options=None
+        )
+        for problem in problems
+    ]
+    loads = []
+    load = generate.load_offline_net_env
+
+    def tracked_load(*args, **kwargs):
+        loads.append((args, kwargs))
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(generate, "load_offline_net_env", tracked_load)
+    shared = list(generate.iter_generated_failure_cases(specs))
+    assert len(loads) == 1
+    assert [(rows, rejected) for _, _, _, rows, rejected in shared] == fresh

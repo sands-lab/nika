@@ -9,8 +9,6 @@ from nika.problems.support.benchmark_targets import (
 from nika.workflows.benchmark.inject_resolve import (
     DEFAULT_SEED,
     _benchmark_problem_class,
-    _get_net_env_for_benchmark,
-    _load_inventory,
     _resolve,
 )
 
@@ -24,11 +22,6 @@ def enumerate_inject_params(
     net_env=None,
 ) -> list[dict[str, str]]:
     """Return legal target variants while retaining canonical auxiliary knobs."""
-    if net_env is None:
-        net_env = _get_net_env_for_benchmark(
-            scenario, topo_size, isp_options=isp_options
-        )
-    _load_inventory(net_env)
     base, ctx = _resolve(
         problem,
         scenario,
@@ -41,5 +34,5 @@ def enumerate_inject_params(
     return [
         option
         for option in _unique(problem_cls.benchmark_inject_options(ctx, base))
-        if workload_exercises(problem_cls, net_env, option)
+        if workload_exercises(problem_cls, ctx.net_env, option)
     ]
