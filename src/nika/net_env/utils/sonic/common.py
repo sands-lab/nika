@@ -14,27 +14,19 @@ holds the routing protocols.
 from __future__ import annotations
 
 import fcntl
-import hashlib
 import re
 import subprocess
-import tempfile
 import time
-import urllib.request
 from collections.abc import Iterable, Mapping
-from pathlib import Path
 
 from nika.net_env.utils.kathara.docker_files.docker_images import image_exists
 
-# SONiC 202505 virtual switch, from the sonic-buildimage pipeline build below.
-SONIC_BRANCH = "202505"
-SONIC_BUILD_ID = 1238524
-IMAGE = f"docker-sonic-vs:{SONIC_BRANCH}-{SONIC_BUILD_ID}"
-ARTIFACT_URL = (
-    "https://sonic-build.azurewebsites.net/api/sonic/artifacts"
-    f"?branchName={SONIC_BRANCH}&platform=vs&buildId={SONIC_BUILD_ID}"
-    "&target=target/docker-sonic-vs.gz"
+# The mirror preserves the filesystem of SONiC 202505 build 1238524.
+IMAGE = "docker-sonic-vs:202505-1238524"
+SOURCE_IMAGE = (
+    "ghcr.io/zhihao1998/docker-sonic-vs"
+    "@sha256:1f8b1410814ec2040dbeb8f6c8e39dfe411b0f0afa9d7544fd428b24c5680138"
 )
-ARTIFACT_SHA256 = "40697b8c16096d418490dc59f571aaa3d35a0472c21a5e823c9b5a32c1a91005"
 
 KIND = "sonic-vs"
 PLATFORM = "x86_64-kvm_x86_64-r0"
@@ -72,18 +64,8 @@ def container_iface(port: str) -> str:
     return f"eth{int(match[1]) // 4 + 1}"
 
 
-def _loaded_image_ref(stdout: str) -> str | None:
-    """Return the image name or ID ``docker load`` reported."""
-    for line in stdout.splitlines():
-        if line.startswith("Loaded image ID:"):
-            return line.removeprefix("Loaded image ID:").strip()
-        if line.startswith("Loaded image:"):
-            return line.removeprefix("Loaded image:").strip()
-    return None
-
-
 def ensure_sonic_image(image: str = IMAGE) -> None:
-    """Download, verify and load the pinned SONiC-VS image when it is missing."""
+    """Pull the SONiC-VS mirror by digest and apply the local tag if missing."""
     if image_exists(image):
         return
     from nika.config import CACHE_DIR
@@ -93,44 +75,15 @@ def ensure_sonic_image(image: str = IMAGE) -> None:
     with (cache / "image.lock").open("a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
-            _load_sonic_image(cache, image)
+            if image_exists(image):
+                return
+            subprocess.run(
+                ["docker", "pull", "--platform", "linux/amd64", SOURCE_IMAGE],
+                check=True,
+            )
+            subprocess.run(["docker", "tag", SOURCE_IMAGE, image], check=True)
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
-
-
-def _load_sonic_image(cache: Path, image: str) -> None:
-    if image_exists(image):
-        return
-    print(f"Downloading SONiC-VS {SONIC_BRANCH} build {SONIC_BUILD_ID} ...")
-    with tempfile.NamedTemporaryFile(dir=cache, suffix=".gz", delete=False) as handle:
-        archive = Path(handle.name)
-    try:
-        digest = hashlib.sha256()
-        with archive.open("wb") as handle:
-            with urllib.request.urlopen(ARTIFACT_URL, timeout=60) as response:
-                while chunk := response.read(1 << 20):
-                    digest.update(chunk)
-                    handle.write(chunk)
-        if digest.hexdigest() != ARTIFACT_SHA256:
-            raise RuntimeError(
-                f"SONiC-VS artifact sha256 {digest.hexdigest()} does not match "
-                f"the pinned {ARTIFACT_SHA256}; download it from {ARTIFACT_URL}."
-            )
-        loaded = subprocess.run(
-            ["docker", "load", "-i", str(archive)],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        if image_exists(image):
-            return
-        source = _loaded_image_ref(loaded)
-        if not source:
-            raise RuntimeError(f"docker load did not report an image:\n{loaded}")
-        if source != image:
-            subprocess.run(["docker", "tag", source, image], check=True)
-    finally:
-        archive.unlink(missing_ok=True)
 
 
 # Services that must run once SONiC's start.sh has finished.

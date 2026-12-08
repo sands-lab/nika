@@ -369,7 +369,7 @@ def test_profile_validation_covers_containerlab_provider_platforms(
         ("min3clos/sonic/bgp_asn_misconfig", True)
     ]
     assert cells[0].row["device_profile"] == "sonic"
-    assert validation.profile_image("sonic").startswith("docker-sonic-vs:")
+    assert validation.profile_image("sonic") == "docker-sonic-vs:202505-1238524"
 
     # --validated-only drops SONiC rows of unvalidated cells, keeps SR Linux.
     monkeypatch.setattr(validation, "validated_cells", lambda: set())

@@ -17,11 +17,11 @@ uv run nika env list
 
 Install with [`./scripts/install.sh`](../../scripts/install.sh). Installer options: [Installation](installation.md). Overview: root [README](../../README.md#-installation).
 
-Containerlab scenarios run Nokia SR Linux routers by default, which NIKA configures over gNMI with `gnmic`. Pass `--device-profile sonic` to run them on [SONiC](#sonic-routers-on-containerlab) instead. `min3clos` is Containerlab-only. `isp_<topology>` scenarios use Containerlab when you pass `--backend containerlab`.
+Containerlab scenarios run Nokia SR Linux routers by default, which NIKA configures over gNMI with `gnmic`. `min3clos` is Containerlab-only. `isp_<topology>` scenarios use Containerlab when you pass `--backend containerlab`.
 
 Link failures must act outside the nodes, where an agent cannot see them. Kathara links already pass through host-side bridges. On Containerlab, NIKA deploys each link between two nodes as two veths into the host namespace and joins their host ends with a `tc` redirect, so link failures act on the host ends. Node interfaces keep their names and addresses, and the host ends disappear with the lab. Joining those host ends needs passwordless `sudo` for `ip` and `tc` on the Docker host; see [Allow passwordless sudo for Containerlab](installation.md#allow-passwordless-sudo-for-containerlab).
 
-Containerlab scenarios pull the Nokia SR Linux image or load the SONiC virtual switch image, and run their Linux hosts on the locally built `nika/base` image. Kubernetes scenarios download k3s and workload images during deployment. `iosxr_simple_bgp` needs a Cisco XRd Control Plane image that you load manually (or via `./scripts/install.sh --with-vendor-images --xrd-tarball …`). See [IOS-XR simple BGP](#ios-xr-simple-bgp-scenario). `routeros_simple_bgp` needs a MikroTik RouterOS `vrnetlab` image (build with `./scripts/install.sh --with-vendor-images`; clone lands under `.nika_cache/vendor/vrnetlab`); see [RouterOS simple BGP](#routeros-simple-bgp-scenario).
+See [SONiC routers on Containerlab](#sonic-routers-on-containerlab) to select SONiC as the router platform and prepare its image. For workload image preparation on Kubernetes, see [Kubernetes scenarios](#kubernetes-scenarios). The [IOS XR environment](#ios-xr-simple-bgp-scenario) needs a Cisco XRd Control Plane image, and the [RouterOS environment](#routeros-simple-bgp-scenario) needs a MikroTik RouterOS image built with vrnetlab.
 
 ### Concurrency and `--batch-size`
 
@@ -534,18 +534,20 @@ Besides BGP and link failures, `min3clos` runs ARP cache poisoning on a client a
 
 ## SONiC routers on Containerlab
 
-SONiC is the network operating system of many data-center switches. To diagnose incidents on SONiC routers, deploy a Containerlab environment with `--device-profile sonic`:
+To deploy a Containerlab environment on SONiC routers, pass `--device-profile sonic`. The SONiC virtual switch requires a Docker host that can run `linux/amd64` containers. On arm64 hosts, enable amd64 emulation before deployment.
 
 ```shell
 uv run nika env run min3clos --device-profile sonic
-uv run nika env run isp_abilene --backend containerlab --device-profile sonic --bgp-mode ebgp
+uv run nika env run isp_abilene --backend containerlab --device-profile sonic
 ```
 
-The routers run the official SONiC virtual switch (`docker-sonic-vs`) from SONiC 202505, pinned to one build of the SONiC build pipeline and checked by SHA-256. `uv run nika images prepare` downloads and loads it, and so does the first deployment that needs it. NIKA budgets 256 MiB of memory per SONiC router and 1.5 GiB per SR Linux router. [Firecracker execution](firecracker.md#vm-size) sizes VMs from those figures. [Scenario startup performance](../benchmarks/scenario_perf.md#sonic-containerlab) records measured deploy time and memory.
+Native deployments fetch a missing SONiC image automatically from a digest-pinned mirror in GitHub Container Registry. If the local image is missing and you want to avoid a pull during native deployment, run `uv run nika images prepare` in advance. The command prepares the runtime images and caches, including SONiC. For Firecracker trials on an already configured host, run `uv run nika images prepare` on the host if the SONiC image is missing; Firecracker copies the local image into the guest base (for new installations, see [Firecracker host setup](firecracker.md#set-up-the-host-once)).
+
+See [Firecracker VM sizing](firecracker.md#vm-size) for memory budgets and [scenario startup performance](../benchmarks/scenario_perf.md#sonic-containerlab) for measured deployment time and memory.
 
 SONiC routes with FRR. NIKA writes ports and addresses to CONFIG_DB and the routing protocols to FRR, and SONiC programs FRR's routes into APPL_DB through FPM, as on a hardware switch. Container interface `eth<k>` is SONiC port `Ethernet<4(k-1)>`, and topology links name the container interface. Inside a router, `show` commands, `vtysh`, `redis-cli` and the Linux tools work as on SONiC. Agents run SONiC CLI commands with the `sonic_exec_cli` tool of [`containerlab_sonic_mcp_server`](../agents/mcp-servers.md#use-dedicated-diagnosis-tools).
 
-For ISP environments, startup verification checks SONiC's services, routing adjacencies, loopback reachability, and BGP sessions and prefix propagation. Full verification (`nika.runtime_validation.depth: full`, see [Runtime validation](configuration.md#runtime-validation)) also checks CONFIG_DB addresses in the kernel, FRR routes in APPL_DB, stub-host reachability, and shortest-path forwarding.
+For ISP environments, startup verification checks SONiC's services, routing adjacencies, and loopback reachability. When BGP is enabled, startup verification also checks BGP sessions and prefix propagation. Full verification (`nika.runtime_validation.depth: full`, see [Runtime validation](configuration.md#runtime-validation)) also checks CONFIG_DB addresses in the kernel, FRR routes in APPL_DB, stub-host reachability, and shortest-path forwarding.
 
 For `min3clos`, startup verification checks deployed nodes, client addresses, BGP sessions, and router loopback reachability. Full verification adds client gateway and cross-leaf client reachability over IPv4 and IPv6.
 
