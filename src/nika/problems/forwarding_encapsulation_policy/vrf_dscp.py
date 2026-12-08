@@ -35,8 +35,9 @@ from nika.runtime.base import RuntimeCapabilityError
 from nika.traffic.workload import REALTIME_BULK_CONTENTION
 from nika.utils.logger import system_logger
 
-# iptables-nft naming, as an operator QoS policy would use.
-_NFT_TABLE = "mangle"
+# Keep native nft expressions outside iptables-nft compatibility tables. Use an
+# ordinary operator name so the table does not reveal the injected fault.
+_NFT_TABLE = "qos"
 _NFT_CHAIN = "POSTROUTING"
 # The scenario's EF media crosses the egress many times a second.
 _MATCH_WAIT_SEC = 10.0
@@ -241,7 +242,7 @@ class VrfDscpRemarking(ProblemBase):
                 f"saddr={self._corp_prefix} ({ops.profile})"
             )
             return
-        # Ensure mangle table/chain, then EF→CS0 on CORP traffic leaving overlay.
+        # Ensure the QoS table/chain, then EF→CS0 on CORP traffic leaving overlay.
         cmds = [
             f"nft add table ip {_NFT_TABLE} 2>/dev/null || true",
             f"nft 'add chain ip {_NFT_TABLE} {_NFT_CHAIN} "

@@ -12,6 +12,7 @@ from Kathara.manager.docker.stats.DockerLinkStats import DockerLinkStats
 from Kathara.manager.Kathara import Kathara, Lab
 from Kathara.model.Machine import Machine
 
+import nika.runtime.kathara.patch  # noqa: F401  # agent shell output and exec errors
 from nika.runtime.shared.execution import merge_exec_output
 from nika.runtime.shared.containers import isolated_container_pid
 from nika.runtime.spec import MachineInventory, NodeRole
