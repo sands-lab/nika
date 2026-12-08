@@ -30,3 +30,20 @@ def test_policy_allows_every_nika_mcp_server() -> None:
         assert policy.server_regex.fullmatch(short), short
     for unlisted in ("claude_ai_Gmail", "github", "filesystem", "task_extra"):
         assert not policy.server_regex.fullmatch(unlisted), unlisted
+
+
+def test_policy_counts_lease_and_pod_launches_as_mutating() -> None:
+    policy = load_kb().policy
+    for command in (
+        "dhclient -v eth0",
+        "dhclient -v -1 eth0",
+        "kubectl run t-x --rm -i --restart=Never --image=busybox",
+    ):
+        assert policy.mutating_regex.search(command), command
+    for command in (
+        "kubectl get pods",
+        "run",
+        "ls /etc/dhcp/dhclient-enter-hooks.d",
+        "cat /etc/dhcp/dhclient.conf",
+    ):
+        assert not policy.mutating_regex.search(command), command
