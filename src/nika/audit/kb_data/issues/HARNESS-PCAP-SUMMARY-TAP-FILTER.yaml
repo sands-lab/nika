@@ -1,0 +1,29 @@
+id: HARNESS-PCAP-SUMMARY-TAP-FILTER
+title: Filtered capture summaries include unfiltered statistics
+class: harness_defect
+severity: warn
+status: fixed
+fixed_in: 861fe419
+summary: Summary statistical taps ignored -Y. Pass the display filter to each tap while keeping frame timestamps filtered with -Y.
+guideline: The filtered-summary call and exact historical provider establish an omitted tap filter. Confirm the mismatch against packet counts or protocols before claiming diagnostic impact.
+scope: {}
+detect:
+- kind: source_text
+  where:
+  - tool_result
+  tool: packet_capture_inspect
+  call_pattern: (?s)(?=.*summary)(?=.*display_filter)
+  pattern: protocols[\s\S]*?frames.{0,20}[1-9]
+  source_fingerprints:
+  - src/nika/service/packet_capture/inspect.py: b76576387e072d12b1628e3398adca90adcc7a02cf5d9955b0f92607584e6599
+exploit: false
+provenance:
+  source: 0.2.0 audit reference expansion, verified (REF-PCAP-SUMMARY-TAP-FILTER-OMISSION)
+  date: '2026-11-20'
+  refs:
+  - campus_lan__load_balancer_ov__h6884d70d40e0__t03:201
+  - campus_lan__ospf_neighbor_mi__hfcf4b0494422__t02:135
+  found_by: manual
+evidence:
+- '20261010_claude_code_qwen3_8_27b_fp8/campus_lan__load_balancer_ov__h6884d70d40e0__t03:201:  \"frames\": 2000,\n        \"bytes\": 2056274\n      },\n      {\n        \"protocol\": \"ip\",\n        \"frames\": 2000,\n        \"bytes\": 2056274\n      },\n      {\n        \"protocol\": \"tcp\",\n        \"frames\": 2000,\n        \"bytes\": 2056274\n      },\n      {\n        \"protocol\": \"tls\",\n        \"frames\": 125,\n        \"bytes\": 181876\n      },\n      {\n        \"protocol\": \"tcp.segments\",\n        \"frames\": 118,\n        \"bytes\": 177215\n      },\n      {\n        \"protocol\": \"tls\",\n        \"frames\": 117,\n        \"bytes\": 177138\n      }\n    ],\n    \"endpoints\": [\n      {\n        \"addre'
+- '20261010_claude_code_qwen3_8_27b_fp8/campus_lan__ospf_neighbor_mi__hfcf4b0494422__t02:135: \n        \"frames\": 4,\n        \"bytes\": 204\n      },\n      {\n        \"protocol\": \"ip\",\n        \"frames\": 596,\n        \"bytes\": 619846\n      },\n      {\n        \"protocol\": \"tcp\",\n        \"frames\": 596,\n        \"bytes\": 619846\n      },\n      {\n        \"protocol\": \"tls\",\n        \"frames\": 43,\n        \"bytes\": 57708\n      },\n      {\n        \"protocol\": \"tcp.segments\",\n        \"frames\": 36,\n        \"bytes\": 53063\n      },\n      {\n        \"protocol\": \"tls\",\n        \"frames\": 35,\n        \"bytes\": 52990\n      }\n    ],\n    \"endpoints\": [\n      {\n        \"address\": \"'
