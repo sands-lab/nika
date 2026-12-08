@@ -127,6 +127,8 @@ def test_oracle_uses_latest_successful_injection_target(monkeypatch):
     from nika.utils.session_store import SessionStore
     import nika.agents.oracle.agent as module
 
+    trial_session_id = "p4_dc_gateway__p4_tcam_entry_corruption__t01"
+
     def record(host, status="injected"):
         return {
             "problem_name": "p4_tcam_entry_corruption",
@@ -134,14 +136,16 @@ def test_oracle_uses_latest_successful_injection_target(monkeypatch):
             "injection_params": {"resolved_params": {"host_name": host}},
         }
 
-    monkeypatch.setattr(
-        SessionStore,
-        "list_failure_injections",
-        lambda *args, **kwargs: [
+    def list_failure_injections(_store, *, session_id):
+        assert session_id == trial_session_id
+        return [
             record("failed", "inject_failed"),
             record("spine_1"),
             record("gateway_1"),
-        ],
+        ]
+
+    monkeypatch.setattr(
+        SessionStore, "list_failure_injections", list_failure_injections
     )
     selected = []
 
@@ -151,9 +155,10 @@ def test_oracle_uses_latest_successful_injection_target(monkeypatch):
 
     monkeypatch.setattr(module, "fault_plan", plan)
     agent = OracleAgent.__new__(OracleAgent)
-    agent.session_id = "test"
+    agent.session_id = "20261207-120000-a-abcdef"
     agent.scenario_name = "p4_dc_gateway"
     agent.session = SimpleNamespace(
+        session_id=trial_session_id,
         problem_names=["p4_tcam_entry_corruption"],
         scenario_params={"backend": "kathara"},
         backend="kathara",

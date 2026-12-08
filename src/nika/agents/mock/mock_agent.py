@@ -184,14 +184,13 @@ class MockAgent(DiagnosisAgent):
         self.reasoning_effort = None
         self.max_tokens = None
         self.stream_output = stream_output
-        session = Session()
-        session.load_running_session(session_id=session_id)
+        session = Session().load_running_session_by_agent_id(session_id)
         self.session = session
         self.session_dir = self.trace_dir = session.session_dir
         self.scenario_name = str(getattr(session, "scenario_name", "") or "")
 
     async def diagnose(self, task_description: str) -> str:
-        self.session.load_running_session(session_id=self.session_id)
+        self.session.load_running_session(session_id=self.session.session_id)
         logger = self._make_logger(DIAGNOSIS)
         logger.log(
             "llm_start",
@@ -211,10 +210,14 @@ class MockAgent(DiagnosisAgent):
         )
         gt = _load_ground_truth(getattr(self.session, "session_dir", None))
         preferred = _preferred_devices_from_gt(gt)
-        devices = _session_device_names(self.session_id) or list(preferred)
+        devices = _session_device_names(self.session.session_id) or list(preferred)
 
         config = load_session_mcp_config(
-            self.session_id, scenario, backend=backend, phase=DIAGNOSIS
+            self.session.session_id,
+            scenario,
+            backend=backend,
+            phase=DIAGNOSIS,
+            for_agent=True,
         )
         client = MultiServerMCPClient(connections=config)
         tools = {tool.name: tool for tool in await client.get_tools()}
@@ -281,7 +284,11 @@ class MockAgent(DiagnosisAgent):
         )
 
         config = load_session_mcp_config(
-            self.session_id, scenario, backend=backend, phase=SUBMISSION
+            self.session.session_id,
+            scenario,
+            backend=backend,
+            phase=SUBMISSION,
+            for_agent=True,
         )
         client = MultiServerMCPClient(connections=config)
         tools = {tool.name: tool for tool in await client.get_tools()}

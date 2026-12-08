@@ -143,7 +143,9 @@ flowchart LR
     GW -- "uses the trial session ID" --> Lab
 ```
 
-The engine creates the agent session ID when it starts the trial and writes both IDs to the trial's session record. The frontend reads the agent session ID from that record for the sandbox name, the agent's workspace path, and the MCP `X-Session-Id` header. If the record has no agent session ID, the frontend falls back to the trial session ID and the agent sees the task ID, so every engine must write one.
+Before a trial opens its gateway or launches an agent, the engine must store a fresh `agent_session_id` in the shared [`SessionStore`](../../src/nika/utils/session_store.py) record keyed by `session_id` (writing it only to `run.json` does not satisfy the contract). After trimming whitespace from both values, `agent_session_id` must be nonblank and differ from `session_id`. If that check fails, the frontend refuses to launch the agent and the current engine refuses to open the MCP gateway. The frontend reads `agent_session_id` from that record for the sandbox name, the agent's workspace path, and the MCP `X-Session-Id` header.
+
+Engines that manage their own session setup should generate the ID with [`make_agent_session_id()`](../../src/nika/utils/agent_session_id.py); any custom generator must produce a fresh, opaque, path-safe ID that is also a valid HTTP header value. Use the same character set as `make_agent_session_id()` for custom IDs because the phase transition uses the ID as an unescaped URL path segment. Standard session setup ([`Session.init_session()`](../../src/nika/utils/session.py)) and Firecracker restore ([`remote_rebind_session()`](../../src/nika/remote/workflows.py)) already write a fresh ID to the shared record.
 
 Agent harnesses use MCP tools rather than direct container access. Changes to what the agent observes or how NIKA evaluates its answer must follow the [versioning policy](../../VERSIONING.md).
 

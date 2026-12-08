@@ -118,8 +118,7 @@ class OracleAgent(DiagnosisAgent):
         self.reasoning_effort = None
         self.max_tokens = None
         self.stream_output = stream_output
-        session = Session()
-        session.load_running_session(session_id=session_id)
+        session = Session().load_running_session_by_agent_id(session_id)
         self.session = session
         self.session_dir = self.trace_dir = session.session_dir
         self.scenario_name = str(getattr(session, "scenario_name", "") or "")
@@ -136,7 +135,7 @@ class OracleAgent(DiagnosisAgent):
         # when a fault was injected again with different targets.
         records = {}
         for record in SessionStore().list_failure_injections(
-            session_id=self.session_id
+            session_id=self.session.session_id
         ):
             if record.get("status") == "injected":
                 records.setdefault(str(record.get("problem_name")), record)
@@ -248,7 +247,7 @@ class OracleAgent(DiagnosisAgent):
         )
 
     async def diagnose(self, task_description: str) -> str:
-        self.session.load_running_session(session_id=self.session_id)
+        self.session.load_running_session(session_id=self.session.session_id)
         logger = MessageLogger(phase=DIAGNOSIS, session_dir=self.trace_dir)
         logger.log(
             "llm_start",
@@ -258,10 +257,11 @@ class OracleAgent(DiagnosisAgent):
             },
         )
         config = load_session_mcp_config(
-            self.session_id,
+            self.session.session_id,
             self.scenario_name,
             backend=resolve_backend(self.session),
             phase=DIAGNOSIS,
+            for_agent=True,
         )
         client = MultiServerMCPClient(connections=config)
         tools = {tool.name: tool for tool in await client.get_tools()}
@@ -355,10 +355,11 @@ class OracleAgent(DiagnosisAgent):
             },
         )
         config = load_session_mcp_config(
-            self.session_id,
+            self.session.session_id,
             self.scenario_name,
             backend=resolve_backend(self.session),
             phase=SUBMISSION,
+            for_agent=True,
         )
         client = MultiServerMCPClient(connections=config)
         tools = {tool.name: tool for tool in await client.get_tools()}

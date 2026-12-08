@@ -224,14 +224,18 @@ class AgentTimeoutError(RuntimeError):
 
 
 async def run_pipeline(
-    agent: Any, task_description: str, *, report_mapper: ReportMapper | None = None
+    agent: Any,
+    task_description: str,
+    *,
+    host_session_id: str | None = None,
+    report_mapper: ReportMapper | None = None,
 ) -> None:
     """Diagnosis, freeze and phase advance, then submission, for a host-run agent."""
     from nika.agents.mcp_config import begin_submission_mcp_phase
 
     from nika.workflows.schedule import continuation_prompt, scheduler_for
 
-    scheduler = scheduler_for(agent.session_id)
+    scheduler = scheduler_for(host_session_id or agent.session_id)
     prompt = task_description
     while True:
         observed_complete = scheduler.complete.is_set() if scheduler else True
@@ -267,6 +271,7 @@ def run_agent(
     task_description: str,
     *,
     timeout_sec: int,
+    host_session_id: str | None = None,
     report_mapper: ReportMapper | None = None,
 ) -> None:
     """Run a host-run agent's pipeline within the ``agent.timeout_sec`` budget.
@@ -275,7 +280,12 @@ def run_agent(
     """
 
     async def _run() -> None:
-        pipeline = run_pipeline(agent, task_description, report_mapper=report_mapper)
+        pipeline = run_pipeline(
+            agent,
+            task_description,
+            host_session_id=host_session_id,
+            report_mapper=report_mapper,
+        )
         if timeout_sec <= 0:
             return await pipeline
         try:

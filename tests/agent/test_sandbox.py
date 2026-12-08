@@ -41,7 +41,7 @@ def test_sandbox_mcp_servers_use_gateway_and_session_header(tmp_path) -> None:
     try:
         token = get_session("sess-1").access_token
         servers = build_sandbox_mcp_servers(
-            session_id="sess-1",
+            agent_session_id="sess-1",
             scenario_name="simple_bgp",
             backend="kathara",
             gateway_agent_url="http://host.docker.internal:40207",

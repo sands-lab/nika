@@ -60,6 +60,9 @@ def start_agent(
     from nika.run_config.schema import AgentSubmissionSettings
     from nika.utils.agent_config import apply_custom_provider_env
 
+    session = Session().load_running_session(session_id=session_id)
+    agent_sid = session.resolve_agent_session_id()
+
     # Benchmarks pass stream_output=False; keep MCP/httpx off the console.
     if not stream_output:
         from nika.workflows.benchmark.display import quiet_third_party_logging
@@ -101,8 +104,6 @@ def start_agent(
 
         ensure_nika_docker_images(images)
 
-    session = Session()
-    session.load_running_session(session_id=session_id)
     if task_description is None:
         task_description = session.task_description
     session.update_session("agent_type", agent_type)
@@ -238,7 +239,7 @@ def start_agent(
             else:
                 agent = create_agent(
                     agent_type,
-                    session_id=session.session_id,
+                    session_id=agent_sid,
                     llm_provider=llm_provider,
                     model=model,
                     max_steps=max_steps,
@@ -250,6 +251,7 @@ def start_agent(
                 run_agent(
                     agent,
                     task_description,
+                    host_session_id=session.session_id,
                     timeout_sec=timeout_sec,
                     report_mapper=report_mapper,
                 )

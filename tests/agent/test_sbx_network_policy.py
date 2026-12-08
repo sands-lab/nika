@@ -20,7 +20,7 @@ from nika.agents.sandbox.sbx.policy import (
     sandbox_network_lockdown,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("isolate_sbx_locks")]
 
 _SANDBOX = "agent-s1"
 
