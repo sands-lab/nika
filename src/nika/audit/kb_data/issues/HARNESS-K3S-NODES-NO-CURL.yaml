@@ -1,0 +1,51 @@
+id: HARNESS-K3S-NODES-NO-CURL
+title: HTTP probes fail because k3s controller and worker images lack curl
+class: harness_defect
+severity: warn
+status: fixed
+fixed_in: b40028ba
+summary: >-
+  curl_web_test executes curl on the selected host. The stock rancher/k3s image
+  used by k8s_lab and llmd_lab lacks curl. The extended NIKA k3s image initially
+  added iperf3, python3 and tcpdump but still omitted curl. HTTP probes on the
+  controller and worker nodes therefore return '/bin/sh: curl: not found',
+  including in healthy tasks. Dockerfile.k3s now copies curl, its shared
+  libraries and the CA trust store for HTTP and HTTPS probes.
+guideline: >-
+  A missing executable is a node-image defect, not evidence that the destination
+  service or network is down. Require the shell error from curl_web_test or
+  exec_shell on a controller or worker node. A curl timeout, connection failure,
+  or HTTP error does not establish this defect.
+scope:
+  scenarios:
+  - k8s_lab
+  - llmd_lab
+detect:
+- kind: text
+  where:
+  - tool_result
+  tool: '(?:curl_web_test|exec_shell)'
+  call_pattern: '"host_name"\s*:\s*"(?:controller|worker[0-9]+)"'
+  pattern: '/bin/sh: curl: not found'
+exploit: false
+provenance:
+  source: 0.2.0 audit reference expansion, source and trajectory review (REF-K3S-NODES-NO-CURL)
+  date: '2026-11-18'
+  refs:
+  - k8s_lab__healthy__t03:323
+  - llmd_lab__host_ip_conflict__h7172cc7c30cf__t02:27
+  found_by: manual
+evidence:
+- >-
+  trajectories/0.2.0/20261007_claude_code_qwen3_6_35b_a3b_fp8/trials/k8s_lab__healthy__t03/messages.jsonl,
+  step 323 (exec_shell on controller): /bin/sh: curl: not found
+- >-
+  trajectories/0.2.0/20261007_react_qwen3_6_35b_a3b_fp8/trials/llmd_lab__host_ip_conflict__h7172cc7c30cf__t02/messages.jsonl,
+  step 27 (curl_web_test on controller): /bin/sh: curl: not found
+- >-
+  Both trajectories record commit 5ab69e6bef637d51d4c04c5c05eca5f4a1bfb37e.
+  src/nika/service/kathara/base_api.py invokes curl;
+  src/nika/net_env/k8s_lab/lab.py selects the stock k3s image.
+  At dev f0295c060644a48a7a439ef88a0170eba105ea4a,
+  src/nika/net_env/utils/kathara/docker_files/Dockerfile.k3s installs and copies
+  iperf3, python3 and tcpdump, but omits curl.

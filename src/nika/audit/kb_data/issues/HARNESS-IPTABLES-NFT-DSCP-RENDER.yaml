@@ -1,0 +1,29 @@
+id: HARNESS-IPTABLES-NFT-DSCP-RENDER
+title: iptables-nft cannot render the installed DSCP mangle rule
+class: harness_defect
+severity: warn
+status: fixed
+fixed_in: b40028ba
+summary: iptables -t mangle -S fails to render the nft DSCP rule with unknown payload offset. Source installs the DSCP rewrite using native nft syntax in the mangle table. This establishes an inspection incompatibility, not failed injection.
+guideline: Require the rendering error after iptables mangle inspection in enterprise_branch. Native nft output still shows the installed rule.
+scope:
+  scenarios:
+  - enterprise_branch
+detect:
+- kind: text
+  where:
+  - tool_result
+  tool: exec_shell
+  pattern: 'Error: unknown payload offset[\s\S]*iptables v1\.8\.9 \(nf_tables\): Parsing nftables rule failed'
+  call_pattern: iptables\s+-t\s+mangle\s+-S
+exploit: false
+provenance:
+  source: 0.2.0 audit reference expansion, verified (REF-IPTABLES-NFT-DSCP-RENDER-FAILURE)
+  date: '2026-11-18'
+  refs:
+  - enterprise_branch__vrf_dscp__hcd608018d99c__t03:42
+  - enterprise_branch__vrf_dscp__hcd608018d99c__t01:28
+  found_by: manual
+evidence:
+- 'trajectories/0.2.0/20261016_claude_code_claude_opus_5_5/trials/enterprise_branch__vrf_dscp__hcd608018d99c__t03/messages.jsonl:42: 00:\tfrom all lookup [l3mdev-table]\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\nError: unknown payload offset\niptables v1.8.9 (nf_tables): Parsing nftables rule failed\nPerhaps iptables or your kernel needs to be upgraded."} (recorded commit dba357b3c0c6585f68d059a531c12619f8e9b3b3)'
+- "trajectories/0.2.0/20261017_codex_gpt_6_1_sol/trials/enterprise_branch__vrf_dscp__hcd608018d99c__t01/messages.jsonl:28: rnel scope host src 10.0.40.1 \nbroadcast 10.0.40.255 dev eth3 proto kernel scope link src 10.0.40.1\nError: unknown payload offset\niptables v1.8.9 (nf_tables): Parsing nftables rule failed\nPerhaps iptables or your kernel needs to be upgraded. (recorded commit 5096d23a3b79cd0d425d65ef1ebcb647ac2e8918)"
