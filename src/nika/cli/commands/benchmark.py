@@ -158,11 +158,10 @@ def benchmark_releases(
             continue
         try:
             split = _default_split_for_version(version)
-            release = load_release(version, split=split)
-            preflight_release(release, check_images=True)
+            release = load_release(version, split=split, read_tasks=None)
+            case_count = preflight_release(release, check_images=True)
             typer.echo(
-                f"OK {release.ref}  cases={release.case_count}  "
-                f"n_trials={release.n_trials}"
+                f"OK {release.ref}  cases={case_count}  n_trials={release.n_trials}"
             )
         except ReleaseError as exc:
             failures += 1

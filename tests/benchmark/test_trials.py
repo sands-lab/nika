@@ -24,6 +24,7 @@ from nika.workflows.benchmark.resume import benchmark_row_fingerprint
 from nika.workflows.benchmark.run import (
     _finalize_timed_out_trial,
     _require_submission,
+    _run_trial_with_timeout,
     run_benchmark_from_release,
     run_benchmark_trials,
 )
@@ -53,6 +54,42 @@ HEALTHY_ROW = {
     "topo_size": "s",
     "inject": {},
 }
+
+
+def _record_worker_releases_dir(**kwargs):
+    from nika.workflows.benchmark._trial_worker import run_trial_worker
+    from nika.workflows.benchmark.release import releases_dir
+
+    def record(*_args, result_dir, **_kwargs):
+        (Path(result_dir) / "worker-releases-dir").write_text(str(releases_dir()))
+
+    with patch("nika.workflows.benchmark.run._run_trial", side_effect=record):
+        run_trial_worker(**kwargs)
+
+
+@pytest.mark.unit
+def test_spawned_worker_uses_custom_releases_dir(tmp_path, monkeypatch):
+    releases_root = tmp_path / "releases"
+    monkeypatch.setattr("nika.workflows.benchmark.release.RELEASES_DIR", releases_root)
+    trial = replace(expand_trials([ROW_A], n_trials=1)[0], row=None)
+    # Replace trial execution inside the child so this exercises spawn without Docker.
+    with patch(
+        "nika.workflows.benchmark._trial_worker.run_trial_worker",
+        _record_worker_releases_dir,
+    ):
+        _run_trial_with_timeout(
+            trial,
+            case_timeout=0,
+            agent_type="mock",
+            llm_provider=None,
+            model=None,
+            max_steps=None,
+            result_dir=str(tmp_path),
+            session_tag=None,
+            release_meta=None,
+        )
+
+    assert (tmp_path / "worker-releases-dir").read_text() == str(releases_root)
 
 
 def _write_valid_trial(
@@ -487,6 +524,14 @@ class TestTrialHelpers:
             "28.3.2",
             "29.0.0",
         ]
+        changed_engine = {
+            **upgraded,
+            "engine": {**upgraded["engine"], "image": "sha256:" + "a" * 64},
+        }
+        with pytest.raises(ValueError, match="engine image"):
+            merge_run_config(
+                existing=second, proposed={**proposed, "provenance": changed_engine}
+            )
         with pytest.raises(ValueError, match="schema_version"):
             merge_run_config(
                 existing=second, proposed={**proposed, "schema_version": 2}
@@ -928,7 +973,7 @@ class TestReleaseRunMetadata:
             patch(
                 "nika.workflows.benchmark.release.RELEASES_DIR", tmp_path / "releases"
             ),
-            patch("nika.workflows.benchmark.release.verify_release_tasks"),
+            patch("nika.workflows.benchmark.release.verify_local_release_tasks"),
             patch(
                 "nika.workflows.benchmark.run._run_trials_batch", return_value=[]
             ) as run_trials,
@@ -1000,7 +1045,7 @@ class TestReleaseRunMetadata:
             patch(
                 "nika.workflows.benchmark.release.RELEASES_DIR", tmp_path / "releases"
             ),
-            patch("nika.workflows.benchmark.release.verify_release_tasks"),
+            patch("nika.workflows.benchmark.release.verify_local_release_tasks"),
             patch("nika.workflows.benchmark.run.run_benchmark_trials") as run_trials,
             patch(
                 "nika.workflows.benchmark.run_progress.BENCHMARK_RUNS_DIR",
@@ -1262,6 +1307,22 @@ class TestReleaseRunE2E:
 class TestAgentFailedResumeDockerE2E:
     """Real lab + forced agent failure must count; resume must not re-run."""
 
+    @staticmethod
+    def _run_worker_with_failing_agent(**worker_kwargs):
+        from nika.workflows.benchmark._trial_worker import run_trial_worker
+
+        def _agent_turn_then_fail(**kwargs):
+            from nika.utils.session_store import SessionStore
+
+            if kwargs.get("diagnosis_ready"):
+                kwargs["diagnosis_ready"]()
+            row = SessionStore().get_session(kwargs["session_id"])
+            write_agent_started(Path(row["session_dir"]))
+            raise RuntimeError("forced agent failure for resume e2e")
+
+        with patch("nika.workflows.benchmark.run.start_agent", _agent_turn_then_fail):
+            run_trial_worker(**worker_kwargs)
+
     def test_agent_failed_trial_is_skipped_on_resume(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1278,21 +1339,14 @@ class TestAgentFailedResumeDockerE2E:
         result_dir = tmp_path / "agent-failed-e2e-run"
         runs_dir = tmp_path / "benchmark_runs"
 
-        def _agent_turn_then_fail(**kwargs):
-            from nika.utils.session_store import SessionStore
-
-            row = SessionStore().get_session(kwargs["session_id"])
-            write_agent_started(Path(row["session_dir"]))
-            raise RuntimeError("forced agent failure for resume e2e")
-
         with (
             patch(
                 "nika.workflows.benchmark.run_progress.BENCHMARK_RUNS_DIR",
                 runs_dir,
             ),
             patch(
-                "nika.workflows.benchmark.run.start_agent",
-                side_effect=_agent_turn_then_fail,
+                "nika.workflows.benchmark._trial_worker.run_trial_worker",
+                self._run_worker_with_failing_agent,
             ),
         ):
             run_benchmark_from_release(
@@ -1323,7 +1377,9 @@ class TestAgentFailedResumeDockerE2E:
                 "nika.workflows.benchmark.run_progress.BENCHMARK_RUNS_DIR",
                 runs_dir,
             ),
-            patch("nika.workflows.benchmark.run._run_trial") as mocked_trial,
+            patch(
+                "nika.workflows.benchmark.run._run_trial_with_timeout"
+            ) as mocked_trial,
         ):
             run_benchmark_from_release(
                 release_ref="agent-failed-e2e",
@@ -1433,3 +1489,39 @@ def test_resume_warns_when_source_contains_uncommitted_edits(capsys):
     assert "nika_git_dirty" in capsys.readouterr().out
     assert merged["nika_git_commit"] == "same"
     assert len(merged["nika_git_history"]) == 1
+
+
+@pytest.mark.unit
+def test_resume_uses_recorded_engine_and_retains_slot_on_failure(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from nika.workflows.benchmark.resume import cleanup_benchmark_session
+
+    root = tmp_path / "run"
+    path = root / "trials" / "archived__t01"
+    path.mkdir(parents=True)
+    pin = {"tag": "published", "image": "sha256:recorded"}
+    (root / "run.json").write_text(json.dumps({"provenance": {"engine": pin}}))
+    engine = Mock()
+    monkeypatch.setattr(
+        "nika.benchmark_engine.recorded_trial_engine",
+        lambda record, directory: (
+            nullcontext(engine)
+            if (record, directory) == (pin, path)
+            else pytest.fail("wrong engine")
+        ),
+    )
+    monkeypatch.setattr(
+        "nika.workflows.benchmark.resume.close_session",
+        lambda **kw: pytest.fail("frontend cleanup"),
+    )
+    engine.stop_trial.side_effect = RuntimeError("engine unavailable")
+    with pytest.raises(RuntimeError, match="engine unavailable"):
+        cleanup_benchmark_session("archived-session", path)
+    assert path.is_dir()
+    engine.stop_trial.side_effect = None
+    cleanup_benchmark_session("archived-session", path)
+    (handle,) = engine.stop_trial.call_args.args
+    assert (handle.session_id, handle.trial_dir) == ("archived-session", str(path))
+    assert engine.stop_trial.call_args.kwargs == {"status": "aborted"}
+    assert not path.exists()

@@ -50,10 +50,17 @@ class TestReleaseRefs:
             )
 
 
-def test_published_0_2_0_release_preflight() -> None:
+def test_published_0_2_0_release_preflight(monkeypatch) -> None:
     """The documented release must load and pass its complete contract gate."""
-    release = load_release("0.2.0", split="test")
+    from contextlib import nullcontext
+    from nika.benchmark_engine.engine import BenchmarkEngine
 
+    release = load_release("0.2.0", split="test", read_tasks=None)
+
+    monkeypatch.setattr(
+        "nika.benchmark_engine.release_engine_client",
+        lambda *a, **kw: nullcontext((BenchmarkEngine(), "test")),
+    )
     assert release.case_count == 85
     assert release.n_trials == 3
     preflight_release(release, check_images=False)
@@ -500,7 +507,7 @@ class TestReleaseRunMetadata:
                 "nika.workflows.benchmark.release.RELEASES_DIR", tmp_path / "releases"
             ),
             patch(
-                "nika.workflows.benchmark.release.verify_release_tasks",
+                "nika.workflows.benchmark.release.verify_local_release_tasks",
                 return_value=None,
             ),
             patch(
@@ -563,7 +570,7 @@ class TestReleaseRunMetadata:
             patch(
                 "nika.workflows.benchmark.release.RELEASES_DIR", tmp_path / "releases"
             ),
-            patch("nika.workflows.benchmark.release.verify_release_tasks"),
+            patch("nika.workflows.benchmark.release.verify_local_release_tasks"),
             patch(
                 "nika.workflows.benchmark.run._run_trials_batch", return_value=[]
             ) as run_trials,

@@ -1405,6 +1405,11 @@ def _run_trial_with_timeout(
     import multiprocessing
 
     from nika.workflows.benchmark._trial_worker import run_trial_worker
+    from nika.workflows.benchmark.release import releases_dir
+
+    current_releases_dir = releases_dir()
+    if current_releases_dir != BENCHMARK_DIR / "releases":
+        kwargs["releases_root"] = str(current_releases_dir)
 
     apply_worker_warning_env()
     ctx = multiprocessing.get_context("spawn")
@@ -2267,7 +2272,7 @@ def run_benchmark_from_release(
     n_trials = resolved.n_trials
     try:
         drift, reference = official_release_drift(
-            load_release(release_ref, split=resolved_split)
+            load_release(release_ref, split=resolved_split, read_tasks=None)
         )
     except (ReleaseError, ValueError) as exc:
         print(f"Skipped the official release check for {resolved.ref}: {exc}")

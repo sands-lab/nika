@@ -145,7 +145,7 @@ def resolve_engine_image(engine: dict[str, Any]) -> str:
 class EngineContainer:
     name: str
     image: str
-    image_id: str | None
+    image_id: str
     base_url: str
     token: str
 
@@ -255,8 +255,11 @@ def engine_container(
     port = _free_port()
     token = secrets.token_urlsafe(32)
     name = f"nika-engine-{run_id}-{secrets.token_hex(3)}"
+    resolved = image_id(image)
+    if not resolved:
+        raise EngineContainerError(f"Benchmark engine image {image!r} is unavailable")
     args = _docker_run_args(
-        image,
+        resolved,
         name=name,
         run_id=run_id,
         results_root=results_root,
@@ -271,7 +274,7 @@ def engine_container(
     container = EngineContainer(
         name=name,
         image=image,
-        image_id=image_id(image),
+        image_id=resolved,
         base_url=f"http://127.0.0.1:{port}",
         token=token,
     )
