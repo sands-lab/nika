@@ -37,6 +37,7 @@ class GatewaySession:
     tool_call_limits: dict[str, int] = field(default_factory=dict)
     tool_call_counts: dict[str, int] = field(default_factory=dict)
     node_roles: dict[str, str] = field(default_factory=dict)
+    collector_nodes: frozenset[str] = frozenset()
     # Diagnosis servers selected for the scenario; ``None`` allows every
     # mounted diagnosis server.
     diagnosis_servers: frozenset[str] | None = None
@@ -58,6 +59,7 @@ def register_session(
     session_dir: str = "",
     access_policy: dict[str, Any] | None = None,
     node_roles: dict[str, str] | None = None,
+    collector_nodes: frozenset[str] = frozenset(),
     diagnosis_servers: list[str] | None = None,
     tool_call_limits: dict[str, int] | None = None,
 ) -> None:
@@ -77,6 +79,7 @@ def register_session(
         access_policy=dict(access_policy or {}),
         tool_call_limits=dict(tool_call_limits or {}),
         node_roles=dict(node_roles or {}),
+        collector_nodes=collector_nodes,
         diagnosis_servers=(
             None if diagnosis_servers is None else frozenset(diagnosis_servers)
         ),
