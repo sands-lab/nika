@@ -7,6 +7,7 @@ library warnings never hit the parent TTY / Rich Live panel.
 from __future__ import annotations
 
 import signal
+from pathlib import Path
 from typing import Any
 
 from nika.cli.warning_capture import (
@@ -33,8 +34,13 @@ def _raise_on_sigterm(signum: int, frame: Any) -> None:
     raise SystemExit(128 + signum)
 
 
-def run_trial_worker(**kwargs: Any) -> None:
+def run_trial_worker(*, releases_root: str | None = None, **kwargs: Any) -> None:
     signal.signal(signal.SIGTERM, _raise_on_sigterm)
     from nika.workflows.benchmark.run import _run_trial
+
+    if releases_root is not None:
+        from nika.workflows.benchmark import release
+
+        release.RELEASES_DIR = Path(releases_root)
 
     _run_trial(**kwargs)

@@ -77,7 +77,8 @@ jobs:
           from nika.workflows.benchmark.release import list_releases, load_release
 
           release = load_release(
-              os.environ["NIKA_CI_ENGINE_RELEASE"] or max(list_releases(), key=Version)
+              os.environ["NIKA_CI_ENGINE_RELEASE"] or max(list_releases(), key=Version),
+              read_tasks=False,
           )
           engine = (
               release.manifest.get("engine")
@@ -190,10 +191,10 @@ jobs:
         run: |
           uv run python - <<'PYTHON'
           import os
-          from nika.workflows.benchmark.release import load_release, preflight_release
+          from nika.workflows.benchmark.release import ensure_release_images, load_release
 
-          for split in ("dev", "test"):
-              preflight_release(load_release(os.environ["NIKA_CI_ENGINE_RELEASE"], split=split))
+          release = load_release(os.environ["NIKA_CI_ENGINE_RELEASE"], read_tasks=False)
+          ensure_release_images(release)
           PYTHON
       - name: Require disk headroom before trial deployment
         run: |
@@ -226,7 +227,10 @@ jobs:
               for case in assigned
           )
           report = Path(os.environ["RUNNER_TEMP"]) / "release-engine-results.xml"
-          cases = list(ElementTree.parse(report).iter("testcase"))
+          cases = [
+              case for case in ElementTree.parse(report).iter("testcase")
+              if case.attrib["name"].startswith("test_pinned_release_runs_on_engine_container[")
+          ]
           actual = Counter(case.attrib["name"] for case in cases)
           assert expected and all(count == 1 for count in expected.values()), expected
           assert actual == expected, {"missing": expected - actual, "unexpected": actual - expected}

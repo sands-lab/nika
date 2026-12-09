@@ -93,11 +93,11 @@ class BenchmarkEngine:
         from nika.benchmark_engine.tasks import task_info
         from nika.workflows.benchmark.release import (
             load_release,
-            verify_release_tasks,
+            verify_local_release_tasks,
         )
 
         loaded = load_release(release, split=split)
-        verify_release_tasks(loaded)
+        verify_local_release_tasks(loaded)
         return TaskList(
             release=loaded.version,
             split=loaded.split,

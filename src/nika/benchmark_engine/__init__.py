@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 from typing import Any
 
+from nika.benchmark_engine.client import EngineClient
 from nika.benchmark_engine.container import ENV_ENGINE_TOKEN
 from nika.benchmark_engine.protocol import LifecycleProtocol
 
@@ -48,8 +50,6 @@ def benchmark_engine() -> LifecycleProtocol:
 
 @cache
 def _client(url: str, token: str) -> LifecycleProtocol:
-    from nika.benchmark_engine.client import EngineClient
-
     return EngineClient(url, token=token)
 
 
@@ -66,6 +66,21 @@ def use_engine(engine: LifecycleProtocol) -> Iterator[LifecycleProtocol]:
 
 class EngineUnsupported(RuntimeError):
     """This run's execution settings cannot use a benchmark engine container."""
+
+
+@contextmanager
+def release_engine_client(
+    pinned: dict[str, Any], *, results_root: Path, name: str
+) -> Iterator[tuple[EngineClient, str]]:
+    """Connect to the pinned engine for a release operation."""
+    from nika.benchmark_engine.container import engine_container, resolve_engine_image
+
+    image = resolve_engine_image(pinned)
+    with engine_container(image, run_id=name, results_root=results_root) as container:
+        yield (
+            EngineClient(container.base_url, token=container.token),
+            container.image_id,
+        )
 
 
 @contextmanager
@@ -90,22 +105,22 @@ def release_engine(
             "Releases that pin a benchmark engine run on this host's Docker; "
             "Firecracker execution and NIKA Remote do not support them yet."
         )
-    from nika.benchmark_engine.client import EngineClient
-    from nika.benchmark_engine.container import engine_container, resolve_engine_image
-
-    image = resolve_engine_image(pinned)
-    with engine_container(image, run_id=name, results_root=results_root) as container:
-        exported = {
-            ENV_ENGINE_URL: container.base_url,
-            ENV_ENGINE_TOKEN: container.token,
-        }
+    with release_engine_client(pinned, results_root=results_root, name=name) as (
+        client,
+        image,
+    ):
+        exported = {ENV_ENGINE_URL: client.base_url, ENV_ENGINE_TOKEN: client.token}
+        previous = {key: os.environ.get(key) for key in exported}
         os.environ.update(exported)
         try:
-            with use_engine(EngineClient(container.base_url, token=container.token)):
-                yield {"tag": pinned.get("tag"), "image": container.image_id or image}
+            with use_engine(client):
+                yield {"tag": pinned.get("tag"), "image": image}
         finally:
-            for key in exported:
-                os.environ.pop(key, None)
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 def recorded_engine(trial_dir: str | Path) -> dict[str, Any] | None:
@@ -117,14 +132,74 @@ def recorded_engine(trial_dir: str | Path) -> dict[str, Any] | None:
     path = Path(trial_dir)
     if path.parent.name != "trials":
         return None
+    for filename in ("run.json", "benchmark_job.json"):
+        try:
+            run = json.loads((path.parent.parent / filename).read_text("utf-8"))
+        except FileNotFoundError:
+            continue
+        except ValueError as exc:
+            raise EngineUnsupported(
+                f"Cannot read engine provenance in {filename}: {exc}"
+            ) from exc
+        if not isinstance(run, dict):
+            raise EngineUnsupported(f"Invalid run record in {filename}")
+        if "provenance" in run or "provenance_history" in run:
+            from nika.workflows.benchmark.provenance import pinned_run_engine
+
+            try:
+                return pinned_run_engine(run)
+            except ValueError as exc:
+                raise EngineUnsupported(f"{filename}: {exc}") from exc
+    return None
+
+
+@contextmanager
+def recorded_trial_engine(
+    engine: dict[str, Any], trial_dir: Path
+) -> Iterator[LifecycleProtocol]:
+    """Open the exact engine image recorded by the run."""
+    from nika.benchmark_engine.container import (
+        COMMIT_LABEL,
+        _image_label,
+        engine_container,
+        image_id,
+    )
+
+    image = engine["image"]
+    if not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise EngineUnsupported(
+            f"Recorded engine image {image!r} is not an immutable image ID"
+        )
     try:
-        run = json.loads((path.parent.parent / "run.json").read_text("utf-8"))
-        engine = run["provenance"]["engine"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    if not isinstance(engine, dict) or not engine.get("image"):
-        return None
-    return engine
+        resolved = image_id(image)
+    except OSError as exc:
+        raise EngineUnsupported(
+            f"Cannot access recorded engine image {image!r}: {exc}"
+        ) from exc
+    if not resolved:
+        raise EngineUnsupported(
+            f"Recorded benchmark engine image {image!r} is unavailable"
+        )
+    # Run records may come from another host. An unlabeled image must be an
+    # explicit image override in a trusted local release before starting it.
+    if not _image_label(resolved, COMMIT_LABEL):
+        from nika.workflows.benchmark.release import list_releases, load_release
+
+        version = engine.get("release")
+        pinned = {}
+        if version in list_releases():
+            pinned = (
+                load_release(version, read_tasks=False).manifest.get("engine") or {}
+            )
+        if not pinned.get("image") or image_id(pinned["image"]) != resolved:
+            raise EngineUnsupported(
+                f"Image {image} has no NIKA engine commit label and is not the "
+                f"configured engine image for release {version!r}"
+            )
+    with engine_container(
+        resolved, run_id="recorded", results_root=trial_dir.resolve().parent.parent
+    ) as container:
+        yield EngineClient(container.base_url, token=container.token)
 
 
 def stop_recorded_trial(
@@ -139,16 +214,15 @@ def stop_recorded_trial(
     engine = recorded_engine(trial_dir) if trial_dir else None
     if engine is None:
         return False
-    from nika.benchmark_engine.client import EngineClient
-    from nika.benchmark_engine.container import engine_container, resolve_engine_image
     from nika.benchmark_engine.protocol import TrialHandle
 
-    image = resolve_engine_image(engine)
-    run_root = Path(str(trial_dir)).parent.parent
-    name = f"close-{engine.get('release') or 'run'}"
-    with engine_container(image, run_id=name, results_root=run_root) as container:
-        EngineClient(container.base_url, token=container.token).stop_trial(
-            TrialHandle(session_id=session_id, trial_dir=str(trial_dir)),
-            status=status,
-        )
+    path = Path(str(trial_dir)).resolve()
+    with recorded_trial_engine(engine, path) as client:
+        try:
+            client.stop_trial(
+                TrialHandle(session_id=session_id, trial_dir=str(path)), status=status
+            )
+        except FileNotFoundError:
+            pass  # Already removed by the engine.
+
     return True

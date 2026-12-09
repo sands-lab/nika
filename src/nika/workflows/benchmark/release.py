@@ -364,8 +364,10 @@ def _check_evaluation(manifest: dict[str, Any], *, name: str) -> None:
 
 def _check_split_hash(meta: dict[str, Any], path: Path, *, name: str) -> None:
     expected = meta.get("sha256")
-    if expected is None or not path.is_file():
+    if expected is None:
         return
+    if not path.is_file():
+        raise ReleaseError(f"Missing split file: {path}")
     actual = hashlib.sha256(path.read_bytes()).hexdigest()
     if actual != str(expected):
         raise ReleaseError(
@@ -491,13 +493,14 @@ def load_release_from_dir(
     root: Path,
     *,
     split: SplitName = "dev",
-    read_tasks: bool = True,
+    read_tasks: bool | None = True,
 ) -> BenchmarkRelease:
     """Load a release from an explicit directory containing ``RELEASE.yaml``.
 
     With ``read_tasks=False``, only the manifest is read: ``cases`` stays
     empty and ``case_count`` is the count the manifest declares. A release
-    run reads its tasks from the benchmark engine instead.
+    run reads its tasks from the benchmark engine instead. With None, verify
+    the split files and parse rows only for releases without an engine pin.
     """
     root = Path(root)
     split = normalize_split(split, default="dev")
@@ -518,7 +521,10 @@ def load_release_from_dir(
     split_meta = _normalize_split_meta(splits_raw[split], name=split)
     cases_file = str(split_meta["cases_file"])
     cases_path = root / cases_file
-    if read_tasks and not cases_path.is_file():
+    verify_files = read_tasks is not False
+    if read_tasks is None:
+        read_tasks = manifest.get("engine") is None
+    if verify_files and not cases_path.is_file():
         raise ReleaseError(f"Missing {split} cases file: {cases_path}")
 
     cases = load_benchmark_yaml(cases_path, release=version) if read_tasks else []
@@ -535,9 +541,9 @@ def load_release_from_dir(
     for name, meta in splits_raw.items():
         entry = _normalize_split_meta(meta, name=name)
         path = root / str(entry["cases_file"])
-        if read_tasks:
+        if verify_files:
             _check_split_hash(dict(meta or {}), path, name=version)
-            if path.is_file() and not entry["case_count"]:
+            if read_tasks and path.is_file() and not entry["case_count"]:
                 entry["case_count"] = len(load_benchmark_yaml(path, release=version))
         resolved_splits[name] = entry
 
@@ -571,7 +577,7 @@ def load_release(
     ref: str = DEFAULT_RELEASE_VERSION,
     *,
     split: SplitName | str = "dev",
-    read_tasks: bool = True,
+    read_tasks: bool | None = True,
 ) -> BenchmarkRelease:
     """Load and resolve a frozen release by version or ``id@version``."""
     _bench_id, selector = parse_release_ref(ref)
@@ -808,14 +814,19 @@ def preflight_release(
     release: BenchmarkRelease,
     *,
     check_images: bool = True,
-) -> None:
-    """Validate release integrity before any lab deploy.
+) -> int:
+    """Validate release integrity before deployment and return the verified task count.
 
     When ``check_images`` is true, missing required images are built or pulled
     via ``ensure_nika_docker_images`` (same path as ordinary lab deploy).
 
     Raises ``ReleaseError`` on the first failure.
     """
+    if release.manifest.get("engine") is not None:
+        listed = pinned_release_tasks(release)
+        if check_images:
+            ensure_release_images(release)
+        return len(listed.tasks)
     release_scenarios = verify_release_tasks(release)
     required = list(release.images.get("required") or [])
     if check_images and required:
@@ -828,6 +839,7 @@ def preflight_release(
         ensure_release_images(
             release, [current.get(image_repository(ref), ref) for ref in required]
         )
+    return release.case_count
 
 
 def ensure_release_images(
@@ -846,6 +858,38 @@ def ensure_release_images(
 
 
 def verify_release_tasks(release: BenchmarkRelease) -> set[str]:
+    """Verify tasks on the engine that owns the release."""
+    if release.manifest.get("engine") is not None:
+        return {task.scenario for task in pinned_release_tasks(release).tasks}
+    return verify_local_release_tasks(release)
+
+
+def pinned_release_tasks(release: BenchmarkRelease) -> TaskList:
+    """Get canonical tasks and check the identity of both copies of the split."""
+    from nika.benchmark_engine import release_engine_client
+
+    for name, meta in release.splits.items():
+        _check_split_hash(
+            release.manifest["splits"][name],
+            release.root / meta["cases_file"],
+            name=name,
+        )
+    try:
+        with tempfile.TemporaryDirectory(prefix="nika-list-tasks-") as tmp:
+            with release_engine_client(
+                release.manifest["engine"], results_root=Path(tmp), name=release.version
+            ) as (engine, _):
+                verify_engine(release, engine.describe(release.version))
+                listed = engine.list_tasks(release.version, release.split)
+                verify_task_list(release, listed)
+                return listed
+    except (RuntimeError, OSError) as exc:
+        raise ReleaseError(
+            f"Cannot list tasks on the pinned engine of {release.ref}: {exc}"
+        ) from exc
+
+
+def verify_local_release_tasks(release: BenchmarkRelease) -> set[str]:
     """Check that this NIKA can serve every task of *release*.
 
     Checks the split's case count, the scenarios and failures the tasks use,

@@ -2,6 +2,7 @@
 
 import json
 import os
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
 from nika.benchmark_engine.protocol import LifecycleProtocol, Scores, TrialHandle
@@ -63,17 +64,18 @@ def _session_is_still_running(session_id: str) -> bool:
         return False
 
 
-def _iter_eval_session_ids(
+def _eval_sessions(
     *,
     session_id: str | None = None,
     result_dir: str | Path | None = None,
-) -> list[str]:
-    """Return session ids to evaluate under *result_dir* (or the default results root)."""
+    session_dir: str | Path | None = None,
+) -> list[tuple[str, Path | None]]:
+    """Keep the discovered directory with its session ID for offline evaluation."""
     if session_id is not None:
-        return [session_id]
+        return [(session_id, Path(session_dir) if session_dir is not None else None)]
 
     results_root = resolve_results_root(result_dir)
-    candidates: list[str] = []
+    candidates = []
     for session_dir in iter_session_dirs(results_root):
         run_meta = json.loads((session_dir / RUN_FILENAME).read_text(encoding="utf-8"))
         if not is_finished_session(run_meta):
@@ -81,7 +83,7 @@ def _iter_eval_session_ids(
         sid = run_meta.get("session_id") or session_dir.name
         if _session_is_still_running(sid):
             continue
-        candidates.append(sid)
+        candidates.append((sid, session_dir))
 
     if not candidates:
         raise FileNotFoundError(
@@ -318,6 +320,31 @@ def score_trial(
     session = _closed_session(
         handle.session_id, result_dir=result_dir, session_dir=handle.trial_path
     )
+    with _trial_scorer(Path(session.session_dir), engine) as scorer:
+        if not handle.trial_path.is_absolute():
+            handle = handle.model_copy(
+                update={"trial_dir": str(handle.trial_path.resolve())}
+            )
+        return _score_closed_session(session, handle, scorer, infra_evidence)
+
+
+def _trial_scorer(session_dir: Path, engine: LifecycleProtocol):
+    from nika.benchmark_engine import recorded_engine, recorded_trial_engine
+    from nika.benchmark_engine.engine import BenchmarkEngine
+
+    if isinstance(engine, BenchmarkEngine):
+        pin = recorded_engine(session_dir)
+        if pin is not None:
+            return recorded_trial_engine(pin, session_dir)
+    return nullcontext(engine)
+
+
+def _score_closed_session(
+    session: Session,
+    handle: TrialHandle,
+    engine: LifecycleProtocol,
+    infra_evidence: bool,
+) -> Scores:
     session_dir = Path(session.session_dir)
     scores = engine.score(
         handle, infra_evidence=frontend_infra_evidence(session_dir, infra_evidence)
@@ -334,32 +361,24 @@ def run_eval_metrics(
     infra_evidence: bool = False,
 ) -> None:
     """Compute rule-based scores and trace stats; write ``eval_metrics.json`` under each session dir."""
-    for sid in _iter_eval_session_ids(session_id=session_id, result_dir=result_dir):
-        _run_eval_metrics_one(
-            session_id=sid,
-            result_dir=result_dir,
-            session_dir=session_dir if session_id is not None else None,
-            infra_evidence=infra_evidence,
-        )
+    from nika.benchmark_engine.engine import BenchmarkEngine
 
-
-def _run_eval_metrics_one(
-    *,
-    session_id: str,
-    result_dir: str | Path | None = None,
-    session_dir: str | Path | None = None,
-    infra_evidence: bool = False,
-) -> None:
-    """Regrade one closed trial with this NIKA's scoring code."""
-    session = _closed_session(
-        session_id, result_dir=result_dir, session_dir=session_dir
+    targets = _eval_sessions(
+        session_id=session_id, result_dir=result_dir, session_dir=session_dir
     )
-    session_dir = Path(session.session_dir)
-    scores = grade_trial(
-        session_dir,
-        infra_evidence=frontend_infra_evidence(session_dir, infra_evidence),
-    )
-    _write_eval_metrics(session, scores)
+    local = BenchmarkEngine()
+    run_parent = None
+    with ExitStack() as engines:
+        for sid, path in targets:
+            session = _closed_session(sid, result_dir=result_dir, session_dir=path)
+            trial_dir = Path(session.session_dir).resolve()
+            # All slots in a run share the engine recorded next to trials/.
+            if trial_dir.parent != run_parent:
+                engines.close()
+                scorer = engines.enter_context(_trial_scorer(trial_dir, local))
+                run_parent = trial_dir.parent
+            handle = TrialHandle(session_id=sid, trial_dir=str(trial_dir))
+            _score_closed_session(session, handle, scorer, infra_evidence)
 
 
 def run_llm_judge(
@@ -370,10 +389,11 @@ def run_llm_judge(
     result_dir: str | Path | None = None,
 ) -> None:
     """Run LLM-as-judge only; writes ``llm_judge.json`` under each selected session dir."""
-    for sid in _iter_eval_session_ids(session_id=session_id, result_dir=result_dir):
+    for sid, path in _eval_sessions(session_id=session_id, result_dir=result_dir):
         _run_llm_judge_one(
             judge_llm_provider,
             judge_model,
+            session_dir=path,
             session_id=sid,
             result_dir=result_dir,
         )
@@ -385,10 +405,11 @@ def _run_llm_judge_one(
     *,
     session_id: str,
     result_dir: str | Path | None = None,
+    session_dir: Path | None = None,
 ) -> None:
-    session = Session()
-    session.load_closed_session(session_id=session_id, result_dir=result_dir)
-    bind_session_dir(session.session_dir)
+    session = _closed_session(
+        session_id, result_dir=result_dir, session_dir=session_dir
+    )
 
     gt_path = Path(session.session_dir) / "ground_truth.json"
     gt = json.loads(gt_path.read_text())

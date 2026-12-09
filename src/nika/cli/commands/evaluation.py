@@ -41,10 +41,16 @@ def eval_metrics(
     cfg = merge_cli(load_run_config(cfg_path), result_dir=result_dir)
     set_run_config(cfg)
 
+    from nika.benchmark_engine import EngineUnsupported
+    from nika.benchmark_engine.container import EngineContainerError
+    from nika.benchmark_engine.protocol import EngineError
     from nika.workflows.eval.session import run_eval_metrics
 
     try:
         run_eval_metrics(session_id=session_id, result_dir=result_dir)
+    except (EngineUnsupported, EngineContainerError, EngineError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
     except (FileNotFoundError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 

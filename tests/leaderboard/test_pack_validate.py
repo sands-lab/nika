@@ -1445,3 +1445,69 @@ def test_validate_reads_harness_limit_from_release(mini_release_env) -> None:
     manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False))
     report = validate_leaderboard_submission(package)
     assert not any("exceeds harness limit" in error for error in report.errors)
+
+
+def test_engine_release_uses_listed_ids_for_pack_validation_and_preflight(
+    mini_release_env, monkeypatch
+):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from hashlib import sha256
+    from nika.benchmark_engine.protocol import EngineDescription, TaskInfo, TaskList
+    from nika.workflows.benchmark.release import preflight_release, ReleaseError
+    from nika.workflows.leaderboard.validate_trajectories import (
+        validate_trajectory_package,
+    )
+
+    release, run = mini_release_env
+    manifest = release.manifest
+    manifest["engine"] = {"tag": "test", "api": {"version": 1}}
+    release.cases_path.write_bytes(b"format owned by archived engine\n")
+    digest = sha256(release.cases_path.read_bytes()).hexdigest()
+    manifest["splits"][release.split]["sha256"] = digest
+    manifest["splits"][release.split].pop("case_count", None)
+    (release.root / "RELEASE.yaml").write_text(yaml.safe_dump(manifest))
+    release = load_release_from_dir(release.root, split=release.split, read_tasks=None)
+    client = Mock()
+    client.describe.return_value = EngineDescription(
+        api_versions=[1],
+        release_id=release.id,
+        release_version=release.version,
+        task_file_sha256={release.cases_path.name: digest},
+    )
+    task = TaskInfo(
+        task_id="archived_task",
+        scenario="archived_scenario",
+        resource_class="light",
+        faults=["archived_fault"],
+        label="Archived task",
+    )
+    client.list_tasks.return_value = TaskList(
+        release=release.version,
+        split=release.split,
+        task_file_sha256=digest,
+        tasks=[task],
+    )
+    monkeypatch.setattr(
+        "nika.benchmark_engine.release_engine_client",
+        lambda *a, **kw: nullcontext((client, "test")),
+    )
+    for slot in (run / "trials").iterdir():
+        slot.rename(slot.with_name(f"archived_task__{slot.name.split('__')[-1]}"))
+    assert preflight_release(release, check_images=False) == 1
+    packed = pack_leaderboard_submission(
+        run,
+        metadata=_FULL_METADATA,
+        readme_text=_DEFAULT_README,
+        release_source="local",
+    )
+    assert validate_leaderboard_submission(packed.scores_dir, release_source="local").ok
+    assert validate_trajectory_package(
+        packed.trajectories_dir, release_source="local"
+    ).ok
+    client.list_tasks.side_effect = RuntimeError("archived engine unavailable")
+    with pytest.raises(ReleaseError, match="archived engine unavailable"):
+        preflight_release(release, check_images=False)
+    release.cases_path.write_bytes(b"changed")
+    with pytest.raises(ReleaseError, match="sha256"):
+        preflight_release(release, check_images=False)

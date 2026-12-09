@@ -157,7 +157,7 @@ class TestReleaseTaskIdGate:
                 "nika.workflows.benchmark.run.release_engine",
                 lambda *args, **kwargs: nullcontext(),
             ),
-            patch("nika.workflows.benchmark.release.verify_release_tasks"),
+            patch("nika.workflows.benchmark.release.verify_local_release_tasks"),
             patch(
                 "nika.workflows.benchmark.run._run_trials_batch", return_value=[]
             ) as runner,

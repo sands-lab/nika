@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from nika.workflows.benchmark.official_release import (
     OfficialReleaseUnavailable,
@@ -21,8 +21,17 @@ from nika.workflows.benchmark.official_release import (
     release_drift,
     release_tag,
 )
-from nika.workflows.benchmark.release import BenchmarkRelease, ReleaseError
-from nika.workflows.benchmark.trials import Trial, parse_task_selector
+from nika.workflows.benchmark.release import (
+    BenchmarkRelease,
+    ReleaseError,
+    pinned_release_tasks,
+)
+from nika.workflows.benchmark.trials import (
+    Trial,
+    expand_task_trials,
+    expand_trials,
+    parse_task_selector,
+)
 from nika.workflows.leaderboard.issues import IssueCollector, ValidationIssue
 
 _HASH_SUFFIX_RE = re.compile(r"__h[0-9a-f]{12}$")
@@ -90,10 +99,17 @@ def load_reference(
     split: str,
     source: ReleaseSource,
     issues: IssueCollector,
-) -> tuple[BenchmarkRelease | None, ReleaseReference | None]:
+) -> tuple[BenchmarkRelease | None, ReleaseReference | None, list[Trial]]:
     """Load the release to check against, recording why it failed if it did."""
     try:
         release, reference = load_reference_release(version, split=split, source=source)
+        if release.manifest.get("engine") is None:
+            trials = expand_trials(release.cases, release.n_trials)
+        else:
+            listed = pinned_release_tasks(release)
+            trials = expand_task_trials(listed.tasks, release.n_trials)
+            if not release.case_count:
+                release = replace(release, case_count=len(listed.tasks))
     except ReleaseError as exc:
         issues.append(
             ValidationIssue(
@@ -102,10 +118,10 @@ def load_reference(
                 details=[str(exc)],
             )
         )
-        return None, None
+        return None, None, []
     if reference.source == "local":
         issues.add("WARNING_LOCAL_RELEASE")
-    return release, reference
+    return release, reference, trials
 
 
 def run_commit_changes(

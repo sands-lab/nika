@@ -18,7 +18,6 @@ from nika.evaluator.validity import (
 )
 from nika.workflows.benchmark.provenance import check_schema_version
 from nika.workflows.benchmark.official_release import ReleaseSource
-from nika.workflows.benchmark.trials import expand_trials
 from nika.workflows.leaderboard.issues import (
     IssueCollector,
     ValidationIssue,
@@ -164,7 +163,7 @@ def validate_trajectory_package(
             "run.official must be true for trajectory submissions",
         )
 
-    release, reference = load_reference(
+    release, reference, expected_trials = load_reference(
         identity.benchmark.version,
         identity.benchmark.split,
         release_source,
@@ -221,7 +220,7 @@ def validate_trajectory_package(
         coverage_issues(
             release,
             reference,
-            expand_trials(release.cases, release.n_trials),
+            expected_trials,
             present_ids,
             issues,
             changed_tasks=run_commit_changes(

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from nika.benchmark_engine import stop_recorded_trial
 from nika.config import SESSIONS_DIR
 from nika.telemetry import telemetry_field
 from nika.traffic.profiles import normalize_traffic, traffic_field
@@ -183,16 +184,16 @@ def cleanup_benchmark_session(
 ) -> None:
     """Remove a partial or failed benchmark session and any runtime state.
 
-    Best effort: resume scans and retry passes call this for every stale slot,
-    so a single undeploy or filesystem error must not abort the whole run.
+    An engine-owned slot is retained for retry if its engine cannot close it.
     """
     if session_id:
+        # Preserve the slot and runtime record if its pinned engine cannot stop it.
+        stopped = stop_recorded_trial(session_id, session_dir, status="aborted")
         try:
-            close_session(
-                session_id=session_id,
-                undeploy=True,
-                session_dir=session_dir,
-            )
+            if not stopped:
+                close_session(
+                    session_id=session_id, undeploy=True, session_dir=session_dir
+                )
         except (FileNotFoundError, ValueError):
             pass
         except Exception as close_error:  # noqa: BLE001 - keep the run going

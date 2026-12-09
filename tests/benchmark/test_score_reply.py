@@ -140,3 +140,80 @@ def test_engine_reads_no_frontend_file(tmp_path: Path, name: str) -> None:
     assert ENGINE_FILES & before.keys() <= read <= ENGINE_FILES
     # Scoring writes nothing into the trial directory.
     assert {p.name: p.read_bytes() for p in handle.trial_path.iterdir()} == before
+
+
+@pytest.mark.parametrize(
+    "availability", ["available", "missing", "unrecognized", "mixed"]
+)
+def test_offline_metrics_require_recorded_image(tmp_path, monkeypatch, availability):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from nika.benchmark_engine import EngineUnsupported
+    from nika.benchmark_engine.protocol import Scores
+
+    handle, _ = _trial(tmp_path, "scored")
+    image = "sha256:" + "a" * 64
+    run = {"provenance": {"engine": {"image": image}}}
+    if availability == "mixed":
+        run["provenance_history"] = [{"engine": {"image": "sha256:" + "b" * 64}}]
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    metrics = handle.trial_path / "eval_metrics.json"
+    metrics.write_text("old scores")
+    client = Mock()
+    client.score.return_value = Scores(
+        status="scored", scoring_id="legacy", metrics={"legacy_grade": 0.25}
+    )
+    monkeypatch.setattr(
+        "nika.benchmark_engine.container.image_id",
+        lambda ref: image if availability != "missing" and ref == image else None,
+    )
+    monkeypatch.setattr(
+        "nika.benchmark_engine.container._image_label",
+        lambda *args: None if availability == "unrecognized" else "commit",
+    )
+    service = Mock(base_url="test", token="test")
+    monkeypatch.setattr(
+        "nika.benchmark_engine.container.engine_container",
+        lambda *args, **kw: nullcontext(service),
+    )
+    monkeypatch.setattr(
+        "nika.benchmark_engine.EngineClient", lambda *args, **kw: client
+    )
+    if availability == "available":
+        second, _ = _trial(tmp_path, "no_submission")
+        run_eval_metrics(result_dir=tmp_path)
+        assert {call.args[0].trial_dir for call in client.score.call_args_list} == {
+            handle.trial_dir,
+            second.trial_dir,
+        }
+        assert (
+            json.loads((second.trial_path / "eval_metrics.json").read_text())[
+                "legacy_grade"
+            ]
+            == 0.25
+        )
+        assert json.loads(metrics.read_text())["legacy_grade"] == 0.25
+    else:
+        reason = {
+            "missing": "Recorded benchmark engine image .* unavailable",
+            "unrecognized": "no NIKA engine commit label",
+            "mixed": "different engine images",
+        }[availability]
+        with pytest.raises(EngineUnsupported, match=reason):
+            run_eval_metrics(session_id=handle.session_id, result_dir=tmp_path)
+        assert metrics.read_text() == "old scores"
+        client.score.assert_not_called()
+
+
+def test_in_process_fallback_cannot_regrade_pinned_run(tmp_path, monkeypatch):
+    from nika.benchmark_engine import EngineUnsupported
+
+    handle, _ = _trial(tmp_path, "scored")
+    image = "sha256:" + "c" * 64
+    (tmp_path / "benchmark_job.json").write_text(
+        json.dumps({"provenance": {"engine": {"image": image}}})
+    )
+    monkeypatch.setattr("nika.benchmark_engine.container.image_id", lambda ref: None)
+    with pytest.raises(EngineUnsupported, match=image):
+        score_trial(BenchmarkEngine(), handle)
+    assert not (handle.trial_path / "eval_metrics.json").exists()

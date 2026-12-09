@@ -160,9 +160,17 @@ class OracleAgent(DiagnosisAgent):
                     release=release,
                 )
             except Exception as exc:  # noqa: BLE001 - record and keep going
+                source = f" in release {release}" if release else ""
                 faults.append(
                     FaultVerdict(
-                        name, "", True, [], error=f"{type(exc).__name__}: {exc}"
+                        name,
+                        "",
+                        True,
+                        [],
+                        error=(
+                            f"Installed oracle could not build the playbook for {name}{source}: "
+                            f"{type(exc).__name__}: {exc}"
+                        ),
                     )
                 )
                 continue

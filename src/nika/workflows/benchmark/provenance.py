@@ -65,6 +65,32 @@ class Provenance(_Record):
     host: HostProvenance | None = None
 
 
+def pinned_run_engine(run: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the run's pinned engine if its trials have one unambiguous scorer."""
+    history = run.get("provenance_history", [])
+    if not isinstance(history, list):
+        raise ValueError("Invalid engine provenance history")
+    if not history and "provenance" not in run:
+        return None
+    current = run.get("provenance")
+    images = set()
+    for record in [*history, current]:
+        engine = record.get("engine") if isinstance(record, dict) else None
+        if not isinstance(engine, dict):
+            raise ValueError("Invalid engine provenance")
+        image = engine.get("image")
+        if image is not None and not isinstance(image, str):
+            raise ValueError("Invalid recorded engine image")
+        if engine.get("tag") and not image:
+            raise ValueError("Recorded pinned engine is missing its image identity")
+        images.add(image)
+    if len(images) != 1:
+        raise ValueError(
+            "Run provenance records different engine images; the trial's scorer is ambiguous"
+        )
+    return current["engine"] if current["engine"].get("image") else None
+
+
 def schema_version_of(run: dict[str, Any]) -> Any:
     """The run-record schema version a run directory's ``run.json`` records."""
     return run.get("schema_version", UNVERSIONED_SCHEMA)

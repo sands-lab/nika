@@ -78,7 +78,7 @@ def test_curated_freeze_pack_validate(tmp_path: Path) -> None:
 
     with (
         patch("nika.workflows.benchmark.release.RELEASES_DIR", releases_root),
-        patch("nika.workflows.benchmark.release.verify_release_tasks"),
+        patch("nika.workflows.benchmark.release.verify_local_release_tasks"),
         patch(
             "nika.workflows.benchmark.run._run_trial_with_timeout",
             side_effect=fake_trial,
@@ -201,7 +201,7 @@ def test_curated_timeout_continues_remaining(tmp_path: Path) -> None:
 
     with (
         patch("nika.workflows.benchmark.release.RELEASES_DIR", releases_root),
-        patch("nika.workflows.benchmark.release.verify_release_tasks"),
+        patch("nika.workflows.benchmark.release.verify_local_release_tasks"),
         patch(
             "nika.workflows.benchmark.run._run_trial_with_timeout",
             side_effect=flaky_trial,

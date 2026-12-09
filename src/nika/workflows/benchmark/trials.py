@@ -15,7 +15,7 @@ from nika.evaluator.result_log import MESSAGES_FILENAME
 from nika.traffic.profiles import normalize_traffic
 from nika.utils.session_artifacts import update_run_json
 from nika.workflows.benchmark.isp_options import ISP_DEPLOY_KEYS
-from nika.workflows.benchmark.provenance import schema_version_of
+from nika.workflows.benchmark.provenance import pinned_run_engine, schema_version_of
 from nika.workflows.benchmark.outcomes import (
     COUNTED_OUTCOMES,
     KNOWN_OUTCOMES,
@@ -785,6 +785,12 @@ def assert_run_config_compatible(
         for key in _RUN_IDENTITY_FIELDS
         if key in existing and old.get(key) != new.get(key)
     ]
+    existing_engine = pinned_run_engine(existing) or {}
+    requested_engine = pinned_run_engine(proposed) or {}
+    if existing_engine.get("image") != requested_engine.get("image"):
+        mismatches.append(
+            "engine image: retained trials must keep their original scorer"
+        )
     if "schema_version" in proposed:
         recorded = schema_version_of(existing)
         if recorded != proposed["schema_version"]:

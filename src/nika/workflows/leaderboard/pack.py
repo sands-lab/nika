@@ -21,7 +21,6 @@ from nika.workflows.benchmark.release import (
 )
 from nika.workflows.benchmark.official_release import ReleaseSource
 from nika.workflows.benchmark.trials import (
-    expand_trials,
     is_valid_trial,
     trial_dir,
 )
@@ -344,7 +343,7 @@ def pack_leaderboard_submission(
         raise LeaderboardPackError("run.json missing version/split")
 
     issues = IssueCollector()
-    release, reference = load_reference(version, split, release_source, issues)
+    release, reference, trials = load_reference(version, split, release_source, issues)
     if release is None or reference is None:
         raise LeaderboardPackError(ValidationReport(issues=issues.issues).render_text())
 
@@ -359,7 +358,6 @@ def pack_leaderboard_submission(
                 f"run.json {field}={actual!r} does not match release {expected!r}"
             )
 
-    trials = expand_trials(release.cases, release.n_trials)
     runs_root = results_root / TRIALS_DIRNAME
     finished_ids = {
         path.name
@@ -393,8 +391,12 @@ def pack_leaderboard_submission(
                 trial_id=trial.trial_id,
                 case_key=trial.case_key,
                 trial_index=trial.trial_index,
-                scenario=str(trial.row["scenario"]),
-                problem=str(trial.row["problem"]),
+                scenario=trial.task.scenario
+                if trial.task
+                else str(trial.row["scenario"]),
+                problem=("+".join(trial.task.faults) or "healthy")
+                if trial.task
+                else str(trial.row["problem"]),
                 session_dir=session_dir,
             )
         except TrialResultError as exc:

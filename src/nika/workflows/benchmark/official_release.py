@@ -10,6 +10,7 @@ GitHub otherwise.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -230,7 +231,22 @@ def load_release_at(
         for name, data in files:
             (root / name).write_bytes(data)
         _MATERIALIZED[key] = holder
-    return load_release_from_dir(Path(holder.name) / version, split=split)  # type: ignore[arg-type]
+    root = Path(holder.name) / version
+    if (
+        repo == OFFICIAL_REPO
+        and version == "0.2.0"
+        and commit == LEGACY_RELEASE_COMMITS[version]
+    ):
+        # This published reference is itself the engine commit. Its manifest
+        # predates the pin subsequently added to the distribution.
+        release = load_release_from_dir(root, split=split, read_tasks=False)
+        for meta in release.manifest["splits"].values():
+            meta["sha256"] = hashlib.sha256(
+                (root / meta["cases_file"]).read_bytes()
+            ).hexdigest()
+        release.manifest["engine"] = {"tag": commit[:12], "api": {"version": 1}}
+        return release
+    return load_release_from_dir(root, split=split, read_tasks=None)
 
 
 def load_reference_release(
@@ -246,7 +262,7 @@ def load_reference_release(
     offline development only.
     """
     if source == "local":
-        release = load_release(version, split=split)
+        release = load_release(version, split=split, read_tasks=None)
         return release, ReleaseReference(version=release.version, source="local")
     if source != "official":
         raise ReleaseError(
@@ -276,6 +292,16 @@ def release_drift(reference: BenchmarkRelease, other: BenchmarkRelease) -> Relea
     ``changed_tasks`` lists reference task ids that are missing from ``other`` or
     defined differently there; ``added_tasks`` lists task ids only ``other`` has.
     """
+    settings = [
+        name
+        for name in _COMPARED_SETTINGS
+        if _canonical(getattr(reference, name, reference.manifest.get(name)))
+        != _canonical(getattr(other, name, other.manifest.get(name)))
+    ]
+    if reference.manifest.get("engine") or other.manifest.get("engine"):
+        if reference.cases_path.read_bytes() != other.cases_path.read_bytes():
+            settings.append(reference.cases_path.name)
+        return ReleaseDrift([], [], settings)
     ours = {task_id_for_row(row): _canonical(row) for row in reference.cases}
     theirs = {task_id_for_row(row): _canonical(row) for row in other.cases}
     return ReleaseDrift(
@@ -283,12 +309,7 @@ def release_drift(reference: BenchmarkRelease, other: BenchmarkRelease) -> Relea
             task_id for task_id, row in ours.items() if theirs.get(task_id) != row
         ),
         added_tasks=sorted(set(theirs) - set(ours)),
-        changed_settings=[
-            name
-            for name in _COMPARED_SETTINGS
-            if _canonical(getattr(reference, name, reference.manifest.get(name)))
-            != _canonical(getattr(other, name, other.manifest.get(name)))
-        ],
+        changed_settings=settings,
     )
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -22,12 +23,13 @@ from nika.benchmark_engine.container import (
     image_id,
 )
 from nika.config import SESSIONS_DIR
-from nika.problems.rca.materialize import assert_root_causes_match
+from nika.benchmark_engine import benchmark_engine
+from nika.benchmark_engine.protocol import TaskInfo
 from nika.runtime.factory import runtime_for_session
-from nika.workflows.benchmark.release import load_release
+from nika.workflows.benchmark.release import load_release, pinned_release_tasks
 from nika.workflows.benchmark.run import run_benchmark_from_release
-from nika.workflows.benchmark.trials import is_valid_trial, task_id_for_row
-from tests.benchmark.trial_helpers import pinned_engine_release
+from nika.workflows.benchmark.trials import is_valid_trial
+from tests.benchmark.trial_helpers import kathara_lab_resources, pinned_engine_release
 from tests.support.prerequisites import docker_available
 
 pytestmark = [
@@ -42,20 +44,30 @@ def _engine_cases() -> list:
     selected = os.environ.get("NIKA_CI_ENGINE_TASK_ID", TASK).strip()
     cases = []
     release_ref = os.environ.get("NIKA_CI_ENGINE_RELEASE", "0.2.0")
-    for split in os.environ.get("NIKA_CI_ENGINE_SPLIT", "test").split(","):
-        split = split.strip()
-        release = load_release(release_ref, split=split)
-        matching = [
-            row
-            for row in release.cases
-            if selected == "all" or task_id_for_row(row) == selected
+    splits = [
+        s.strip() for s in os.environ.get("NIKA_CI_ENGINE_SPLIT", "test").split(",")
+    ]
+    if selected == "all":
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            pytest.MonkeyPatch.context() as patch,
+            pinned_engine_release(
+                Path(tmp),
+                patch,
+                release_ref=release_ref,
+                pinned=os.environ.get("NIKA_CI_ENGINE_PINNED") == "1",
+            ),
+        ):
+            for split in splits:
+                release = load_release(release_ref, split=split, read_tasks=False)
+                cases.extend(
+                    pytest.param(split, task, id=f"{split}-{task.task_id}")
+                    for task in pinned_release_tasks(release).tasks
+                )
+    else:
+        cases = [
+            pytest.param(split, selected, id=f"{split}-{selected}") for split in splits
         ]
-        if not matching:
-            raise ValueError(f"No engine task {selected!r} in {split!r}")
-        cases.extend(
-            pytest.param(split, row, id=f"{split}-{task_id_for_row(row)}")
-            for row in matching
-        )
     shard_index = int(os.environ.get("NIKA_CI_ENGINE_SHARD_INDEX", "0"))
     shard_count = int(os.environ.get("NIKA_CI_ENGINE_SHARD_COUNT", "1"))
     if not 0 <= shard_index < shard_count:
@@ -63,7 +75,7 @@ def _engine_cases() -> list:
     return cases[shard_index::shard_count]
 
 
-def _run_task(result_dir: Path, release_ref: str, split: str, task: dict) -> Path:
+def _run_task(result_dir: Path, release_ref: str, split: str, task: TaskInfo) -> Path:
     try:
         run_benchmark_from_release(
             release_ref=release_ref,
@@ -73,7 +85,7 @@ def _run_task(result_dir: Path, release_ref: str, split: str, task: dict) -> Pat
             model=None,
             max_steps=None,
             result_dir=str(result_dir),
-            task_ids=[f"{task_id_for_row(task)}__t01"],
+            task_ids=[f"{task.task_id}__t01"],
             yes=True,
         )
     finally:
@@ -98,9 +110,7 @@ def _run_task(result_dir: Path, release_ref: str, split: str, task: dict) -> Pat
                     )
                     assert not remaining.stdout.strip(), run_meta["lab_name"]
                 else:
-                    runtime = runtime_for_session(run_meta)
-                    assert not runtime.exists(), run_meta["lab_name"]
-                    assert not runtime.has_leftover_resources(), run_meta["lab_name"]
+                    assert not kathara_lab_resources(run_meta["lab_name"])
                 helpers = subprocess.run(
                     [
                         "docker",
@@ -119,15 +129,25 @@ def _run_task(result_dir: Path, release_ref: str, split: str, task: dict) -> Pat
     return trials[0]
 
 
-def _assert_trial(trial: Path, task: dict) -> dict:
+def _assert_trial(trial: Path, task: TaskInfo) -> dict:
     assert is_valid_trial(trial)
     assert json.loads((trial / "run.json").read_text())["outcome"] == "success"
     metrics = json.loads((trial / "eval_metrics.json").read_text())
     assert metrics["rca_f1"] == 1.0
     ground_truth = json.loads((trial / "ground_truth.json").read_text())
-    anomalous = task["problem"] != "healthy"
+    anomalous = bool(set(task.faults) - {"healthy"})
     assert ground_truth["is_anomaly"] is anomalous
-    assert_root_causes_match(ground_truth, task.get("root_causes") or [])
+    submission = json.loads((trial / "submission.json").read_text())
+    injected = {
+        (cause["resource_id"], cause["fault_type"])
+        for cause in ground_truth["root_causes"]
+    }
+    submitted = {
+        (cause["resource_id"], cause["fault_type"])
+        for cause in submission["root_causes"]
+    }
+    assert bool(injected) is anomalous
+    assert submitted == injected
     events = [
         json.loads(line) for line in (trial / "nika.jsonl").read_text().splitlines()
     ]
@@ -150,15 +170,23 @@ def _assert_trial(trial: Path, task: dict) -> dict:
     return metrics
 
 
-@pytest.mark.parametrize("split,task", _engine_cases())
+def pytest_generate_tests(metafunc):
+    if "task" in metafunc.fixturenames:
+        metafunc.parametrize("split,task", _engine_cases())
+
+
 def test_pinned_release_runs_on_engine_container(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: str, task: dict
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: str, task: TaskInfo | str
 ) -> None:
     release_ref = os.environ.get("NIKA_CI_ENGINE_RELEASE", "0.2.0")
     pinned = os.environ.get("NIKA_CI_ENGINE_PINNED") == "1"
     with pinned_engine_release(
         tmp_path, monkeypatch, release_ref=release_ref, pinned=pinned
     ) as (tag, image):
+        release = load_release(release_ref, split=split, read_tasks=False)
+        if isinstance(task, str):
+            listed = pinned_release_tasks(release)
+            task = {info.task_id: info for info in listed.tasks}[task]
         errors = []
         results = {}
         metrics = None
@@ -170,14 +198,20 @@ def test_pinned_release_runs_on_engine_container(
             results[mode] = result
             try:
                 if mode == "in_process":
-                    manifest_path = load_release(release_ref).root / "RELEASE.yaml"
+                    manifest_path = release.root / "RELEASE.yaml"
                     manifest = yaml.safe_load(manifest_path.read_text())
                     manifest.pop("engine", None)
                     manifest_path.write_text(yaml.safe_dump(manifest))
                 trial = _run_task(result_dir, release_ref, split, task)
                 actual_metrics = _assert_trial(trial, task)
                 if mode == "engine":
+                    from nika.workflows.eval.session import run_eval_metrics
+
                     metrics = actual_metrics
+                    run_eval_metrics(result_dir=result_dir)
+                    assert (
+                        json.loads((trial / "eval_metrics.json").read_text()) == metrics
+                    )
                     provenance = json.loads((result_dir / "run.json").read_text())[
                         "provenance"
                     ]
@@ -218,7 +252,7 @@ def test_pinned_release_runs_on_engine_container(
                     "ps",
                     "-aq",
                     "--filter",
-                    f"label={RUN_LABEL}={load_release(release_ref).version}",
+                    f"label={RUN_LABEL}",
                     "--filter",
                     f"volume={(tmp_path / 'run').resolve()}",
                 ],
@@ -241,13 +275,13 @@ def test_pinned_release_runs_on_engine_container(
 
 def test_legacy_release_keeps_its_published_topology(tmp_path: Path) -> None:
     release_ref = "0.1.0"
-    release = load_release(release_ref, split="dev")
+    listed = benchmark_engine().list_tasks(release_ref, "dev")
     task = next(
-        row
-        for row in release.cases
-        if row["scenario"] == "dc_clos"
-        and row["problem"] == "link_down"
-        and row.get("topo_size") == "s"
+        task
+        for task in listed.tasks
+        if task.scenario == "dc_clos"
+        and task.faults == ["link_down"]
+        and task.topo_size == "s"
     )
     trial = _run_task(tmp_path / "legacy-run", release_ref, "dev", task)
     _assert_trial(trial, task)
@@ -290,7 +324,13 @@ def test_engine_container_preserves_sdn_rest_results_and_errors(tmp_path, monkey
             try:
                 handle = engine.start_trial(
                     TrialRequest(
-                        task_id="sdn_l3_clos__healthy__m",
+                        task_id=next(
+                            task.task_id
+                            for task in engine.list_tasks("0.2.0", "test").tasks
+                            if task.scenario == "sdn_l3_clos"
+                            and task.topo_size == "m"
+                            and task.faults == ["healthy"]
+                        ),
                         release="0.2.0",
                         split="test",
                         session_id=handle.session_id,

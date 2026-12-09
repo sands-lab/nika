@@ -19,7 +19,6 @@ from nika.evaluator.validity import (
 from nika.workflows.benchmark.provenance import check_schema_version
 from nika.workflows.benchmark.official_release import ReleaseSource
 from nika.workflows.benchmark.release import BenchmarkRelease
-from nika.workflows.benchmark.trials import expand_trials
 from nika.workflows.leaderboard.aggregate import (
     aggregate_trial_results,
     build_rca_confusion,
@@ -229,7 +228,7 @@ def validate_leaderboard_submission(
         seen_ids.add(trial.trial_id)
         trial_results.append(trial)
 
-    release, reference = load_reference(
+    release, reference, expected_trials = load_reference(
         identity.benchmark.version,
         identity.benchmark.split,
         release_source,
@@ -241,7 +240,6 @@ def validate_leaderboard_submission(
             "ERROR_BENCHMARK_MISMATCH", benchmark_identity_mismatches(identity, release)
         )
 
-        expected_trials = expand_trials(release.cases, release.n_trials)
         coverage = coverage_issues(
             release,
             reference,

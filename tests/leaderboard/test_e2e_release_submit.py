@@ -50,7 +50,7 @@ def test_release_submit_packs_validates_and_opens_prs(
             "nika.workflows.benchmark.release.RELEASES_DIR",
             tmp_path / "releases",
         ),
-        patch("nika.workflows.benchmark.release.verify_release_tasks"),
+        patch("nika.workflows.benchmark.release.verify_local_release_tasks"),
         patch(
             "nika.workflows.benchmark.run._run_trial_with_timeout",
             side_effect=fake_trial,

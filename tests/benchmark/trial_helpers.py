@@ -87,7 +87,7 @@ def pinned_engine_release(
     )
     from nika.workflows.benchmark.release import RELEASES_DIR, load_release
 
-    release = load_release(release_ref)
+    release = load_release(release_ref, read_tasks=False)
     commit = _git_commit("HEAD")[:12]
     engine = (
         dict(release.manifest["engine"])
@@ -120,3 +120,17 @@ def pinned_engine_release(
     finally:
         if built and not pinned:
             subprocess.run(["docker", "image", "rm", image], check=False)
+
+
+def kathara_lab_resources(lab_name: str) -> set[str]:
+    """Find the engine lab's Docker resources across Kathara user namespaces."""
+    from Kathara.utils import generate_urlsafe_hash
+
+    label = f"label=lab_hash={generate_urlsafe_hash(lab_name)}"
+    return {
+        item
+        for command in (["docker", "ps", "-aq"], ["docker", "network", "ls", "-q"])
+        for item in subprocess.check_output(
+            [*command, "--filter", label], text=True
+        ).splitlines()
+    }

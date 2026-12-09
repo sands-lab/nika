@@ -181,3 +181,31 @@ def test_sonic_peer_oracle_uses_frr_shell():
     )
     assert step.tool == "exec_shell"
     assert step.args["command"] == "vtysh -c 'show bgp summary'"
+
+
+@pytest.mark.unit
+def test_oracle_reports_unavailable_archived_playbook(monkeypatch):
+    from types import SimpleNamespace
+    from nika.utils.session_store import SessionStore
+
+    name = "archived_failure"
+    monkeypatch.setattr(
+        SessionStore,
+        "list_failure_injections",
+        lambda *args, **kwargs: [{"problem_name": name, "status": "injected"}],
+    )
+    agent = OracleAgent.__new__(OracleAgent)
+    agent.session_id = "20261207-120000-a-abcdef"
+    agent.scenario_name = "archived_scenario"
+    agent.session = SimpleNamespace(
+        session_id="archived-trial",
+        problem_names=[name],
+        benchmark_version="archived",
+        backend="kathara",
+    )
+    agent.verdicts = agent._faults()
+    assert (
+        "Installed oracle could not build the playbook for archived_failure in release archived"
+        in agent._report()
+    )
+    assert agent._submission(CONTEXT) is None
