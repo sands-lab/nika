@@ -203,7 +203,7 @@ Notes:
 - Leave `TRAFFIC_PROFILE` unset unless the symptom cannot show under the environment's baseline traffic (`BASELINE_TRAFFIC`, see [Baseline traffic in generated tasks](../operations/network-scenarios.md#baseline-traffic-in-generated-tasks)). A failure-specific profile makes the traffic itself a hint about the failure class.
 - Set `minimum_path_rate_kbps` when the symptom shows only where the path forwards faster than the fault slows a flow, such as a CPU-starved receiver. Generation skips device profiles whose routers cap the path below it (`NetworkEnvBase.path_rate_limit_kbps`).
 - List instance attributes that should be recorded in session injection metadata in `RECORDED_ATTRS`.
-- Declare benchmark targets on the class; `nika benchmark generate` has no per-failure code. Override `benchmark_inject_params(ctx)` to return the canonical inject params for `ctx.scenario` (the default targets `ctx.host0`), drawing only from `ctx.rng` so cases stay reproducible. Set `BENCHMARK_TARGETS` (`"node"`, `"link"`, or `"canonical"`) to choose how variants are enumerated, plus `BENCHMARK_TARGET_ROLE`, `BENCHMARK_POINT_TO_POINT`, or `BENCHMARK_TUNNEL_IFACE` when they apply. Override `benchmark_inject_options`, `validate_benchmark_inject`, or `coordinate_benchmark_inject` (with `BENCHMARK_COORDINATES`) only for failure-specific enumeration, validation, or multi-fault pairing. Shared target helpers live in `problems/support/benchmark_targets.py`.
+- Declare benchmark targets on the class; `nika benchmark generate` has no per-failure code. Override `benchmark_inject_params(ctx)` to return the canonical inject params for `ctx.scenario` (the default targets `ctx.host0`), drawing only from `ctx.rng` so cases stay reproducible. Set `BENCHMARK_TARGETS` (`"node"`, `"link"`, or `"canonical"`) to choose how variants are enumerated, plus `BENCHMARK_TARGET_ROLE`, `BENCHMARK_POINT_TO_POINT`, or `BENCHMARK_TUNNEL_IFACE` when they apply. Override `benchmark_inject_options`, `validate_benchmark_inject`, or `coordinate_benchmark_inject` (with `BENCHMARK_COORDINATES`) only for failure-specific enumeration, validation, or multi-fault pairing. When the single-failure validation requires a symptom the failure shows only alone, such as an outage on a cut link, also override `validate_combined_inject` with the checks that keep the target legal, so a [multi-fault task](#add-a-multi-fault-task-to-the-release-catalog) can place it where another failure exposes it. Shared target helpers live in `problems/support/benchmark_targets.py`.
 
 Verify the problem:
 
@@ -260,7 +260,7 @@ cases:
     root_causes: []
 ```
 
-A multi-fault row uses `problems: [first_failure, second_failure]` and nests injection parameters under each failure ID in `inject`. Benchmark execution converts these failures into persistent events at `0s` and starts diagnosis after the initial injections are verified. To give the agent or telemetry an observation interval between failures, declare distinct offsets in [`schedule.events`](../benchmarks/scheduling.md#define-the-tasks-events). Standalone multi-failure injection honors a failure class's `MULTI_INJECT_DWELL_SEC` (zero by default); benchmark scheduling does not use that delay.
+A multi-fault row uses `problems: [first_failure, second_failure]` and nests injection parameters under each failure ID in `inject`. Benchmark execution converts these failures into persistent events at `0s` and starts diagnosis after the initial injections are verified. To give the agent or telemetry an observation interval between failures, declare distinct offsets in [`schedule.events`](../benchmarks/scheduling.md#define-the-tasks-events). Standalone multi-failure injection honors a failure class's `MULTI_INJECT_DWELL_SEC` (zero by default); benchmark scheduling does not use that delay. When a task places the same failure more than once, key each placement's parameters as `failure[1]`, `failure[2]`, and so on, in the order of `problems`. Release multi-fault tasks come from the [tested catalog](#add-a-multi-fault-task-to-the-release-catalog).
 
 Regenerate the candidate catalog and refresh the failure × scenario tables in [Benchmark configuration](../benchmarks/benchmark-configuration.md) after adding a failure or scenario:
 
@@ -286,6 +286,17 @@ uv run nika benchmark run --config benchmark/my_cases.yaml \
   --result_dir results/my_cases \
   -a mock
 ```
+
+## Add a multi-fault task to the release catalog
+
+Releases contain only the tested multi-fault tasks in [`cases.yaml`](../../src/nika/problems/combinations/cases.yaml). A candidate or release task with several failures must reproduce one of these tasks exactly: deployment, failures in order, every failure's parameters, and timing. Add a task only when a public source documents its failures occurring together; two failures that merely fit the same topology do not qualify.
+
+1. Add an entry to `cases.yaml` with the failures in injection order and one task per deployment, each with its scenario, deployment fields, and every failure's parameters. Set `trigger_at` when the order changes what the network records, such as a standby fault that predates the primary loss exposing it, and `settle` to the time the network needs to converge afterwards.
+2. When a failure's `validate_benchmark_inject` demands a symptom the failure shows only alone, override `validate_combined_inject` on the failure with the checks that keep the target legal. A failure that is a root cause only together with another one sets `combination_only = True`; it then never becomes a single-failure task.
+3. Add the sources to the entry's `sources` list, with the same fields as [`failure-sources.json`](../operations/failure-sources.json), and render the reference with `uv run python scripts/failure_sources.py --write-docs`.
+4. Add the symptom check to [`combinations.py`](../../src/nika/validation/symptom/combinations.py): an outage probe that neither failure triggers alone, or, when the last failure hides the first one's symptom, the `masked` mode.
+5. Run the task in [`test_failure_combinations_e2e.py`](../../tests/nika/problems/test_failure_combinations_e2e.py). It injects each failure alone, then both, recovers each one, and requires the Oracle to confirm every failure. A masked failure must therefore leave evidence the diagnosis tools can read while the other failure is active, such as its configuration.
+6. Regenerate the candidate pool with `uv run nika benchmark generate` and review `<scenario>/combinations/<name>.yaml`.
 
 ## Validate the change
 

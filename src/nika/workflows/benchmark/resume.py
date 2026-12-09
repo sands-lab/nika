@@ -24,8 +24,12 @@ def _fingerprint_inject(row: dict[str, Any]) -> dict[str, Any]:
     inject = row.get("inject") or {}
     problems = row_problems(row)
     if len(problems) > 1:
+        from nika.problems.multi import fault_instance_keys
+
         nested: dict[str, dict[str, str]] = {}
-        for problem in problems:
+        # Repeated failures keep one entry per placement, so moving either
+        # placement changes the fingerprint.
+        for problem in fault_instance_keys(problems):
             piece = inject.get(problem) if isinstance(inject, dict) else {}
             if isinstance(piece, dict):
                 nested[problem] = {str(k): str(v) for k, v in sorted(piece.items())}

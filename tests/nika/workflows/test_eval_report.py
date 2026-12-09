@@ -170,6 +170,24 @@ class TestEvalReportAggregation:
         assert report.n_trials_expected == 255
         assert report.expected_is_known is True
 
+    def test_multi_fault_rca_mean_covers_only_multi_fault_trials(self, tmp_path: Path):
+        trials = tmp_path / "trials"
+        _write_trial(trials / "single__t01", score=1.0)
+        _write_trial(trials / "pair__t01", problem="link_down+link_flap", score=0.5)
+        _write_trial(
+            trials / "pair__t02", problem="link_down+link_flap", outcome="agent_failed"
+        )
+
+        report = _report(tmp_path, n_trials_expected=3)
+
+        assert report.multi_fault_mean_rca_f1 == pytest.approx(0.25)
+        assert report.to_dict()["multi_fault_mean_rca_f1"] == pytest.approx(0.25)
+
+    def test_runs_without_multi_fault_trials_omit_the_metric(self, tmp_path: Path):
+        _write_trial(tmp_path / "trials" / "single__t01", score=1.0)
+
+        assert _report(tmp_path).multi_fault_mean_rca_f1 is None
+
     def test_unknown_expected_count_falls_back_to_present(self, tmp_path: Path):
         trials = tmp_path / "trials"
         _write_trial(trials / "a__t01", score=1.0)

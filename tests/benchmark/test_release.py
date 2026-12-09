@@ -619,3 +619,73 @@ def test_split_freeze_cleans_its_staging_on_copy_failure(tmp_path, error):
                 version="9.8.7", source_dir=source, out_dir=tmp_path / "release"
             )
     assert list(tmp_path.iterdir()) == [source]
+
+
+class TestReleaseCombinationGate:
+    """New splits admit multi-fault tasks only from the tested catalog."""
+
+    @staticmethod
+    def _row(name: str, **metadata):
+        from nika.problems.combinations import get_combination
+        from nika.workflows.benchmark.load_config import normalize_benchmark_row
+
+        return normalize_benchmark_row(
+            {**get_combination(name).rows()[0], **metadata}, release="0.3.0"
+        )
+
+    def test_catalog_task_with_matching_metadata_is_admitted(self):
+        from nika.workflows.benchmark.release import _validate_release_combinations
+
+        row = self._row(
+            "standby_tunnel_key_exposed",
+            slice="multi_fault",
+            combination="standby_tunnel_key_exposed",
+        )
+        _validate_release_combinations([row], release="0.3.0")
+
+    @pytest.mark.parametrize(
+        ("change", "message"),
+        [
+            ({"combination": "pmtud_black_hole"}, "does not match"),
+            ({"slice": "core"}, "slice: multi_fault"),
+        ],
+    )
+    def test_metadata_must_agree_with_the_task(self, change, message):
+        from nika.workflows.benchmark.release import (
+            ReleaseError,
+            _validate_release_combinations,
+        )
+
+        row = self._row("standby_tunnel_key_exposed", slice="multi_fault")
+        with pytest.raises(ReleaseError, match=message):
+            _validate_release_combinations([{**row, **change}], release="0.3.0")
+
+    def test_shifted_event_or_moved_placement_is_not_a_catalog_task(self):
+        from copy import deepcopy
+
+        from nika.workflows.benchmark.release import (
+            ReleaseError,
+            _validate_release_combinations,
+        )
+
+        timed = self._row("standby_tunnel_key_exposed")
+        shifted = deepcopy(timed)
+        shifted["schedule"]["events"][1]["at"] += 5
+        repeated = self._row("redundant_links_both_lost")
+        moved = deepcopy(repeated)
+        moved["inject"]["link_down[2]"]["intf_name"] = "eth2"
+        for row in (shifted, moved):
+            with pytest.raises(ReleaseError, match="tested catalog tasks"):
+                _validate_release_combinations([row], release="0.3.0")
+
+    def test_combination_only_members_are_not_single_fault_targets(self):
+        from nika.problems.registry import list_avail_problem_instances
+        from nika.workflows.benchmark.release import _benchmark_failures
+
+        members = {
+            name
+            for name, cls in list_avail_problem_instances().items()
+            if cls.combination_only
+        }
+        assert members
+        assert not members & _benchmark_failures()

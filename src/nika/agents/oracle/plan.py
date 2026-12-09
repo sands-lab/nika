@@ -68,18 +68,17 @@ def fault_plan(
 
 def row_plans(row: dict[str, Any], *, release: str | None = None) -> list[FaultPlan]:
     """Plans for every fault of a benchmark case row, built without a lab."""
-    from nika.workflows.benchmark.multi_fault import nested_inject_map, row_problems
-
     scenario = str(row["scenario"])
     params = {k: row[k] for k in _DEPLOY_KEYS if row.get(k) not in (None, "")}
     if row.get("problem") == HEALTHY_PROBLEM:
         return [fault_plan(HEALTHY_PROBLEM, scenario, params, {}, release=release)]
-    injects = nested_inject_map(row)
+    from nika.problems.combinations import row_members
+
+    # One plan per placement: repeated failures and timed events keep their
+    # own parameters.
     return [
-        fault_plan(
-            name, scenario, params, injects.get(name, {}), release=release, offline=True
-        )
-        for name in row_problems(row)
+        fault_plan(name, scenario, params, inject, release=release, offline=True)
+        for name, _key, inject in row_members(row)
     ]
 
 

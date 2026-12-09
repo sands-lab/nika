@@ -36,6 +36,7 @@ from nika.problems.support.oracle import (
     shell,
 )
 from nika.problems.support.polling import wait_until
+from nika.problems.support.recovery import recovery_checks_health
 from nika.problems.support.wireguard import LinuxWireGuard
 from nika.problems.support.router_ops import (
     RouterFaultOps,
@@ -683,7 +684,8 @@ class WireGuardPeerKeyMisconfiguration(ProblemBase):
             ops.tunnel_peer(iface).public_key == key for iface, key in original.items()
         )
         expected = set(getattr(self, "_hub_tunnel_ips", []))
-        if ok and expected:
+        # A combination checks service health once all members are restored.
+        if ok and expected and recovery_checks_health():
             from nika.net_env.verify import frr_bgp_established_peers
 
             def healthy():
@@ -797,11 +799,35 @@ class WireGuardAllowedIpsMisconfiguration(ProblemBase):
                     f"{spoke!r} (topo_size={ctx.topo_size!r}); remotes: {remotes}"
                 )
 
+    @classmethod
+    def validate_combined_inject(cls, ctx, inject):
+        # A combination may place the omission on a standby tunnel, which the
+        # primary hides until it fails.
+        eligible = {
+            (edge_name_for(t.spoke), t.spoke_iface)
+            for t in ctx.net_env.built_tunnels
+            if t.spoke in ctx.net_env.spec.branch_names()
+        }
+        if (inject.get("host_name"), inject.get("intf_name")) not in eligible:
+            raise ValueError(f"{cls.root_cause_name} needs a branch WireGuard tunnel")
+        spoke = _spoke_site_from_edge(inject.get("host_name") or "")
+        if inject.get("target_prefix") not in ctx.net_env.remote_prefixes_for_spoke(
+            spoke
+        ):
+            raise ValueError(f"{cls.root_cause_name} needs a remote branch prefix")
+
     def root_cause_resources(self, params: WireGuardAllowedIpsMisconfigParams):
         return [interface_resource(params.host_name, params.intf_name)]
 
     def _spoke_site(self, edge_name: str) -> str:
         return _spoke_site_from_edge(edge_name)
+
+    def _primary_tunnel(self, params: WireGuardAllowedIpsMisconfigParams) -> bool:
+        spoke = self._spoke_site(params.host_name)
+        return any(
+            t.primary and t.spoke == spoke and t.spoke_iface == params.intf_name
+            for t in getattr(self.net_env, "built_tunnels", None) or []
+        )
 
     def _resolve_hub_tunnel_ip(self, params: WireGuardAllowedIpsMisconfigParams) -> str:
         spoke = self._spoke_site(params.host_name)
@@ -1033,7 +1059,8 @@ class WireGuardAllowedIpsMisconfiguration(ProblemBase):
             and conf_keeps_tunnel
             and handshake_ok
             and bgp_ok
-            and route_ok
+            # A standby tunnel carries the prefix only after the primary fails.
+            and (route_ok or not self._primary_tunnel(params))
         )
         return build_verify_result(
             fault_type=self.root_cause_name,
@@ -1078,7 +1105,8 @@ class WireGuardAllowedIpsMisconfiguration(ProblemBase):
             and conf_keeps_tunnel
             and handshake_ok
             and bgp_ok
-            and route_ok
+            # A standby tunnel carries the prefix only after the primary fails.
+            and (route_ok or not self._primary_tunnel(params))
         )
         return build_verify_result(
             fault_type=self.root_cause_name,

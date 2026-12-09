@@ -300,8 +300,13 @@ def validate_benchmark_case(
     isp_options: dict[str, str] | None = None,
     net_env=None,
     release: str | None = None,
+    combined: bool = False,
 ) -> None:
-    """Raise ValueError if a benchmark row is inconsistent with tags or topology."""
+    """Raise ValueError if a benchmark row is inconsistent with tags or topology.
+
+    ``combined`` validates one member of a failure combination, which need not
+    show its single-failure symptom on its own.
+    """
     from nika.net_env.net_env_pool import resolve_scenario_id, scenario_tags
 
     canonical = resolve_scenario_id(scenario)
@@ -312,6 +317,9 @@ def validate_benchmark_case(
     problem_cls = get_problem_class(problem, canonical, release)
     if problem_cls is None:
         raise ValueError(f"Unknown problem {problem!r}")
+
+    if problem_cls.combination_only and not combined:
+        raise ValueError(f"{problem} is available only in multi-fault tasks")
 
     if not problem_cls.is_compatible(
         canonical,
@@ -418,8 +426,12 @@ def validate_benchmark_case(
     # Release 0.1.0 predates scenario workloads and its rows are immutable.
     from nika.problems.compat.v010 import RELEASE_VERSION
 
-    if release != RELEASE_VERSION and not workload_exercises(
-        problem_cls, net_env, inject
+    # A combination member's symptom may depend on another member, so its
+    # target need not carry the scenario workload on its own.
+    if (
+        not combined
+        and release != RELEASE_VERSION
+        and not workload_exercises(problem_cls, net_env, inject)
     ):
         raise ValueError(
             f"{problem} needs {problem_cls.SYMPTOM_WORKLOAD} traffic, but the "
@@ -437,7 +449,10 @@ def validate_benchmark_case(
         devices=devices,
         ifaces_by_device=ifaces_by_device,
     )
-    problem_cls.validate_benchmark_inject(ctx, inject)
+    if combined:
+        problem_cls.validate_combined_inject(ctx, inject)
+    else:
+        problem_cls.validate_benchmark_inject(ctx, inject)
 
 
 def _coordinate_multi_inject_params(

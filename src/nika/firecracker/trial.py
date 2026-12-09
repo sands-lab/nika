@@ -110,7 +110,8 @@ class TrialLab:
         trial_key: str,
         owner: str,  # results root of the run, for finding its orphaned copies
         sandbox_backend: str | None = None,
-        # Restore this row's case image (already injected) instead of the lab image.
+        # Restore this row's case image instead of the lab image. An untimed
+        # task's image is injected; a timed task's image is healthy.
         case_row: dict[str, Any] | None = None,
     ) -> None:
         self.params = params
@@ -241,7 +242,7 @@ class TrialLab:
         )
         fib = None
         try:
-            if self.case is not None:
+            if self.case is not None and self.case.injected:
                 _wait_for_case_symptom(new_id, self.case)
             elif firecracker_settings().verify_after_restore:
                 # The saved lab is already sealed. The remote verifier uses a

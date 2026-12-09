@@ -11,7 +11,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from scripts.benchmark_audit.provenance import AuditProvenance
-from nika.workflows.benchmark.admission_receipt import required_stages
+from nika.workflows.benchmark.admission_receipt import (
+    NEIGHBOR_EXEMPTION,
+    required_stages_for_row,
+)
+from nika.workflows.benchmark.multi_fault import row_problems
 from nika.workflows.benchmark.resume import benchmark_row_fingerprint
 
 AuditStatus = Literal[
@@ -60,9 +64,23 @@ class CaseIdentity(BaseModel):
     rpki: str = ""
     device_profile: str = ""
     fault: str
+    # Failure placements of a multi-fault task, in order; empty for one fault.
+    problems: list[str] = Field(default_factory=list)
+    # Authored timeline of a timed task.
+    schedule: dict[str, Any] | None = None
     inject: dict[str, Any] = Field(default_factory=dict)
     # Background traffic profile of the case; empty when it runs without one.
     traffic: dict[str, Any] = Field(default_factory=dict)
+
+    def row(self) -> dict[str, Any]:
+        """The failure fields of the case as a benchmark row."""
+        return {
+            "problem": self.fault,
+            **({"problems": self.problems} if self.problems else {}),
+            **({"schedule": self.schedule} if self.schedule is not None else {}),
+            "inject": self.inject,
+            "traffic": self.traffic or None,
+        }
 
     def key(self) -> str:
         """The benchmark row fingerprint of this case."""
@@ -78,8 +96,7 @@ class CaseIdentity(BaseModel):
                 "topo": self.topo,
                 "telemetry": self.telemetry,
                 "device_profile": self.device_profile,
-                "inject": self.inject,
-                "traffic": self.traffic or None,
+                **self.row(),
             }
         )
 
@@ -106,9 +123,7 @@ class CaseAudit(BaseModel):
     cross_checks: dict[str, StageResult] = Field(default_factory=dict)
 
     def admission(self) -> AuditStatus:
-        required = required_stages(
-            self.identity.fault == "healthy", self.identity.traffic
-        )
+        required = required_stages_for_row(self.identity.row())
         # A control path is required when the topology has one. When every
         # peer path crosses the root cause, the stage records no_control_path
         # with the reason, and the baseline, negative control, and repeated
@@ -124,8 +139,8 @@ class CaseAudit(BaseModel):
             if stage.status == "not_applicable" and (
                 (stage.stage == "deployed_effect" and stage.reason)
                 or (
-                    stage.stage == "neighbor_oracle"
-                    and stage.reason == "no_confusable_on_scenario"
+                    stage.stage.partition(":")[0] == "neighbor_oracle"
+                    and stage.reason == NEIGHBOR_EXEMPTION
                 )
             ):
                 continue
@@ -201,6 +216,8 @@ def identity_from_row(row: dict[str, Any]) -> CaseIdentity:
         rpki="" if rpki is None else str(rpki),
         device_profile=str(row.get("device_profile") or ""),
         fault=str(row.get("problem") or row.get("fault") or ""),
+        problems=row_problems(row) if len(row_problems(row)) > 1 else [],
+        schedule=row.get("schedule"),
         inject=dict(inject) if isinstance(inject, dict) else {},
         traffic=dict(row.get("traffic") or {}),
     )

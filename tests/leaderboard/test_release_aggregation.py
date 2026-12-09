@@ -89,6 +89,41 @@ def test_missing_requested_objective_counts_as_zero():
     assert result.conditional_mean_localization_f1 is None
 
 
+def test_multi_fault_slice_mean_counts_missing_trials_as_zero():
+    core = _row()
+    combined = _row("link_down+link_flap", slice_name="multi_fault")
+    inferred = {**_row("link_down+mtu_mismatch"), "topo_size": "m"}
+    inferred.pop("slice")
+    result = aggregate_trial_results(
+        [_trial(core, 1), _trial(combined, 1), _trial(inferred, 0.5)],
+        n_trials_expected=6,
+        task_rows=[core, combined, inferred],
+        trials_per_task=2,
+    )
+    assert result.multi_fault_mean_rca_f1 == pytest.approx((0.5 + 0.25) / 2)
+    assert result.main_score == pytest.approx((0.5 + 0.5 + 0.25) / 3)
+    assert (
+        aggregate_trial_results(
+            [_trial(core, 1)], n_trials_expected=1, task_rows=[core]
+        ).multi_fault_mean_rca_f1
+        is None
+    )
+
+
+def test_packages_without_multi_fault_metric_still_compare():
+    combined = _row("link_down+link_flap", slice_name="multi_fault")
+    expected = aggregate_trial_results(
+        [_trial(combined, 1)], n_trials_expected=1, task_rows=[combined]
+    )
+    older = expected.model_copy(update={"multi_fault_mean_rca_f1": None})
+    assert metrics_nearly_equal(expected, older) == []
+    wrong = expected.model_copy(update={"multi_fault_mean_rca_f1": 0.0})
+    assert any(
+        "multi_fault_mean_rca_f1" in issue
+        for issue in metrics_nearly_equal(expected, wrong)
+    )
+
+
 @pytest.mark.parametrize("tier", ["A", "C"])
 def test_vendor_ci_clusters_by_fault_and_averages_trials_first(tier):
     rows, trials = [], []

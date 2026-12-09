@@ -865,7 +865,16 @@ def _ospf_cut_edge_ends(problem: Any, host: str, intf: str) -> dict[str, Any]:
 
     stub = ospf_stub_router(problem.net_env, host, intf)
     if stub is None:
-        return {"error": "not_a_cut_edge", "host": host, "intf": intf}
+        # Combined placements may use a redundant link. Its own adjacency
+        # remains observable; the declared path measures the joint outage.
+        path = get_probe_path(
+            problem.scenario_name,
+            topo_size=getattr(problem.net_env, "topo_size", None) or "s",
+            net_env=problem.net_env,
+        )
+        if path is None or not path.src_host or not path.dst_ip:
+            return {"error": "no_probe_path", "host": host, "intf": intf}
+        return {"src": path.src_host, "dst": path.dst_ip, "stub": None, "behind": []}
     from nika.problems.support.benchmark_targets import hosts_behind_router
 
     behind = hosts_behind_router(problem.net_env, stub)
@@ -985,7 +994,7 @@ def ospf_cut_edge_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, A
     ).loss_percent
     ok = (
         all(row["full"] and row["interface_up"] for row in health.values())
-        and any(prefixes.values())
+        and (ends["stub"] is None or any(prefixes.values()))
         and loss == 0.0
     )
     base = {
@@ -1005,11 +1014,13 @@ def ospf_timer_mismatch(problem: Any, params: Any) -> tuple[bool, dict[str, Any]
     """Both adjacencies expire, the destination route withdraws, and host pings fail."""
     if not getattr(problem, "_audit_ospf_cut_link", None):
         return False, {"error": "no_healthy_cut_edge_baseline"}
-    return _ospf_cut_edge_lost(
-        problem,
-        params,
-        max(problem._original_timers[1], problem.injected_timers[1]) + 60,
-    )
+    # A member observed in a combination may not have been injected by this
+    # instance; read its running timers instead.
+    original = getattr(problem, "_original_timers", None)
+    if original is None:
+        original = problem._timers(params.host_name, params.intf_name)
+    injected = getattr(problem, "injected_timers", original)
+    return _ospf_cut_edge_lost(problem, params, max(original[1], injected[1]) + 60)
 
 
 def ospf_stub_area_mismatch(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:

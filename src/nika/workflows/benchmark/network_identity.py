@@ -9,8 +9,15 @@ from nika.net_env.isp.identity import is_isp_scenario, isp_topo_from_scenario
 from nika.net_env.net_env_pool import resolve_scenario_topo_size
 from nika.workflows.benchmark.trials import task_id_for_row
 
-MAIN_SLICES = frozenset({"core", "healthy"})
-DATASET_METADATA_FIELDS = ("slice", "router_platform", "vendor_tier", "base_task_id")
+MAIN_SLICES = frozenset({"core", "healthy", "multi_fault"})
+# ``combination`` names the tested catalog combination of a multi-fault task.
+DATASET_METADATA_FIELDS = (
+    "slice",
+    "router_platform",
+    "vendor_tier",
+    "base_task_id",
+    "combination",
+)
 MATCH_FIELDS = ("igp", "bgp_mode", "rpki", "traffic", "telemetry", "objectives")
 
 

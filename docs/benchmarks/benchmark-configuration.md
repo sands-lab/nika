@@ -19,7 +19,7 @@ nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
 
 When the run meets the submission prerequisites (including structured submission mode and required trial coverage), publish the result with the [leaderboard submission guide](leaderboard-submission.md#before-you-start). See [Trial outcomes and retries](#trial-outcomes-and-retries) if the run is interrupted or needs repair.
 
-The release sets `defaults.n_trials` in `RELEASE.yaml`, expanding the selected tasks to `selected_tasks × n_trials` deterministic trials. Published releases `0.1.0` and `0.2.0` run the full selected split by default; releases on the current task-slice contract run the mandatory tasks (core fault tasks and healthy control tasks) by default and skip optional [vendor-twin](../../GLOSSARY.md#benchmarks) tasks unless you select them explicitly (see [Optional vendor-twin tasks](#optional-vendor-twin-tasks)). Each `--result_dir` has its own trial slots.
+The release sets `defaults.n_trials` in `RELEASE.yaml`, expanding the selected tasks to `selected_tasks × n_trials` deterministic trials. Published releases `0.1.0` and `0.2.0` run the full selected split by default; releases on the current task-slice contract run the mandatory tasks (core fault tasks, [multi-fault tasks](../operations/failures.md#failure-combinations), and healthy control tasks) by default and skip optional [vendor-twin](../../GLOSSARY.md#benchmarks) tasks unless you select them explicitly (see [Optional vendor-twin tasks](#optional-vendor-twin-tasks)). Each `--result_dir` has its own trial slots.
 
 The release manifest, `RELEASE.yaml`, decides which code runs a release. When it has an `engine` block, the release runs on its [benchmark engine](../development/benchmark-contracts.md#b-lifecycle-protocol), a container built from the Git reference in `engine.tag`, so its environments, failures, MCP tools, and scoring stay those of the release as NIKA changes. The first run builds the engine image; `nika engine build <tag>` builds it ahead of time. Firecracker execution and NIKA Remote cannot run these releases yet. A release without an `engine` block, and every ad-hoc run, uses the installed NIKA's code, so its results can change when you update NIKA.
 
@@ -50,7 +50,7 @@ uv run nika benchmark run --release "${VERSION:?}" --split "${SPLIT:?}" \
 
 `benchmark/working/` is the in-development matrix. It has two parts: the full executable pool and a coverage-selected runnable subset.
 
-`benchmark/working/pool/` is the executable case space derived from the live problem and scenario registries. Each YAML under that directory is one failure group or healthy baseline for a specific scenario. Failure files list one flat executable row per `cases` entry. Healthy candidates contain one deployable baseline per variant and no injection.
+`benchmark/working/pool/` is the executable case space derived from the live problem and scenario registries. Each YAML under that directory is one failure group, tested multi-fault combination, or healthy baseline for a specific scenario. Failure files list one flat executable row per `cases` entry. Healthy candidates contain one deployable baseline per variant and no injection.
 
 Generate or refresh the pool, then run it as the default config or an explicit path:
 
@@ -64,7 +64,7 @@ The runner loads each catalog case as an executable row before creating trials. 
 
 ### Pool schema
 
-Pool files live at `working/pool/{scenario}/{fault_type}.yaml` (plus `healthy.yaml`). There is no separate manifest file; loaders scan the pool directory.
+Pool files live at `working/pool/{scenario}/{fault_type}.yaml`, plus `combinations/{name}.yaml` and `healthy.yaml`. There is no separate manifest file; loaders scan the pool directory.
 
 Failure group files use `scenario` → `failure` → `cases`. Each task carries the deploy profile (`topo_size`, optional [`telemetry`](../operations/network-scenarios.md#telemetry), optional [`traffic`](../operations/network-scenarios.md#background-traffic-profiles), for base ISP scenarios `igp` / `bgp_mode` / `backend` / `device_profile`, and `device_profile` for other environments with native router profiles), scalar `inject`, and materialized `root_causes` in the same shape as benchmark release tasks. A row without `device_profile` deploys the environment's default routers, including native routers in vendor-specific environments.
 
@@ -92,6 +92,28 @@ failure:
             kind: link
             name: dhcp_server:eth0--server_access_router:eth6
           fault_type: link_down
+```
+
+Combination files hold the tested [multi-fault tasks](../operations/failures.md#failure-combinations) of one catalog combination in one scenario. They use `scenario` → `combination` → `name`, `failures`, and `cases`. Each task carries its deploy profile, every telemetry kind, and either an `inject` map keyed by failure or a `schedule` when the failures are timed, plus the joint `root_causes`. A failure placed twice uses `failure[1]` and `failure[2]` keys in `inject`.
+
+```yaml
+scenario:
+  name: campus_lan
+combination:
+  name: redundant_links_both_lost
+  failures:
+    - link_down
+    - link_down
+  cases:
+    - topo_size: s
+      inject:
+        link_down[1]:
+          host_name: router_core_1
+          intf_name: eth1
+        link_down[2]:
+          host_name: router_core_1
+          intf_name: eth0
+      root_causes: [...]
 ```
 
 Healthy files use one `healthy.yaml` per scenario with deploy variants:
@@ -149,11 +171,11 @@ nika benchmark run --config benchmark/working/pool --device-profile routeros  # 
 
 `--device-profile` is repeatable. An explicit `device_profile` takes precedence. Otherwise Containerlab rows count as `nokia_srlinux`, and other rows use the environment's uniquely declared native platform, with `frr` as the fallback. For example, `routeros_simple_bgp` rows count as `routeros` even without the field.
 
-Paths follow `working/pool/{scenario}/{fault_type}.yaml`, plus `working/pool/{scenario}/healthy.yaml`. Scenarios meant for tests only, such as `iosxr_simple_bgp`, are excluded from generation.
+Paths follow `working/pool/{scenario}/{fault_type}.yaml`, `working/pool/{scenario}/combinations/{name}.yaml`, and `working/pool/{scenario}/healthy.yaml`. Scenarios meant for tests only, such as `iosxr_simple_bgp`, are excluded from generation.
 
 ### Selected cases
 
-The pool is the full executable space. A coverage-guided selector writes a compact subset to `benchmark/working/cases.yaml` (selection runs the pool audit gate unless `--skip-audit` is set):
+The pool is the full executable space. A coverage-guided selector writes a compact subset to `benchmark/working/cases.yaml` (selection runs the pool audit gate unless `--skip-audit` is set). Tested multi-fault tasks that need no licensed images are copied unsampled, with `slice: multi_fault` and the name of their catalog `combination`:
 
 ```bash
 nika benchmark select
@@ -4569,7 +4591,7 @@ Candidate generation does not select tasks or create release splits. Benchmark r
 
 ### Prepare Dev and Test splits
 
-Before [freezing a release](../operations/cli-reference.md#nika-benchmark), use the same failure set in Dev and Test and keep task definitions disjoint. Multi-fault tasks contribute each individual failure to the failure-set comparison. Network isolation depends on the environment:
+Before [freezing a release](../operations/cli-reference.md#nika-benchmark), use the same failure set in Dev and Test and keep task definitions disjoint. Multi-fault tasks contribute each individual failure to the failure-set comparison, except combination members, which exist only inside multi-fault tasks. A new split admits a multi-fault task only when it reproduces a [tested catalog task](../operations/failures.md#failure-combinations) and carries `slice: multi_fault`; an optional `combination` field must name that catalog combination. Network isolation depends on the environment:
 
 | Environment | Required separation between Dev and Test |
 | --- | --- |

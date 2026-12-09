@@ -17,6 +17,7 @@ from nika.workflows.benchmark.candidate_context import (
 from nika.workflows.benchmark.coverage_report import build_coverage_report
 from nika.workflows.benchmark.healthy import HEALTHY_PROBLEM
 from nika.workflows.benchmark.load_config import load_candidate_catalog
+from nika.workflows.benchmark.multi_fault import row_member_problems
 from nika.workflows.benchmark.selection import (
     baseline_one_per_failure,
     compute_gain,
@@ -267,7 +268,9 @@ def test_real_catalog_selection_constraints() -> None:
     collapsed = collapse_candidates(load_candidate_catalog(catalog))
     cases, _state = select_benchmark_cases(collapsed, seed=42)
     registry = {
-        name for name in list_avail_problem_instances() if compatible_columns(name)
+        name
+        for name, cls in list_avail_problem_instances().items()
+        if not cls.combination_only and compatible_columns(name)
     }
     selected_failures = {
         get_problem_class(row["problem"]).root_cause_name
@@ -288,8 +291,11 @@ def test_real_catalog_selection_constraints() -> None:
         for row in collapsed
         if row["problem"] == HEALTHY_PROBLEM
     }
+    multi_fault = [row for row in collapsed if len(row_member_problems(row)) > 1]
+    assert multi_fault
+    assert not [row for row in cases if len(row_member_problems(row)) > 1]
     for row in collapsed:
-        if row["problem"] == HEALTHY_PROBLEM:
+        if row["problem"] == HEALTHY_PROBLEM or len(row_member_problems(row)) > 1:
             continue
         environment = deployment_environment_key(row)
         if environment in pool_healthy_environments:

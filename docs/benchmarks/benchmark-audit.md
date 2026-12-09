@@ -160,6 +160,8 @@ After the merge command exits `0`, pass the new `"$audit/admission.json"` to `ni
 
 Healthy tasks verify the baseline, agent-visible state, Oracle result, and final environment health. The receipt records reasons for stages outside the supported static or deployed model, and for tasks with no independent control path or compatible confusable fault. A failed check or missing required evidence blocks admission.
 
+Multi-fault tasks must match a task in the [combination catalog](../operations/failures.md#failure-combinations). The audit injects each failure alone and checks its artifact and symptom, then runs the task's authored schedule and checks the catalog's joint outage or masking relation and the effect of each repair. It runs every planned playbook on the healthy environment and requires the Oracle to confirm every active failure. Each placement gets its own confusable-fault check, which excludes the task's active failures. Schedule offsets and placements are part of the task's audit identity. Recovery and a final environment check complete the audit.
+
 ### Injection traces
 
 The leak scan compares agent-readable files, process and socket state, network state, and supported device tables. It checks for fault-revealing names, content, backups, and copied pre-fault state. The report also records file-time asymmetries relative to comparable peers for review. Use the [submission audit skill](../../.agents/skills/nika-submission-audit/SKILL.md) to review how an agent used those observations.

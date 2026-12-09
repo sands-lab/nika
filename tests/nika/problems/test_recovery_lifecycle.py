@@ -9,14 +9,24 @@ from nika.problems.multi import MultiFaultParams, MultiFaultProblem
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def environment_health(monkeypatch):
+    monkeypatch.setattr(
+        "nika.problems.support.recovery.verify_recovered_environment",
+        lambda env: {"verified": True},
+    )
+
+
 def composite(faults):
     for fault in faults:
         fault.MULTI_INJECT_DWELL_SEC = 0
     problem = object.__new__(MultiFaultProblem)
+    problem.net_env = SimpleNamespace()
     problem.sub_faults = faults
     problem.problem_names = [fault.root_cause_name for fault in faults]
     problem.root_cause_name = problem.problem_names
     problem._recovery_pending = []
+    problem._recovery_health_pending = False
     problem._resolved_params = MultiFaultParams()
     problem.check_runtime_compatible = lambda **kw: None
     problem.check_native_targets = lambda *args, **kw: None
@@ -120,3 +130,78 @@ def test_pending_composite_injection_cannot_overwrite_recovery_snapshots():
     problem.inject_fault()
     assert problem.recover_fault()["verified"]
     assert state["value"] == "healthy"
+
+
+def test_combination_defers_health_until_both_artifacts_are_restored(monkeypatch):
+    from nika.problems.support.recovery import recovery_checks_health
+
+    active, order = set(), []
+
+    def fault(name):
+        def recover():
+            assert not recovery_checks_health()
+            active.remove(name)
+            order.append(name)
+            return {"verified": True}
+
+        return SimpleNamespace(
+            root_cause_name=name,
+            inject_fault=lambda: active.add(name),
+            recover_fault=recover,
+        )
+
+    def healthy(env):
+        assert not active
+        assert recovery_checks_health()
+        order.append("healthy")
+        return {"verified": True}
+
+    monkeypatch.setattr(
+        "nika.problems.support.recovery.verify_recovered_environment", healthy
+    )
+    problem = composite([fault("first"), fault("second")])
+    problem.inject_fault()
+    assert problem.recover_fault()["verified"]
+    assert problem.recover_fault()["verified"]
+    assert order == ["second", "first", "healthy"]
+
+
+def test_failed_final_health_check_is_retried_without_reverting(monkeypatch):
+    restored = []
+    checks = iter([RuntimeError("service still down"), {"verified": True}])
+
+    def health(env):
+        result = next(checks)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(
+        "nika.problems.support.recovery.verify_recovered_environment", health
+    )
+    faults = [
+        SimpleNamespace(
+            root_cause_name=name,
+            inject_fault=lambda: None,
+            recover_fault=lambda name=name: restored.append(name) or {"verified": True},
+        )
+        for name in ("first", "second")
+    ]
+    problem = composite(faults)
+    problem.inject_fault()
+    result = problem.recover_fault()
+    assert result["verified"] is False
+    assert result["details"]["pending"] == []
+    assert "service still down" in result["details"]["environment_health"]["error"]
+    assert problem.recover_fault()["verified"] is True
+    assert restored == ["second", "first"]
+
+
+def test_repeated_failures_keep_one_parameter_key_per_placement():
+    from nika.problems.multi import fault_instance_keys
+
+    assert fault_instance_keys(["link_down", "bgp_acl_block", "link_down"]) == [
+        "link_down[1]",
+        "bgp_acl_block",
+        "link_down[2]",
+    ]

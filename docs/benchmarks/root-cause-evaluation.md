@@ -34,7 +34,7 @@ root_causes:
 
 Healthy ground truth uses `is_anomaly: false` and an empty `root_causes` list. Benchmark YAML may include `problem: healthy` rows for healthy control tasks; those rows skip injection and persist the same healthy ground truth. A multi-fault task records the root-cause resources for each injected failure. A failure normally labels the resource the injector mutates. A symmetric failure can also label an equivalent endpoint of the affected adjacency.
 
-Multi-fault benchmark rows use a `problems` list and nested `inject` maps. The normalized `problem` label is `problem_a+problem_b` for task labels and fingerprints.
+Multi-fault benchmark rows use a `problems` list and nested `inject` maps. The normalized `problem` label is `problem_a+problem_b` for task labels and fingerprints. A task that places the same failure twice keys its `inject` map by `failure[1]` and `failure[2]`; each placement is a separate ground-truth occurrence.
 
 ```yaml
 - scenario: dc_clos
@@ -202,7 +202,7 @@ Each trial contributes its metric score when `score_status=scored`, and `0` for 
 
 - **Published releases `0.1.0` and `0.2.0` (leaderboard packages)**: trial-level mean with fixed denominator `N = case_count × n_trials`: `mean = (sum of per-trial contributions) / N`.
 - **Leaderboard packages for releases after `0.2.0`** (see [Leaderboard submission](leaderboard-submission.md#before-you-start) for required split coverage):
-  1. **Scope**: headline means (`mean_rca_f1`, `mean_localization_f1`, `mean_detection_score`) aggregate mandatory core and healthy tasks only. `vendor_deltas` reports optional vendor-twin tasks separately. A matched RCA comparison requires results and an RCA F1 objective for both the twin and its core baseline. The report counts twins without an eligible comparison in `n_unmatched` and sets `delta` to `null` where `n_pairs` is zero.
+  1. **Scope**: headline means (`mean_rca_f1`, `mean_localization_f1`, `mean_detection_score`) aggregate mandatory core, healthy, and multi-fault tasks only. `vendor_deltas` reports optional vendor-twin tasks separately. A matched RCA comparison requires results and an RCA F1 objective for both the twin and its core baseline. The report counts twins without an eligible comparison in `n_unmatched` and sets `delta` to `null` where `n_pairs` is zero.
   2. **Objective eligibility**: a mandatory task qualifies for a metric only when its declared `objectives` include that metric (`detection` for `detection_score`, `localization` for `localization_f1`, `rca` for `rca_f1`; an omitted `objectives` field defaults to all three).
   3. **Two-level averaging**: each qualifying task averages its trial contributions over `n_trials` (missing or non-scored trials contribute `0`), and the headline mean averages those per-task means across all qualifying tasks.
   4. **Empty sets**: if no mandatory task qualifies for a metric, the exported headline `mean_*` is `0.0` while `conditional_mean_*` is `null`.
@@ -218,6 +218,7 @@ Also report:
 - `status_counts` for each `score_status`
 - fault-case means for `rca_f1` and `localization_f1`
 - healthy-case mean for `detection_score` (RCA/localization are not meaningful for healthy controls)
+- `multi_fault_mean_rca_f1`: mean RCA F1 over multi-fault tasks, `null` when the run has none. Leaderboard packages average per-task means; `nika eval summary` averages multi-fault trials.
 
 Example: three trials with primary scores `[1.0, no_submission, no_submission]` yield primary mean `1/3`, `submission_rate=1/3`, and conditional mean `1.0`.
 

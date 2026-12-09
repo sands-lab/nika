@@ -169,7 +169,11 @@ class BenchmarkEngine:
         except BaseException:
             close_session(session_id=session_id, undeploy=True, status="error")
             raise
-        preinjected = image_lab is not None and image_lab.case is not None
+        preinjected = (
+            image_lab is not None
+            and image_lab.case is not None
+            and image_lab.case.injected
+        )
         self._started[session_id] = (request, preinjected)
         self._releases[session_id] = request.release
         return TrialHandle(

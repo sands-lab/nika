@@ -28,6 +28,47 @@ def case_id(row) -> str:
     return hashlib.sha256(benchmark_row_fingerprint(row).encode()).hexdigest()
 
 
+# Stages a multi-fault task records besides its baseline and per-placement
+# ``neighbor_oracle:<instance key>`` controls. ``combination_matrix`` injects
+# each placement alone and together; ``timeline`` injects the task as a trial
+# does; ``symptom`` reads the catalog's joint or masked relation on it.
+COMBINATION_STAGES = frozenset(
+    {
+        "baseline_agent_view",
+        "sham_oracle",
+        "combination_matrix",
+        "timeline",
+        "inject_artifact",
+        "leak_scan",
+        "symptom",
+        "oracle",
+        "recovery",
+        "final_lab",
+    }
+)
+NEIGHBOR_EXEMPTION = "no_confusable_on_scenario"
+
+
+def combination_instance_keys(row) -> list[str]:
+    """Instance keys of a multi-fault row's placements; empty for one fault."""
+    from nika.problems.multi import fault_instance_keys
+    from nika.workflows.benchmark.multi_fault import row_member_problems
+
+    members = row_member_problems(row)
+    return fault_instance_keys(members) if len(members) > 1 else []
+
+
+def required_stages_for_row(row) -> set[str]:
+    """Live stages that admit ``row``, including one control per placement."""
+    keys = combination_instance_keys(row)
+    if not keys:
+        return required_stages(row["problem"] == "healthy", row.get("traffic"))
+    baseline = (
+        {"baseline_lab", "baseline_traffic"} if row.get("traffic") else {"baseline_lab"}
+    )
+    return baseline | COMBINATION_STAGES | {f"neighbor_oracle:{key}" for key in keys}
+
+
 def required_stages(healthy, traffic=False):
     baseline = {"baseline_lab", "baseline_traffic"} if traffic else {"baseline_lab"}
     if healthy:
@@ -63,16 +104,27 @@ class CaseVerdict(CompactModel):
     evidence_sha256: Digest
 
     def passing(self, row):
-        required = required_stages(row["problem"] == "healthy", row.get("traffic")) | {
+        """Whether every required stage passed or carries its allowed exemption.
+
+        A multi-fault row requires its joint stages and one look-alike control
+        per placement. The static gate's reasoned ``static_fault`` status for
+        an unmodeled injection never stands in for the live joint relation.
+        """
+        combined = bool(combination_instance_keys(row))
+        required = required_stages_for_row(row) | {
             "config",
             "static_healthy",
             "static_fault",
         }
-        if row["problem"] != "healthy":
+        if row["problem"] != "healthy" and not combined:
             required.add("deployed_effect")
         exemptions = {
             "control_path": "no_control_path",
-            "neighbor_oracle": "no_confusable_on_scenario",
+            "neighbor_oracle": NEIGHBOR_EXEMPTION,
+            **{
+                f"neighbor_oracle:{key}": NEIGHBOR_EXEMPTION
+                for key in combination_instance_keys(row)
+            },
         }
         return (
             self.verdict == "pass"

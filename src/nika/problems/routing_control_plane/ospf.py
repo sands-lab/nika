@@ -38,7 +38,7 @@ from nika.problems.support.router_ops import (
     native_router_profile,
     profile_routes_with_frr,
 )
-from nika.problems.support.recovery import FileSnapshot
+from nika.problems.support.recovery import FileSnapshot, recovery_checks_health
 from nika.runtime.base import RuntimeCapabilityError
 from nika.runtime.spec import NodeRole
 from nika.service.containerlab.srl_api import srl_subif, srl_instance, srl_json
@@ -2095,6 +2095,14 @@ class OSPFNetworkTypeMismatch(ProblemBase):
                 f"not {host!r} {intf!r}"
             )
 
+    @classmethod
+    def validate_combined_inject(cls, ctx, inject):
+        # In a combination another failure cuts the redundant path, so the
+        # mismatch may sit on any OSPF router link.
+        host, intf = inject.get("host_name"), inject.get("intf_name")
+        if ospf_link_peer(ctx.net_env, host, intf) is None:
+            raise ValueError(f"{cls.root_cause_name} needs an OSPF router link")
+
     def __init__(self, scenario_name: str | None, **kwargs):
         super().__init__(scenario_name, **kwargs)
         self.logger = system_logger
@@ -2212,7 +2220,9 @@ class OSPFNetworkTypeMismatch(ProblemBase):
                     return False
             return True
 
-        restored = wait_until(healthy, 120, interval_s=3)
+        restored = not recovery_checks_health() or wait_until(
+            healthy, 120, interval_s=3
+        )
         running = (
             normalize_ospf_network_type(ops.ospf_network_type(intf))
             if ops is not None
@@ -2346,6 +2356,17 @@ class OSPFHelloIntervalMismatch(ProblemBase):
                 f"{cls.root_cause_name} needs an OSPF cut edge serving hosts"
             )
 
+    @classmethod
+    def validate_combined_inject(cls, ctx, inject):
+        # In a combination another failure cuts the redundant path, so the
+        # mismatch may sit on any OSPF router link.
+        from nika.problems.support.benchmark_targets import require_node_capability
+
+        host, intf = inject.get("host_name"), inject.get("intf_name")
+        require_node_capability(ctx, cls.root_cause_name, host, "ospf")
+        if ospf_link_peer(ctx.net_env, host, intf) is None:
+            raise ValueError(f"{cls.root_cause_name} needs an OSPF router link")
+
     def root_cause_resources(self, params: OSPFHelloIntervalMismatchParams):
         return _ospf_endpoint_resources(
             self.net_env, params.host_name, params.intf_name
@@ -2415,11 +2436,13 @@ class OSPFHelloIntervalMismatch(ProblemBase):
 
     def inject_fault(self, params: OSPFHelloIntervalMismatchParams):
         host, intf = params.host_name, params.intf_name
-        if (host, intf) not in self._targets(self.net_env):
-            raise RuntimeCapabilityError(
-                "OSPF timer mismatch needs a cut edge serving hosts"
-            )
+        # Single-failure tasks also need a cut edge (``validate_benchmark_inject``);
+        # a combination can place the mismatch on a redundant link.
         peer = ospf_link_peer(self.net_env, host, intf)
+        if peer is None:
+            raise RuntimeCapabilityError(
+                "OSPF timer mismatch needs an OSPF router link"
+            )
         original = self._timers(host, intf)
         if original != self._timers(*peer):
             raise RuntimeCapabilityError("OSPF interface timers already disagree")
@@ -2475,7 +2498,9 @@ class OSPFHelloIntervalMismatch(ProblemBase):
                 for node, row in health.items()
             )
 
-        restored = wait_until(healthy, 120, interval_s=3)
+        restored = not recovery_checks_health() or wait_until(
+            healthy, 120, interval_s=3
+        )
         running = self._timers(params.host_name, params.intf_name)
         return {
             "verified": restored and running == original,

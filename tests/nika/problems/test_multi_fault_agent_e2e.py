@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from nika.problems.combinations import get_combination, task_placement
 from nika.workflows.benchmark.inject_resolve import resolve_multi_inject_params
 from nika.utils.session_store import SessionStore
 from nika.workflows.eval.session import run_eval_metrics
@@ -30,7 +31,14 @@ AGENT_MAX_STEPS = 40
 
 
 def _inject_params() -> dict[str, dict[str, str]]:
-    return resolve_multi_inject_params(PROBLEMS, SCENARIO, "s", seed=42)
+    """The tested catalog placement of the PMTUD black hole on the default FRR lab."""
+    row = next(
+        row
+        for row in get_combination("pmtud_black_hole").rows()
+        if row["scenario"] == SCENARIO and "device_profile" not in row
+    )
+    assert row["problems"] == PROBLEMS
+    return task_placement(row)
 
 
 def _assert_multi_root_causes_submitted(

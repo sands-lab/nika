@@ -6,6 +6,11 @@ import time
 from typing import Any
 
 from nika.problems.base import build_verify_result
+from nika.validation.symptom.bgp_surge_probes import (
+    low_prefix_headroom,
+    prefix_session_baseline,
+    prefix_tables_grow,
+)
 from nika.validation.symptom.wireguard_probes import (
     peer_key_baseline,
     peer_key_unreachable,
@@ -56,6 +61,8 @@ from nika.validation.symptom.bgp_route_probes import (
     hijack_baseline,
     rpki_leak_baseline,
     rpki_leak_split,
+    rov_policy_baseline,
+    rov_policy_missing,
     session_policy_baseline,
     session_policy_drops_routes,
 )
@@ -461,6 +468,8 @@ _CUSTOM: dict[str, Any] = {
     "bgp_asn_misconfig": bgp_bad_peer_as,
     "bgp_max_prefix_exceeded": max_prefix_cease,
     "routing_service_down": routing_all_lost,
+    "bgp_max_prefix_limit_low": low_prefix_headroom,
+    "bgp_prefix_surge": prefix_tables_grow,
     "ospf_acl_block": ospf_all_lost,
     "ospf_area_misconfiguration": ospf_some_lost,
     "ospf_neighbor_missing": ospf_one_lost,
@@ -471,8 +480,13 @@ _CUSTOM: dict[str, Any] = {
     "isis_metric_style_mismatch": isis_stubs_withdrawn,
     "isis_circuit_level_mismatch": isis_adj_and_stubs_lost,
     "isis_authentication_mismatch": isis_authentication_lost,
-    "bgp_hijacking": hijack_attracts,
+    "bgp_hijacking": lambda p, q: (
+        rpki_leak_split(p, q)
+        if getattr(q, "variant", None) == "rpki_invalid_origin"
+        else hijack_attracts(p, q)
+    ),
     "bgp_rpki_invalid_route_leak": rpki_leak_split,
+    "bgp_rov_not_enforced": rov_policy_missing,
     "bgp_missing_route_advertisement": advertisement_withdrawn,
     "dhcp_missing_subnet": dhcp_unleased,
     "dhcp_service_down": dhcp_unleased,
@@ -557,6 +571,8 @@ _CUSTOM_BASELINE: dict[str, Any] = {
     "bgp_asn_misconfig": bgp_baseline,
     "bgp_max_prefix_exceeded": max_prefix_baseline,
     "routing_service_down": routing_baseline,
+    "bgp_max_prefix_limit_low": prefix_session_baseline,
+    "bgp_prefix_surge": prefix_session_baseline,
     "ospf_acl_block": ospf_baseline,
     "ospf_area_misconfiguration": ospf_baseline,
     "ospf_neighbor_missing": ospf_baseline,
@@ -567,8 +583,13 @@ _CUSTOM_BASELINE: dict[str, Any] = {
     "isis_metric_style_mismatch": isis_stub_baseline,
     "isis_circuit_level_mismatch": isis_stub_baseline,
     "isis_authentication_mismatch": isis_authentication_baseline,
-    "bgp_hijacking": hijack_baseline,
+    "bgp_hijacking": lambda p, q: (
+        rpki_leak_baseline(p, q)
+        if getattr(q, "variant", None) == "rpki_invalid_origin"
+        else hijack_baseline(p, q)
+    ),
     "bgp_rpki_invalid_route_leak": rpki_leak_baseline,
+    "bgp_rov_not_enforced": rov_policy_baseline,
     "bgp_missing_route_advertisement": advertisement_baseline,
     "vrf_dscp_remarking": _vrf_dscp_baseline,
     "dns_port_blocked": dns_baseline,

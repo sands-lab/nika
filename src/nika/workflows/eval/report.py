@@ -116,6 +116,8 @@ class SummaryReport:
     mean_rca_f1: float = 0.0
     mean_localization_f1: float = 0.0
     mean_detection_score: float = 0.0
+    # Mean RCA F1 over multi-fault tasks; ``None`` when the run has none.
+    multi_fault_mean_rca_f1: float | None = None
 
     # Fault vs. healthy (no-fault control) split, over present trials.
     fault_stats: MetricStats = field(default_factory=MetricStats)
@@ -338,6 +340,8 @@ def build_summary_report(
 
     fault_records = [r for r in records if not r.is_healthy]
     healthy_records = [r for r in records if r.is_healthy]
+    # Each session is its own task here, so the trial mean is the task mean.
+    multi_fault_records = [r for r in fault_records if "+" in r.result.problem]
 
     report = SummaryReport(
         result_dir=str(root),
@@ -357,6 +361,9 @@ def build_summary_report(
         mean_rca_f1=aggregated.mean_rca_f1,
         mean_localization_f1=aggregated.mean_localization_f1,
         mean_detection_score=aggregated.mean_detection_score,
+        multi_fault_mean_rca_f1=_stats_for(multi_fault_records).rca_f1
+        if multi_fault_records
+        else None,
         fault_stats=_stats_for(fault_records),
         healthy_stats=_stats_for(healthy_records),
         token_totals=dict(aggregated.token_totals),

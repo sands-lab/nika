@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 import time
 from typing import Any
 
@@ -7,6 +8,21 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from nika.problems.base import ProblemBase, build_verify_result
 from nika.problems.rca import ProblemGroundTruth
+
+
+def fault_instance_keys(names: list[str] | tuple[str, ...]) -> list[str]:
+    """Stable parameter keys for repeated placements of the same failure.
+
+    Unique failures keep their bare name; repeated ones become ``name[1]``,
+    ``name[2]`` and so on, in order.
+    """
+    totals = Counter(names)
+    seen: Counter[str] = Counter()
+    keys = []
+    for name in names:
+        seen[name] += 1
+        keys.append(f"{name}[{seen[name]}]" if totals[name] > 1 else name)
+    return keys
 
 
 class MultiFaultParams(BaseModel):
@@ -74,12 +90,16 @@ class MultiFaultProblem(ProblemBase):
         super().__init__(scenario_name, **kwargs)
         self.sub_faults = sub_faults
         self._recovery_pending: list[tuple[str, ProblemBase, Any]] = []
+        # Health of the restored environment is checked once, after every
+        # member is restored, and retried while it fails.
+        self._recovery_health_pending = False
         self.problem_names = list(problem_names or [])
         if not self.problem_names:
             self.problem_names = [
                 str(getattr(fault, "root_cause_name", f"fault_{idx}"))
                 for idx, fault in enumerate(sub_faults)
             ]
+        self.problem_names = fault_instance_keys(self.problem_names)
         self._refresh_aggregates()
 
     @classmethod
@@ -151,6 +171,7 @@ class MultiFaultProblem(ProblemBase):
                 "MultiFaultProblem requires resolved parameters before injection."
             )
         pairs = self._fault_pairs()
+        self._recovery_health_pending = True
         for index, (name, fault) in enumerate(pairs):
             parsed = resolved.sub_params.get(name)
             self._recovery_pending.append((name, fault, parsed))
@@ -163,7 +184,18 @@ class MultiFaultProblem(ProblemBase):
         self._refresh_aggregates()
 
     def recover_fault(self, params: MultiFaultParams | None = None) -> dict:
-        """Undo attempted injections in reverse order, retaining failed undo steps."""
+        """Undo attempted injections in reverse order, retaining failed undo steps.
+
+        Members restore their artifacts only; the environment's health is
+        verified once after the last member, because one member's restored
+        artifact alone may not bring service back while another is still
+        present.
+        """
+        from nika.problems.support.recovery import (
+            artifact_recovery,
+            verify_recovered_environment,
+        )
+
         results = []
         # Stop at a failed step: an older snapshot may otherwise overwrite it.
         while self._recovery_pending:
@@ -174,7 +206,8 @@ class MultiFaultProblem(ProblemBase):
                     raise NotImplementedError(
                         f"{name} does not implement recover_fault"
                     )
-                result = recover(parsed) if parsed is not None else recover()
+                with artifact_recovery():
+                    result = recover(parsed) if parsed is not None else recover()
                 if not isinstance(result, dict) or result.get("verified") is not True:
                     results.append({"problem": name, "result": result})
                     break
@@ -183,13 +216,23 @@ class MultiFaultProblem(ProblemBase):
                 break
             results.append({"problem": name, "result": result})
             self._recovery_pending.pop()
+        health = None
+        if not self._recovery_pending and self._recovery_health_pending:
+            try:
+                health = verify_recovered_environment(self.net_env)
+                self._recovery_health_pending = False
+            except Exception as exc:
+                health = {"verified": False, "error": str(exc)}
+        details = {
+            "sub_results": results,
+            "pending": [name for name, _, _ in self._recovery_pending],
+        }
+        if health is not None:
+            details["environment_health"] = health
         return build_verify_result(
             fault_type=str(self.root_cause_name),
-            verified=not self._recovery_pending,
-            details={
-                "sub_results": results,
-                "pending": [name for name, _, _ in self._recovery_pending],
-            },
+            verified=not self._recovery_pending and not self._recovery_health_pending,
+            details=details,
         )
 
     def verify_fault(self, params: MultiFaultParams | None = None) -> dict:

@@ -21,9 +21,9 @@ from nika.firecracker import image
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize("injected", [False, True])
+@pytest.mark.parametrize("saved", ["lab", "injected", "timed"])
 @pytest.mark.parametrize("verify", [False, True])
-def test_restore_runs_one_health_or_case_check(injected, verify):
+def test_restore_runs_one_health_or_case_check(saved, verify):
     from types import SimpleNamespace
     from nika.firecracker.trial import TrialLab
 
@@ -32,11 +32,16 @@ def test_restore_runs_one_health_or_case_check(injected, verify):
             {"nika": {"execution": {"firecracker": {"verify_after_restore": verify}}}}
         )
     )
+    injected = saved == "injected"
     lab = TrialLab({}, trial_key="owned", owner="test")
     lab.image = SimpleNamespace(session_id="image", key="healthy")
-    if injected:
+    if saved != "lab":
+        # A timed task's case image is healthy: its schedule runs after restore.
         lab.case = SimpleNamespace(
-            session_id="injected", key="case", has_symptom_baseline=True
+            session_id="case-session",
+            key="case",
+            has_symptom_baseline=True,
+            injected=injected,
         )
     with (
         patch(
@@ -52,12 +57,13 @@ def test_restore_runs_one_health_or_case_check(injected, verify):
         }
         assert lab.attach(session_id="trial") == "trial"
     assert rebind.call_args.kwargs["restore_runtime"] is True
+    assert rebind.call_args.args[0] == ("image" if saved == "lab" else "case-session")
     assert client.return_value.symptom.call_count == int(injected)
     assert client.return_value.verify_session.call_count == int(verify and not injected)
     if injected:
         assert (
             client.return_value.symptom.call_args.kwargs["baseline_session"]
-            == "injected"
+            == "case-session"
         )
     if verify and not injected:
         assert client.return_value.verify_session.call_args.kwargs["timeout"] > 0
@@ -93,7 +99,7 @@ def test_case_symptom_timeout_closes_session(monkeypatch):
     close.assert_called_once_with(session_id="trial", undeploy=False, status="error")
 
 
-def test_multi_fault_rows_use_healthy_images():
+def test_multi_fault_rows_use_case_images():
     from nika.firecracker.case import wants_case_image
 
     set_run_config(
@@ -101,7 +107,7 @@ def test_multi_fault_rows_use_healthy_images():
             {"nika": {"execution": {"firecracker": {"case_images": True}}}}
         )
     )
-    assert not wants_case_image({"problem": "link_down+tls_certificate_expired"})
+    assert wants_case_image({"problem": "link_down+tls_certificate_expired"})
 
 
 def test_scheduled_trials_restore_uninjected_workloads_at_their_planned_start():
@@ -130,7 +136,8 @@ def test_scheduled_trials_restore_uninjected_workloads_at_their_planned_start():
             ],
         },
     }
-    assert not wants_case_image(row)
+    # The timed task's case image saves the healthy network and baselines.
+    assert wants_case_image(row)
     params = image.variant_for_row(row)
     assert params["defer_business_traffic"] is True
     assert params["defer_background_traffic"] is True
@@ -777,7 +784,19 @@ def test_case_image_needs_the_lab_image_build_it_was_taken_from(tmp_path) -> Non
     (kept / "case.json").write_text(
         json.dumps({"image": "lab1", "image_created": 1.0, "session_id": "c"})
     )
-    assert case._ready_case("case1") is not None
+    # An image written before the injected flag existed carries its injection.
+    assert case._ready_case("case1").injected is True
+    (kept / "case.json").write_text(
+        json.dumps(
+            {
+                "image": "lab1",
+                "image_created": 1.0,
+                "session_id": "c",
+                "injected": False,
+            }
+        )
+    )
+    assert case._ready_case("case1").injected is False
     # The lab image was rebuilt under the same key: its memory differs.
     (lab / "meta.json").write_text(json.dumps({"session_id": "s", "created": 2.0}))
     assert case._ready_case("case1") is None
@@ -885,3 +904,92 @@ def test_base_ebgp_image_deploys_without_an_explicit_rpki_overlay():
     request = EnvStartRequest(**params)
     assert request.bgp_mode == "ebgp"
     assert not request.rpki
+
+
+@pytest.mark.parametrize("timed", [False, True])
+def test_case_image_saves_member_baselines_before_injecting(
+    tmp_path, monkeypatch, timed
+):
+    from types import SimpleNamespace
+
+    from nika.firecracker import case
+
+    calls = []
+    inject = {
+        "link_down[1]": {"host_name": "router_core_1", "intf_name": "eth1"},
+        "link_down[2]": {"host_name": "router_core_1", "intf_name": "eth0"},
+    }
+    row = {
+        "scenario": "campus_lan",
+        "topo_size": "s",
+        "problem": "link_down+link_down",
+        "problems": ["link_down", "link_down"],
+        "inject": inject,
+    }
+    if timed:
+        row = {
+            "scenario": "campus_lan",
+            "topo_size": "s",
+            "problem": "link_down",
+            "problems": ["link_down"],
+            "inject": {},
+            "schedule": {
+                "agent_start": 60,
+                "events": [
+                    {"problem": "link_down", "inject": params, "at": at}
+                    for at, params in zip((0, 30), inject.values())
+                ],
+            },
+        }
+
+    class Lab:
+        def __init__(self, *args, **kwargs):
+            self.dir = tmp_path / "lab"
+            self.image = SimpleNamespace(
+                key="img", created=1.0, path=tmp_path / "image"
+            )
+
+        def __enter__(self):
+            self.dir.mkdir(exist_ok=True)
+            (self.dir / "case.state").write_text("state")
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def attach(self, **kwargs):
+            calls.append(("attach", kwargs["session_id"]))
+
+    client = MagicMock()
+    client.symptom_baseline.side_effect = lambda sid, task: (
+        calls.append(("baseline", task is row)) or {"ok": True}
+    )
+    monkeypatch.setattr("nika.firecracker.trial.TrialLab", Lab)
+    monkeypatch.setattr("nika.remote.workflows._client", lambda: client)
+    monkeypatch.setattr(
+        "nika.workflows.failure.inject.inject_failure",
+        lambda **kwargs: calls.append(("inject", kwargs["param_overrides"])),
+    )
+    monkeypatch.setattr(
+        "nika.utils.session_store.SessionStore",
+        lambda: SimpleNamespace(delete_session=lambda *a, **k: None),
+    )
+    monkeypatch.setattr(case, "variant_for_row", lambda row: {})
+    monkeypatch.setattr(case, "fib_verification_enabled", lambda: False)
+    monkeypatch.setattr(case, "Firecracker", lambda *args: MagicMock())
+    monkeypatch.setattr(case, "firecracker_binary", lambda: "firecracker")
+    monkeypatch.setattr(case.memdiff, "encode", lambda *args: {"pages": 1, "bytes": 2})
+    monkeypatch.setattr(case, "_clone", lambda *args: None)
+
+    build = tmp_path / "build"
+    build.mkdir()
+    case._build_case(build, "key", row)
+    meta = json.loads((build / case.CASE_META).read_text())
+    assert calls[:2] == [("attach", "case-key"), ("baseline", True)]
+    if timed:
+        assert len(calls) == 2
+        assert meta["injected"] is False
+    else:
+        assert calls[2] == ("inject", inject)
+        assert meta["injected"] is True
+    assert meta["has_symptom_baseline"] is True

@@ -286,6 +286,20 @@ def select_benchmark_cases(
     seed: int = 42,
 ) -> tuple[list[dict[str, Any]], CoverageState]:
     """Run coverage-guided selection over collapsed candidates."""
+    from nika.problems.registry import get_problem_class
+    from nika.workflows.benchmark.multi_fault import row_member_problems
+
+    for row in candidates:
+        names = row_member_problems(row)
+        if (
+            len(names) == 1
+            and (cls := get_problem_class(names[0])) is not None
+            and cls.combination_only
+        ):
+            raise ValueError(f"{names[0]} is available only in multi-fault tasks")
+    # Tested combination tasks are not sampled; ``write_selected_catalog``
+    # passes them through.
+    candidates = [row for row in candidates if len(row_member_problems(row)) <= 1]
     pool = [enrich_candidate(row) for row in candidates]
     rng = random.Random(seed)
     seeded_order = sorted(

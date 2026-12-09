@@ -849,6 +849,19 @@ def _close_and_eval_success(
     )
 
 
+def _check_task_members(row: dict[str, Any], release: str | None) -> None:
+    """Reject a combination-only failure alone and an uninjectable combination."""
+    from nika.problems.combinations import check_multi_fault_task
+    from nika.workflows.benchmark.multi_fault import row_member_problems
+
+    members = row_member_problems(row)
+    if len(members) == 1 and not is_healthy_case(members[0]):
+        cls = get_problem_class(members[0], row["scenario"], release)
+        if cls is not None and cls.combination_only:
+            raise ValueError(f"{members[0]} is available only in multi-fault tasks")
+    check_multi_fault_task(row, release)
+
+
 def run_single_case(
     problem: str,
     scenario: str,
@@ -907,6 +920,10 @@ def run_single_case(
         schedule=schedule,
         release=(release_meta or {}).get("version"),
     )
+    if release_meta is None:
+        # Release tasks were validated, and combinations matched to the
+        # tested catalog, when the release was frozen.
+        _check_task_members(row, None)
     deploy_bits = [
         f"{_ISP_BANNER_LABELS[key]}: {'on' if key == 'rpki' else row[key]}"
         for key in ISP_DEPLOY_KEYS

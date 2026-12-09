@@ -71,6 +71,9 @@ def _render_headline(console: Console, report: SummaryReport) -> None:
         value = float(getattr(report, attr))
         marker = "  [bold](primary)[/]" if label == report.primary_metric else ""
         table.add_row(f"{label}{marker}", _score_cell(value), _bar_cell(value))
+    if report.multi_fault_mean_rca_f1 is not None:
+        value = report.multi_fault_mean_rca_f1
+        table.add_row("multi-fault rca_f1", _score_cell(value), _bar_cell(value))
     console.print(table)
 
     basis = (

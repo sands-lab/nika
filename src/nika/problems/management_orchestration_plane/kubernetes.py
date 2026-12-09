@@ -8,6 +8,7 @@ from typing import Any, ClassVar
 
 from pydantic import Field
 
+from nika.problems.support.recovery import recovery_checks_health
 from nika.problems.rca import UnresolvedRootCauseError, node_resource
 from nika.problems.support.benchmark_targets import choice, k8s_control_node
 from nika.problems.support.kubernetes.objects import (
@@ -1298,15 +1299,22 @@ class ReadinessProbeMisconfig(K8sProblemBase):
             live = _deployment_object(k8s, control, meta["name"], meta["namespace"])
             wanted = self._original["spec"]["replicas"]
             namespace, service = self.service_ref.split("/", 1)
-            endpoints = k8s.k8s_service_endpoint_addresses(
-                control, service, namespace=namespace
+            # A combination checks service health once all members are restored.
+            endpoints = (
+                k8s.k8s_service_endpoint_addresses(
+                    control, service, namespace=namespace
+                )
+                if recovery_checks_health()
+                else None
             )
-            ok = _deployment_restored(live, self._original) and len(endpoints) >= wanted
+            ok = _deployment_restored(live, self._original) and (
+                endpoints is None or len(endpoints) >= wanted
+            )
             return ok, {
                 "deployment": self.deployment_ref,
                 "wanted_replicas": wanted,
                 "status": live.get("status") or {},
-                "ready_endpoints": len(endpoints),
+                "ready_endpoints": len(endpoints) if endpoints is not None else None,
             }
 
         return self.poll_verify(check, timeout=900)

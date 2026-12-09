@@ -166,6 +166,8 @@ class ProblemBase:
     # Any difference from the baseline hints at the failure class, so set it
     # only when the symptom cannot show under the baseline.
     TRAFFIC_PROFILE: ClassVar[dict[str, Any] | None] = None
+    # The failure is a member of a tested combination and never a task alone.
+    combination_only: ClassVar[bool] = False
 
     @classmethod
     def symptom_workload_target(
@@ -338,6 +340,18 @@ class ProblemBase:
         cls, ctx: InjectValidationContext, inject: dict[str, str]
     ) -> None:
         """Raise ``ValueError`` when ``inject`` is not a legal target."""
+
+    @classmethod
+    def validate_combined_inject(
+        cls, ctx: InjectValidationContext, inject: dict[str, str]
+    ) -> None:
+        """Validate ``inject`` as one member of a failure combination.
+
+        Override when ``validate_benchmark_inject`` demands a symptom the
+        failure shows only on its own, such as an outage on a cut link, so a
+        combination can place the failure where another failure exposes it.
+        """
+        cls.validate_benchmark_inject(ctx, inject)
 
     @classmethod
     def coordinate_benchmark_inject(

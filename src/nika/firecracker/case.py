@@ -1,8 +1,11 @@
-"""Case images: a lab image copy saved right after its case's failure injection.
+"""Case images: a task snapshot with healthy baselines for restored checks.
 
-With ``nika.execution.firecracker.case_images``, each failure case is injected once:
-restore its lab image, adopt the lab session, verify it, inject the case's
-failure (the same ``inject_failure`` path as a trial), then snapshot the VM.
+With ``nika.execution.firecracker.case_images``, each failure task is built once:
+restore its lab image, adopt the lab session, capture the healthy symptom
+baseline of every failure placement, inject an untimed task (the same
+``inject_failure`` path as a trial), then snapshot the VM. A timed task's image
+keeps the healthy network and its baselines; trials run its schedule after
+restore.
 The case image in ``<root>/cases/<key>/`` keeps:
 
 * ``mem.zdiff``: the memory pages that differ from the lab image, compressed
@@ -10,8 +13,9 @@ The case image in ``<root>/cases/<key>/`` keeps:
 * ``vm.state`` and ``disk.img`` (a copy-on-write clone: only changed blocks);
 * ``case.json``: the lab image key and the injected session's id.
 
-Trials restore the injected session and verify that the fault still manifests.
-The key covers the lab image key and the case row.
+Trials of an untimed task restore the injected session and verify that every
+fault artifact and the task's symptom still hold. The key covers the lab image
+key and the case row.
 """
 
 from __future__ import annotations
@@ -59,6 +63,10 @@ class CaseImage:
     session_id: str
     has_symptom_baseline: bool = False
     fib: dict[str, Any] | None = None
+    # Whether the image carries the injected task. Timed tasks save a healthy
+    # network and run their schedule after restore. Images written before this
+    # flag existed are injected.
+    injected: bool = True
 
 
 def cases_dir() -> Path:
@@ -66,15 +74,11 @@ def cases_dir() -> Path:
 
 
 def wants_case_image(row: dict[str, Any]) -> bool:
-    """Case images require an untimed failure with a single symptom baseline."""
+    """Case images are on and the row injects at least one failure."""
     from nika.workflows.benchmark.healthy import is_healthy_case
-    from nika.workflows.benchmark.multi_fault import row_problems
 
-    return (
-        row.get("schedule") is None
-        and firecracker_settings().case_images
-        and not is_healthy_case(row.get("problem"))
-        and len(row_problems(row)) == 1
+    return bool(firecracker_settings().case_images) and not is_healthy_case(
+        row.get("problem")
     )
 
 
@@ -107,6 +111,7 @@ def _ready_case(key: str) -> CaseImage | None:
         session_id=meta["session_id"],
         has_symptom_baseline=meta.get("has_symptom_baseline", False),
         fib=meta.get("fib"),
+        injected=meta.get("injected", True),
     )
 
 
@@ -144,13 +149,19 @@ def ensure_case(row: dict[str, Any]) -> CaseImage:
 def _build_case(build: Path, key: str, row: dict[str, Any]) -> None:
     from nika.firecracker.trial import TrialLab
     from nika.utils.session_store import SessionStore
-    from nika.workflows.benchmark.multi_fault import row_problems
+    from nika.workflows.benchmark.multi_fault import nested_inject_map, row_problems
     from nika.workflows.failure.inject import inject_failure
     from nika.remote.workflows import _client
 
     problems = row_problems(row)
-    if len(problems) != 1:
-        raise ValueError("A case image requires a single fault symptom baseline.")
+    timed = row.get("schedule") is not None
+    overrides = (
+        {}
+        if timed
+        else nested_inject_map(row)
+        if len(problems) > 1
+        else dict(row.get("inject") or {})
+    )
     (build / "builder.json").write_text(
         json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "row": row})
     )
@@ -172,15 +183,19 @@ def _build_case(build: Path, key: str, row: dict[str, Any]) -> None:
         )
         try:
             started = time.monotonic()
+            # Every placement's baseline is read on the healthy network. A
+            # timed task starts its timeline on each restored copy, so no
+            # scheduler thread or wall clock is saved in the image.
             baseline = _client().symptom_baseline(session_id, task=row)
             if not baseline.get("ok"):
                 raise RuntimeError(f"Healthy symptom baseline failed: {baseline}")
-            inject_failure(
-                problem_names=problems,
-                session_id=session_id,
-                param_overrides=dict(row.get("inject") or {}),
-                expected_root_causes=expected,
-            )
+            if not timed:
+                inject_failure(
+                    problem_names=problems,
+                    session_id=session_id,
+                    param_overrides=overrides,
+                    expected_root_causes=expected,
+                )
             timings["inject_sec"] = round(time.monotonic() - started, 1)
             started = time.monotonic()
             vm = Firecracker(lab.dir, firecracker_binary())
@@ -210,6 +225,7 @@ def _build_case(build: Path, key: str, row: dict[str, Any]) -> None:
                 "problem": row.get("problem"),
                 "variant": variant_for_row(row),
                 "has_symptom_baseline": True,
+                "injected": not timed,
                 **({"fib": fib} if fib is not None else {}),
                 "diff_pages": sizes["pages"],
                 "diff_bytes": sizes["bytes"],

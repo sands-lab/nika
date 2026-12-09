@@ -678,6 +678,20 @@ def _fingerprints(cases: list[dict[str, Any]]) -> set[str]:
     return {benchmark_row_fingerprint(row) for row in cases}
 
 
+def _standalone_problems(cases: list[dict[str, Any]]) -> set[str]:
+    """Failures of the rows, without combination-only members.
+
+    A combination-only member follows its catalog task's network and needs
+    neither a single-fault task nor a placement in the other split.
+    """
+    return {
+        problem
+        for row in cases
+        for problem in row_problems(row)
+        if (cls := get_problem_class(problem)) is None or not cls.combination_only
+    }
+
+
 def verify_dev_test_isolation(
     *,
     dev_cases: list[dict[str, Any]],
@@ -688,8 +702,8 @@ def verify_dev_test_isolation(
     """Ensure Dev/Test use the same taxonomy and disjoint deployment contexts."""
     if not dev_cases or not test_cases:
         raise ReleaseError("Both Dev and Test splits must be non-empty")
-    dev_problems = {problem for row in dev_cases for problem in row_problems(row)}
-    test_problems = {problem for row in test_cases for problem in row_problems(row)}
+    dev_problems = _standalone_problems(dev_cases)
+    test_problems = _standalone_problems(test_cases)
     if dev_problems != test_problems:
         only_dev = sorted(dev_problems - test_problems)
         only_test = sorted(test_problems - dev_problems)
@@ -794,7 +808,11 @@ def _benchmark_failures() -> set[str]:
     A failure that ``INCOMPATIBLE_SCENARIOS`` keeps off every scenario stays
     registered but cannot enter a split.
     """
-    return {name for name in list_avail_problem_instances() if compatible_columns(name)}
+    return {
+        name
+        for name, cls in list_avail_problem_instances().items()
+        if not cls.combination_only and compatible_columns(name)
+    }
 
 
 def _validate_release_splits(
@@ -816,12 +834,14 @@ def _validate_release_splits(
         test_cases=test_cases,
         require_unseen_networks=not frozen,
     )
+    # Combination-only members are checked by the catalog gate below.
     failures = {
         problem
-        for row in dev_cases
-        for problem in row_problems(row)
+        for problem in _standalone_problems(dev_cases)
         if not is_healthy_case(problem)
     }
+    if not frozen:
+        _validate_release_combinations(dev_cases + test_cases, release=release)
     if frozen:
         unregistered = {
             name
@@ -865,6 +885,45 @@ def _validate_release_splits(
         )
     if not any(is_healthy_case(row["problem"]) for row in dev_cases):
         raise ReleaseError("Dev must contain healthy cases")
+
+
+def _validate_release_combinations(
+    rows: list[dict[str, Any]], *, release: str | None = None
+) -> None:
+    """Admit a multi-fault task into a new release only from the tested catalog.
+
+    The task must reproduce a catalog task exactly: deployment, ordered
+    failures, every placement's parameters, and the timing. Its optional
+    ``combination`` and ``slice`` metadata must agree. Benchmark files outside
+    a release may still combine failures freely.
+    """
+    from nika.problems.combinations import check_multi_fault_task, combination_for_row
+    from nika.workflows.benchmark.multi_fault import row_member_problems
+
+    untested = []
+    for row in rows:
+        multi = len(row_member_problems(row)) > 1
+        if "slice" in row and multi != (row["slice"] == "multi_fault"):
+            raise ReleaseError("Multi-fault tasks require slice: multi_fault")
+        if not multi:
+            continue
+        name = combination_for_row(row, release)
+        if name is None:
+            untested.append(str(row.get("problem")))
+            continue
+        if row.get("combination", name) != name:
+            raise ReleaseError(
+                f"Multi-fault combination metadata {row['combination']!r} does not "
+                f"match the task ({name!r})"
+            )
+        try:
+            check_multi_fault_task(row, release)
+        except ValueError as exc:
+            raise ReleaseError(str(exc)) from exc
+    if untested:
+        raise ReleaseError(
+            f"Multi-fault tasks must be tested catalog tasks: {sorted(set(untested))}"
+        )
 
 
 def preflight_release(
@@ -978,17 +1037,14 @@ def verify_local_release_tasks(release: BenchmarkRelease) -> set[str]:
             }
         )
     else:
-        from nika.workflows.benchmark.multi_fault import row_problems
+        from nika.workflows.benchmark.multi_fault import row_member_problems
 
+        # Every member of a composite task, untimed or scheduled.
         problems = {
             problem
             for row in release.cases
-            for problem in (
-                row_problems(row)
-                if row.get("schedule") is not None
-                else [row["problem"]]
-            )
-            if not is_healthy_case(row["problem"])
+            for problem in row_member_problems(row)
+            if not is_healthy_case(problem)
         }
         registered = set(list_avail_problem_instances())
         missing_problems = sorted(

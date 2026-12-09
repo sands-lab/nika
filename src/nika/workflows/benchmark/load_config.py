@@ -155,6 +155,10 @@ def normalize_benchmark_row(
         return normalized
 
     problem = problem_label
+    if len(problems) == 1 and (plan is None or len(plan.events) == 1):
+        member_cls = get_problem_class(problems[0], canonical, release)
+        if member_cls is not None and member_cls.combination_only:
+            raise ValueError(f"{problems[0]} is available only in multi-fault tasks")
     problem_tags: set[str] = set()
     for item in problems:
         problem_cls = get_problem_class(item, canonical, release)
@@ -190,8 +194,11 @@ def normalize_benchmark_row(
     if plan is not None:
         inject = {}
     elif len(problems) > 1:
+        from nika.problems.multi import fault_instance_keys
+
         nested: dict[str, dict[str, str]] = {}
-        for item in problems:
+        # A repeated failure keys each placement as ``name[1]``, ``name[2]``.
+        for item in fault_instance_keys(problems):
             piece = inject.get(item)
             if not isinstance(piece, dict) or not piece:
                 raise ValueError(f"Multi-fault case must provide inject.{item} mapping")
@@ -330,6 +337,7 @@ def load_benchmark_yaml(
 CASE_PROFILE_FIELDS = ("topo_size", *ISP_OPTION_KEYS, "telemetry", "traffic")
 _VARIANT_META = frozenset(CASE_PROFILE_FIELDS)
 _CASE_META = frozenset(CASE_PROFILE_FIELDS) | {"inject", "root_causes"}
+_COMBINATION_CASE_META = _CASE_META | {"schedule"}
 
 
 def _variant_common(scenario_name: str, variant: dict[str, Any]) -> dict[str, Any]:
@@ -352,19 +360,66 @@ def _case_common(scenario_name: str, case: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def combination_rows(scenario_name: str, section: Any) -> list[dict[str, Any]]:
+    """Expand a pool ``combination`` section into multi-fault task rows.
+
+    Untimed cases become ``problems`` rows with per-placement ``inject`` maps;
+    timed cases carry their ``schedule``.
+    """
+    if not isinstance(section, dict) or set(section) != {"name", "failures", "cases"}:
+        raise ValueError("Combination section requires name, failures, and cases")
+    failures = section["failures"]
+    cases = section["cases"]
+    if not isinstance(failures, list) or len(failures) < 2:
+        raise ValueError(f"Combination {section['name']!r} needs two or more failures")
+    if not isinstance(cases, list) or not cases:
+        raise ValueError(f"Combination {section['name']!r} requires cases")
+    rows: list[dict[str, Any]] = []
+    for index, case in enumerate(cases):
+        location = f"Combination {section['name']!r} case {index}"
+        if not isinstance(case, dict):
+            raise ValueError(f"{location} must be a mapping")
+        unknown = set(case) - _COMBINATION_CASE_META
+        if unknown:
+            raise ValueError(f"{location} has unknown fields: {sorted(unknown)}")
+        if ("inject" in case) == ("schedule" in case):
+            raise ValueError(f"{location} requires one of inject or schedule")
+        if not case.get("root_causes"):
+            raise ValueError(f"{location} requires non-empty root_causes")
+        row: dict[str, Any] = {
+            "scenario": scenario_name,
+            **{key: case[key] for key in CASE_PROFILE_FIELDS if key in case},
+            "root_causes": case["root_causes"],
+        }
+        if "schedule" in case:
+            row["schedule"] = case["schedule"]
+        else:
+            row["problems"] = list(failures)
+            row["inject"] = case["inject"]
+        rows.append(row)
+    return rows
+
+
 def _load_candidate_file(data: Any, path: str | Path) -> list[dict[str, Any]]:
     if not isinstance(data, dict):
         raise ValueError(f"Invalid candidate file: {path}")
     scenario = data.get("scenario")
     if not isinstance(scenario, dict) or not scenario.get("name"):
         raise ValueError(f"Candidate file requires scenario.name: {path}")
-    if ("failure" in data) == ("healthy" in data):
+    sections = [key for key in ("failure", "combination", "healthy") if key in data]
+    if len(sections) != 1:
         raise ValueError(
-            f"Candidate file requires one failure or healthy section: {path}"
+            f"Candidate file requires one failure, combination, or healthy "
+            f"section: {path}"
         )
     scenario_name = str(scenario["name"])
     expanded: list[dict[str, Any]] = []
-    if "healthy" in data:
+    if "combination" in data:
+        try:
+            expanded = combination_rows(scenario_name, data["combination"])
+        except ValueError as exc:
+            raise ValueError(f"{exc}: {path}") from exc
+    elif "healthy" in data:
         healthy = data["healthy"]
         if not isinstance(healthy, dict) or set(healthy) != {"variants"}:
             raise ValueError(f"Invalid healthy candidate section: {path}")
@@ -439,11 +494,13 @@ def load_candidate_catalog(
     if not files:
         raise ValueError(f"Candidate pool has no YAML files: {path}")
     if env or failure:
-        # Generated catalogs use <scenario>/<failure>.yaml.
+        # Generated catalogs use <scenario>/<failure>.yaml and
+        # <scenario>/combinations/<combination>.yaml.
         files = [
             p
             for p in files
-            if (not env or p.parent.name == env) and (not failure or p.stem == failure)
+            if (not env or p.relative_to(pool_dir).parts[0] == env)
+            and (not failure or p.stem == failure)
         ]
     rows: list[dict[str, Any]] = []
     seen_ids: set[str] = set()

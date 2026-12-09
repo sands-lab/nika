@@ -968,6 +968,10 @@ class LinkCapacityBottleneck(ProblemBase):
                 reverse.append(_link_row(ctx, row, *peer))
         return unique(rows + [row for row in reverse if row is not None])
 
+    @classmethod
+    def validate_combined_inject(cls, ctx, inject):
+        """Another failure can move traffic onto an otherwise idle circuit."""
+
     symptom_desc = "Users report slow throughput across a link."
 
     def __init__(self, scenario_name: str | None, **kwargs):

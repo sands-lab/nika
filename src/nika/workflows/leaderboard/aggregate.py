@@ -190,7 +190,11 @@ def _aggregate_release_tasks(result, trials, *, task_rows, trials_per_task):
         metadata[key] = {k: row[k] for k in DATASET_METADATA_FIELDS if k in row}
         metadata[key].setdefault(
             "slice",
-            "healthy" if row["problem"] == "healthy" else "core",
+            "healthy"
+            if row["problem"] == "healthy"
+            else "multi_fault"
+            if "+" in row["problem"]
+            else "core",
         )
     for trial in trials:
         if trial.case_key not in metadata:
@@ -281,6 +285,9 @@ def _aggregate_release_tasks(result, trials, *, task_rows, trials_per_task):
             rates.append(mean(1 - float(t.metrics["detection_score"]) for t in scored))
     result.healthy_false_positive_rate = mean(rates) if rates else None
     result.healthy_mean_detection_score = average(healthy, "detection_score") or 0.0
+    result.multi_fault_mean_rca_f1 = average(
+        [k for k in main if metadata[k].get("slice") == "multi_fault"], "rca_f1"
+    )
     faults = [k for k in main if metadata[k].get("slice", "core") != "healthy"]
     result.fault_mean_rca_f1 = average(faults, "rca_f1") or 0.0
     result.fault_mean_localization_f1 = average(faults, "localization_f1") or 0.0
@@ -418,7 +425,10 @@ def metrics_nearly_equal(a: AggregatedMetrics, b: AggregatedMetrics) -> list[str
             issues.append(
                 f"metrics.{field}: expected {getattr(a, field)!r}, got {getattr(b, field)!r}"
             )
-    # Older packages omit this additive metric.
+    # Older packages omit these additive metrics.
+    left, right = a.multi_fault_mean_rca_f1, b.multi_fault_mean_rca_f1
+    if right is not None and not _nearly_equal(left, right):
+        issues.append(f"metrics.multi_fault_mean_rca_f1: expected {left}, got {right}")
     left, right = a.case_consistency, b.case_consistency
     if any(value is not None and not isfinite(value) for value in (left, right)) or (
         left is not None and right is not None and abs(left - right) > _FLOAT_TOL

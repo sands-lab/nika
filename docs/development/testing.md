@@ -431,12 +431,20 @@ uv run pytest tests/nika/service/pingmesh/test_integration.py::KatharaPingMeshIn
 | `test_symptom_contracts.py` | none | Symptom contract registry + gray probe unit coverage |
 | `test_scenario_failure_compat.py` | Kathara | Parametrized scenario and failure compatibility sweeps (inject + verify) |
 | `test_pmtu_blackhole_combo.py` | Kathara | MTU + Frag Needed filter black-hole combo |
+| `test_failure_combinations_e2e.py` | Kathara + Containerlab | Live check of each tested multi-fault catalog task: each failure alone, both together, recovery of each, and Oracle diagnosis |
 | `test_failure_e2e.py` | Kathara + Containerlab | Parametrized inject, artifact verification, symptom evaluation, and recovery; core cases include sender resource contention |
 | `test_web_dos_attack.py` | Kathara | Web DoS: separate verify-only and symptom suites |
 
 ```shell
 uv run pytest tests/nika/problems/test_symptom_contracts.py -v
 uv run pytest tests/nika/problems/test_failure_inject_contract.py -v
+```
+
+To check one multi-fault catalog task, select it by combination, environment, and device profile; run the tasks one at a time:
+
+```shell
+uv run pytest tests/nika/problems/test_failure_combinations_e2e.py --collect-only -q
+uv run pytest "tests/nika/problems/test_failure_combinations_e2e.py::TestFailureCombinations::test_task_holds_on_a_live_network[pmtud_black_hole-dc_clos-default]" -v
 ```
 
 Artifact `verify_fault` gates `nika failure inject`. Symptom checks use the unified test API `nika.validation.symptom.evaluate_symptom` (per-failure contracts + custom handlers). User workflows must not import that package. Gray/statistical failures use heavier probes inside `evaluate_symptom`. Every failure declares a probe that measures its effect.

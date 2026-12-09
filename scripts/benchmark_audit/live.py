@@ -68,7 +68,12 @@ _SYMPTOM_STAGES = frozenset({"symptom", "persistence_symptom", "final_symptom"})
 
 
 def declared_probe(fault: str) -> str:
-    """Return the symptom probe the fault class declares, or ``undeclared``."""
+    """Return the symptom probe the fault class declares, or ``undeclared``.
+
+    A multi-fault task (``a+b``) is observed through its catalog combination.
+    """
+    if "+" in fault:
+        return "combination"
     contract = get_symptom_contract(fault)
     return contract.probe if contract is not None else "undeclared"
 
@@ -699,17 +704,25 @@ def _sham_oracle_stage(
     session_id: str,
     fault: str,
     inject: dict[str, Any],
+    *,
+    planned: dict[str, dict[str, Any]] | None = None,
 ) -> StageResult:
-    """Run the fault's playbook on the healthy lab. It must not confirm."""
+    """Run the fault's playbook on the healthy lab. It must not confirm.
+
+    ``planned`` maps the instance keys of a multi-fault task's placements to
+    their parameters; every placement's playbook then runs on the healthy lab.
+    """
+    plan = planned if planned is not None else {fault: inject}
 
     def diagnose() -> StageResult:
-        _path, result = _run_oracle(session_id, planned={fault: inject})
+        _path, result = _run_oracle(session_id, planned=plan)
         faults = _fault_summaries(result)
         evidence = {"faults": faults}
         if (
-            {item.get("fault_type") for item in faults} != {fault}
+            {item.get("fault_type") for item in faults}
+            != {key.split("[", 1)[0] for key in plan}
             or any(item.get("error") for item in faults)
-            or len(faults) != 1
+            or len(faults) != len(plan)
         ):
             return _stage(
                 "sham_oracle", "no_evidence", "the playbook did not run", evidence
@@ -970,6 +983,219 @@ def neighbor_stage(checks, skipped):
     )
 
 
+def _member_row(row: dict[str, Any], fault: str, inject: dict[str, Any]):
+    """One placement of a multi-fault task as a single-fault row."""
+    deployment = {
+        key: row[key]
+        for key in (
+            "scenario",
+            "topo_size",
+            "topo",
+            "igp",
+            "bgp_mode",
+            "rpki",
+            "backend",
+            "device_profile",
+            "traffic",
+            "telemetry",
+        )
+        if row.get(key) is not None
+    }
+    return {**deployment, "problem": fault, "inject": dict(inject)}
+
+
+def combination_neighbor_stages(row: dict[str, Any]) -> list[StageResult]:
+    """One look-alike control per placement, named ``neighbor_oracle:<key>``.
+
+    Each placement's playbook runs on fresh labs carrying a look-alike failure
+    instead, and must not confirm. Failure types active in the task are not
+    look-alikes of its members.
+    """
+    from nika.problems.combinations import row_members
+
+    members = row_members(row)
+    active = {fault for fault, _, _ in members}
+    stages = []
+    for fault, key, inject in members:
+        source = _member_row(row, fault, inject)
+
+        def control(source=source) -> StageResult:
+            targets, skipped = neighbor_rows(source, active)
+            checks = {
+                identity_from_row(target).key(): _timed(
+                    "neighbor_oracle",
+                    lambda target=target: fallback_check(source, target),
+                )
+                for target in targets
+            }
+            return neighbor_stage(checks, skipped)
+
+        stage = _timed(f"neighbor_oracle:{key}", control)
+        stage.stage = f"neighbor_oracle:{key}"
+        stages.append(stage)
+    return stages
+
+
+def _combination_leak_scan(net_env: Any, faults: list[str]) -> Any:
+    """A leak scan whose tokens name every failure type of the task."""
+    from nika.audit.leaks import fault_tokens
+    from scripts.benchmark_audit.agent_view import GENERIC_TOKENS, leak_scan_for
+
+    scan = leak_scan_for(net_env, faults[0])
+    tokens = [token for fault in faults for token in fault_tokens(fault)]
+    scan.pattern = "|".join([*GENERIC_TOKENS, *dict.fromkeys(tokens)])
+    return scan
+
+
+def _audit_combination(
+    session_id: str,
+    session: Any,
+    row: dict[str, Any],
+    net_env: Any,
+    stages: list[StageResult],
+    view: Callable[[str], StageResult],
+) -> None:
+    """Run the catalog intervention matrix, then the authored timeline.
+
+    The matrix injects each placement alone, all together, and recovers each,
+    reading the combination's joint or masked relation. The timeline then
+    injects the task as a trial does, for the artifact, leak, relation, and
+    Oracle stages. Member parameters stay on the controller.
+    """
+    from nika.problems.combinations import (
+        check_multi_fault_task,
+        combination_for_row,
+        get_combination,
+        task_placement,
+    )
+    from nika.runtime.factory import resolve_backend
+    from nika.schedule import schedule_for_task
+    from nika.workflows.schedule import SessionScheduler
+    from tests.support.combination_e2e import build_combination_matrix
+
+    release = getattr(session, "benchmark_version", None)
+    check_multi_fault_task(row, release)
+    name = combination_for_row(row, release)
+    if name is None:
+        stages.append(
+            _stage(
+                "combination_matrix",
+                "unsupported",
+                "the task matches no tested catalog combination",
+            )
+        )
+        return
+    combination = get_combination(name)
+    placement = task_placement(row)
+    problem_kwargs = dict(getattr(session, "scenario_params", None) or {})
+    problem_kwargs.setdefault("backend", resolve_backend(session))
+    evidence: dict[str, Any] = {"combination": name}
+    stages.append(_sham_oracle_stage(session_id, name, {}, planned=placement))
+    stages.append(view("baseline_agent_view"))
+
+    matrix: Any = None
+
+    def interventions() -> StageResult:
+        nonlocal matrix
+        # The matrix reads every member's healthy baseline before injecting.
+        matrix = build_combination_matrix(combination, row, problem_kwargs, evidence)
+        matrix.run()
+        evidence["mode"] = matrix.check.mode
+        return _stage("combination_matrix", "pass", evidence=evidence)
+
+    stages.append(_timed("combination_matrix", interventions))
+    if stages[-1].status != "pass":
+        stages.append(_timed("final_lab", lambda: _lab_stage("final_lab", net_env)))
+        return
+
+    faults = list(dict.fromkeys(combination.failures))
+    scan: Any = None
+    scan_error = "the pre-inject snapshot did not run"
+    try:
+        scan = _combination_leak_scan(net_env, faults)
+        scan.capture_before()
+    except Exception as exc:  # noqa: BLE001 - recorded by the leak stage
+        scan, scan_error = None, f"{type(exc).__name__}: {exc}"
+
+    def leak() -> dict[str, Any]:
+        if scan is None:
+            raise RuntimeError(scan_error)
+        return scan.capture_after_and_diff()
+
+    scheduler = SessionScheduler(
+        session_id,
+        schedule_for_task(row, release),
+        traffic=row.get("traffic"),
+        expected_root_causes=row.get("root_causes"),
+    )
+    try:
+
+        def timeline() -> StageResult:
+            scheduler.prepare()
+            scheduler.start()
+            scheduler.wait_agent_start()
+            return _stage(
+                "timeline",
+                "pass",
+                evidence={
+                    "schedule": scheduler.plan.case_value(),
+                    **scheduler.status(),
+                },
+            )
+
+        stages.append(_timed("timeline", timeline))
+        if stages[-1].status == "pass":
+            stages.append(
+                _timed(
+                    "inject_artifact",
+                    lambda: _artifact_stage(
+                        "inject_artifact", scheduler.recheck_artifact()
+                    ),
+                )
+            )
+            # Read right after the timeline, before the relation probes run.
+            stages.append(_leak_stage(leak))
+
+            def relation() -> StageResult:
+                # The relation is read on the timeline's injection with the
+                # healthy baselines the matrix captured.
+                if matrix.check.mode == "masked":
+                    matrix.expect_masked(
+                        "timeline", combination.instance_keys[0], False
+                    )
+                else:
+                    matrix.expect_outage("timeline", True)
+                return _stage(
+                    "symptom",
+                    "pass",
+                    evidence={
+                        "mode": matrix.check.mode,
+                        **{
+                            key: value
+                            for key, value in evidence.items()
+                            if key.startswith("timeline")
+                        },
+                    },
+                )
+
+            stages.append(_timed("symptom", relation))
+            stages.append(_oracle_stage(session_id, expected_faults=set(faults)))
+    finally:
+
+        def recover() -> StageResult:
+            scheduler.close()
+            return _stage("recovery", "pass", evidence=scheduler.status())
+
+        stages.append(_timed("recovery", recover))
+    stages.append(_timed("final_lab", lambda: _lab_stage("final_lab", net_env)))
+
+
+def _member_count(row: dict[str, Any]) -> int:
+    from nika.workflows.benchmark.multi_fault import row_member_problems
+
+    return len(row_member_problems(row))
+
+
 def audit_open_session(
     session_id: str, row: dict[str, Any], *, reverse=(), defer_neighbors=False
 ) -> CaseAudit:
@@ -1036,6 +1262,12 @@ def audit_open_session(
             max(0.0, PERSISTENCE_WAIT_SEC + FINAL_WAIT_SEC - (time.monotonic() - clock))
         )
         stages.append(_timed("final_lab", lambda: _lab_stage("final_lab", net_env)))
+        return done()
+
+    if _member_count(row) > 1:
+        _audit_combination(session_id, session, row, net_env, stages, view)
+        if not defer_neighbors:
+            stages.extend(combination_neighbor_stages(row))
         return done()
 
     cls = get_problem_class(fault)
@@ -1206,7 +1438,9 @@ def audit_case(row, *, reverse=(), shared=()):
     """Audit one deployment, then collect any controls absent from the batch."""
     with deployed(row) as sid:
         audit = audit_open_session(sid, row, reverse=reverse, defer_neighbors=True)
-    if not is_healthy_case(row["problem"]):
+    if _member_count(row) > 1:
+        audit.stages.extend(combination_neighbor_stages(row))
+    elif not is_healthy_case(row["problem"]):
         targets, skipped = neighbor_rows(row, shared)
         checks = {
             actual: _stage(

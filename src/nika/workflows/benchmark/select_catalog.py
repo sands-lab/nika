@@ -13,9 +13,11 @@ from nika.net_env.net_env_pool import (
     deployment_needs_licensed_images,
     list_all_net_envs,
 )
-from nika.workflows.benchmark.candidate_context import collapse_candidates
+from nika.problems.combinations import check_multi_fault_task, combination_for_row
+from nika.workflows.benchmark.candidate_context import collapse_candidates, row_to_case
 from nika.workflows.benchmark.coverage_report import build_coverage_report
 from nika.workflows.benchmark.load_config import load_candidate_catalog
+from nika.workflows.benchmark.multi_fault import row_member_problems
 from nika.workflows.benchmark.pool_audit import eligible_candidates
 from nika.workflows.benchmark.selection import select_benchmark_cases
 
@@ -51,6 +53,10 @@ def write_selected_catalog(
         )
     ]
 
+    # Tested combination tasks pass through unsampled; the coverage-guided
+    # selector and its contract apply to single-fault and healthy tasks.
+    multi_fault = [row for row in candidates if len(row_member_problems(row)) > 1]
+    candidates = [row for row in candidates if len(row_member_problems(row)) <= 1]
     cases, _ = select_benchmark_cases(candidates, seed=seed)
     coverage = build_coverage_report(
         selected_cases=cases,
@@ -61,6 +67,16 @@ def write_selected_catalog(
             f"Selected cases violate benchmark contract: {coverage['selection_contract']}"
         )
 
+    for row in multi_fault:
+        check_multi_fault_task(row)
+        name = combination_for_row(row)
+        if name is None:
+            raise ValueError(
+                f"Candidate {row.get('candidate_option_id')} is not a tested "
+                "catalog combination"
+            )
+        cases.append({**row_to_case(row), "slice": "multi_fault", "combination": name})
+    coverage["multi_fault_tasks"] = len(multi_fault)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
         yaml.safe_dump(

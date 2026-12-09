@@ -66,7 +66,7 @@ class TaskInfo(_Reply):
     trial number.
     """
 
-    slice: Literal["core", "healthy", "vendor_twin"] | None = Field(
+    slice: Literal["core", "healthy", "vendor_twin", "multi_fault"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     router_platform: str | None = Field(

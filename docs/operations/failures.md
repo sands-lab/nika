@@ -112,6 +112,9 @@ On Containerlab, link failures (`link_down`, `link_flap`, `link_capacity_bottlen
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | BGP ASN mismatch | `bgp_asn_misconfig` | **BGP** | `host_name` | Changes the local ASN on the running BGP instance (FRR, SR Linux, IOS XR, RouterOS, or SONiC) and keeps the startup file in agreement. | Peers reject or reset sessions because the configured remote AS no longer matches. | Running configuration contains the changed ASN. | [RFC 4271, A Border Gateway Protocol 4 (BGP-4)](#source-bgp_asn_misconfig-1) |
 | BGP maximum-prefix exceeded | `bgp_max_prefix_exceeded` | **ISP eBGP** (`isp_abilene` or `isp_geant` with `--bgp-mode ebgp`) | `receiver_name`, `peer_name`, optional `neighbor_ip` / `maximum_prefix` / `flood_count` | On the receiver, configures a low `maximum-prefix` for the chosen eBGP neighbor, permits a `198.19.0.0/16` flood space in the BGP policy of every BGP router, then has the peer advertise many scattered, non-sequential `/24` more-specifics (deterministic per session) so received count exceeds the limit. Does not shut the session directly. Inspired by the [Optus 2023 BGP maximum-prefix outage discussion](https://blog.apnic.net/2023/11/23/call-the-routing-police/). Runs on Kathara FRR, Containerlab SONiC through FRR, and native IOS XR and RouterOS prefix-limit operations. Containerlab ISP environments have no customer site, so there the failure tears down the session without stranding a customer route. Benchmark rows target the session that carries the scenario's customer-site route (plain eBGP ISP environments attach `cust_<provider>`, whose prefix its provider announces only on that session). | FRR tears down the eBGP session. The customer route leaves the receiver's AS, so the customer site loses its sessions to the web service there; business routes detour through another link or AS. The peer also advertises the flood more-specifics on its other BGP sessions, so other routers learn them. | Session not Established; neighbor/log evidence of maximum-prefix. GT labels both `node/{receiver}` and `node/{peer}`. | [RFC 4486, Subcodes for BGP Cease Notification Message](#source-bgp_max_prefix_exceeded-1) |
+| BGP maximum-prefix limit too low | `bgp_max_prefix_limit_low` | **ISP eBGP** (`isp_*` with `--bgp-mode ebgp`; Kathara FRR) (combination member only) | `receiver_name`, `peer_name`, optional `neighbor_ip`, `maximum_prefix` | Sets one session's terminating limit at its current received count or one above it. | Control-plane evidence: the session stays Established with at most one prefix of headroom. | The configured limit matches the captured normal count; recovery restores the original limit. GT labels the receiver. | [RFC 7454, BGP Operations and Security](#source-bgp_max_prefix_limit_low-1) |
+| BGP prefix surge | `bgp_prefix_surge` | **ISP eBGP** (`isp_*` with `--bgp-mode ebgp`; Kathara FRR) (combination member only) | `receiver_name`, `peer_name`, optional `neighbor_ip`, `flood_count` | Adds scattered `/24` announcements from `198.19.0.0/16` at the peer. Applies the supporting import/export permit to every BGP router. | Receiving tables grow; sessions with headroom stay Established. | The peer originates the additional routes; the symptom check compares the receiver's table with its healthy count. Recovery withdraws only these advertisements and supporting permits. GT labels the peer. | [Australian Senate, Chapter 2: The Optus network outage](#source-bgp_prefix_surge-1) |
+| RPKI origin validation not enforced | `bgp_rov_not_enforced` | **RPKI** (`isp_abilene_ebgp_rpki`, `isp_geant_ebgp_rpki`) (combination member only) | `host_name` (defaults to the ROV observer) | Removes the invalid-deny sequence from BGP-IN on the ROV router. Keeps the RTR session and remaining import policy intact. Recovery restores the captured sequence and checks the complete policy. | Latent control-plane fault: the attached import policy no longer rejects RPKI-invalid routes while the cache remains connected. Alone, it leaves traffic unchanged. Combined with an invalid-origin leak, it admits invalid paths. | The invalid-deny sequence is absent, the remaining policy matches the snapshot, imports remain attached, and the cache is connected. GT labels the ROV router. | [RFC 6811, BGP Prefix Origin Validation](#source-bgp_rov_not_enforced-1); [FRR BGP documentation, Validating BGP Updates](#source-bgp_rov_not_enforced-2); [Cloudflare, How Verizon and a BGP Optimizer Knocked Large Parts of the Internet Offline Today](#source-bgp_rov_not_enforced-3) |
 | BGP blackhole community leak | `bgp_blackhole_community_leak` | **`isp_abilene_ebgp_rtbh`, `isp_dfn-bwin_ebgp_rtbh`** | `host_name` (leaker from inventory) | Adds the RTBH provider blackhole community on the leaker AS export policy toward AS3 for a legitimately originated prefix. Kathara+FRR only. Inspired by [IMC 2018 RTBH without prefix hijacking](https://dl.acm.org/doi/10.1145/3278532.3278557). | AS3 installs discard forwarding for the prefix; data-plane probes fail; BGP sessions stay Established; origin ASN unchanged. | Origin preserved; community present on AS3; RTBH forwarding active; sessions Established. Test-path probes check that the observer loses reachability. `host_name` must equal the profile leaker. | [RFC 5635, Remote Triggered Black Hole Filtering with uRPF](#source-bgp_blackhole_community_leak-1) |
 | RPKI-invalid BGP route leak | `bgp_rpki_invalid_route_leak` | **RPKI** (`isp_abilene_ebgp_rpki`, `isp_geant_ebgp_rpki`) | `host_name` (leaker from inventory) | AS65001 originates the content prefixes under matching ROAs; the leaker AS routes copies internally and denies them on eBGP export. Flips the leaking border router's BGP-OUT deny to permit, so it announces those prefixes with its own origin ASN next to the valid origin. Requires Kathara+FRR+Routinator. Inspired by [APNIC analysis of a route leak](https://blog.apnic.net/2025/05/06/analysis-of-a-route-leak/). | Peers of the leaker hold a second, RPKI-invalid origin for each prefix (MOAS); ROV observers reject it; sessions stay Established. | Every leaker-AS router has the export permit, and the leaking border router advertises each leak prefix to an eBGP peer. ROV/non-ROV acceptance is checked by the separate symptom probe. `host_name` must equal the profile leaker. GT labels the leaking router, the only one whose export policy inject rewrites. | [RFC 6811, BGP Prefix Origin Validation](#source-bgp_rpki_invalid_route_leak-1) |
 | Missing BGP advertisement | `bgp_missing_route_advertisement` | **BGP** | `host_name`, optional `prefix` / symptom probe fields | On ISP, targets a BGP originator and withdraws its originated prefix via FRR `no network` (OSPF untouched). Clos-style FRR environments remove BGP `network` statements from the running configuration and save it. Enterprise Site Edges disable BGP VRF `redistribute connected`. Containerlab SR Linux applies an export-policy withdraw (prefers `prefix` when set). IOS XR, RouterOS, and SONiC withdraw through their BGP network operations. | Peers stay reachable while they lose the selected prefix; IGP stub paths remain up. | FRR BGP config lacks the advertisement (or redistribute), SR Linux applies the withdrawal policy, or the platform no longer lists the prefix. | [FRRouting, BGP Networks](#source-bgp_missing_route_advertisement-1) |
@@ -186,6 +189,8 @@ The task's live test checks corporate access to HQ and guest Internet access. Bo
 The task models a failure pattern from two sources. Google's [*Evolve or Die*](https://research.google/pubs/pub45623/) (SIGCOMM 2016 research paper, sections 5 and 7.1) finds many failures during management operations and describes fallback strategies. Cloudflare's [November 2023 postmortem](https://blog.cloudflare.com/post-mortem-on-cloudflare-control-plane-and-analytics-outage/) (operator incident report, “Designing for Data Center Level Failure” and “Some Products and Features Delayed Restart”) reports dependencies missed by incomplete facility failure tests and recovery procedures that teams had not fully tested.
 
 The task remains outside the working pool and published releases. Incorporating it changes evaluation conditions and requires a new benchmark revision under the [versioning policy](../../VERSIONING.md).
+
+The catalog task `standby_tunnel_key_exposed` in [Failure combinations](#failure-combinations) pairs the same failures and fails the primary link after the standby error.
 
 ### Service Networking
 
@@ -271,12 +276,448 @@ Release `0.1.0` recovery removes the queue and stops its burst senders. The engi
 | Root cause | Failure ID | Scenarios | Parameters | Injection method | Trigger and signal | Verification evidence | Sources |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | ARP cache poisoning | `arp_cache_poisoning` | **Host L2**, `min3clos` | `host_name`, `fake_mac=00:11:22:33:44:55` | Clears existing neighbor entries (including `nud permanent` gateway mappings), installs a permanent neighbor that maps the default gateway to the fake MAC, and installs a netdev egress nftables drop for that forged MAC (required when P4 leaves ignore Ethernet dst on point-to-point host links; inet output cannot match L2 on locally generated packets). The extra drop is used only when the original neighbor was permanent and the environment's routers ignore Ethernet destination. Otherwise the wrong neighbor mapping acts alone; `sdn_l3_clos` leaves enforce destination MAC. | Off-subnet traffic from the target is sent toward the wrong L2 destination and does not leave the host usefully. | The gateway neighbor entry shows the fake MAC. | [RFC 5227, IPv4 Address Conflict Detection](#source-arp_cache_poisoning-1) |
-| BGP hijacking | `bgp_hijacking` | **BGP** | `host_name`, `target_network` optional | Makes an FRR, IOS XR, RouterOS, or SONiC router originate an unauthorized prefix and answer for it from a loopback. It runs on Kathara and on Containerlab SONiC routers; SR Linux has no implementation, and `min3clos` is excluded because its eBGP sessions accept no routes. On `enterprise_branch`, `hq_edge` originates another branch's CORP /24: hubs accept nothing longer than /24 from the overlay, and a branch's own /24 keeps winning at the hubs as the older path. On ISP labs with BGP, a router originates another router's business prefix inside its AS. Rows keep hijacks that win at a router whose stub holds sessions to that prefix's service. | BGP peers select the injected route when policy and prefix selection permit it. On `enterprise_branch`, HQ and every other branch send the victim branch's CORP traffic to `hq_edge`. On Kathara ISP labs, the observer's service sessions end at the hijacker and are refused; on Containerlab ISP labs, the observer stub's traffic to the prefix ends at the hijacker. | The router advertises the prefix; FRR also has the loopback address. | [FRRouting, BGP Networks](#source-bgp_hijacking-1) |
+| BGP hijacking | `bgp_hijacking` | **BGP** | `host_name`, `target_network` optional, `variant=prefix` (`prefix` or `rpki_invalid_origin`) | Makes an FRR, IOS XR, RouterOS, or SONiC router originate an unauthorized prefix and answer for it from a loopback. It runs on Kathara and on Containerlab SONiC routers; SR Linux has no implementation, and `min3clos` is excluded because its eBGP sessions accept no routes. On `enterprise_branch`, `hq_edge` originates another branch's CORP /24: hubs accept nothing longer than /24 from the overlay, and a branch's own /24 keeps winning at the hubs as the older path. On ISP labs with BGP, a router originates another router's business prefix inside its AS. Rows keep hijacks that win at a router whose stub holds sessions to that prefix's service. The `rpki_invalid_origin` variant, used by failure combinations on the named RPKI scenarios, exports the leaker router's prefixes with an origin that the covering ROA does not authorize. | BGP peers select the injected route when policy and prefix selection permit it. On `enterprise_branch`, HQ and every other branch send the victim branch's CORP traffic to `hq_edge`. On Kathara ISP labs, the observer's service sessions end at the hijacker and are refused; on Containerlab ISP labs, the observer stub's traffic to the prefix ends at the hijacker. ROV peers reject the invalid-origin variant while non-ROV peers learn it. | The router advertises the prefix; FRR also has the loopback address. | [FRRouting, BGP Networks](#source-bgp_hijacking-1); [RFC 6811, BGP Prefix Origin Validation](#source-bgp_hijacking-2) |
 | DHCP spoofing | `dhcp_spoofed_dns` | **DHCP** | `host_name`, `host_name_2`, `wrong_dns` optional (derived unused address) | Changes the DNS option on the legitimate DHCP server and renews leases; no rogue server sends forged DHCP packets. | Renewed clients send queries to the wrong resolver while direct IP traffic can work. | `dhcpd.conf` contains the spoofed DNS option. | [RFC 2132, DHCP Options and BOOTP Vendor Extensions](#source-dhcp_spoofed_dns-1) |
 | DHCP spoofing | `dhcp_spoofed_gateway` | **DHCP** | `host_name`, `host_name_2` | Changes the legitimate DHCP server's target subnet router option to an address ending in `.254`, then renews leases. | Renewed clients lose off-subnet traffic while local LAN traffic can work. | `dhcpd.conf` contains the spoofed router option. | [RFC 2132, DHCP Options and BOOTP Vendor Extensions](#source-dhcp_spoofed_gateway-1) |
 | DHCP spoofing | `dhcp_spoofed_subnet` | **DHCP** | `host_name`, `host_name_2`, `subnet` optional, `wrong_netmask=255.255.255.252` | Adds a spoofed `option subnet-mask` to the client's subnet declaration on the legitimate server and renews leases. The declaration stays. | Renewed clients get an address with a prefix that excludes their gateway, so off-subnet traffic fails. | The subnet declaration exists once and its `option subnet-mask` equals `wrong_netmask`. | [RFC 2132, DHCP Options and BOOTP Vendor Extensions](#source-dhcp_spoofed_subnet-1) |
 | TCP SYN flood | `tcp_syn_flood_attack` | `p4_dc_gateway` | `attacker_device`, `target_ip`, `target_port=80`, `rate_pps=1000`, `duration` (accepted, no timer), `flows=100`, `seed` | Starts deterministic SYN-only 5-tuples from one seeded external client without changing the Bloom-filter threshold. Based on [Tracking Network Flows with P4, Sections VII–VIII, paper pages 28–30](https://pure.uva.nl/ws/files/42163153/Tracking_Network_Flows_with_P4.pdf). | At the default settings, the attacker is configured to send about 1000 SYNs per second across 100 five-tuples for the whole trial; SYN/non-SYN imbalance and half-open pressure increase while legitimate target connections degrade. | At least one configured SYN-generator process runs, and the INT collector is alive with a fresh report file. Bloom-filter imbalance and independent-client health require separate symptom checks. | [RFC 4987, TCP SYN Flooding Attacks and Common Mitigations](#source-tcp_syn_flood_attack-1) |
 | Service DoS | `web_dos_attack` | **HTTP** | `host_name`, `attacker_device`, optional `observer_device`/`probe_url`/`attack_url`; load and probe controls | Starts parallel ApacheBench download workers and a slow-header connection pool against the same service endpoint. The injector records an HTTP baseline from an independent observer and waits for worker, process, and target-connection evidence. | HTTP error rate, median latency, or p95 latency can rise from the healthy baseline while attack connections consume server capacity. | The configured worker loops, at least one `ab` process, and a slow-header client run. The target connection count meets `max(2, min(20, slow_connections / 2))` with integer division. HTTP degradation is checked separately against baseline; recovery stops failure-owned processes. | [cPanel, How to Mitigate Slowloris Attacks](#source-web_dos_attack-1) |
+
+## Failure combinations
+
+A multi-fault task injects two or more failure placements in one network. A task may place the same failure on two resources. Repeated placements use `failure[1]` and `failure[2]` keys in the injection map; the failure IDs stay unchanged.
+
+`bgp_max_prefix_limit_low`, `bgp_prefix_surge`, and `bgp_rov_not_enforced` are combination members. Generation and selection reject single-fault tasks for these failures. Multi-fault tasks form one category in reports, whatever their failures are.
+
+A benchmark release contains only the tested multi-fault tasks in [`cases.yaml`](../../src/nika/problems/combinations/cases.yaml). Each task fixes its scenario, deployment, and every failure's parameters, and its failures have a public source for occurring together, recorded with the task and listed below. The live test in [`test_failure_combinations_e2e.py`](../../tests/nika/problems/test_failure_combinations_e2e.py) checks each task: each failure alone, all failures together, recovery of each, and an [Oracle](../benchmarks/oracle-solver.md) run that confirms every failure. `nika benchmark generate` writes these tasks to `pool/<scenario>/combinations/<name>.yaml`, and release validation rejects any other multi-fault task. Where the order matters, a task injects the first failure at `0s`, the others at `trigger_at`, and starts diagnosis after `settle`, once the network has converged.
+
+Benchmark files outside a release may combine any registered failures. Before deploying such a task, NIKA checks that each failure is compatible with the deployment and that its parameters fit its schema and the topology, so the injections run. It does not check that the failures produce a joint symptom; test that separately.
+
+<!-- combination-sources:start -->
+| Combination | Failures | Tested deployments | Description | Sources |
+| --- | --- | --- | --- | --- |
+| `bgp_transport_masks_asn` | `bgp_asn_misconfig`, `bgp_acl_block` | `dc_clos` (default); `dc_clos` (routeros); `isp_dfn-bwin` (nokia_srlinux) | A router's BGP TCP filter keeps its sessions from reaching the OPEN exchange that would reveal its misconfigured local AS. | [RFC 4271, A Border Gateway Protocol 4 (BGP-4)](#combination-source-bgp_transport_masks_asn-1); [RFC 4271, A Border Gateway Protocol 4 (BGP-4)](#combination-source-bgp_transport_masks_asn-2) |
+| `bottleneck_masks_receive_window` | `tcp_receive_window_limited`, `link_capacity_bottleneck` | `enterprise_branch` (default) | A bottleneck on the sender's link caps a transfer below the rate the receiver's small TCP window allows. | [RFC 6349, Framework for TCP Throughput Testing](#combination-source-bottleneck_masks_receive_window-1); [RFC 6349, Framework for TCP Throughput Testing](#combination-source-bottleneck_masks_receive_window-2) |
+| `ingress_class_masks_target_port` | `k8s_service_target_port_mismatch`, `k8s_ingress_class_mismatch` | `k8s_lab` (default) | An Ingress claimed by no controller answers 404 before its Service's wrong target port can show as a gateway error. | [Kubernetes, Ingress](#combination-source-ingress_class_masks_target_port-1); [Kubernetes, Debug Services](#combination-source-ingress_class_masks_target_port-2) |
+| `latent_adjacency_cut` | `ospf_hello_interval_mismatch`, `link_down` | `campus_lan` (default); `campus_lan` (iosxr); `campus_lan` (routeros) | An OSPF adjacency lost to a hello timer mismatch stays hidden until the other link of the same cut fails. | [Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016)](#combination-source-latent_adjacency_cut-1); [Evolve or Die: High-Availability Design Principles Drawn from Google's Network Infrastructure (SIGCOMM 2016)](#combination-source-latent_adjacency_cut-2) |
+| `latent_network_type_cut` | `ospf_network_type_mismatch`, `link_down` | `campus_lan` (default); `campus_lan` (routeros) | An OSPF link whose network types disagree drops out of SPF and stays hidden until the other link of the same cut fails. | [Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016)](#combination-source-latent_network_type_cut-1); [Cisco, Troubleshoot Open Shortest Path First Route Database Issues](#combination-source-latent_network_type_cut-2) |
+| `pmtud_black_hole` | `mtu_mismatch`, `icmp_frag_needed_filter_misconfiguration` | `dc_clos` (default); `dc_clos` (routeros) | A router's lowered MTU on a routed link and its filter on ICMP Fragmentation Needed together silently drop large DF packets. | [RFC 2923, TCP Problems with Path MTU Discovery](#combination-source-pmtud_black_hole-1); [Path MTU discovery in practice (Cloudflare)](#combination-source-pmtud_black_hole-2) |
+| `policy_gap_exposed_by_uplink_loss` | `bgp_session_policy_missing`, `link_down` | `dc_clos` (iosxr); `dc_clos` (routeros) | A leaf's eBGP session without usable policy stays hidden until its other uplink fails. | [RFC 8212, Default External BGP Route Propagation Behavior without Policies](#combination-source-policy_gap_exposed_by_uplink_loss-1); [Evolve or Die: High-Availability Design Principles Drawn from Google's Network Infrastructure (SIGCOMM 2016)](#combination-source-policy_gap_exposed_by_uplink_loss-2); [Cisco IOS XR, Implementing BGP](#combination-source-policy_gap_exposed_by_uplink_loss-3) |
+| `prefix_surge_trips_low_limit` | `bgp_max_prefix_limit_low`, `bgp_prefix_surge` | `isp_abilene` (frr) | A peer's prefix surge exceeds a session's latent low maximum-prefix limit and disconnects its customer route. | [Australian Senate, Chapter 2: The Optus network outage](#combination-source-prefix_surge_trips_low_limit-1); [RFC 7454, BGP Operations and Security](#combination-source-prefix_surge_trips_low_limit-2) |
+| `redundant_links_both_lost` | `link_down`, `link_down` | `campus_lan` (default); `campus_lan` (iosxr); `campus_lan` (routeros); `isp_abilene` (sonic); `isp_dfn-gwin` (nokia_srlinux) | Two administratively disabled links that back each other up are lost together, partitioning the nodes behind them. | [Evolve or Die: High-Availability Design Principles Drawn from Google's Network Infrastructure (SIGCOMM 2016)](#combination-source-redundant_links_both_lost-1) |
+| `rov_gap_admits_hijack` | `bgp_rov_not_enforced`, `bgp_hijacking` | `isp_abilene_ebgp_rpki` (frr) | A router whose import policy no longer rejects RPKI-invalid routes installs routes a peer originates with an unauthorized origin. | [How Verizon and a BGP Optimizer Knocked Large Parts of the Internet Offline Today (Cloudflare)](#combination-source-rov_gap_admits_hijack-1); [RFC 6811, BGP Prefix Origin Validation](#combination-source-rov_gap_admits_hijack-2) |
+| `selector_masks_readiness` | `k8s_readiness_probe_misconfig`, `k8s_service_selector_mismatch` | `k8s_lab` (default) | A Service whose selector matches no Pods hides that the Pods behind it fail their readiness probes. | [Kubernetes, Debug Services](#combination-source-selector_masks_readiness-1); [Kubernetes, Pod Lifecycle](#combination-source-selector_masks_readiness-2) |
+| `standby_tunnel_allowed_ips_exposed` | `wireguard_allowed_ips_misconfiguration`, `link_down` | `enterprise_branch` (default); `enterprise_branch` (iosxr); `enterprise_branch` (routeros) | A standby tunnel's AllowedIPs omit a remote prefix, which stays hidden until the primary provider link fails. | [Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016)](#combination-source-standby_tunnel_allowed_ips_exposed-1); [WireGuard, Cryptokey Routing](#combination-source-standby_tunnel_allowed_ips_exposed-2) |
+| `standby_tunnel_key_exposed` | `wireguard_peer_key_misconfiguration`, `link_down` | `enterprise_branch` (default); `enterprise_branch` (iosxr); `enterprise_branch` (routeros) | A standby overlay tunnel's wrong peer key stays hidden until the primary provider link fails. | [Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016)](#combination-source-standby_tunnel_key_exposed-1) |
+| `undersized_backup_exposed` | `link_capacity_bottleneck`, `link_down` | `enterprise_branch` (default); `enterprise_branch` (iosxr) | A branch's standby provider link is provisioned far below the branch's traffic, which shows only after the primary link fails. | [Summary of the Amazon EC2 and Amazon RDS Service Disruption in the US East Region (AWS, April 2011)](#combination-source-undersized_backup_exposed-1); [Summary of the Amazon EC2 and Amazon RDS Service Disruption in the US East Region (AWS, April 2011)](#combination-source-undersized_backup_exposed-2) |
+
+#### `bgp_transport_masks_asn`
+
+<a id="combination-source-bgp_transport_masks_asn-1"></a>
+<details>
+<summary>RFC 4271, A Border Gateway Protocol 4 (BGP-4) (rfc; interaction)</summary>
+
+Source: [RFC 4271, A Border Gateway Protocol 4 (BGP-4)](https://www.rfc-editor.org/rfc/rfc4271.html#section-8.2.2). Location: Section 8.2.2, Connect state. Accessed: 2026-11-12.
+
+> If the TCP connection succeeds (Event 16 or Event 17), the local system checks the DelayOpen attribute prior to processing.
+
+**Correspondence:** A speaker sends OPEN only after its TCP connection succeeds, so a filter on TCP port 179 keeps every session of the router before the OPEN exchange.
+
+**Evidence limits:** The RFC describes the state machine, not a filter combined with an AS error.
+
+</details>
+
+<a id="combination-source-bgp_transport_masks_asn-2"></a>
+<details>
+<summary>RFC 4271, A Border Gateway Protocol 4 (BGP-4) (rfc; interaction)</summary>
+
+Source: [RFC 4271, A Border Gateway Protocol 4 (BGP-4)](https://www.rfc-editor.org/rfc/rfc4271.html#section-6.2). Location: Section 6.2, OPEN Message Error Handling. Accessed: 2026-11-12.
+
+> If the Autonomous System field of the OPEN message is unacceptable, then the Error Subcode MUST be set to Bad Peer AS.
+
+**Correspondence:** The misconfigured local AS is reported only as an OPEN error, which the transport filter prevents.
+
+**Evidence limits:** Same document as the state machine excerpt.
+
+</details>
+
+#### `bottleneck_masks_receive_window`
+
+<a id="combination-source-bottleneck_masks_receive_window-1"></a>
+<details>
+<summary>RFC 6349, Framework for TCP Throughput Testing (rfc; interaction)</summary>
+
+Source: [RFC 6349, Framework for TCP Throughput Testing](https://www.rfc-editor.org/rfc/rfc6349.html#section-3.3.1). Location: Section 3.3.1, Minimum TCP RWND. Accessed: 2026-11-12.
+
+> If a smaller TCP RWND size is used, then the TCP Throughput cannot be optimal.
+
+**Correspondence:** The tighter of the two limits sets throughput: the shaper on the sender's link keeps the transfer below what the receiver's window allows, so the window never fills until the shaper is removed.
+
+**Evidence limits:** RFC 6349 is a test methodology; it does not report incidents with both conditions.
+
+</details>
+
+<a id="combination-source-bottleneck_masks_receive_window-2"></a>
+<details>
+<summary>RFC 6349, Framework for TCP Throughput Testing (rfc; interaction)</summary>
+
+Source: [RFC 6349, Framework for TCP Throughput Testing](https://www.rfc-editor.org/rfc/rfc6349.html#section-3.2.2). Location: Section 3.2.2, Measuring the bottleneck bandwidth. Accessed: 2026-11-12.
+
+> Before any TCP Throughput test can be conducted, bandwidth measurement tests SHOULD be run with stateless IP streams.
+
+**Correspondence:** The method measures the bottleneck separately from TCP, which separates the two limits.
+
+**Evidence limits:** Same methodology document as the window guidance.
+
+</details>
+
+#### `ingress_class_masks_target_port`
+
+<a id="combination-source-ingress_class_masks_target_port-1"></a>
+<details>
+<summary>Kubernetes, Ingress (vendor_documentation; interaction)</summary>
+
+Source: [Kubernetes, Ingress](https://kubernetes.io/docs/concepts/services-networking/ingress/). Location: Prerequisites. Accessed: 2026-11-12.
+
+> You must have an Ingress controller to satisfy an Ingress. Only creating an Ingress resource has no effect.
+
+**Correspondence:** An Ingress whose class no controller handles is not served, so clients never reach the Service whose target port is wrong.
+
+**Evidence limits:** The page describes the missing controller, not an Ingress class that names no installed controller; both leave the Ingress unserved.
+
+</details>
+
+<a id="combination-source-ingress_class_masks_target_port-2"></a>
+<details>
+<summary>Kubernetes, Debug Services (vendor_documentation; co_occurrence)</summary>
+
+Source: [Kubernetes, Debug Services](https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/). Location: Is the Service defined correctly?. Accessed: 2026-11-12.
+
+> Is the `targetPort` correct for your Pods (some Pods use a different port than the Service)?
+
+**Correspondence:** A wrong target port is a separate check from the Ingress path in the same debugging procedure.
+
+**Evidence limits:** Checklist guidance, not an incident report.
+
+</details>
+
+#### `latent_adjacency_cut`
+
+<a id="combination-source-latent_adjacency_cut-1"></a>
+<details>
+<summary>Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016) (paper; co_occurrence)</summary>
+
+Source: [Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016)](https://www.ece.iastate.edu/~mai/docs/papers/2016_SoCC_COS.pdf). Location: Section 4.3, Backups that also Fail. Accessed: 2026-11-12.
+
+> simultaneous multiple failures of primary and backup components such as double failures of power [5, 17], network [52, 87]
+
+**Correspondence:** The OSPF adjacency on one link of a two-link cut is the failed backup; the later link loss is the primary failure that exposes it.
+
+**Evidence limits:** The study classifies outages by category; it does not describe an IGP timer mismatch on a backup link.
+
+</details>
+
+<a id="combination-source-latent_adjacency_cut-2"></a>
+<details>
+<summary>Evolve or Die: High-Availability Design Principles Drawn from Google&#x27;s Network Infrastructure (SIGCOMM 2016) (paper; co_occurrence)</summary>
+
+Source: [Evolve or Die: High-Availability Design Principles Drawn from Google's Network Infrastructure (SIGCOMM 2016)](https://homepages.dcc.ufmg.br/~cunha/teaching/20221/cloudcomp/readings/03-readings/govindan16evolve.pdf). Location: Section 5, root-cause categories. Accessed: 2026-11-12.
+
+> A single failure event can have more than one root cause
+
+**Correspondence:** Each fault is a counterfactual root cause: without either, the cut keeps one working link and the network stays connected.
+
+**Evidence limits:** The paper does not count multi-root-cause events or name this pair.
+
+</details>
+
+#### `latent_network_type_cut`
+
+<a id="combination-source-latent_network_type_cut-1"></a>
+<details>
+<summary>Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016) (paper; co_occurrence)</summary>
+
+Source: [Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016)](https://www.ece.iastate.edu/~mai/docs/papers/2016_SoCC_COS.pdf). Location: Section 4.3, Backups that also Fail. Accessed: 2026-11-12.
+
+> simultaneous multiple failures of primary and backup components such as double failures of power [5, 17], network [52, 87]
+
+**Correspondence:** The link that the network-type mismatch removes from SPF is the failed backup; the loss of the other link of the cut exposes it.
+
+**Evidence limits:** The study classifies outages by category; it does not describe an OSPF network-type mismatch.
+
+</details>
+
+<a id="combination-source-latent_network_type_cut-2"></a>
+<details>
+<summary>Cisco, Troubleshoot Open Shortest Path First Route Database Issues (vendor_documentation; interaction)</summary>
+
+Source: [Cisco, Troubleshoot Open Shortest Path First Route Database Issues](https://www.cisco.com/c/en/us/support/docs/ip/open-shortest-path-first-ospf/7112-26.html). Location: Reason 1: Network Type Mismatch. Accessed: 2026-11-12.
+
+> network type mismatch makes the advertising router unreachable
+
+**Correspondence:** The mismatched link carries no routes, so its loss of service is visible only when no other path remains.
+
+**Evidence limits:** Describes the single fault.
+
+</details>
+
+#### `pmtud_black_hole`
+
+<a id="combination-source-pmtud_black_hole-1"></a>
+<details>
+<summary>RFC 2923, TCP Problems with Path MTU Discovery (rfc; interaction)</summary>
+
+Source: [RFC 2923, TCP Problems with Path MTU Discovery](https://www.rfc-editor.org/rfc/rfc2923.html#section-2.1). Location: Section 2.1, Black Hole Detection. Accessed: 2026-11-12.
+
+> Its packets are disappearing into a PMTUD black hole.
+
+**Correspondence:** NIKA lowers a routed interface MTU and filters ICMP Fragmentation Needed on the same router, so large DF packets vanish without feedback.
+
+**Evidence limits:** RFC 2923 describes the filter on any device on the path; NIKA places both faults on one router.
+
+</details>
+
+<a id="combination-source-pmtud_black_hole-2"></a>
+<details>
+<summary>Path MTU discovery in practice (Cloudflare) (incident_report; co_occurrence)</summary>
+
+Source: [Path MTU discovery in practice (Cloudflare)](https://blog.cloudflare.com/path-mtu-discovery-in-practice/). Location: Section Do-not-fragment bit. Accessed: 2026-11-12.
+
+> The most common problems are caused by misconfigured firewalls that drop ICMP packets.
+
+**Correspondence:** An operator reports filtered ICMP combined with a smaller path MTU as the common cause of stalled transfers.
+
+**Evidence limits:** The post describes production patterns rather than one incident.
+
+</details>
+
+#### `policy_gap_exposed_by_uplink_loss`
+
+<a id="combination-source-policy_gap_exposed_by_uplink_loss-1"></a>
+<details>
+<summary>RFC 8212, Default External BGP Route Propagation Behavior without Policies (rfc; interaction)</summary>
+
+Source: [RFC 8212, Default External BGP Route Propagation Behavior without Policies](https://datatracker.ietf.org/doc/html/rfc8212#section-3). Location: Section 3, Changes to RFC 4271. Accessed: 2026-11-12.
+
+> Routes SHALL NOT be added to an Adj-RIB-Out associated with an EBGP peer if no explicit Export Policy has been applied.
+
+**Correspondence:** A leaf's session without import and export policy carries no routes. Its other session carries rack traffic until that uplink fails.
+
+**Evidence limits:** The RFC specifies per-session route rejection; the redundant uplink placement and latent outage are the NIKA reproduction. RouterOS reproduces rejection with undefined filter chains.
+
+</details>
+
+<a id="combination-source-policy_gap_exposed_by_uplink_loss-2"></a>
+<details>
+<summary>Evolve or Die: High-Availability Design Principles Drawn from Google&#x27;s Network Infrastructure (SIGCOMM 2016) (paper; co_occurrence)</summary>
+
+Source: [Evolve or Die: High-Availability Design Principles Drawn from Google's Network Infrastructure (SIGCOMM 2016)](https://cs538.github.io/readings/govindan16.pdf). Location: Section 5, Analysis of Failure Events. Accessed: 2026-11-12.
+
+> if a link failure coincided with planned network maintenance operation that should have been safe due to redundancy
+
+**Correspondence:** A configuration error removes one usable routing path; a later link failure removes the remaining redundancy.
+
+**Evidence limits:** The paper describes maintenance coinciding with link loss and congestive loss, not this eBGP policy fault or a complete rack partition.
+
+</details>
+
+<a id="combination-source-policy_gap_exposed_by_uplink_loss-3"></a>
+<details>
+<summary>Cisco IOS XR, Implementing BGP (vendor_documentation; interaction)</summary>
+
+Source: [Cisco IOS XR, Implementing BGP](https://www.cisco.com/c/en/us/td/docs/iosxr/ncs5500/bgp/710x/b-bgp-cg-ncs5500-710x/implementing-bgp.html). Location: Enable BGP Routing, Before you begin. Accessed: 2026-11-12.
+
+> allow all eBGP neighbors to pass routes using the bgp unsafe-ebgp-policy command.
+
+**Correspondence:** The healthy IOS XR rendering uses explicit pass policies and disables the global unsafe bypass, so removing one session's policies invokes default rejection.
+
+**Evidence limits:** This documents the policy prerequisite, not the later redundant-uplink outage.
+
+</details>
+
+#### `prefix_surge_trips_low_limit`
+
+<a id="combination-source-prefix_surge_trips_low_limit-1"></a>
+<details>
+<summary>Australian Senate, Chapter 2: The Optus network outage (incident_report; co_occurrence)</summary>
+
+Source: [Australian Senate, Chapter 2: The Optus network outage](https://www.aph.gov.au/Parliamentary_Business/Committees/Senate/Environment_and_Communications/OptusNetworkOutage/Report/Chapter_2_-_The_Optus_network_outage). Location: Paragraphs 2.21 and 2.27. Accessed: 2026-11-12.
+
+> a preset safety limit on these routers was reached or exceeded
+
+**Correspondence:** Routing changes from an interconnected network exceeded configured safety limits and disconnected routers. NIKA separates the extra advertisements from the low terminating limit.
+
+**Evidence limits:** The report does not publish router configuration or prefix counts. NIKA models the mechanism with FRR sessions and an isolated additional-prefix block, not the national outage scale or the upgrade.
+
+</details>
+
+<a id="combination-source-prefix_surge_trips_low_limit-2"></a>
+<details>
+<summary>RFC 7454, BGP Operations and Security (rfc; interaction)</summary>
+
+Source: [RFC 7454, BGP Operations and Security](https://www.rfc-editor.org/rfc/rfc7454.html#section-8). Location: Section 8, Maximum Prefixes on a Peering. Accessed: 2026-11-12.
+
+> It is important to regularly review the limits that are configured
+
+**Correspondence:** The terminating limit needs headroom for expected route growth. NIKA sets it one prefix above the normal received count.
+
+**Evidence limits:** The RFC recommends limit management; it does not specify the Optus configuration or its actual headroom.
+
+</details>
+
+#### `redundant_links_both_lost`
+
+<a id="combination-source-redundant_links_both_lost-1"></a>
+<details>
+<summary>Evolve or Die: High-Availability Design Principles Drawn from Google&#x27;s Network Infrastructure (SIGCOMM 2016) (paper; co_occurrence)</summary>
+
+Source: [Evolve or Die: High-Availability Design Principles Drawn from Google's Network Infrastructure (SIGCOMM 2016)](https://homepages.dcc.ufmg.br/~cunha/teaching/20221/cloudcomp/readings/03-readings/govindan16evolve.pdf). Location: Section 5 and Figure 7, Competing drains/upgrades. Accessed: 2026-11-12.
+
+> if a link failure coincided with planned network maintenance operation that should have been safe due to redundancy
+
+**Correspondence:** NIKA disables both links of a redundant pair; each is safe alone and together they partition the nodes behind them.
+
+**Evidence limits:** The paper's example ends in congestive loss; NIKA's pair removes all redundancy, so the outcome is a partition.
+
+</details>
+
+#### `rov_gap_admits_hijack`
+
+<a id="combination-source-rov_gap_admits_hijack-1"></a>
+<details>
+<summary>How Verizon and a BGP Optimizer Knocked Large Parts of the Internet Offline Today (Cloudflare) (incident_report; co_occurrence)</summary>
+
+Source: [How Verizon and a BGP Optimizer Knocked Large Parts of the Internet Offline Today (Cloudflare)](https://blog.cloudflare.com/how-verizon-and-a-bgp-optimizer-knocked-large-parts-of-the-internet-offline-today/). Location: Section What happened?. Accessed: 2026-11-12.
+
+> Verizon’s lack of filtering turned this into a major incident
+
+**Correspondence:** A peer leaks routes it should not originate, and an upstream that does not filter them installs and propagates them; NIKA leaks RPKI-invalid routes toward a router whose invalid-route rejection is missing.
+
+**Evidence limits:** The 2019 leak consisted of more-specific prefixes and Verizon lacked several filters; NIKA reproduces the missing filter with RPKI origin validation and an unauthorized-origin leak.
+
+</details>
+
+<a id="combination-source-rov_gap_admits_hijack-2"></a>
+<details>
+<summary>RFC 6811, BGP Prefix Origin Validation (rfc; interaction)</summary>
+
+Source: [RFC 6811, BGP Prefix Origin Validation](https://www.rfc-editor.org/rfc/rfc6811.html#section-2). Location: Section 2, validation states. Accessed: 2026-11-12.
+
+> Invalid: At least one VRP Covers the Route Prefix, but no VRP Matches it.
+
+**Correspondence:** The leaked routes are Invalid; only a router whose import policy acts on that state rejects them, so the missing rejection matters only once invalid routes arrive.
+
+**Evidence limits:** RFC 6811 leaves the policy for Invalid routes to the operator.
+
+</details>
+
+#### `selector_masks_readiness`
+
+<a id="combination-source-selector_masks_readiness-1"></a>
+<details>
+<summary>Kubernetes, Debug Services (vendor_documentation; interaction)</summary>
+
+Source: [Kubernetes, Debug Services](https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/). Location: Does the Service have any EndpointSlices?. Accessed: 2026-11-12.
+
+> you should check that the `spec.selector` field of your Service actually selects for `metadata.labels` values on your Pods
+
+**Correspondence:** A selector that matches no Pods leaves the Service without endpoints regardless of the Pods' readiness.
+
+**Evidence limits:** The guide presents the checks in sequence; it does not discuss both conditions at once.
+
+</details>
+
+<a id="combination-source-selector_masks_readiness-2"></a>
+<details>
+<summary>Kubernetes, Pod Lifecycle (vendor_documentation; interaction)</summary>
+
+Source: [Kubernetes, Pod Lifecycle](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/). Location: Container probes, readinessProbe. Accessed: 2026-11-12.
+
+> If the readiness probe returns a failed state, the EndpointSlice controller removes the Pod&#x27;s IP address from the EndpointSlices of all Services that match the Pod.
+
+**Correspondence:** Failing readiness shows on a Service only through the endpoints of Pods it matches, so the selector mismatch hides it.
+
+**Evidence limits:** Describes readiness alone.
+
+</details>
+
+#### `standby_tunnel_allowed_ips_exposed`
+
+<a id="combination-source-standby_tunnel_allowed_ips_exposed-1"></a>
+<details>
+<summary>Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016) (paper; co_occurrence)</summary>
+
+Source: [Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016)](https://www.ece.iastate.edu/~mai/docs/papers/2016_SoCC_COS.pdf). Location: Section 4.3, Backups that also Fail. Accessed: 2026-11-12.
+
+> simultaneous multiple failures of primary and backup components such as double failures of power [5, 17], network [52, 87]
+
+**Correspondence:** The standby tunnel's AllowedIPs omission is the failed backup; the primary provider link loss exposes it.
+
+**Evidence limits:** The study classifies outages by category; it does not describe a WireGuard AllowedIPs error.
+
+</details>
+
+<a id="combination-source-standby_tunnel_allowed_ips_exposed-2"></a>
+<details>
+<summary>WireGuard, Cryptokey Routing (vendor_documentation; interaction)</summary>
+
+Source: [WireGuard, Cryptokey Routing](https://www.wireguard.com/#cryptokey-routing). Location: Cryptokey Routing, outgoing peer selection. Accessed: 2026-11-12.
+
+> compares it to each peer&#x27;s list of allowed IPs
+
+**Correspondence:** Traffic to the omitted prefix is refused only once routing sends it into the standby tunnel.
+
+**Evidence limits:** Describes peer selection, not standby tunnels.
+
+</details>
+
+#### `standby_tunnel_key_exposed`
+
+<a id="combination-source-standby_tunnel_key_exposed-1"></a>
+<details>
+<summary>Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016) (paper; co_occurrence)</summary>
+
+Source: [Why Does the Cloud Stop Computing? Lessons from Hundreds of Service Outages (SoCC 2016)](https://www.ece.iastate.edu/~mai/docs/papers/2016_SoCC_COS.pdf). Location: Section 4.3, Backups that also Fail. Accessed: 2026-11-12.
+
+> simultaneous multiple failures of primary and backup components such as double failures of power [5, 17], network [52, 87]
+
+**Correspondence:** The standby tunnel's wrong peer key is the failed backup; the primary provider link loss exposes it.
+
+**Evidence limits:** The study classifies outages by category; it does not describe a WireGuard key error.
+
+</details>
+
+#### `undersized_backup_exposed`
+
+<a id="combination-source-undersized_backup_exposed-1"></a>
+<details>
+<summary>Summary of the Amazon EC2 and Amazon RDS Service Disruption in the US East Region (AWS, April 2011) (incident_report; co_occurrence)</summary>
+
+Source: [Summary of the Amazon EC2 and Amazon RDS Service Disruption in the US East Region (AWS, April 2011)](https://aws.amazon.com/message/65648/). Location: Primary Outage. Accessed: 2026-11-12.
+
+> the traffic was routed onto the lower capacity redundant EBS network
+
+**Correspondence:** Traffic moved onto a backup network too small for it; NIKA shapes a branch's standby provider link and then fails the primary.
+
+**Evidence limits:** In the AWS event a configuration change shifted the traffic; NIKA uses a primary link failure as the trigger.
+
+</details>
+
+<a id="combination-source-undersized_backup_exposed-2"></a>
+<details>
+<summary>Summary of the Amazon EC2 and Amazon RDS Service Disruption in the US East Region (AWS, April 2011) (incident_report; interaction)</summary>
+
+Source: [Summary of the Amazon EC2 and Amazon RDS Service Disruption in the US East Region (AWS, April 2011)](https://aws.amazon.com/message/65648/). Location: Overview of EBS System. Accessed: 2026-11-12.
+
+> This network is not designed to handle all traffic from the primary network
+
+**Correspondence:** The backup's capacity is a standing condition that matters only when the primary's traffic moves onto it.
+
+**Evidence limits:** Same report.
+
+</details>
+
+<!-- combination-sources:end -->
 
 ## Recover receiver-limited TCP transfers
 
@@ -298,14 +739,14 @@ uv run python scripts/render_coverage_matrix.py --write-docs
 The evidence below supports each failure's mechanism, reference implementation, or expected symptom. Each entry distinguishes the source's claim from NIKA's modeling choices. Source review establishes the correspondence with code; executable tests establish behavior in the supported environments.
 
 <!-- failure-sources:start -->
-Reviewed: 104 of 104 registered failures.
+Reviewed: 107 of 107 registered failures.
 
 | Source type | Citation records | Distinct failures |
 | --- | --- | --- |
-| incident_report | 2 | 2 |
+| incident_report | 4 | 4 |
 | operator_mailing_list | 0 | 0 |
-| vendor_documentation | 70 | 68 |
-| rfc | 29 | 29 |
+| vendor_documentation | 71 | 69 |
+| rfc | 32 | 32 |
 | paper | 10 | 7 |
 
 Citation records count repeated uses of a source. Distinct-failure counts overlap when a failure cites multiple source types.
@@ -436,6 +877,20 @@ Source: [FRRouting, BGP Networks](https://docs.frrouting.org/en/latest/bgp.html#
 
 </details>
 
+<a id="source-bgp_hijacking-2"></a>
+<details>
+<summary>RFC 6811, BGP Prefix Origin Validation (rfc; mechanism)</summary>
+
+Source: [RFC 6811, BGP Prefix Origin Validation](https://www.rfc-editor.org/rfc/rfc6811.html#section-2). Location: Section 2, validation procedure; Section 5, deployment considerations. Accessed: 2026-11-10.
+
+> rejecting all &quot;invalid&quot; routes
+
+**Correspondence:** NIKA permits export of prefixes with the unauthorized origin ASN while ROAs authorize the legitimate origin. RFC 6811 marks a covered route invalid when no authorization matches and permits invalid-route rejection, matching the ROV/non-ROV observer difference.
+
+**Evidence limits:** ROV rejection is local policy, not mandatory. This implementation changes origin and creates MOAS; it does not model every form of path-only route leak.
+
+</details>
+
 ### `bgp_max_prefix_exceeded`
 
 Implementation: [`BGPMaxPrefixExceeded`](../../src/nika/problems/routing_control_plane/bgp.py).
@@ -451,6 +906,24 @@ Source: [RFC 4486, Subcodes for BGP Cease Notification Message](https://www.rfc-
 **Correspondence:** NIKA sets a terminating maximum-prefix limit below an injected peer advertisement flood. RFC 4486 specifies the Cease notification when the received prefix count exceeds the configured upper bound.
 
 **Evidence limits:** The RFC specifies the notification for a speaker that decides to terminate. It does not mandate NIKA flood sizes or hold-down behavior.
+
+</details>
+
+### `bgp_max_prefix_limit_low`
+
+Implementation: [`BGPLowPrefixLimit`](../../src/nika/problems/routing_control_plane/bgp_prefix_surge.py).
+
+<a id="source-bgp_max_prefix_limit_low-1"></a>
+<details>
+<summary>RFC 7454, BGP Operations and Security (rfc; mechanism)</summary>
+
+Source: [RFC 7454, BGP Operations and Security](https://www.rfc-editor.org/rfc/rfc7454.html#section-8). Location: Section 8, Maximum Prefixes on a Peering. Accessed: 2026-11-12.
+
+> It is important to regularly review the limits that are configured
+
+**Correspondence:** The terminating limit needs headroom for expected route growth. NIKA sets it one prefix above the normal received count.
+
+**Evidence limits:** The RFC recommends limit management; it does not specify the Optus configuration or its actual headroom.
 
 </details>
 
@@ -519,6 +992,70 @@ Source: [MikroTik RouterOS, Route Selection and Filters](https://help.mikrotik.c
 **Correspondence:** NIKA replaces containment plus dst-len matching with dst == 10.0.0.0/8. The vendor prefix equality operator excludes the remote /24s.
 
 **Evidence limits:** Deleting a dst-len qualifier alone would not establish this fault on RouterOS because the in operator still matches subnets.
+
+</details>
+
+### `bgp_prefix_surge`
+
+Implementation: [`BGPPrefixSurge`](../../src/nika/problems/routing_control_plane/bgp_prefix_surge.py).
+
+<a id="source-bgp_prefix_surge-1"></a>
+<details>
+<summary>Australian Senate, Chapter 2: The Optus network outage (incident_report; mechanism)</summary>
+
+Source: [Australian Senate, Chapter 2: The Optus network outage](https://www.aph.gov.au/Parliamentary_Business/Committees/Senate/Environment_and_Communications/OptusNetworkOutage/Report/Chapter_2_-_The_Optus_network_outage). Location: Paragraphs 2.21 and 2.27. Accessed: 2026-11-12.
+
+> a preset safety limit on these routers was reached or exceeded
+
+**Correspondence:** Routing changes from an interconnected network exceeded configured safety limits and disconnected routers. NIKA separates the extra advertisements from the low terminating limit.
+
+**Evidence limits:** The report does not publish router configuration or prefix counts. NIKA models the mechanism with FRR sessions and an isolated additional-prefix block, not the national outage scale or the upgrade.
+
+</details>
+
+### `bgp_rov_not_enforced`
+
+Implementation: [`BGPROVNotEnforced`](../../src/nika/problems/routing_control_plane/bgp.py).
+
+<a id="source-bgp_rov_not_enforced-1"></a>
+<details>
+<summary>RFC 6811, BGP Prefix Origin Validation (rfc; mechanism)</summary>
+
+Source: [RFC 6811, BGP Prefix Origin Validation](https://www.rfc-editor.org/rfc/rfc6811.html#section-2). Location: Section 2, validation states; Section 5, invalid-route policy. Accessed: 2026-11-12.
+
+> Invalid: At least one VRP Covers the Route Prefix, but no VRP Matches it.
+
+**Correspondence:** The router retains origin validation data but loses its local policy to reject invalid routes. Section 5 describes rejecting all invalid routes as one possible policy.
+
+**Evidence limits:** RFC 6811 defines validation states; it does not mandate invalid-route rejection. NIKA models a router whose intended import policy rejects them.
+
+</details>
+
+<a id="source-bgp_rov_not_enforced-2"></a>
+<details>
+<summary>FRR BGP documentation, Validating BGP Updates (vendor_documentation; reference_implementation)</summary>
+
+Source: [FRR BGP documentation, Validating BGP Updates](https://docs.frrouting.org/en/latest/bgp.html#validating-bgp-updates). Location: Validating BGP Updates, match rpki notfound|invalid|valid. Accessed: 2026-11-12.
+
+> Create a clause for a route map to match prefixes with the specified RPKI state.
+
+**Correspondence:** The healthy BGP-IN deny sequence matches rpki invalid. Removing that sequence leaves the later business-prefix permit and RTR configuration intact.
+
+**Evidence limits:** The example in the FRR documentation changes local preference. NIKA uses the documented matcher in a deny sequence.
+
+</details>
+
+<a id="source-bgp_rov_not_enforced-3"></a>
+<details>
+<summary>Cloudflare, How Verizon and a BGP Optimizer Knocked Large Parts of the Internet Offline Today (incident_report; mechanism)</summary>
+
+Source: [Cloudflare, How Verizon and a BGP Optimizer Knocked Large Parts of the Internet Offline Today](https://blog.cloudflare.com/how-verizon-and-a-bgp-optimizer-knocked-large-parts-of-the-internet-offline-today/). Location: 2019-06-24 incident account, upstream filtering at Verizon. Accessed: 2026-11-12.
+
+> Verizon’s lack of filtering turned this into a major incident
+
+**Correspondence:** The Verizon/DQE incident motivates a separate upstream filtering failure that can combine with a route leak. Alone, the missing invalid-deny policy has no traffic effect without invalid announcements.
+
+**Evidence limits:** The incident involved more-specific route leaks. NIKA retains the existing RPKI profile with an unauthorized origin; this is a mechanism-level reproduction.
 
 </details>
 

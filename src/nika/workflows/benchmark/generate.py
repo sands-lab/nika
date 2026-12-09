@@ -27,9 +27,11 @@ from nika.problems.rca.inventory import (
     snapshot_target_topology,
     load_offline_net_env,
 )
-from nika.problems.rca.materialize import ground_truth_for_case
+from nika.problems.rca.materialize import ground_truth_for_case, group_occurrence
 from nika.problems.rca.models import FaultResource
+from nika.problems.combinations import get_combination, list_combinations
 from nika.problems.registry import get_problem_class, list_avail_problem_instances
+from nika.telemetry import TELEMETRY_KINDS, telemetry_field
 from nika.traffic.profiles import traffic_field
 from nika.problems.support.router_ops import unsupported_native_targets
 from nika.workflows.benchmark.e2e_validation import containerlab_isp_supported
@@ -48,7 +50,11 @@ from nika.workflows.benchmark.isp_options import (
     isp_stack_for_backend,
     isp_topo_from_scenario,
 )
-from nika.workflows.benchmark.load_config import CASE_PROFILE_FIELDS
+from nika.workflows.benchmark.load_config import (
+    CASE_PROFILE_FIELDS,
+    combination_rows,
+    normalize_benchmark_row,
+)
 from nika.workflows.benchmark.resume import benchmark_option_id
 
 WORKING_DIRNAME = "working"
@@ -76,6 +82,9 @@ _DEPLOY_OPTION_KEYS = ("igp", "bgp_mode", "rpki", "backend", "device_profile")
 # (Ethernet ``topo_size`` or ISP topology tier), within the sizes the
 # environment declares, so no candidate needs a large native lab.
 NATIVE_PROFILE_BENCHMARK_SIZE = "s"
+# Combination candidates run with every telemetry kind, so an agent can
+# correlate the members' evidence across metrics, flows, and logs.
+COMBINATION_TELEMETRY = telemetry_field(TELEMETRY_KINDS)
 # Containerlab ISP rows run on SR Linux (the backend default) and on these.
 CONTAINERLAB_ALTERNATE_PROFILES = ("sonic",)
 
@@ -228,7 +237,9 @@ def _document_sort_key(document: dict[str, Any]) -> tuple[str, ...]:
     scenario = str(document["scenario"]["name"])
     if "failure" in document:
         return (scenario, "0", str(document["failure"]["fault_type"]))
-    return (scenario, "1", "healthy")
+    if "combination" in document:
+        return (scenario, "1", str(document["combination"]["name"]))
+    return (scenario, "2", "healthy")
 
 
 def _normalized_inject(params: dict[str, Any]) -> dict[str, str]:
@@ -263,14 +274,16 @@ def _catalog_root_causes(
     catalog: list[dict[str, Any]] = []
     for root_cause in root_causes:
         resource = FaultResource.model_validate(root_cause.resource)
-        catalog.append(
-            {
-                "resource": resource.model_dump(
-                    mode="json", exclude_none=True, exclude={"id"}
-                ),
-                "fault_type": fault_type,
-            }
-        )
+        entry = {
+            "resource": resource.model_dump(
+                mode="json", exclude_none=True, exclude={"id"}
+            ),
+            "fault_type": fault_type,
+        }
+        # Equivalent endpoints of one occurrence in a multi-fault task.
+        if getattr(root_cause, "group_id", None):
+            entry["group_id"] = root_cause.group_id
+        catalog.append(entry)
     return catalog
 
 
@@ -306,6 +319,9 @@ def iter_failure_case_specs(
         net_envs = {env: net_envs[env]} if env in net_envs else {}
     for problem, problem_cls in sorted(list_avail_problem_instances().items()):
         if failure is not None and failure != problem:
+            continue
+        # Combination members become tasks only through the tested catalog.
+        if problem_cls.combination_only:
             continue
         problem_tags = set(problem_cls.TAGS)
         for scenario, scenario_spec in sorted(net_envs.items()):
@@ -667,6 +683,13 @@ def _healthy_specs(
 
 
 def _document_option_ids(document: dict[str, Any]) -> list[str]:
+    if "combination" in document:
+        return [
+            benchmark_option_id(normalize_benchmark_row(row))
+            for row in combination_rows(
+                document["scenario"]["name"], document["combination"]
+            )
+        ]
     if "failure" in document:
         ids: list[str] = []
         for case in document["failure"]["cases"]:
@@ -692,6 +715,9 @@ def _document_option_ids(document: dict[str, Any]) -> list[str]:
 
 def _document_path(document: dict[str, Any]) -> Path:
     scenario = str(document["scenario"]["name"])
+    if "combination" in document:
+        name = document["combination"]["name"]
+        return Path(scenario) / "combinations" / f"{name}.yaml"
     leaf = (
         f"{document['failure']['fault_type']}.yaml"
         if "failure" in document
@@ -769,8 +795,173 @@ def build_candidate_catalog(
             all_ids.add(option_id)
         documents.append(document)
 
+    for document in build_combination_documents(rejected=rejected, validated=validated):
+        for option_id in _document_option_ids(document):
+            if option_id in all_ids:
+                raise RuntimeError(f"Duplicate catalog option_id {option_id}")
+            all_ids.add(option_id)
+        documents.append(document)
+
     documents.sort(key=_document_sort_key)
     return documents, _build_report(documents, rejected)
+
+
+def _materialize_target(
+    *,
+    problem: str,
+    index: int,
+    scenario: str,
+    topo_size: str,
+    isp_options: dict[str, Any] | None,
+    net_env: Any,
+    inject: dict[str, str],
+) -> list[dict[str, Any]]:
+    """Validate one placement of a multi-fault task and return its root causes.
+
+    ``index`` is the placement's position, which keeps the equivalent
+    endpoints of two placements of the same failure in separate groups.
+    """
+    validate_benchmark_case(
+        scenario,
+        problem,
+        inject,
+        topo_size,
+        isp_options=isp_options,
+        net_env=net_env,
+        combined=True,
+    )
+    truth = ground_truth_for_case(
+        problem=problem,
+        params=inject,
+        scenario=scenario,
+        topo_size=topo_size,
+        net_env=net_env,
+    )
+    causes = group_occurrence(get_problem_class(problem), truth.root_causes, index)
+    return _catalog_root_causes(causes, fault_type=problem)
+
+
+def _combination_traffic(failures: tuple[str, ...], net_env: Any) -> dict[str, Any]:
+    """Use the one non-baseline traffic profile the failures need, if any."""
+    profiles = {
+        json.dumps(profile, sort_keys=True): profile
+        for name in failures
+        if (profile := get_problem_class(name).TRAFFIC_PROFILE)
+    }
+    if len(profiles) > 1:
+        raise ValueError(f"{'+'.join(failures)} needs conflicting traffic profiles")
+    profile = next(iter(profiles.values()), None)
+    return traffic_field(profile or net_env.BASELINE_TRAFFIC)
+
+
+def build_combination_documents(
+    *,
+    rejected: list[dict[str, Any]] | None = None,
+    validated: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Materialize the tested multi-fault tasks of ``nika.problems.combinations``.
+
+    A placement that misses its combination's declared topology precondition
+    is reported in ``rejected`` and omitted. Any other validation failure is
+    a catalog error. With ``validated``, native router profiles keep only
+    tasks whose every member cell passed profile validation.
+    """
+    from nika.problems.support.router_ops import router_platform_has_provider
+    from nika.validation.symptom.combinations import CHECKS
+
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for combination in list_combinations():
+        for task, row in zip(combination.tasks, combination.rows(), strict=True):
+            scenario = task["scenario"]
+            topo_size = str(task.get("topo_size") or "")
+            isp_options = {
+                key: task[key] for key in _DEPLOY_OPTION_KEYS if key in task
+            } or None
+            profile = (isp_options or {}).get("device_profile")
+            if (
+                validated is not None
+                and router_platform_has_provider(profile)
+                and any(
+                    _cell_key(scenario, profile, name) not in validated
+                    for name in combination.failures
+                )
+            ):
+                continue
+            net_env = load_offline_net_env(
+                scenario, topo_size, **_offline_kwargs(isp_options)
+            )
+            placement_valid = CHECKS[combination.name].placement_valid
+            if placement_valid is not None and not placement_valid(
+                net_env, task["inject"]
+            ):
+                if rejected is not None:
+                    rejected.append(
+                        _rejection(
+                            reason="combination_topology_precondition",
+                            problem="+".join(combination.failures),
+                            scenario=scenario,
+                            topo_size=topo_size,
+                            inject=task["inject"],
+                            error=(
+                                f"{combination.name}: placement does not satisfy "
+                                "the topology precondition"
+                            ),
+                            isp_options=isp_options,
+                        )
+                    )
+                continue
+            root_causes: list[dict[str, Any]] = []
+            for index, (name, key) in enumerate(
+                zip(combination.failures, combination.instance_keys, strict=True)
+            ):
+                try:
+                    root_causes.extend(
+                        _materialize_target(
+                            problem=name,
+                            index=index,
+                            scenario=scenario,
+                            topo_size=topo_size,
+                            isp_options=isp_options,
+                            net_env=net_env,
+                            inject=_normalized_inject(task["inject"][key]),
+                        )
+                    )
+                except (ValueError, UnresolvedRootCauseError) as exc:
+                    raise RuntimeError(
+                        f"Catalog task {combination.name} on {scenario} is invalid: "
+                        f"{key}: {exc}"
+                    ) from exc
+            case = {
+                **_profile_fields(topo_size, isp_options),
+                **_combination_traffic(combination.failures, net_env),
+                **COMBINATION_TELEMETRY,
+            }
+            if "schedule" in row:
+                case["schedule"] = row["schedule"]
+            else:
+                case["inject"] = {
+                    key: _normalized_inject(params)
+                    for key, params in row["inject"].items()
+                }
+            case["root_causes"] = root_causes
+            grouped[(scenario, combination.name)].append(case)
+    return [
+        {
+            "scenario": {"name": scenario},
+            "combination": {
+                "name": name,
+                "failures": list(get_combination(name).failures),
+                "cases": sorted(cases, key=_combination_case_sort_key),
+            },
+        }
+        for (scenario, name), cases in sorted(grouped.items())
+    ]
+
+
+def _combination_case_sort_key(case: dict[str, Any]) -> tuple[str, ...]:
+    return _variant_sort_key(case) + (
+        json.dumps(case.get("inject") or case.get("schedule"), sort_keys=True),
+    )
 
 
 def _build_report(
@@ -778,6 +969,11 @@ def _build_report(
 ) -> dict[str, Any]:
     failure_groups = [row for row in documents if "failure" in row]
     healthy = [row for row in documents if "healthy" in row]
+    combination_options: Counter[str] = Counter()
+    for document in documents:
+        if "combination" in document:
+            section = document["combination"]
+            combination_options[section["name"]] += len(section["cases"])
     by_failure_scenarios: dict[str, set[str]] = defaultdict(set)
     by_failure_options: Counter[str] = Counter()
     by_scenario_scale: Counter[str] = Counter()
@@ -798,6 +994,7 @@ def _build_report(
             "failures": len(by_failure_options),
             "scenarios": len({str(row["scenario"]["name"]) for row in documents}),
             "healthy_candidate_files": len(healthy),
+            "combination_options": sum(combination_options.values()),
             "validation_rejected_options": len(rejected),
         },
         "failure_scenario_counts": {
@@ -806,6 +1003,7 @@ def _build_report(
         },
         "failure_option_counts": dict(sorted(by_failure_options.items())),
         "scenario_scale_option_counts": dict(sorted(by_scenario_scale.items())),
+        "combination_option_counts": dict(sorted(combination_options.items())),
         "rejection_reason_counts": dict(
             sorted(Counter(row["reason"] for row in rejected).items())
         ),
@@ -824,6 +1022,10 @@ def _print_report(report: dict[str, Any]) -> None:
     print("scenario/scale options")
     for key, count in report["scenario_scale_option_counts"].items():
         print(f"  {key}: {count}")
+    if report["combination_option_counts"]:
+        print("combination options")
+        for name, count in report["combination_option_counts"].items():
+            print(f"  {name}: {count}")
     if report["rejection_reason_counts"]:
         print("rejections")
         for reason, count in report["rejection_reason_counts"].items():

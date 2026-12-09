@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from typing import Any
 
+from nika.problems.combinations import check_multi_fault_task, task_placement
 from nika.problems.rca.materialize import (
     assert_root_causes_match,
     ground_truth_for_case,
+    ground_truth_for_multi_case,
 )
 from nika.problems.rca.inventory import load_offline_net_env
 from nika.problems.registry import list_avail_problem_instances
@@ -24,6 +26,7 @@ from nika.workflows.benchmark.load_config import (
     load_candidate_catalog,
     normalize_benchmark_row,
 )
+from nika.workflows.benchmark.multi_fault import row_member_problems
 
 
 def _has_recover_fault(problem: str) -> bool:
@@ -66,13 +69,24 @@ def _ground_truth_check(
     cache_key = (scenario, topo_size, *isp_kwargs.items())
     if cache_key not in env_cache:
         env_cache[cache_key] = load_offline_net_env(scenario, topo_size, **isp_kwargs)
-    truth = ground_truth_for_case(
-        problem=str(row["problem"]),
-        params=dict(row.get("inject") or {}),
-        scenario=scenario,
-        topo_size=topo_size,
-        net_env=env_cache[cache_key],
-    )
+    members = row_member_problems(row)
+    if len(members) > 1:
+        # Joint ground truth of every placement, keyed by instance key.
+        truth = ground_truth_for_multi_case(
+            problems=members,
+            params=task_placement(row),
+            scenario=scenario,
+            topo_size=topo_size,
+            net_env=env_cache[cache_key],
+        )
+    else:
+        truth = ground_truth_for_case(
+            problem=str(row["problem"]),
+            params=dict(row.get("inject") or {}),
+            scenario=scenario,
+            topo_size=topo_size,
+            net_env=env_cache[cache_key],
+        )
     expected = row.get("root_causes") or []
     assert_root_causes_match(truth, expected)
 
@@ -94,22 +108,26 @@ def audit_candidate_pool(path: str, *, seed: int = 42) -> dict[str, Any]:
         problem = str(row["problem"])
         scenarios_seen.add(str(row["scenario"]))
         scale_counts[normalize_topo_scale(row)] += 1
+        members = row_member_problems(row)
         if not is_healthy_case(problem):
-            failure_problems.add(problem)
-            failure_scenario[problem].add(str(row["scenario"]))
+            failure_problems.update(members)
+            for name in members:
+                failure_scenario[name].add(str(row["scenario"]))
 
         issues: list[str] = []
         warnings: list[str] = []
         try:
             normalize_benchmark_row(row)
+            check_multi_fault_task(row)
         except ValueError as exc:
             issues.append(f"normalize_failed: {exc}")
 
         if not is_healthy_case(problem):
             inject = row.get("inject") or {}
-            if not inject:
+            if not inject and row.get("schedule") is None:
                 issues.append("inject_empty")
-            warnings.extend(f"telemetry:{flag}" for flag in _telemetry_flags(problem))
+            for name in dict.fromkeys(members):
+                warnings.extend(f"telemetry:{flag}" for flag in _telemetry_flags(name))
 
         if issues:
             row_issues.append(

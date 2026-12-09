@@ -42,7 +42,7 @@ from nika.problems.support.router_ops import (
     native_router_profile,
     router_fault_ops,
 )
-from nika.problems.support.recovery import FileSnapshot
+from nika.problems.support.recovery import FileSnapshot, recovery_checks_health
 from nika.problems.rca import node_resource
 from nika.problems.base import (
     FailureDomain,
@@ -2714,6 +2714,544 @@ class BGPRPKIInvalidRouteLeak(ProblemBase):
 
 
 # ==================================================================
+""" RPKI-invalid origin export, shared by failures that leak one. """
+# ==================================================================
+
+
+# One export map's leak-prefix entry: ``route-map <name> <action> 5``.
+_EXPORT_DENY_ENTRY = re.compile(
+    rf"^route-map (\S+) (deny|permit) 5\n match ip address prefix-list "
+    rf"{EXPORT_DENY_PREFIX_LIST}$",
+    re.M,
+)
+
+
+class RPKIInvalidOrigin:
+    """Export the RPKI profile's leak prefixes from the leaker router.
+
+    The leaker's export maps keep a sequence-five entry that denies the
+    ``EXPORT_DENY_PREFIX_LIST`` prefixes. Injection flips it to permit, so its
+    eBGP peers learn the prefixes with an origin that RPKI marks invalid.
+    Recovery restores the recorded entries. The RPKI profile is rendered for
+    Kathara FRR routers only.
+    """
+
+    def _rpki_bgp_inventory(self) -> dict:
+        inventory = getattr(self.net_env, "inventory", None) or {}
+        bgp = inventory.get("bgp") if isinstance(inventory, dict) else None
+        if not isinstance(bgp, dict) or not bgp.get("rpki"):
+            raise RuntimeCapabilityError(
+                f"{type(self).__name__} requires an RPKI ISP scenario "
+                "(deploy with: nika env run isp_abilene_ebgp_rpki)."
+            )
+        return bgp
+
+    def _rpki_leaker_devices(self, bgp: dict, params) -> list[str]:
+        """The border router whose eBGP export policy inject rewrites."""
+        return [_profile_leaker(self, bgp, params.host_name)]
+
+    def _rpki_export_entries(self, device: str) -> dict[str, str]:
+        """Export maps holding the leak-prefix entry (seq 5), with its action."""
+        config = self.runtime.exec(
+            device, "vtysh -c 'show running-config' 2>/dev/null || true"
+        )
+        return dict(_EXPORT_DENY_ENTRY.findall(config))
+
+    def _rpki_set_export_entries(self, device: str, entries: dict[str, str]) -> None:
+        """Replace the recorded sequence-five entries, including deleted entries."""
+        lines = []
+        for name, entry in sorted(entries.items()):
+            lines.extend(
+                (f"no route-map {name} permit 5", f"no route-map {name} deny 5")
+            )
+            lines.extend(entry.splitlines())
+        self.runtime.exec(device, frr_config_command(*lines))
+        frr_save_config(self.runtime, device)
+        self.runtime.exec(
+            device, "vtysh -c 'clear ip bgp * soft out' 2>/dev/null || true"
+        )
+
+    def _rpki_prefix_learned(self, device: str, prefix: str, origin_asn: int) -> bool:
+        """Whether ``device`` holds a path for ``prefix`` originated by ``origin_asn``."""
+        out = self.runtime.exec(
+            device,
+            f"vtysh -c 'show bgp ipv4 unicast {prefix} json' 2>/dev/null || true",
+        )
+        try:
+            paths = (json.loads(out or "{}") or {}).get("paths") or []
+        except ValueError:
+            return False
+        for path in paths:
+            tokens = str((path.get("aspath") or {}).get("string") or "").split()
+            if tokens and tokens[-1] == str(origin_asn):
+                return True
+        return False
+
+    def _rpki_leak_absent(
+        self, observers: list[str], prefixes: list[str], leaker_asn: int
+    ) -> bool:
+        return not any(
+            self._rpki_prefix_learned(observer, prefix, leaker_asn)
+            for observer in observers
+            for prefix in prefixes
+        )
+
+    def rpki_root_cause_resources(self, params):
+        return [
+            node_resource(device)
+            for device in self._rpki_leaker_devices(self._rpki_bgp_inventory(), params)
+        ]
+
+    def rpki_inject_fault(self, params) -> None:
+        if self.lab_backend != "kathara":
+            raise RuntimeCapabilityError(
+                f"{type(self).__name__} cannot inject_fault: unsupported backend "
+                f"{self.lab_backend!r} (Kathara + FRR only)."
+            )
+        bgp = self._rpki_bgp_inventory()
+        leaker = _profile_leaker(self, bgp, params.host_name)
+        self.export_entry_snapshot = {}
+        for device in self._rpki_leaker_devices(bgp, params):
+            config = self.runtime.exec(device, "vtysh -c 'show running-config'")
+            entries = {
+                name: re.search(
+                    rf"^route-map {re.escape(name)} deny 5\n(?: .*\n)*", config, re.M
+                )
+                .group(0)
+                .rstrip()
+                for name, action in _EXPORT_DENY_ENTRY.findall(config)
+                if action == "deny"
+            }
+            if not entries:
+                raise RuntimeCapabilityError(
+                    f"{device!r} has no export deny entry for {EXPORT_DENY_PREFIX_LIST}."
+                )
+            self.export_entry_snapshot[device] = entries
+            self._rpki_set_export_entries(
+                device,
+                {
+                    name: entry.replace(
+                        f"route-map {name} deny 5", f"route-map {name} permit 5", 1
+                    )
+                    for name, entry in entries.items()
+                },
+            )
+        # Wait for eBGP export to reach the non-ROV observer before verify_fault.
+        prefixes = [str(p) for p in (bgp.get("leak_prefixes") or [])]
+        non_rov = str(bgp.get("non_rov_observer") or "")
+        leaker_asn = int(bgp.get("leaker_asn") or 0)
+        if non_rov and prefixes:
+            wait_until(
+                lambda: all(
+                    self._rpki_prefix_learned(non_rov, p, leaker_asn) for p in prefixes
+                ),
+                25,
+            )
+        self.logger.info(
+            f"Injected RPKI-invalid origin export via incorrect BGP export policy "
+            f"on {leaker}."
+        )
+
+    def rpki_verify_fault(self, params) -> dict:
+        """Verify the leaker's live export policy now sends the leak prefixes.
+
+        Remote acceptance and ROV rejection are checked by the symptom probe.
+        """
+        if self.lab_backend != "kathara":
+            raise RuntimeCapabilityError(
+                f"{type(self).__name__} cannot verify_fault: unsupported backend "
+                f"{self.lab_backend!r}."
+            )
+        bgp = self._rpki_bgp_inventory()
+        leaker = _profile_leaker(self, bgp, params.host_name)
+        prefixes = [str(p) for p in (bgp.get("leak_prefixes") or [])]
+        ebgp_peers = {
+            str(s.get("remote_ip"))
+            for s in bgp.get("sessions") or []
+            if s.get("local_device") == leaker and s.get("session_type") == "ebgp"
+        }
+        export_permit = {}
+        for device in self._rpki_leaker_devices(bgp, params):
+            entries = self._rpki_export_entries(device)
+            export_permit[device] = bool(entries) and all(
+                action == "permit" for action in entries.values()
+            )
+        advertised_to: dict[str, list[str]] = {}
+        for prefix in prefixes:
+            out = self.runtime.exec(
+                leaker,
+                f"vtysh -c 'show bgp ipv4 unicast {prefix} json' 2>/dev/null || true",
+            )
+            try:
+                targets = set((json.loads(out) or {}).get("advertisedTo") or {})
+            except ValueError:
+                targets = set()
+            advertised_to[prefix] = sorted(targets & ebgp_peers)
+        verified = (
+            bool(prefixes)
+            and all(export_permit.values())
+            and all(advertised_to.values())
+        )
+        return build_verify_result(
+            fault_type=self.root_cause_name,
+            verified=verified,
+            details={
+                "host": params.host_name,
+                "leaker_device": leaker,
+                "leak_prefixes": prefixes,
+                "export_permit": export_permit,
+                "advertised_to_ebgp_peers": advertised_to,
+            },
+        )
+
+    def rpki_oracle_playbook(self, params) -> OraclePlaybook:
+        bgp = self._rpki_bgp_inventory()
+        leaker = _profile_leaker(self, bgp, params.host_name)
+        prefix = str((bgp.get("leak_prefixes") or [""])[0])
+        leaker_asn = str(bgp.get("leaker_asn") or "")
+        rov = str(bgp.get("rov_observer") or "")
+        non_rov = str(bgp.get("non_rov_observer") or "")
+        ebgp_peers = [
+            str(s.get("remote_ip"))
+            for s in bgp.get("sessions") or []
+            if s.get("local_device") == leaker and s.get("session_type") == "ebgp"
+        ]
+        peer_ip = _session_ip(bgp, leaker, non_rov) or (ebgp_peers or [""])[0]
+        vrp_net = re.escape(prefix.split("/")[0])
+        origin_path = rf"^\s+(?:\d+ )*{re.escape(leaker_asn)}(?: \{{[^}}]*\}})?\s*$"
+        return OraclePlaybook(
+            finding=(
+                f"{leaker}'s eBGP export policy permits the "
+                f"{EXPORT_DENY_PREFIX_LIST} prefixes, leaking {prefix} with origin "
+                f"AS{leaker_asn}, which RPKI marks invalid."
+            ),
+            steps=[
+                shell(
+                    non_rov,
+                    vtysh(f"show bgp ipv4 unicast {prefix}"),
+                    f"Check which origin {non_rov} (no ROV) learns for {prefix}.",
+                    contains(
+                        origin_path,
+                        f"{non_rov} holds a path for {prefix} originated by "
+                        f"AS{leaker_asn}",
+                    ),
+                    evidence=True,
+                    attempts=3,
+                    interval_sec=10,
+                ),
+                OracleStep(
+                    f"Validate {prefix} against RPKI on the ROV router {rov}.",
+                    "frr_get_rpki_status",
+                    {"device": rov, "prefix": prefix},
+                    all_of(
+                        contains(
+                            rf"^{vrp_net}\s+\d+\s+-\s+\d+\s+\d+",
+                            f"a ROA (VRP) covers {prefix}",
+                        ),
+                        lacks(
+                            rf"^{vrp_net}\s+\d+\s+-\s+\d+\s+{re.escape(leaker_asn)}\b",
+                            f"no VRP authorizes AS{leaker_asn}, so its origin is "
+                            "RPKI-invalid",
+                        ),
+                    ),
+                    evidence=True,
+                ),
+                shell(
+                    leaker,
+                    vtysh(
+                        f"show bgp ipv4 unicast neighbors {peer_ip} advertised-routes",
+                    )
+                    + f" | grep -E '{re.escape(prefix)}|Total' ",
+                    f"Check whether {leaker} advertises {prefix} to eBGP peer {peer_ip}.",
+                    contains(
+                        rf"^\S*\s*{re.escape(prefix)}\s",
+                        f"{leaker} announces {prefix} to {peer_ip}",
+                    ),
+                    evidence=True,
+                ),
+                shell(
+                    leaker,
+                    vtysh("show running-config")
+                    + " | grep -E '^route-map BGP-OUT|^ match |^ip prefix-list "
+                    f"{EXPORT_DENY_PREFIX_LIST} '",
+                    f"Inspect {leaker}'s eBGP export policies.",
+                    contains(
+                        r"^route-map BGP-OUT\S* permit \d+\n match ip address "
+                        rf"prefix-list {re.escape(EXPORT_DENY_PREFIX_LIST)}\b",
+                        f"an export policy permits the {EXPORT_DENY_PREFIX_LIST} "
+                        "prefix-list",
+                    ),
+                    evidence=True,
+                ),
+            ],
+        )
+
+    def rpki_recover_fault(self, params) -> dict:
+        """Restore the recorded export entries on the leaker."""
+        if self.lab_backend != "kathara":
+            raise RuntimeCapabilityError(
+                f"{type(self).__name__} cannot recover_fault: unsupported backend "
+                f"{self.lab_backend!r}."
+            )
+        bgp = self._rpki_bgp_inventory()
+        leaker = _profile_leaker(self, bgp, params.host_name)
+        prefixes = [str(p) for p in (bgp.get("leak_prefixes") or [])]
+        observers = [
+            str(bgp.get(role) or "") for role in ("rov_observer", "non_rov_observer")
+        ]
+        observers = [o for o in observers if o]
+        snapshots = getattr(self, "export_entry_snapshot", None)
+        if not snapshots:
+            raise RuntimeCapabilityError(
+                "RPKI recovery requires the injection export-entry snapshot."
+            )
+        for device, entries in snapshots.items():
+            self._rpki_set_export_entries(device, entries)
+        leaker_asn = int(bgp.get("leaker_asn") or 0)
+        leak_absent = None
+        # A combination checks service health once all members are restored.
+        if recovery_checks_health():
+            wait_until(
+                lambda: self._rpki_leak_absent(observers, prefixes, leaker_asn), 25
+            )
+            leak_absent = self._rpki_leak_absent(observers, prefixes, leaker_asn)
+            ok = leak_absent
+        else:
+            ok = all(
+                self._rpki_export_entries(device) == entries
+                for device, entries in snapshots.items()
+            )
+        details = {
+            "host": params.host_name,
+            "leaker_device": leaker,
+            "recovered_devices": sorted(snapshots),
+            "leak_prefixes": prefixes,
+            "leak_absent": leak_absent,
+            "observers": observers,
+        }
+        self.logger.info(f"recover_fault {self.root_cause_name}: ok={ok} {details}")
+        return {"verified": ok, "details": details}
+
+
+# ==================================================================
+""" Problem: BGP import policy without RPKI-invalid rejection. """
+# ==================================================================
+
+
+class BGPROVNotEnforcedParams(BaseModel):
+    host_name: str = Field(
+        default="", description="ROV router. Defaults to the inventory rov_observer."
+    )
+
+
+class BGPROVNotEnforced(ProblemBase):
+    """A router's BGP import policy lost its RPKI-invalid rejection entry.
+
+    The RPKI cache connection stays up and valid routes keep flowing, so the
+    network looks healthy until an RPKI-invalid route arrives and the router
+    accepts it. Operators deploy origin validation as an import-policy action
+    on top of the validation state; see RFC 6811 section 2 and RFC 8893:
+    https://www.rfc-editor.org/rfc/rfc6811#section-2
+    """
+
+    combination_only = True
+    failure_domain = FailureDomain.ROUTING_CONTROL_PLANE
+    root_cause_name = "bgp_rov_not_enforced"
+    CONFUSABLE_WITH = ("bgp_hijacking",)
+    description = "The BGP import policy omits RPKI-invalid route rejection."
+    TAGS = ["rpki"]
+    isp_protocol = {"igp": "ospf", "bgp_mode": "ebgp", "rpki": True}
+    supported_backends = ("kathara",)
+    Params = BGPROVNotEnforcedParams
+    BENCHMARK_TARGETS = "canonical"
+    symptom_probe = "custom"
+    symptom_class = "control_plane"
+    symptom_desc = (
+        "An eBGP import policy lacks invalid-origin rejection despite an active "
+        "RPKI cache connection. Traffic remains healthy until invalid routes arrive."
+    )
+
+    @classmethod
+    def benchmark_inject_params(cls, ctx):
+        _inventory, bgp = _ensure_bgp_inventory(cls, ctx)
+        if not bgp.get("rpki") or not bgp.get("rov_observer"):
+            raise ValueError("An RPKI profile with a ROV observer is required.")
+        return {"host_name": str(bgp["rov_observer"])}
+
+    @classmethod
+    def validate_benchmark_inject(cls, ctx, inject):
+        target = cls.benchmark_inject_params(ctx)["host_name"]
+        if inject.get("host_name") != target:
+            raise ValueError(f"host_name must be the ROV-enforcing router {target}.")
+
+    def _target(self, params):
+        bgp = loaded_inventory(self.net_env).get("bgp") or {}
+        target = str(bgp.get("rov_observer") or "")
+        if not bgp.get("rpki") or not target:
+            raise RuntimeCapabilityError(
+                "ROV policy injection requires an RPKI profile."
+            )
+        if params.host_name and params.host_name != target:
+            raise ValueError(f"host_name must be the ROV-enforcing router {target}.")
+        return target
+
+    def resolve_params(self, params=None, **overrides):
+        parsed = self.parse_params(params, **overrides)
+        parsed.host_name = self._target(parsed)
+        return parsed
+
+    def root_cause_resources(self, params):
+        return [node_resource(self._target(params))]
+
+    @staticmethod
+    def _import_policy(config):
+        """Read complete BGP-IN entries from FRR's running configuration."""
+        return tuple(
+            match.group(0).rstrip()
+            for match in re.finditer(
+                r"^route-map BGP-IN (?:deny|permit) \d+\n(?:[ \t]+[^\n]*\n)*",
+                config,
+                re.M,
+            )
+        )
+
+    def _policy_reading(self, params):
+        host = self._target(params)
+        config = self.runtime.exec(host, vtysh("show running-config"))
+        policy = self._import_policy(config)
+        bgp = loaded_inventory(self.net_env)["bgp"]
+        peers = sorted(
+            str(s["remote_ip"])
+            for s in bgp.get("sessions", [])
+            if s.get("local_device") == host and s.get("session_type") == "ebgp"
+        )
+        cache = self.runtime.exec(host, vtysh("show rpki cache-connection"))
+        return {
+            "host": host,
+            "policy": policy,
+            "invalid_deny": tuple(
+                entry
+                for entry in policy
+                if entry.startswith("route-map BGP-IN deny ")
+                and "match rpki invalid" in [s.strip() for s in entry.splitlines()[1:]]
+            ),
+            "imports_attached": bool(peers)
+            and all(f"neighbor {ip} route-map BGP-IN in" in config for ip in peers),
+            "cache_connected": "(connected)" in cache,
+        }
+
+    def _refresh_imports(self, host):
+        frr_save_config(self.runtime, host)
+        self.runtime.exec(host, vtysh("clear ip bgp * soft in"))
+
+    def inject_fault(self, params):
+        if self.lab_backend != "kathara":
+            raise RuntimeCapabilityError("ROV policy injection requires Kathara FRR.")
+        reading = self._policy_reading(params)
+        if not (
+            reading["invalid_deny"]
+            and reading["imports_attached"]
+            and reading["cache_connected"]
+        ):
+            raise RuntimeError(
+                "An active RPKI cache and invalid-deny import policy are required."
+            )
+        if getattr(self, "_rov_original", None) is not None and not getattr(
+            self, "_rov_restored", False
+        ):
+            raise RuntimeError(
+                "This instance already holds a policy recovery snapshot."
+            )
+        self._rov_original = reading
+        self._rov_restored = False
+        for entry in reading["invalid_deny"]:
+            self.runtime.exec(
+                reading["host"], frr_config_command("no " + entry.splitlines()[0])
+            )
+        self._refresh_imports(reading["host"])
+
+    def verify_fault(self, params):
+        reading = self._policy_reading(params)
+        original = getattr(self, "_rov_original", None)
+        expected = (
+            tuple(e for e in original["policy"] if e not in original["invalid_deny"])
+            if original
+            else ()
+        )
+        ok = bool(
+            original
+            and expected
+            and reading["policy"] == expected
+            and not reading["invalid_deny"]
+            and reading["imports_attached"]
+            and reading["cache_connected"]
+        )
+        return build_verify_result(self.root_cause_name, ok, reading)
+
+    def recover_fault(self, params):
+        original = getattr(self, "_rov_original", None)
+        if original is None:
+            return build_verify_result(
+                self.root_cause_name,
+                False,
+                {"error": "Original policy snapshot is unavailable."},
+            )
+        host = self._target(params)
+        if host != original["host"]:
+            raise ValueError("Recovery must target the snapshotted router.")
+        for entry in original["invalid_deny"]:
+            self.runtime.exec(host, frr_config_command(*entry.splitlines(), "exit"))
+        self._refresh_imports(host)
+        reading = self._policy_reading(params)
+        ok = (
+            reading["policy"] == original["policy"]
+            and reading["imports_attached"]
+            and reading["cache_connected"]
+        )
+        # Keep the snapshot so recovery stays repeatable; a later inject may
+        # replace it once this recovery is verified.
+        self._rov_restored = ok
+        return build_verify_result(self.root_cause_name, ok, reading)
+
+    def oracle_playbook(self, params):
+        host = self._target(params)
+        return OraclePlaybook(
+            finding=f"{host}'s BGP-IN import policy omits RPKI-invalid rejection.",
+            steps=[
+                shell(
+                    host,
+                    vtysh("show rpki cache-connection"),
+                    "Check that the RPKI cache connection is active.",
+                    contains(r"\(connected\)", "The RTR cache is connected."),
+                    evidence=True,
+                ),
+                shell(
+                    host,
+                    vtysh("show running-config"),
+                    "Inspect the attached import policy for RPKI-invalid rejection.",
+                    Check(
+                        "BGP-IN is attached and permits routes without an invalid-deny entry.",
+                        lambda output: bool(
+                            re.search(r"neighbor \S+ route-map BGP-IN in", output)
+                            and any(
+                                e.startswith("route-map BGP-IN permit ")
+                                for e in self._import_policy(output)
+                            )
+                            and not any(
+                                e.startswith("route-map BGP-IN deny ")
+                                and "match rpki invalid"
+                                in [s.strip() for s in e.splitlines()[1:]]
+                                for e in self._import_policy(output)
+                            )
+                        ),
+                    ),
+                    evidence=True,
+                ),
+            ],
+        )
+
+
+# ==================================================================
 """ Problem: BGP maximum-prefix exceeded (Optus 2023-inspired). """
 # ==================================================================
 
@@ -3974,6 +4512,21 @@ class BGPSessionPolicyMissing(ProblemBase):
             if remote_as != bgp.asn
         }
 
+    @classmethod
+    def validate_combined_inject(cls, ctx, inject):
+        # A combination may name one declared peer whose routes only matter
+        # once another failure removes the alternative path.
+        from nika.problems.support.router_ops import native_router_profile
+
+        peer = inject.get("peer")
+        if peer is None:
+            return cls.validate_benchmark_inject(ctx, inject)
+        host = inject.get("host_name")
+        if not native_router_profile(ctx.net_env, host):
+            raise ValueError(f"{cls.root_cause_name} needs a native router target")
+        if str(peer) not in cls.session_interfaces(ctx.net_env, host):
+            raise ValueError(f"{cls.root_cause_name} needs a declared eBGP peer")
+
     def root_cause_resources(self, params: BGPSessionPolicyMissingParams):
         from nika.problems.rca.inventory import interface_on
 
@@ -4114,7 +4667,8 @@ class BGPSessionPolicyMissing(ProblemBase):
             ops.restore_config(saved)
         else:
             policy_restored = ops.restore_bgp_session_policy(saved, peer)
-        restored = wait_until(
+        # A combination checks service health once all members are restored.
+        restored = not recovery_checks_health() or wait_until(
             lambda: (
                 peers <= ops.bgp_established_peers()
                 and routes <= set(ops.remote_bgp_prefixes())

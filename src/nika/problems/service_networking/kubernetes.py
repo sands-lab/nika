@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 
 from pydantic import Field
 
+from nika.problems.support.recovery import recovery_checks_health
 from nika.problems.rca import (
     UnresolvedRootCauseError,
     node_resource,
@@ -835,7 +836,11 @@ class ServiceTargetPortMismatch(K8sProblemBase):
         port = original["spec"]["ports"][0]["targetPort"]
 
         def check():
-            healthy, details = target_port_baseline(self, params)
+            healthy, details = (
+                target_port_baseline(self, params)
+                if recovery_checks_health()
+                else (True, {})
+            )
             return self._target_port(params) == port and healthy, {
                 "service": self.service_ref,
                 **details,
@@ -965,7 +970,11 @@ class ServiceSelectorMismatch(K8sProblemBase):
         restore_spec(self.runtime.lab_api, self.control_node(params), original)
 
         def check():
-            healthy, details = target_port_baseline(self, params)
+            healthy, details = (
+                target_port_baseline(self, params)
+                if recovery_checks_health()
+                else (True, {})
+            )
             restored = self._selector(params) == original["spec"]["selector"]
             return restored and healthy, {"service": self.service_ref, **details}
 
@@ -1228,16 +1237,22 @@ class IngressClassMismatch(K8sProblemBase):
             ],
         )
 
-    def inject_fault(self, params: K8sParams) -> None:
-        k8s = self.runtime.lab_api
-        control = self.control_node(params)
-        items = k8s.kubectl_json(control, "get ingress -A").get("items", [])
+    def target_ingress(self, params: K8sParams) -> dict[str, Any]:
+        """Select the Ingress for both healthy probes and injection."""
+        items = self.runtime.lab_api.kubectl_json(
+            self.control_node(params), "get ingress -A"
+        ).get("items", [])
         if not items:
             raise ValueError("No Ingress to change.")
-        ingress = min(
+        return min(
             items,
             key=lambda obj: (obj["metadata"]["namespace"], obj["metadata"]["name"]),
         )
+
+    def inject_fault(self, params: K8sParams) -> None:
+        k8s = self.runtime.lab_api
+        control = self.control_node(params)
+        ingress = self.target_ingress(params)
         # A list response omits the individual object's kind.
         ingress["kind"] = "Ingress"
         self._original = ingress
@@ -1292,7 +1307,11 @@ class IngressClassMismatch(K8sProblemBase):
         if not original:
             return {"verified": False, "details": {"error": "No saved Ingress."}}
         restore_spec(self.runtime.lab_api, self.control_node(params), original)
-        healthy, details = ingress_class_baseline(self, params)
+        healthy, details = (
+            ingress_class_baseline(self, params)
+            if recovery_checks_health()
+            else (True, {})
+        )
         restored = self._ingress(params)["spec"].get("ingressClassName") == original[
             "spec"
         ].get("ingressClassName")

@@ -46,7 +46,7 @@ from nika.workflows.benchmark.admission_receipt import (
     evidence_digest,
 )
 from nika.workflows.benchmark.load_config import load_benchmark_yaml
-from nika.workflows.benchmark.multi_fault import row_problems
+from nika.workflows.benchmark.multi_fault import row_member_problems
 from nika.config import BENCHMARK_VERSION, RUNTIME_DIR
 from nika.net_env.net_env_pool import (
     scenario_fixed_topo_size,
@@ -59,6 +59,12 @@ from nika.workflows.benchmark.release import read_git_commit
 _ROW_KEYS = (
     "scenario",
     "problem",
+    # Multi-fault placements, their timeline, and the authored ground truth
+    # the timeline records. They stay on the controller.
+    "problems",
+    "schedule",
+    "root_causes",
+    "root_causes_status",
     "topo_size",
     "inject",
     "topo",
@@ -103,7 +109,10 @@ def _copy_row(row: dict[str, Any]) -> dict[str, Any]:
     copied["scenario"] = str(row["scenario"])
     copied["problem"] = str(row.get("problem") or row.get("fault") or "")
     if "inject" in copied and isinstance(copied["inject"], dict):
-        copied["inject"] = dict(copied["inject"])
+        copied["inject"] = {
+            key: dict(value) if isinstance(value, dict) else value
+            for key, value in copied["inject"].items()
+        }
     return copied
 
 
@@ -117,13 +126,13 @@ def audit_plan(release=None, cases_file=None) -> list[dict[str, Any]]:
     rows = []
     for row in source:
         concrete = _copy_row(row)
-        if (
-            len(row_problems(row)) > 1
-            or case_id(concrete) != case_id(row)
-            or row.get("schedule")
-        ):
+        # A multi-fault task runs its timeline inside the live audit; a single
+        # fault is audited untimed.
+        combined = len(row_member_problems(row)) > 1
+        if case_id(concrete) != case_id(row) or (row.get("schedule") and not combined):
             raise ValueError(
-                "Live admission requires a single concrete fault or healthy task"
+                "Live admission requires a concrete single fault, a multi-fault "
+                "task, or a healthy task"
             )
         rows.append(concrete)
     seen: set[str] = set()
@@ -468,7 +477,9 @@ def share_neighbors(rows):
     for row in rows:
         source = _copy_row(row)
         row["_shared"] = {}
-        if is_healthy_case(row["problem"]):
+        # A multi-fault task collects its per-placement controls in its own
+        # live audit.
+        if is_healthy_case(row["problem"]) or len(row_member_problems(row)) > 1:
             continue
         for fault in neighbors(row["problem"]):
             matches = [
@@ -661,7 +672,8 @@ def run_matrix(
                     reasons[stage.stage] = stage.reason[:320]
             provenances = [audit.provenance]
             for stage in audit.stages:
-                if stage.stage == "neighbor_oracle":
+                # Multi-fault tasks record one control per placement.
+                if stage.stage.partition(":")[0] == "neighbor_oracle":
                     for check in stage.evidence.get("checks", {}).values():
                         raw = check["evidence"].get("provenance")
                         provenances.append(

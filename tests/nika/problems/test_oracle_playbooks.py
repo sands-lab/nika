@@ -46,6 +46,68 @@ def test_confirmed_fault_submits_its_root_cause() -> None:
     assert _submission(verdict) == {"is_anomaly": True, "root_causes": [CAUSE]}
 
 
+def _repeated_link_agent():
+    from types import SimpleNamespace
+
+    from nika.problems.combinations import get_combination
+    from nika.workflows.benchmark.load_config import normalize_benchmark_row
+
+    row = normalize_benchmark_row(
+        get_combination("redundant_links_both_lost").rows()[0]
+    )
+    agent = OracleAgent.__new__(OracleAgent)
+    agent.session = SimpleNamespace(
+        session_id="oracle-repeated",
+        problem_names=list(row["problems"]),
+        scenario_params={"topo_size": "s", "backend": "kathara"},
+    )
+    agent.scenario_name = row["scenario"]
+    return agent, row
+
+
+@pytest.mark.contract
+def test_planned_repeated_faults_keep_both_placements():
+    from nika.problems.combinations import task_placement
+
+    agent, row = _repeated_link_agent()
+    agent.planned = task_placement(row)
+    verdicts = agent._faults()
+    assert len(verdicts) == 2
+    assert all(v.fault_type == "link_down" and v.error is None for v in verdicts)
+    assert verdicts[0].root_causes != verdicts[1].root_causes
+
+
+@pytest.mark.contract
+def test_confirmed_repeated_faults_read_each_injection_record(monkeypatch):
+    from nika.utils import session_store
+
+    agent, row = _repeated_link_agent()
+    agent.planned = None
+    records = [
+        {
+            "status": "injected",
+            "problem_name": "link_down",
+            "injection_params": {"instance_key": key, "resolved_params": params},
+        }
+        for key, params in row["inject"].items()
+    ]
+    monkeypatch.setattr(
+        session_store.SessionStore,
+        "list_failure_injections",
+        lambda self, **kw: list(reversed(records)),
+    )
+    verdicts = agent._faults()
+    assert [v.error for v in verdicts] == [None, None]
+    causes = [v.root_causes for v in verdicts]
+    assert causes[0] != causes[1]
+    # Placement keys stay in the controller's records, not in tool arguments.
+    for verdict in verdicts:
+        assert verdict.playbook is not None and verdict.playbook.steps
+        for step in verdict.playbook.steps:
+            if not callable(step.args):
+                assert "link_down[" not in json.dumps(step.args, default=str)
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("steps", [(_step(False),), (_step(None, evidence=False),)])
 def test_unconfirmed_fault_abstains(steps) -> None:

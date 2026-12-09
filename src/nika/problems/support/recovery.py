@@ -3,11 +3,42 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import re
 import shlex
 
 from nika.problems.support.dhcp import restart_dhcp_server
+
+_ARTIFACT_ONLY: ContextVar[bool] = ContextVar("recovery_artifact_only", default=False)
+
+
+@contextmanager
+def artifact_recovery():
+    """Defer service checks until every member of a combination is restored."""
+    token = _ARTIFACT_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _ARTIFACT_ONLY.reset(token)
+
+
+def recovery_checks_health() -> bool:
+    """Whether a member's ``recover_fault`` should also verify service health."""
+    return not _ARTIFACT_ONLY.get()
+
+
+def verify_recovered_environment(net_env) -> dict:
+    """Check healthy service once after a group of artifact restorations."""
+    from nika.net_env.verify import verify_lab_with_retry
+
+    result = verify_lab_with_retry(net_env, full=True)
+    if result is None:
+        raise RuntimeError("Environment declares no recovery health verification")
+    if not result.get("verified", False):
+        raise RuntimeError("Environment did not return to healthy service")
+    return result
 
 
 def checked_exec(runtime, node: str, command: str) -> str:

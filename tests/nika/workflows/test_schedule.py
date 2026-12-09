@@ -619,3 +619,108 @@ def test_schedule_observation_prompt_by_release(tmp_path, monkeypatch, release):
             "Initial",
             "Healthy\n\nObserve network changes during this task.\nReport faults observed over time, including faults that recover.",
         ]
+
+
+def test_cleanup_restores_each_artifact_before_one_healthy_check(tmp_path, monkeypatch):
+    from nika.problems.support.recovery import recovery_checks_health
+    from nika.workflows import schedule as runtime
+    from nika.workflows.failure.inject import PreparedFailure
+
+    session = SimpleNamespace(session_dir=str(tmp_path))
+    monkeypatch.setattr(
+        runtime,
+        "Session",
+        lambda: SimpleNamespace(load_running_session=lambda **kw: session),
+    )
+    plan = Schedule(events=[{"problem": "link_down"}, {"problem": "host_acl_block"}])
+    scheduler = runtime.SessionScheduler("recovery", plan)
+    scheduler.net_env = SimpleNamespace(align_saved_configs=lambda: None)
+    order = []
+
+    def fault(name):
+        def recover():
+            assert not recovery_checks_health()
+            order.append(name)
+            return {"verified": True}
+
+        return SimpleNamespace(
+            recover_fault=recover,
+            check_runtime_compatible=lambda **kw: None,
+            net_env=scheduler.net_env,
+        )
+
+    scheduler._prepared = {
+        (i, 0): PreparedFailure(fault(e.problem), None)
+        for i, e in enumerate(plan.events)
+    }
+    scheduler._active = dict.fromkeys(scheduler._prepared)
+    monkeypatch.setattr(scheduler, "_record", lambda *args, **kw: None)
+
+    def healthy(env):
+        assert not scheduler._active
+        assert recovery_checks_health()
+        order.append("healthy")
+
+    monkeypatch.setattr(
+        "nika.problems.support.recovery.verify_recovered_environment", healthy
+    )
+    scheduler.close()
+    assert order == ["host_acl_block", "link_down", "healthy"]
+
+
+def test_restored_repeated_placements_match_persisted_record_indices(
+    tmp_path, monkeypatch
+):
+    from nika.problems.combinations import get_combination, task_placement
+    from nika.problems.registry import get_problem_instance
+    from nika.workflows import schedule as runtime
+
+    row = normalize_benchmark_row(
+        get_combination("redundant_links_both_lost").rows()[0]
+    )
+    problem = get_problem_instance(row["problems"], row["scenario"], topo_size="s")
+    params = problem.resolve_params(task_placement(row))
+    records = [
+        {"problem_name": "link_down", "injection_params": {"instance_key": key}}
+        for key in problem.problem_names
+    ]
+
+    class Store:
+        def get_session(self, sid):
+            return {"failure_injections": records}
+
+        def list_failure_injections(self, **kwargs):
+            return list(reversed(records))
+
+        def update_failure_injection(self, sid, index, values):
+            records[index].update(values)
+
+    session = SimpleNamespace(
+        session_dir=str(tmp_path),
+        scenario_name=row["scenario"],
+        scenario_params={"topo_size": "s"},
+        lab_name="lab",
+        store=Store(),
+    )
+    session.update_session = lambda key, value: setattr(session, key, value)
+    session.write_gt = lambda value: setattr(session, "ground_truth", value)
+    monkeypatch.setattr(
+        runtime,
+        "Session",
+        lambda: SimpleNamespace(load_running_session=lambda **kw: session),
+    )
+    monkeypatch.setattr("nika.remote.config.is_remote_enabled", lambda: False)
+    monkeypatch.setattr(
+        "nika.problems.context.init_problem",
+        lambda *a, **kw: (problem.net_env, SimpleNamespace(backend="kathara")),
+    )
+    monkeypatch.setattr(
+        "nika.validation.presence.bound_injected_problem", lambda sid: (problem, params)
+    )
+    scheduler = runtime.SessionScheduler(
+        "restore", schedule_for_task(row), restored=True
+    )
+    scheduler.prepare()
+    assert scheduler._failure_ids == {(0, 0): 0, (1, 0): 1}
+    assert [record["event_index"] for record in records] == [0, 1]
+    assert session.problem_names == ["link_down", "link_down"]

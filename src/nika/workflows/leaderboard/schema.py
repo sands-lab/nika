@@ -248,6 +248,8 @@ class AggregatedMetrics(BaseModel):
     conditional_mean_detection_score: float | None = None
     main_score: float | None = None
     healthy_false_positive_rate: float | None = None
+    # Mean task RCA F1 over the multi-fault slice; ``None`` when it has no tasks.
+    multi_fault_mean_rca_f1: float | None = None
     vendor_deltas: dict[str, Any] = Field(default_factory=dict)
     case_consistency: float | None = Field(default=None, ge=0.0, le=1.0)
     fault_mean_rca_f1: float = 0.0

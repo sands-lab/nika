@@ -2,11 +2,12 @@ import ipaddress
 import json
 import re
 import shlex
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
 from nika.problems.rca import node_resource
+from nika.problems.routing_control_plane.bgp import RPKIInvalidOrigin
 from nika.problems.base import (
     FailureDomain,
     build_verify_result,
@@ -52,6 +53,14 @@ from nika.utils.logger import system_logger
 class BGPHijackingParams(BaseModel):
     """Parameters for injecting a BGP hijacking fault."""
 
+    variant: Literal["prefix", "rpki_invalid_origin"] = Field(
+        default="prefix",
+        description=(
+            "``prefix`` originates a victim's prefix from host_name. "
+            "``rpki_invalid_origin`` exports the RPKI profile's leak prefixes "
+            "from its leaker router, whose origin RPKI marks invalid."
+        ),
+    )
     host_name: str = Field(description="Target router host name.")
     target_network: Optional[str] = Field(
         default=None,
@@ -150,7 +159,29 @@ def _target_params(target) -> dict[str, str]:
     }
 
 
-class BGPHijacking(ProblemBase):
+def _invalid_origin_available(net_env) -> bool:
+    """Whether the RPKI profile declares a leaker with an eBGP non-ROV peer."""
+    bgp = (getattr(net_env, "inventory", None) or {}).get("bgp") or {}
+    return bool(
+        bgp.get("rpki")
+        and any(
+            row.get("local_device") == bgp.get("leaker_device")
+            and row.get("remote_device") == bgp.get("non_rov_observer")
+            and row.get("session_type") == "ebgp"
+            for row in bgp.get("sessions", [])
+        )
+    )
+
+
+class BGPHijacking(RPKIInvalidOrigin, ProblemBase):
+    """An unauthorized origin advertises a prefix it does not own.
+
+    The default ``prefix`` variant originates a victim's prefix from another
+    router. The explicit ``rpki_invalid_origin`` variant, used by failure
+    combinations, exports the RPKI profile's leak prefixes from their leaker,
+    whose origin RPKI marks invalid.
+    """
+
     failure_domain = FailureDomain.SECURITY
     symptom_probe = "custom"
     symptom_class = "control_plane"
@@ -176,6 +207,7 @@ class BGPHijacking(ProblemBase):
     BENCHMARK_TARGET_ROLE = "access_routers"
 
     Params = BGPHijackingParams
+    RECORDED_ATTRS = ("export_entry_snapshot",)
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
@@ -193,6 +225,15 @@ class BGPHijacking(ProblemBase):
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
+        if inject.get("variant") == "rpki_invalid_origin":
+            bgp = (getattr(ctx.net_env, "inventory", None) or {}).get("bgp") or {}
+            if not _invalid_origin_available(ctx.net_env) or inject.get(
+                "host_name"
+            ) != bgp.get("leaker_device"):
+                raise ValueError(
+                    "RPKI-invalid origin requires the declared ISP origin router"
+                )
+            return
         targets = _scenario_targets(ctx.net_env)
         # Rows without a target prefix (published before the scenario declared
         # its hijacks) hijack the default target from an access router.
@@ -249,6 +290,8 @@ class BGPHijacking(ProblemBase):
         return str(next(net.subnets(new_prefix=25)))
 
     def root_cause_resources(self, params: BGPHijackingParams):
+        if params.variant == "rpki_invalid_origin":
+            return self.rpki_root_cause_resources(params)
         return [node_resource(params.host_name)]
 
     def _prefix_owners(self, prefix: str, hijacker: str) -> list[str]:
@@ -271,6 +314,8 @@ class BGPHijacking(ProblemBase):
         }
 
     def oracle_playbook(self, params: BGPHijackingParams) -> OraclePlaybook:
+        if params.variant == "rpki_invalid_origin":
+            return self.rpki_oracle_playbook(params)
         hijacker = params.host_name
         prefix = str(
             ipaddress.ip_network(
@@ -599,6 +644,8 @@ class BGPHijacking(ProblemBase):
         )
 
     def inject_fault(self, params: BGPHijackingParams):
+        if params.variant == "rpki_invalid_origin":
+            return self.rpki_inject_fault(params)
         target_network = (
             params.target_network
             if params.target_network is not None
@@ -703,6 +750,8 @@ class BGPHijacking(ProblemBase):
                 )
 
     def recover_fault(self, params: BGPHijackingParams) -> dict:
+        if params.variant == "rpki_invalid_origin":
+            return self.rpki_recover_fault(params)
         host = params.host_name
         target = getattr(self, "_target_network", None)
         if target is None:
@@ -856,6 +905,8 @@ class BGPHijacking(ProblemBase):
 
     def verify_fault(self, params: BGPHijackingParams) -> dict:
         """Verify the router is advertising the hijacked network via BGP."""
+        if params.variant == "rpki_invalid_origin":
+            return self.rpki_verify_fault(params)
         target_network = (
             params.target_network
             if params.target_network is not None

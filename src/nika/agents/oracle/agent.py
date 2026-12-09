@@ -147,26 +147,36 @@ class OracleAgent(DiagnosisAgent):
         names = list(getattr(self.session, "problem_names", None) or [HEALTHY_PROBLEM])
         # The store returns newest first. Keep the latest successful injection
         # when a fault was injected again with different targets.
+        from nika.problems.multi import fault_instance_keys
+
         records = {}
         planned = getattr(self, "planned", None)
         if planned is not None:
-            names = list(planned)
+            # Planned keys are fault names or instance keys such as ``link_down[2]``.
+            keys = list(planned)
+            names = [key.split("[", 1)[0] for key in keys]
             records = {
-                name: {"injection_params": {"resolved_params": inject}}
-                for name, inject in planned.items()
+                key: {"injection_params": {"resolved_params": inject}}
+                for key, inject in planned.items()
             }
         else:
+            keys = fault_instance_keys(names)
             for record in SessionStore().list_failure_injections(
                 session_id=self.session.session_id
             ):
                 if record.get("status") == "injected":
+                    instance_key = (record.get("injection_params") or {}).get(
+                        "instance_key"
+                    )
+                    if instance_key:
+                        records.setdefault(str(instance_key), record)
                     records.setdefault(str(record.get("problem_name")), record)
         scenario_params = dict(getattr(self.session, "scenario_params", None) or {})
         scenario_params.setdefault("backend", resolve_backend(self.session))
         release = getattr(self.session, "benchmark_version", None)
         faults: list[FaultVerdict] = []
-        for name in names:
-            record = records.get(name)
+        for name, key in zip(names, keys, strict=True):
+            record = records.get(key)
             if record is None and name != HEALTHY_PROBLEM:
                 faults.append(
                     FaultVerdict(name, "", True, [], error="no injection record")

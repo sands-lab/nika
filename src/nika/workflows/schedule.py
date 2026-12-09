@@ -22,7 +22,6 @@ from nika.schedule import Burst, Schedule, ScheduledAction
 from nika.utils.logger import bind_session_dir, log_event
 from nika.utils.session import Session
 from nika.utils.session_artifacts import json_safe, write_json_atomic
-from nika.utils.session_log_summaries import summarize_injection
 from nika.workflows.failure.inject import (
     PreparedFailure,
     prepare_failure,
@@ -191,6 +190,7 @@ class SessionScheduler:
 
     def _prepare(self) -> None:
         from nika.problems.context import init_problem
+        from nika.problems.multi import fault_instance_keys
         from nika.remote.config import is_remote_enabled
 
         if is_remote_enabled():
@@ -211,33 +211,18 @@ class SessionScheduler:
                     raise ScheduleError("Restored injection instances are unavailable")
                 self._initial_failure = PreparedFailure(*bound)
             else:
+                # Repeated failures are addressed by instance key, one per event.
                 overrides = (
                     self.plan.events[0].inject
                     if len(names) == 1
-                    else {e.problem: e.inject for e in self.plan.events}
+                    else {
+                        key: event.inject
+                        for key, event in zip(
+                            fault_instance_keys(names), self.plan.events, strict=True
+                        )
+                    }
                 )
                 self._initial_failure = prepare_failure(self.session, names, overrides)
-                if len(names) != len(set(names)):
-                    from nika.problems.multi import MultiFaultParams
-
-                    initial = self._initial_failure
-                    labels = [
-                        f"{summarize_injection(e.problem, resolved_params=e.inject)} [{i + 1}]"
-                        for i, e in enumerate(self.plan.events)
-                    ]
-                    initial.params = MultiFaultParams(
-                        sub_params={
-                            label: fault.resolve_params(event.inject)
-                            for label, fault, event in zip(
-                                labels,
-                                initial.problem.sub_faults,
-                                self.plan.events,
-                                strict=True,
-                            )
-                        }
-                    )
-                    initial.problem.problem_names = labels
-                    initial.problem._resolved_params = initial.params
             for key, value in self._initial_failure.problem.taxonomy_metadata().items():
                 self.session.update_session(key, value)
         if self.plan.activates("business"):
@@ -247,6 +232,18 @@ class SessionScheduler:
             ):
                 raise ValueError("This environment declares no business workload")
         windows = []
+        # Each failure event keeps its own placement identity across
+        # recover/reinject cycles, also when the same failure repeats.
+        failure_events = [i for i, e in enumerate(self.plan.events) if e.problem]
+        instance_keys = dict(
+            zip(
+                failure_events,
+                fault_instance_keys(
+                    [self.plan.events[i].problem for i in failure_events]
+                ),
+                strict=True,
+            )
+        )
         materialized_events = list(self.plan.events)
         for action in self.plan.actions():
             if action.stopping:
@@ -295,6 +292,7 @@ class SessionScheduler:
                         f"Scheduled failure {event.problem!r} has no resolved mutation scope"
                     )
                 self._prepared[key] = prepared
+                instance_key = instance_keys[action.event_index]
                 record = {
                     "session_id": self.session_id,
                     "problem_name": event.problem,
@@ -305,6 +303,7 @@ class SessionScheduler:
                     "occurrence_index": action.occurrence_index,
                     "injection_params": {
                         **_extract_injection_params(prepared.problem),
+                        "instance_key": instance_key,
                         "resolved_params": json_safe(
                             prepared.params.model_dump(exclude_none=True)
                             if prepared.params is not None
@@ -320,7 +319,11 @@ class SessionScheduler:
                     matches = [
                         i
                         for i, row in enumerate(existing)
-                        if row.get("problem_name") == event.problem
+                        if (
+                            (row.get("injection_params") or {}).get("instance_key")
+                            or row.get("problem_name")
+                        )
+                        == instance_key
                     ]
                     if len(matches) != 1:
                         raise ScheduleError(
@@ -387,7 +390,9 @@ class SessionScheduler:
             )
         self.plan = self.plan.model_copy(update={"events": materialized_events})
         self.session.update_session("schedule", self.plan.case_value())
-        names = list(dict.fromkeys(e.problem for e in self.plan.events if e.problem))
+        names = [e.problem for e in self.plan.events if e.problem]
+        if not self.plan.static:
+            names = list(dict.fromkeys(names))
         if self.expected_root_causes is not None:
             expected = {}
             for prepared in self._prepared.values():
@@ -764,11 +769,18 @@ class SessionScheduler:
             self._fail(exc)
             raise
 
+    def _failure_event_count(self) -> int:
+        return sum(bool(event.problem) for event in self.plan.events)
+
     def _stop(self, key: tuple[int, int]) -> dict[str, Any]:
         if key not in self._active:
             raise ScheduleError("Recovery ran before successful activation")
         if key in self._prepared:
-            result = self._prepared[key].recover()
+            # With several failures, each restores its artifact only; service
+            # health is verified once all are restored (see ``_close``).
+            result = self._prepared[key].recover(
+                artifact_only=self._failure_event_count() > 1
+            )
         else:
             self._bursts[key].stop()
             result = {"verified": True}
@@ -890,6 +902,13 @@ class SessionScheduler:
                 errors.append(str(exc))
                 # Preserve snapshots that depend on the failed recovery step.
                 break
+        if not errors and self._failure_event_count() > 1 and self._prepared:
+            from nika.problems.support.recovery import verify_recovered_environment
+
+            try:
+                verify_recovered_environment(self.net_env)
+            except Exception as exc:
+                errors.append(str(exc))
         for burst in self._bursts.values():
             try:
                 burst.stop()

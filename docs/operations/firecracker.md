@@ -225,11 +225,10 @@ point.
 
 Case images change how trials start:
 
-* All trials of a task start from the same injected state instead of injecting
-  the failure again. Failures that evolve over time (traffic floods, resource
-  contention, flapping) continue from the moment of injection.
-* A trial checks that the injected failure is still present instead of
-  repeating the startup verification, and fails if it is not.
+* All trials of an untimed task start from the same injected state instead of injecting the failure again. Failures that evolve over time (traffic floods, resource contention, flapping) continue from the moment of injection.
+* An untimed trial checks that every injected failure is still present instead of repeating the startup verification, and fails if any is absent.
+* A timed task's case image saves the healthy environment and each placement's symptom baseline without injecting. Each trial verifies the restored environment and runs the task's schedule from a new session clock.
+* Multi-fault tasks save a healthy symptom baseline for each placement before injection.
 * Healthy tasks restore the lab image as before.
 
 ## What changes in a trial
@@ -240,7 +239,7 @@ Case images change how trials start:
   * `env_stop` records that the lab was discarded with its VM copy;
     `failures_ended` and `session_cleared` come from the VM.
 * After restoring a lab image, NIKA resumes transient protocols before failure injection when the lab requires it. In `enterprise_branch`, Linux WireGuard peers renegotiate session keys after restore. RouterOS peers keep their restored state, and NIKA logs `env_restore_unsupported` for those peers in the trial's `image.nika.jsonl`. See the [WireGuard restore implementation](../../src/nika/net_env/enterprise_branch/wireguard.py) for handshake details.
-* A restored lab image passes a readiness check before the trial starts. NIKA runs full environment verification when the restore recovers protocols. If the restore did not require protocol recovery, NIKA uses the configured [`nika.runtime_validation.depth`](configuration.md#runtime-validation). Set `nika.execution.firecracker.verify_after_restore: false` in `config/nika.yaml` to skip the lab image readiness check. Protocol recovery still runs. A [case image](#case-images-optional) is checked for both the injected failure artifact and its observable symptom after protocol recovery.
+* A restored lab image passes a readiness check before the trial starts. NIKA runs full environment verification when the restore recovers protocols. If the restore did not require protocol recovery, NIKA uses the configured [`nika.runtime_validation.depth`](configuration.md#runtime-validation). Set `nika.execution.firecracker.verify_after_restore: false` in `config/nika.yaml` to skip the lab image readiness check. Protocol recovery still runs. An injected [case image](#case-images-optional) is checked for both the injected failure artifact and its observable symptom after protocol recovery; a timed task's case image gets the lab-image readiness check.
 * Lab-host events in `nika.jsonl` and `messages.jsonl` carry
   `"origin": "remote"` and stream to the host about once a second.
 * Teardown discards the VM copy instead of undeploying the environment.

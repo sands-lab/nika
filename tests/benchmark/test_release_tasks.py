@@ -191,3 +191,56 @@ def test_resume_stops_interrupted_pinned_trial(tmp_path):
                 release.manifest["engine"], results_root=tmp_path, name="resume"
             ):
                 benchmark_engine().stop_trial(handle, status="aborted")
+
+
+def _staged_combination_row(name: str, release: str) -> dict:
+    from nika.problems.combinations import get_combination, task_placement
+    from nika.problems.rca import canonical_root_causes
+    from nika.problems.rca.materialize import ground_truth_for_multi_case
+    from nika.workflows.benchmark.load_config import normalize_benchmark_row
+    from nika.workflows.benchmark.multi_fault import row_member_problems
+
+    combination = get_combination(name)
+    row = normalize_benchmark_row(
+        {**combination.rows()[0], "slice": "multi_fault", "combination": name},
+        release=release,
+    )
+    truth = ground_truth_for_multi_case(
+        problems=row_member_problems(row),
+        params=task_placement(row),
+        scenario=row["scenario"],
+        topo_size=row["topo_size"],
+    )
+    row["root_causes"] = canonical_root_causes(truth.root_causes)
+    return row
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    "name", ["redundant_links_both_lost", "standby_tunnel_key_exposed"]
+)
+def test_staged_combination_task_resolves_its_members(monkeypatch, name) -> None:
+    from nika.benchmark_engine import tasks
+    from nika.problems.combinations import task_placement
+    from nika.workflows.benchmark.trials import index_rows_by_task_id
+
+    release = "0.3.0"
+    row = _staged_combination_row(name, release)
+    assert row["slice"] == "multi_fault" and row["combination"] == name
+    indexed = index_rows_by_task_id([row])
+    monkeypatch.setattr(tasks, "release_task_rows", lambda *args: indexed)
+    (task_id,) = indexed
+    info = tasks.task_info(row)
+    assert info.slice == "multi_fault"
+    assert info.faults == row["problems"]
+
+    request = tasks.resolve_trial(
+        TrialRequest(task_id=task_id, release=release, split="test")
+    )
+    assert request.failures == row["problems"]
+    assert task_placement(request.task) == task_placement(row)
+    assert request.task.get("schedule") == row.get("schedule")
+    assert request.expected_root_causes == row["root_causes"]
+    assert {cause["fault_type"] for cause in request.expected_root_causes} <= set(
+        row["problems"]
+    )

@@ -281,6 +281,35 @@ def hijack_attracts(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
 # ---------------------------------------------------------------- RPKI leak
 
 
+def rov_policy_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    """Observe invalid-origin rejection in the attached import policy."""
+    reading = problem._policy_reading(params)
+    ok = bool(
+        reading["invalid_deny"]
+        and reading["imports_attached"]
+        and reading["cache_connected"]
+    )
+    if ok:
+        problem._audit_rov_policy = reading
+    return ok, reading
+
+
+def rov_policy_missing(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    """Observe the missing rejection step without requiring invalid traffic."""
+    baseline = getattr(problem, "_audit_rov_policy", None)
+    reading = problem._policy_reading(params)
+    ok = bool(
+        baseline
+        and reading["policy"]
+        == tuple(e for e in baseline["policy"] if e not in baseline["invalid_deny"])
+        and reading["policy"]
+        and not reading["invalid_deny"]
+        and reading["imports_attached"]
+        and reading["cache_connected"]
+    )
+    return ok, build_verify_result(problem.root_cause_name, ok, reading)
+
+
 def _rpki_reading(problem: Any) -> dict[str, Any]:
     runtime = problem.runtime
     bgp = problem._rpki_bgp_inventory()
