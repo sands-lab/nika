@@ -65,7 +65,7 @@ sequenceDiagram
 
 An agent run has two phases: diagnosis and submission.
 
-During **diagnosis**, the agent explores the environment and reports what it found. The phase is limited by `agent.max_steps`, the maximum number of LLM requests the agent may make in each of its phases, as counted by NIKA's model proxy, including requests from sub-agents. `agent.timeout_sec` limits the whole run. In unstructured mode, NIKA's mapping calls do not count toward `agent.max_steps`: each mapping model makes its `samples` calls plus at most one corrective retry per sample, within the time left in `agent.timeout_sec`. If the step budget runs out, the latest assistant text becomes the report. An empty report or one starting with `ERROR:` fails the run before submission.
+During **diagnosis**, the agent explores the environment and reports what it found. For sandboxed agents, `agent.max_steps` sets a separate model request budget for diagnosis and for structured submission. `agent.timeout_sec` limits the whole run. Unstructured submission runs outside `agent.max_steps` and uses the remaining wall-clock budget. Diagnosis must yield a usable report: by default, a blank report or one starting with `ERROR:` fails the run before submission. A diagnosis that the proxy stops at the step budget follows the recovery rules in [Step limit](../agents/agent-reference.md#step-limit), which also explains what the budget charges.
 
 At the phase boundary, NIKA freezes the report and cuts off the network tools. During **submission**, the answer must contain:
 
@@ -76,7 +76,7 @@ The submission phase receives only the frozen report, the fault ontology (regist
 
 The split separates investigating the problem from expressing the answer in the benchmark's vocabulary. It also prevents further investigation while the answer is being formatted, making results more comparable across agents.
 
-See the [shared run contract](../agents/agent-reference.md#shared-run-contract) and [step limit](../agents/agent-reference.md#step-limit) for details.
+See the [shared run contract](../agents/agent-reference.md#shared-run-contract) for details.
 
 ## 📝 Choose a submission mode
 
@@ -171,7 +171,7 @@ Resource matching allows a more specific answer to match: an interface can match
 
 For a healthy task, the answer receives full score only when it says `is_anomaly: false` and has no root causes.
 
-NIKA also records input and output tokens, steps (LLM requests), tool calls and errors, and timing. It prefers its own records from the model proxy and MCP gateway over traces reported by the agent. These measurements are not scores.
+NIKA also records input and output tokens, diagnosis [steps](../../GLOSSARY.md#step) (see [Evaluator metrics and older runs](../agents/agent-reference.md#evaluator-metrics-and-older-runs) for how older runs are counted), tool calls and errors, and timing. It prefers its own records from the model proxy and MCP gateway over traces reported by the agent. These measurements are not scores.
 
 The [root-cause evaluation reference](root-cause-evaluation.md) defines the exact scoring contract, `score_status`, and aggregation. Changing scoring rules requires a new [benchmark revision](../../VERSIONING.md).
 
@@ -182,8 +182,8 @@ The first question is whether the trial completed. A trial with `outcome=endpoin
 ```mermaid
 flowchart TD
     O{"Trial completed?"}
-    O -->|"No: endpoint_failed, infra_failed, or stopped before readiness"| RT["pending: retry with --resume"]
-    O -->|"Yes: success or agent_failed"| Q{"Answer recorded?"}
+    O -->|"No: endpoint_failed, infra_failed, stopped before readiness, or required files missing"| RT["pending: --resume repairs a recoverable trial, such as missing eval_metrics.json with a valid submission, and reruns the rest"]
+    O -->|"Yes: finished with success or agent_failed and all required files, including a valid submission.json for success"| Q{"Answer recorded?"}
     Q -->|Yes| G{"Grading succeeded?"}
     G -->|Yes| SC["scored: grade answer"]
     G -->|No| GE["grading_error: null score, regrade"]

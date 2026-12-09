@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from agent.protocols import DIAGNOSIS
+from nika.agents.sandbox.model_calls import MODEL_CALLS_FILENAME, model_call_metrics
 from nika.config import resolve_results_root
 from nika.evaluator.scoring import parse_root_causes
 from nika.inspect.adapters import (
@@ -123,7 +124,13 @@ def _rca_match(session_dir: Path, metrics: dict[str, Any] | None) -> RcaMatch | 
 
 
 def _diagnosis_steps(session_dir: Path) -> int | None:
-    """Model replies during diagnosis, as the timeline marks turns."""
+    """Model calls during diagnosis, with a timeline estimate for older runs."""
+    model_calls = session_dir / MODEL_CALLS_FILENAME
+    if model_calls.is_file():
+        try:
+            return model_call_metrics(model_calls)["steps"]
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
     if not (session_dir / ARTIFACT_FILES["messages"]).is_file():
         return None
     return model_reply_count(load_agent_events(session_dir), phase=DIAGNOSIS)
@@ -441,6 +448,7 @@ def summarize_session_dir(
 ) -> SessionSummary | None:
     key = (str(session_dir.absolute()), str(results_root or ""))
     watched = [session_dir / name for name in ARTIFACT_FILES.values()]
+    watched.append(session_dir / MODEL_CALLS_FILENAME)
     trials_dir = session_dir.resolve().parent
     if trials_dir.name == "trials":
         watched.extend(trials_dir.parent / name for name in _JOB_FILENAMES)

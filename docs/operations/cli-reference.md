@@ -121,7 +121,7 @@ Aligned with `nika agent run`:
 - **`-a` / `--agent`**: `byo.langgraph`, `byo.mcp_agent`, `byo.autogen`, `cli.codex`, `cli.claude`, `cli.opencode`, `cli.dsh`, `community.sade`, `sdk.claude_sdk`, or `sdk.codex_sdk`.
 - **`-p` / `--provider`**: LLM provider for all agents (`openai`, `anthropic`, `deepseek`, `custom`; capabilities differ by agent).
 - **`-m` / `--model`**: model id.
-- **`-n` / `--max-steps`**: max LLM turns per phase (every agent).
+- **`-n` / `--max-steps`**: model request budget per phase for sandboxed agents; see [Step limit](../agents/agent-reference.md#step-limit) for what it charges.
 - **`-e` / `--reasoning-effort`**: Reasoning effort for BYO agents (`byo.langgraph`, `byo.mcp_agent`, `byo.autogen`), Codex agents (`cli.codex`, `sdk.codex_sdk`), Claude agents (`cli.claude`, `sdk.claude_sdk`), OpenCode (`cli.opencode`), and DeepSeek Harness (`cli.dsh`): `none`, `minimal`, `low`, `medium`, `high`, `xhigh`. `byo.mcp_agent` accepts `none` / `low` / `medium` / `high` only. Defaults to `medium` for these agents.
 - **`--base-url`**: inference endpoint (`agent.base_url`), the OpenAI-style API root ending in `/v1` (for example `http://localhost:8000/v1`). Used only with `provider=custom`, where it is required.
 
@@ -242,7 +242,7 @@ Lab deployment and verification timings live under `nika.lab`. MCP client and ga
   | `-a` / `--agent` | both | `byo.langgraph`, `byo.mcp_agent`, `byo.autogen`, `cli.codex`, `cli.claude`, `cli.opencode`, `cli.dsh`, `community.sade`, `sdk.claude_sdk`, or `sdk.codex_sdk` |
   | `-p` / `--provider` | both | Shared: `openai`, `anthropic`, `deepseek`, or `custom` |
   | `-m` / `--model` | both | model id |
-  | `-n` / `--max-steps` | both | Max LLM turns per phase (every agent) |
+  | `-n` / `--max-steps` | both | Model request budget per phase for sandboxed agents ([Step limit](../agents/agent-reference.md#step-limit)) |
   | `-e` / `--reasoning-effort` | both | Reasoning effort (BYO, Codex, Claude, OpenCode, and DeepSeek Harness agents; default `medium`) |
   | `--base-url` | both | Inference endpoint (`agent.base_url`) |
   | `--role` | both | Diagnosis access role (default `agent.access.role`) |
@@ -384,7 +384,7 @@ Scoped to the current `--result_dir` only.
 
 Run `nika config show` to see the active defaults. Pass the same `--run-config PATH` if you use one for the benchmark run.
 
-**Inner no-response timeout**: `nika.mcp.read_timeout_sec` in `config/nika.yaml` (default **120**). Hung MCP calls fail on that timer, not the full case budget. Lab `exec` stays ~10s. `max_steps` caps LLM turns, not wall time. `agent.timeout_sec` (default **1800**; `0` disables) caps wall time for the whole agent run, for every agent type. NIKA then stops the agent and cleans up its sandbox before the case budget kills the trial worker.
+**Inner no-response timeout**: `nika.mcp.read_timeout_sec` in `config/nika.yaml` (default **120**). Hung MCP calls fail on that timer, not the full case budget. Lab `exec` stays ~10s. `max_steps` is a model request budget per phase, not a wall-time limit. `agent.timeout_sec` (default **1800**; `0` disables) caps wall time for the whole agent run, for every agent type. NIKA then stops the agent and cleans up its sandbox before the case budget kills the trial worker.
 
 **`--continue-on-error` / `--abort-on-error`**: after a trial error, either keep going (summarize at the end) or stop. The flag acts on errors that reach the batch runner: a setup failure before readiness, a retryable `endpoint_failed` or `infra_failed` outcome, or a `--case-timeout` watchdog timeout or nonzero exit of the trial worker, even when NIKA saves the trial as `agent_failed`. When the worker records `agent_failed` and returns normally, the batch continues. Official `--release` defaults to continue; ad-hoc `--config` uses `benchmark.continue_on_error`. On abort, NIKA sends SIGTERM to trials still running, gives them the same 60-second cleanup window, and undeploys any session left under the run. See the [resume rules](#batch-run-options).
 
@@ -440,7 +440,7 @@ For the exact finalization and classification rules, see [`run.py`](../../src/ni
 | `inject` | Map of `--set key=value` pairs passed to `nika failure inject` |
 | `root_causes` | Materialized diagnoses (`resource` + `fault_type`); `resource_id` is derived on submit and scoring; see [root-cause ground truth and scoring](../benchmarks/root-cause-evaluation.md) |
 
-Benchmark exposes `-a`, `-p`, `-m`, `-n`, and `-e`. `-n` applies to every agent. `-e` (`--reasoning-effort`) overrides `agent.reasoning_effort` from `config/nika.yaml` and accepts the same values as `nika agent run -e`.
+Benchmark exposes `-a`, `-p`, `-m`, `-n`, and `-e`. See [Step limit](../agents/agent-reference.md#step-limit) for what `-n` limits. `-e` (`--reasoning-effort`) overrides `agent.reasoning_effort` from `config/nika.yaml` and accepts the same values as `nika agent run -e`.
 
 ### Single-case mode
 

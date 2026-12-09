@@ -158,7 +158,7 @@ uv run nika session close -y
 uv run nika eval metrics --session_id <session_id>
 ```
 
-Use `-n` to change the LLM-turn budget per phase; see [Step limit](../agents/agent-reference.md#step-limit).
+If the proxy stops diagnosis at the step limit, see [Troubleshooting proxy step-limit responses](../agents/agent-reference.md#troubleshooting-proxy-step-limit-responses).
 
 ## Configuration
 
@@ -210,10 +210,12 @@ NIKA prepares the configured agent's template when it deploys an environment, wh
 Every model request of a sandboxed agent goes through a model proxy that NIKA starts on the host for the session. The sandbox reaches it at `http://host.docker.internal:<port>` on sbx, which only that sandbox may use, or through the session's tunnel on E2B and AgentENV. The proxy does three jobs:
 
 - **Holds the credential.** The agent presents a random per-session token; the proxy rejects requests without it and sends the real API key or subscription login upstream.
-- **Records every exchange.** It writes `model_calls.jsonl` in the session result directory: each request body exactly as the agent sent it and each response exactly as the agent received it (the raw event stream for streamed replies), with the phase, status, and token usage. The MCP gateway likewise writes every tool call, its arguments, and the result the agent received to `tool_calls.jsonl`. The sandbox cannot reach either file.
-- **Enforces the step limit.** `max_steps` is the number of LLM requests each phase may make, counted at the proxy, so model calls of sub-agents count too. Token counting and model listing are not LLM requests. The proxy refuses the request past the limit, and NIKA stops the phase. A stopped diagnosis uses the latest assistant text the proxy recorded as its report, like an agent that reaches its limit itself; without any text the run fails.
+- **Records model calls.** The model proxy records authenticated model requests and responses in `model_calls.jsonl`. The MCP gateway records tool calls and results in `tool_calls.jsonl`, which appears after the first recorded tool call.
+- **Enforces the step limit.** The proxy enforces `max_steps` for sandboxed model requests as described in [Step limit](../agents/agent-reference.md#step-limit).
 
-The evaluator takes `steps`, token counts, and tool calls from these two records rather than from the agent-written `messages.jsonl`, which remains the transcript that `nika inspect` shows.
+Open the available host logs in the Raw tab in [Inspect](session-inspect.md).
+
+The evaluator takes step, token, and tool-call metrics from these host logs; scoring uses the submission and ground truth, so an unreadable log does not affect the score. It falls back to the agent-written transcript when a log is absent, and leaves the metrics unavailable when a log cannot be parsed; see [Evaluator metrics and older runs](../agents/agent-reference.md#evaluator-metrics-and-older-runs).
 
 ### Claude Code with custom providers
 

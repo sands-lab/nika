@@ -889,6 +889,25 @@ class TestCatalog:
         )
         assert summarize_session_dir(tmp_path).steps == 2
 
+        model_calls = tmp_path / "model_calls.jsonl"
+        model_calls.touch()
+        assert summarize_session_dir(tmp_path).steps == 0
+        _write_jsonl(
+            model_calls,
+            [
+                {"phase": "diagnosis", "status": 200, "llm_request": True}
+                for _ in range(3)
+            ]
+            + [{"phase": "submission", "status": 200, "llm_request": True}],
+        )
+        assert summarize_session_dir(tmp_path).steps == 3
+        with model_calls.open("ab") as handle:
+            handle.write(b'{"response":"\xe2')
+        assert summarize_session_dir(tmp_path).steps == 3
+        with model_calls.open("ab") as handle:
+            handle.write(b"\n")
+        assert summarize_session_dir(tmp_path).steps is None
+
     def test_rca_match_counts_found_expected_and_wrong_pairs(
         self, tmp_path: Path
     ) -> None:

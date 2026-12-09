@@ -10,7 +10,9 @@ reach this file, so it is the authoritative record of the run.
 The log also enforces ``max_steps`` as a number of LLM requests per phase. Some
 harnesses spawn sub-agents whose model calls their own turn limits do not
 count; the proxy counts every generation request. Requests the provider could
-not serve (rate limits, server errors, unreachable endpoint) are not charged.
+not serve (rate limits, server errors, an unreachable endpoint or credential,
+and 2xx streams that failed or broke off) are not charged; upstream 4xx client
+errors are, so a request that fails the same way each time still uses the budget.
 The request past the budget is refused, and the host stops the phase (see
 :meth:`nika.agents.sandbox.manager.SandboxManager._run_step`).
 """
@@ -45,9 +47,14 @@ def is_generation_request(method: str, path: str) -> bool:
     return method.upper() == "POST" and path.rstrip("/").endswith(_GENERATION_SUFFIXES)
 
 
-def provider_failure(status: int) -> bool:
-    """Whether *status* means the provider could not serve the request."""
-    return status == 429 or status >= 500
+def _refunded(status: int, *, completed: bool) -> bool:
+    """Whether an LLM request leaves the budget: a provider-side failure.
+
+    429, 5xx (including the proxy's own 502 for transport and credential
+    failures), and 2xx replies that failed or were interrupted are refunded.
+    Other 4xx replies are deterministic client errors and keep their charge.
+    """
+    return not completed and (status == 429 or status >= 500 or 200 <= status < 300)
 
 
 def _uses_tools(request: Any) -> bool:
@@ -67,20 +74,30 @@ def _json_or_text(raw: bytes) -> Any:
 
 
 def _sse_events(text: str) -> list[dict[str, Any]]:
-    """JSON payloads of the ``data:`` lines of a server-sent event stream."""
+    """Decode JSON payloads and preserve named error events."""
     events = []
-    for line in text.splitlines():
-        if not line.startswith("data:"):
-            continue
-        payload = line[5:].strip()
-        if not payload or payload == "[DONE]":
-            continue
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    for frame in text.split("\n\n"):
+        kind = ""
+        data = []
+        for line in frame.split("\n"):
+            field, _, value = line.partition(":")
+            if field == "event":
+                kind = value.strip()
+            elif field == "data":
+                data.append(value.removeprefix(" "))
         try:
-            value = json.loads(payload)
+            payload = json.loads("\n".join(data))
         except ValueError:
-            continue
-        if isinstance(value, dict):
-            events.append(value)
+            payload = None
+        if isinstance(payload, dict):
+            if kind in ("error", "response.failed"):
+                payload["type"] = kind
+            elif kind and "type" not in payload:
+                payload["type"] = kind
+            events.append(payload)
+        elif kind in ("error", "response.failed"):
+            events.append({"type": kind})
     return events
 
 
@@ -89,7 +106,7 @@ def _message_text(body: dict[str, Any]) -> str:
     if isinstance(body.get("choices"), list):
         parts = []
         for choice in body["choices"]:
-            content = (choice.get("message") or {}).get("content")
+            content = (choice.get("message") or {}).get("content") or choice.get("text")
             if isinstance(content, str):
                 parts.append(content)
         return "".join(parts)
@@ -116,7 +133,7 @@ def _stream_text_and_usage(events: list[dict[str, Any]]) -> tuple[str, Any]:
     usage: dict[str, Any] = {}
     for event in events:
         kind = event.get("type")
-        if kind == "response.completed":
+        if kind in ("response.completed", "response.incomplete", "response.failed"):
             # The final Responses event repeats the whole reply.
             response = event.get("response") or {}
             return _message_text(response), response.get("usage")
@@ -130,9 +147,11 @@ def _stream_text_and_usage(events: list[dict[str, Any]]) -> tuple[str, Any]:
             usage.update((event.get("message") or {}).get("usage") or {})
         elif kind == "message_delta":
             usage.update(event.get("usage") or {})
-        elif isinstance(event.get("choices"), list):
-            for choice in event["choices"]:
-                content = (choice.get("delta") or {}).get("content")
+        else:
+            for choice in event.get("choices") or []:
+                content = (choice.get("delta") or {}).get("content") or choice.get(
+                    "text"
+                )
                 if isinstance(content, str):
                     text.append(content)
             if event.get("usage"):
@@ -140,19 +159,33 @@ def _stream_text_and_usage(events: list[dict[str, Any]]) -> tuple[str, Any]:
     return "".join(text), usage or None
 
 
-def response_text_and_usage(body: Any, *, streamed: bool) -> tuple[str, Any]:
-    """Assistant text and provider usage of a recorded response body.
-
-    String bodies with SSE ``data:`` lines are parsed as streams even when the
-    proxy did not mark the reply as streamed.
-    """
+def _response_details(body: Any, *, streamed: bool) -> tuple[str, Any, bool]:
+    """Return the reply, usage, and whether the provider failed the generation."""
     if isinstance(body, str):
         events = _sse_events(body)
         if streamed or events:
-            return _stream_text_and_usage(events)
+            kinds = {
+                kind for event in events if isinstance(kind := event.get("type"), str)
+            }
+            failed = (
+                not events
+                or bool(kinds & {"error", "response.failed"})
+                or any(event.get("error") for event in events)
+                or ("message_start" in kinds and "message_stop" not in kinds)
+                or (
+                    "response.created" in kinds
+                    and not kinds & {"response.completed", "response.incomplete"}
+                )
+            )
+            text, usage = _stream_text_and_usage(events)
+            return text, usage, failed
     if isinstance(body, dict):
-        return _message_text(body), body.get("usage")
-    return "", None
+        return (
+            _message_text(body),
+            body.get("usage"),
+            bool(body.get("error")) or body.get("status") in ("failed", "cancelled"),
+        )
+    return "", None, False
 
 
 @dataclass
@@ -169,6 +202,7 @@ class ModelCallLog:
     phase: str = DIAGNOSIS
     exhausted: threading.Event = field(default_factory=threading.Event)
     _counted: int = 0
+    _pending_generations: int = 0
     _seq: int = 0
     _in_flight: int = 0
     # Latest reply text per phase, from requests that offer tools and from any.
@@ -178,32 +212,41 @@ class ModelCallLog:
 
     def __post_init__(self) -> None:
         self._idle = threading.Condition(self._lock)
+        self.path.touch()
 
     def set_phase(self, phase: str) -> None:
         with self._lock:
+            if self.phase == phase:
+                return
             self.phase = phase
             self._counted = 0
+            self._pending_generations = 0
             self.exhausted.clear()
 
-    def admit(self, method: str, path: str) -> tuple[int, str, bool, bool]:
-        """Register a request; return ``(seq, phase, counted, allowed)``.
+    def admit(
+        self, phase: str, *, generation: bool, reject: bool = False
+    ) -> tuple[int, int | None]:
+        """Register a request and return its sequence and refusal status.
 
-        A generation request past the phase budget is not allowed, and sets
-        :attr:`exhausted`. Every allowed request must be :meth:`record`-ed.
+        Pending generations reserve capacity. Only a spent budget sets
+        :attr:`exhausted`. Every admitted request must be :meth:`record`-ed.
         """
         with self._lock:
             self._seq += 1
-            counted = is_generation_request(method, path)
-            allowed = True
-            if counted:
+            if phase != self.phase:
+                return self._seq, 409
+            refusal = 400 if reject else None
+            if generation and refusal is None:
                 if self.max_requests is not None and self._counted >= self.max_requests:
-                    allowed = False
-                    self.exhausted.set()
+                    refusal = 429 if self._pending_generations else 400
+                    if refusal == 400:
+                        self.exhausted.set()
                 else:
                     self._counted += 1
-            if allowed:
+                    self._pending_generations += 1
+            if refusal is None:
                 self._in_flight += 1
-            return self._seq, self.phase, counted, allowed
+            return self._seq, refusal
 
     def record(
         self,
@@ -219,17 +262,20 @@ class ModelCallLog:
         streamed: bool,
         started: float,
         admitted: bool = True,
+        interrupted: bool = False,
     ) -> None:
         """Append one exchange; the request and response are kept verbatim.
 
         *admitted* is ``False`` for a request :meth:`admit` refused.
         """
-        body = (
-            response.decode("utf-8", errors="replace")
-            if streamed
-            else (_json_or_text(response))
-        )
-        text, usage = response_text_and_usage(body, streamed=streamed)
+        body = _json_or_text(response)
+        try:
+            text, usage, failed = _response_details(body, streamed=streamed)
+            tokens = normalize_usage(usage) if counted and usage is not None else None
+        except (AttributeError, OverflowError, TypeError, ValueError):
+            # An invalid provider payload still needs a row and releases its slot.
+            text, tokens, failed = "", None, True
+        completed = 200 <= status < 300 and not (failed or interrupted)
         request_body = _json_or_text(request)
         entry = {
             "timestamp": datetime.now(UTC).isoformat(),
@@ -239,22 +285,27 @@ class ModelCallLog:
             "method": method,
             "path": path,
             "status": status,
+            "completed": completed,
             "duration_ms": round((time.monotonic() - started) * 1000, 1),
             "streamed": streamed,
-            "usage": normalize_usage(usage) if counted else None,
+            "usage": tokens,
             "request": request_body,
             "response": body,
         }
         line = json.dumps(entry, ensure_ascii=False) + "\n"
         with self._lock:
-            if counted and status < 400 and text.strip():
+            if counted and completed and text.strip():
                 self._last_text[phase, _uses_tools(request_body)] = text
             if admitted:
-                if counted and provider_failure(status) and phase == self.phase:
-                    self._counted -= 1
+                if counted and phase == self.phase:
+                    self._pending_generations -= 1
+                    if _refunded(status, completed=completed):
+                        self._counted -= 1
                 self._in_flight = max(self._in_flight - 1, 0)
                 self._idle.notify_all()
-            with self.path.open("a", encoding="utf-8") as handle:
+            with self.path.open(
+                "a", encoding="utf-8", errors="backslashreplace"
+            ) as handle:
                 handle.write(line)
 
     def last_text(self, phase: str, *, wait_sec: float = 30.0) -> str:
@@ -273,16 +324,24 @@ class ModelCallLog:
 def model_call_metrics(path: Path, *, phase: str | None = DIAGNOSIS) -> dict[str, int]:
     """``steps`` and token counts of *phase* from ``model_calls.jsonl``."""
     steps = in_tokens = out_tokens = reasoning_tokens = 0
-    with path.open(encoding="utf-8") as handle:
+    with path.open("rb") as handle:
         for line in handle:
             if not line.strip():
                 continue
-            entry = json.loads(line)
+            try:
+                entry = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                # A live reader can reach the last row while it is being written.
+                if not line.endswith(b"\n"):
+                    break
+                raise
             if phase is not None and entry.get("phase") != phase:
                 continue
-            if not entry.get("llm_request") or int(entry.get("status") or 0) >= 400:
+            if not entry.get("llm_request") or not (
+                200 <= int(entry.get("status") or 0) < 300
+            ):
                 continue
-            steps += 1
+            steps += int(entry.get("completed", True))
             usage = entry.get("usage") or {}
             in_tokens += int(usage.get("input_tokens") or 0)
             out_tokens += int(usage.get("output_tokens") or 0)

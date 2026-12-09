@@ -86,7 +86,7 @@ Below the bars, **Tools** lists calls, errors, and total / average / max time pe
 By default the table shows, among others:
 
 - **Root causes**: `found/expected +wrong`. For example, `1/2 +1` means the agent found 1 of the 2 ground-truth root causes and made 1 wrong guess. A guess counts only when both the resource and the fault type match. The column sorts and filters on the number found.
-- **Steps**: the agent's model replies during diagnosis, the unit `max_steps` limits. One reply and the tool calls it requests make one step, as marked by the dashed lines on the Timeline overview. Submission replies and replies of Claude sub-agents are not counted.
+- **Steps** shows the diagnosis [step](../../GLOSSARY.md#step) count, including completed sub-agent requests when the proxy log is available. If the proxy log is absent, Inspect estimates the count from the transcript. The count can differ from the Timeline's dashed turn markers. An empty proxy log shows `0`. An unreadable proxy log or an unavailable count shows `—`, even when the transcript exists. See [Evaluator metrics and older runs](../agents/agent-reference.md#evaluator-metrics-and-older-runs) for how evaluator and Inspect counts can differ for older runs.
 - **Tool calls**: tool calls during diagnosis.
 
 Right-click the table header, or click **⋯** at the end of the header row, to choose columns, including detection, localization F1, token counts, backend, and tags. Score and count columns accept numeric filters such as `>=0.5`, `<10`, or `=0`. A bare number means `=`.
