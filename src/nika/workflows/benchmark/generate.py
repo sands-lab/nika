@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections import Counter, defaultdict
+from itertools import groupby
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -22,7 +23,10 @@ from nika.net_env.net_env_pool import (
     scenario_supported_backends,
 )
 from nika.problems.rca import UnresolvedRootCauseError
-from nika.problems.rca.inventory import load_offline_net_env
+from nika.problems.rca.inventory import (
+    snapshot_target_topology,
+    load_offline_net_env,
+)
 from nika.problems.rca.materialize import ground_truth_for_case
 from nika.problems.rca.models import FaultResource
 from nika.problems.registry import get_problem_class, list_avail_problem_instances
@@ -284,11 +288,18 @@ def _compatible_with_any_deployment(problem_cls: type, scenario: str) -> bool:
 
 
 def iter_failure_case_specs(
-    *, include_benchmark_excluded: bool = False
+    *,
+    include_benchmark_excluded: bool = False,
+    env: str | None = None,
+    failure: str | None = None,
 ) -> Iterable[tuple[str, str, str, dict[str, Any] | None]]:
     """Yield compatible deployment contexts, optionally including non-benchmark labs."""
     net_envs = list_all_net_envs()
+    if env:
+        net_envs = {env: net_envs[env]} if env in net_envs else {}
     for problem, problem_cls in sorted(list_avail_problem_instances().items()):
+        if failure and failure != problem:
+            continue
         problem_tags = set(problem_cls.TAGS)
         for scenario, scenario_spec in sorted(net_envs.items()):
             if scenario_spec.benchmark_excluded and not include_benchmark_excluded:
@@ -366,13 +377,44 @@ def _case_sort_key(case: dict[str, Any]) -> tuple[str, ...]:
     return _variant_sort_key(case) + (_inject_key(case["inject"]),)
 
 
+def _deployment_key(spec):
+    _, scenario, size, options = spec
+    return scenario, size, tuple(sorted(_offline_kwargs(options).items()))
+
+
+def iter_generated_failure_cases(specs):
+    """Reuse one offline lab for all failures with identical deployment inputs."""
+    for (scenario, size, options), group in groupby(
+        sorted(specs, key=_deployment_key), key=_deployment_key
+    ):
+        net_env = load_offline_net_env(scenario, size, **dict(options))
+        snapshot_target_topology(net_env)
+        for problem, _, _, isp_options in group:
+            cases, rejected = build_failure_cases(
+                problem=problem,
+                scenario=scenario,
+                topo_size=size,
+                isp_options=isp_options,
+                net_env=net_env,
+            )
+            yield problem, scenario, size, cases, rejected
+
+
 def build_failure_cases(
-    *, problem: str, scenario: str, topo_size: str, isp_options: dict[str, Any] | None
+    *,
+    problem: str,
+    scenario: str,
+    topo_size: str,
+    isp_options: dict[str, Any] | None,
+    net_env=None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Materialize legal injection targets and report rejected candidates offline."""
     collected: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
-    net_env = load_offline_net_env(scenario, topo_size, **_offline_kwargs(isp_options))
+    if net_env is None:
+        net_env = load_offline_net_env(
+            scenario, topo_size, **_offline_kwargs(isp_options)
+        )
     traffic = traffic_field(
         get_problem_class(problem, scenario).TRAFFIC_PROFILE or net_env.BASELINE_TRAFFIC
     )

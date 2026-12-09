@@ -13,6 +13,7 @@ from nika.workflows.benchmark.healthy import is_healthy_case
 from nika.workflows.benchmark.isp_options import ISP_DEPLOY_KEYS
 from nika.workflows.benchmark.load_config import (
     load_benchmark_input,
+    load_candidate_catalog,
     normalize_benchmark_row,
 )
 from nika.workflows.benchmark.candidate_context import pool_context_key
@@ -26,6 +27,25 @@ DEFAULT_CATALOG = BENCHMARK_DIR / "working" / "pool"
 DEPLOY_KEYS = ("topo_size", *ISP_DEPLOY_KEYS)
 
 
+def discover_case_failures(
+    *, env: str | None, failure: str | None
+) -> dict[str, set[str]]:
+    """Candidate menu entries from registry contexts and working-pool filenames."""
+    from nika.workflows.benchmark.generate import iter_failure_case_specs
+
+    candidates: dict[str, set[str]] = {}
+    for path in DEFAULT_CATALOG.glob("*/*.yaml"):
+        if env and path.parent.name != env or failure and path.stem != failure:
+            continue
+        if not is_healthy_case(path.stem):
+            candidates.setdefault(path.parent.name, set()).add(path.stem)
+    for problem, scenario, _, _ in iter_failure_case_specs(
+        include_benchmark_excluded=True, env=env, failure=failure
+    ):
+        candidates.setdefault(scenario, set()).add(problem)
+    return candidates
+
+
 def load_example_cases(
     catalog: Path | None = None,
     *,
@@ -33,10 +53,28 @@ def load_example_cases(
     failure: str | None = None,
     task_id: str | None = None,
 ) -> list[dict[str, Any]]:
+    """List complete presets in browse order."""
+    return list(
+        index_example_cases(catalog, env=env, failure=failure, task_id=task_id).values()
+    )
+
+
+def index_example_cases(
+    catalog: Path | None = None,
+    *,
+    env: str | None = None,
+    failure: str | None = None,
+    task_id: str | None = None,
+) -> dict[str, dict[str, Any]]:
     """Use catalog presets and fill missing registered contexts for default browsing."""
-    wanted = parse_task_selector(task_id)[0] if task_id else None
+    wanted = parse_task_selector(task_id)[0] if task_id is not None else None
     cases: dict[str, dict[str, Any]] = {}
-    for row in load_benchmark_input(catalog or DEFAULT_CATALOG):
+    catalog_rows = (
+        load_benchmark_input(catalog)
+        if catalog is not None
+        else load_candidate_catalog(DEFAULT_CATALOG, env=env, failure=failure)
+    )
+    for row in catalog_rows:
         if (env and row["scenario"] != env) or (failure and row["problem"] != failure):
             continue
         if is_healthy_case(row["problem"]) or len(row.get("problems", [])) > 1:
@@ -59,21 +97,25 @@ def load_example_cases(
             "experimental": True,
         }
         if wanted is not None and wanted in cases:
-            return [cases[wanted]]
+            return {wanted: cases[wanted]}
+    del catalog_rows
     if catalog is None:
         from nika.workflows.benchmark.generate import (
-            build_failure_cases,
+            iter_generated_failure_cases,
             iter_failure_case_specs,
         )
         from nika.utils.logger import log_warning_event
 
         covered = {pool_context_key(row) for row in cases.values()}
+        # Hashed task IDs can retain only the beginning of a long scenario name.
+        scenario_prefix = wanted.partition("__")[0] if wanted else ""
+        specs = []
         for problem, scenario, size, options in iter_failure_case_specs(
-            include_benchmark_excluded=True
+            include_benchmark_excluded=True, env=env, failure=failure
         ):
-            if (env and scenario != env) or (failure and problem != failure):
-                continue
-            if wanted is not None and not wanted.startswith(sanitize_token(scenario)):
+            if scenario_prefix and not sanitize_token(scenario).startswith(
+                scenario_prefix
+            ):
                 continue
             context = {
                 "scenario": scenario,
@@ -83,9 +125,14 @@ def load_example_cases(
             }
             if pool_context_key(context) in covered:
                 continue
-            generated, rejected = build_failure_cases(
-                problem=problem, scenario=scenario, topo_size=size, isp_options=options
-            )
+            specs.append((problem, scenario, size, options))
+        for (
+            problem,
+            scenario,
+            size,
+            generated,
+            rejected,
+        ) in iter_generated_failure_cases(specs):
             for item in generated:
                 row = normalize_benchmark_row(
                     {"scenario": scenario, "problem": problem, **item}
@@ -103,17 +150,22 @@ def load_example_cases(
                     rejected=rejected,
                 )
             if wanted is not None and wanted in cases:
-                return [cases[wanted]]
-    return sorted(
-        cases.values(),
-        key=lambda row: (
+                return {wanted: cases[wanted]}
+
+    if wanted is not None:
+        raise ValueError(f"Unknown task id {task_id!r}")
+
+    def sort_key(item):
+        identifier, row = item
+        return (
             row["scenario"],
             {"": 0, "s": 0, "m": 1, "l": 2}.get(row.get("topo_size", ""), 3),
             row.get("backend", "kathara") != "kathara",
             row.get("device_profile") or "",
-            task_id_for_row(row),
-        ),
-    )
+            identifier,
+        )
+
+    return dict(sorted(cases.items(), key=sort_key))
 
 
 def start_example_case(row: dict[str, Any], *, result_dir: str | None = None) -> str:

@@ -416,14 +416,23 @@ def _load_candidate_file(data: Any, path: str | Path) -> list[dict[str, Any]]:
     return rows
 
 
-def load_candidate_catalog(path: str | Path) -> list[dict[str, Any]]:
-    """Validate and flatten every candidate YAML under a pool directory."""
+def load_candidate_catalog(
+    path: str | Path, *, env: str | None = None, failure: str | None = None
+) -> list[dict[str, Any]]:
+    """Validate and flatten matching candidate files under a pool directory."""
     pool_dir = Path(path)
     if not pool_dir.is_dir():
         raise ValueError(f"Candidate pool must be a directory: {path}")
     files = sorted(pool_dir.rglob("*.yaml"))
     if not files:
         raise ValueError(f"Candidate pool has no YAML files: {path}")
+    if env or failure:
+        # Generated catalogs use <scenario>/<failure>.yaml.
+        files = [
+            p
+            for p in files
+            if (not env or p.parent.name == env) and (not failure or p.stem == failure)
+        ]
     rows: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     root = pool_dir.resolve()

@@ -29,8 +29,22 @@ def parse_endpoint(endpoint: str) -> tuple[str, str]:
     return device, intf or ""
 
 
+def snapshot_target_topology(net_env: Any) -> None:
+    """Keep static link data for the lifetime of a generated offline deployment."""
+    net_env._target_topology = tuple(net_env.get_topology())
+    net_env._target_links = tuple(iter_link_termination_points(net_env))
+
+
+def topology_for_targets(net_env: Any):
+    if (snapshot := getattr(net_env, "_target_topology", None)) is not None:
+        return snapshot
+    return net_env.get_topology()
+
+
 def iter_link_termination_points(net_env: Any) -> list[tuple[str, tuple[str, ...]]]:
     """Return ``[(link_key, (node:intf, ...)), ...]`` with every TP on the link."""
+    if (snapshot := getattr(net_env, "_target_links", None)) is not None:
+        return list(snapshot)
     rows: list[tuple[str, tuple[str, ...]]] = []
     seen: set[tuple[str, ...]] = set()
 

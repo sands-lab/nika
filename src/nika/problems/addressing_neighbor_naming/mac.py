@@ -3,7 +3,7 @@ import re
 
 from pydantic import BaseModel, Field
 
-from nika.problems.rca.inventory import interface_on
+from nika.problems.rca.inventory import interface_on, topology_for_targets
 from nika.problems.base import (
     FailureDomain,
     build_verify_result,
@@ -47,7 +47,7 @@ def _mac_conflict_pair(net_env, rng: random.Random) -> tuple[str, str]:
     if len(hosts) >= 2:
         pair = choice_distinct(rng, hosts, hosts[0])
         return pair[0], pair[1]
-    topo = net_env.get_topology()
+    topo = topology_for_targets(net_env)
     if topo:
         link = rng.choice(topo)
         device_a = link[0].split(":")[0]

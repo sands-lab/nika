@@ -202,10 +202,12 @@ def index_rows_by_task_id(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any
     return indexed
 
 
-def task_catalog_entry(row: dict[str, Any]) -> dict[str, Any]:
+def task_catalog_entry(
+    row: dict[str, Any], *, task_id: str | None = None
+) -> dict[str, Any]:
     """Compact operator-facing fields for ``nika benchmark list``."""
     entry: dict[str, Any] = {
-        "task_id": task_id_for_row(row),
+        "task_id": task_id or task_id_for_row(row),
         "scenario": row["scenario"],
         "problem": row["problem"],
     }
@@ -229,9 +231,11 @@ def catalog_entries(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [task_catalog_entry(row) for row in rows]
 
 
-def describe_task_payload(row: dict[str, Any]) -> dict[str, Any]:
+def describe_task_payload(
+    row: dict[str, Any], *, task_id: str | None = None
+) -> dict[str, Any]:
     """Decomposed case fields for ``nika benchmark describe``."""
-    payload = task_catalog_entry(row)
+    payload = task_catalog_entry(row, task_id=task_id)
     payload["inject"] = dict(row.get("inject") or {})
     problems = row.get("problems")
     if isinstance(problems, list) and len(problems) > 1:

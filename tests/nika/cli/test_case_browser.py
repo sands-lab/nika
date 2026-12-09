@@ -124,6 +124,14 @@ def test_noninteractive_browse_requires_selection() -> None:
     assert "--task-id" in result.output
 
 
+def test_case_run_rejects_empty_task_id_before_loading_catalog(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        app, ["case", "run", "", "--catalog", str(tmp_path / "unused.yaml")]
+    )
+    assert result.exit_code == 2
+    assert "Task id must be a non-empty string" in result.output
+
+
 def test_incompatible_case_is_not_offered(tmp_path: Path) -> None:
     catalog = tmp_path / "cases.yaml"
     catalog.write_text(
@@ -181,3 +189,52 @@ def test_experimental_cases_outside_pool_can_be_discovered_and_exported(
     reloaded = load_benchmark_input(output)[0]
     assert task_id_for_row(reloaded) == row["task_id"]
     assert reloaded["root_causes"] == row["root_causes"]
+
+
+def test_interactive_discovery_loads_only_the_chosen_pair(monkeypatch, capsys):
+    from nika.cli.commands import case
+
+    # Visit an empty pair, return to the failure menu, then choose a valid pair.
+    selections = iter(["iosxr_simple_bgp", "empty", "bgp_asn_misconfig", "commands"])
+    events = []
+
+    def choose(title, choices, **kwargs):
+        value = next(selections)
+        assert value in dict(choices)
+        events.append(value)
+        return value
+
+    def load_rows(*, env, failure):
+        assert (env, failure) == (events[0], events[-1])
+        if failure == "empty":
+            return []
+        return [
+            {
+                "scenario": env,
+                "problem": failure,
+                "inject": {"host_name": "router1"},
+                "task_id": "chosen",
+            }
+        ]
+
+    monkeypatch.setattr(case, "_load_rows", load_rows)
+    monkeypatch.setattr(
+        case,
+        "discover_case_failures",
+        lambda **kw: {kw["env"]: {"bgp_asn_misconfig", "empty"}},
+    )
+    monkeypatch.setattr("nika.cli.prompts.choose", choose)
+    monkeypatch.setattr(case.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(case.sys.stdout, "isatty", lambda: True)
+    case.case_browse(
+        env=None,
+        failure=None,
+        catalog=None,
+        task_id=None,
+        output=None,
+        as_json=False,
+        result_dir=None,
+    )
+    output = capsys.readouterr().out
+    assert "nika case run chosen" in output
+    assert "No valid presets for iosxr_simple_bgp/empty" in output
