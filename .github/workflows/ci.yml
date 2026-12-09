@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
 
@@ -20,92 +20,80 @@ env:
   # Every run records its slowest tests, so CI time can be traced to them.
   PYTEST_ADDOPTS: --durations=10
 
-# Shared setup notes:
-# - ubuntu-24.04-arm needs amd64 binfmt for nika/onos (COPY --from amd64 upstream).
-# - The changes job gates jobs by changed paths; pushes and manual runs run all.
-# - ci-ok is the single required check; jobs skipped by the gate count as passing.
-# - Broad startup and failure artifact checks live in nightly.yml.
+# - The changes job maps changed paths to jobs with tests/ci/plan.py. PRs run
+#   on amd64 only unless they touch images, the installer, or dependencies;
+#   pushes to main and dev and manual runs run every job on amd64 and arm64.
+# - A changed failure module or benchmark case runs a targeted inject, verify,
+#   symptom, and recover case for each affected failure.
+# - ci-ok is the single required check; jobs skipped by the plan count as passing.
+# - Broad startup and failure checks live in nightly.yml.
 
 jobs:
   changes:
     name: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      unit: ${{ steps.filter.outputs.unit }}
-      heavy: ${{ steps.filter.outputs.heavy }}
-      install: ${{ steps.filter.outputs.install }}
+      unit: ${{ steps.plan.outputs.unit }}
+      install: ${{ steps.plan.outputs.install }}
+      os: ${{ steps.plan.outputs.os }}
+      images: ${{ steps.plan.outputs.images }}
+      has_images: ${{ steps.plan.outputs.has_images }}
+      startup: ${{ steps.plan.outputs.startup }}
+      has_startup: ${{ steps.plan.outputs.has_startup }}
+      pipeline_kathara: ${{ steps.plan.outputs.pipeline_kathara }}
+      pipeline_containerlab: ${{ steps.plan.outputs.pipeline_containerlab }}
+      engine: ${{ steps.plan.outputs.engine }}
+      engine_os: ${{ steps.plan.outputs.engine_os }}
+      has_engine: ${{ steps.plan.outputs.has_engine }}
+      published_engine: ${{ steps.plan.outputs.published_engine }}
+      failures: ${{ steps.plan.outputs.failures }}
+      has_failures: ${{ steps.plan.outputs.has_failures }}
     steps:
-      - name: Classify changed paths
-        id: filter
+      - uses: actions/checkout@v5
+      - name: List changed paths
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          core=false unit=false heavy=false install=false
-          if [ -z "$PR" ]; then
-            core=true
-          else
-            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
-            # The files API stops at 3000 entries; treat a truncated list as all.
-            [ "$(printf '%s\n' "$files" | wc -l)" -ge 3000 ] && core=true
-            while IFS= read -r f; do
-              case "$f" in
-                src/*|scripts/download-release.sh|benchmark/*|config/*|pyproject.toml|uv.lock|.python-version|.github/workflows/ci.yml|.github/workflows/nightly.yml|.github/workflows/release-engine-verify.yml)
-                  core=true ;;
-                tests/ci/*|tests/support/*|tests/benchmark/*|tests/nika/workflows/integration/*|tests/conftest.py)
-                  heavy=true unit=true ;;
-                tests/*)
-                  unit=true ;;
-                scripts/install.sh|.env.example)
-                  install=true ;;
-              esac
-            done <<< "$files"
+          : > "$RUNNER_TEMP/changed.txt"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename' > "$RUNNER_TEMP/changed.txt"
+          elif [ -n "$PR" ]; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"
+            # The files API stops at 3000 entries; a truncated list runs everything.
+            if [ "$(wc -l < "$RUNNER_TEMP/changed.txt")" -ge 3000 ]; then
+              echo pyproject.toml >> "$RUNNER_TEMP/changed.txt"
+            fi
+            git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}"
           fi
-          if [ "$core" = true ]; then unit=true heavy=true install=true; fi
-          [ "$heavy" = true ] && install=true
-          printf 'unit=%s\nheavy=%s\ninstall=%s\n' "$unit" "$heavy" "$install" | tee -a "$GITHUB_OUTPUT"
-
-  install-benchmark-e2e:
-    name: install to benchmark e2e (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.install == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install host prerequisites
-        # Runners ship Docker. Older Azure kernels keep vrf.ko only in
-        # linux-modules-extra, which newer runner kernels may not publish.
+      - name: Classify changed paths
+        id: classify
+        run: >
+          python3 -m tests.ci.plan classify
+          --event "${{ github.event_name }}"
+          --files "$RUNNER_TEMP/changed.txt"
+          --state "$RUNNER_TEMP/plan.json"
+      - uses: astral-sh/setup-uv@v10.1.0
+        if: steps.classify.outputs.needs_resolve == 'true'
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Install NIKA to resolve failure cases
+        if: steps.classify.outputs.needs_resolve == 'true'
+        run: uv sync --group labs --group dev
+      - name: Plan jobs
+        id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if ! sudo modprobe -n vrf; then
-            sudo apt-get update
-            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-          fi
-      - name: Run one-shot installer
-        run: ./scripts/install.sh
-      - name: Verify installed user environment
-        run: |
-          source .venv/bin/activate
-          docker info >/dev/null
-          uv --version
-          nika --help >/dev/null
-          python -c 'import Kathara, docker, kubernetes'
-          clab version
-          gnmic version
-          cmp --silent .env .env.example
-          cmp --silent config/nika.yaml config/nika.example.yaml
-      - name: Run installed benchmark E2E
-        run: |
-          source .venv/bin/activate
-          pytest tests/ci/test_benchmark_startup.py -q
+          python=python3
+          [ "${{ steps.classify.outputs.needs_resolve }}" = true ] && python="uv run python"
+          $python -m tests.ci.plan resolve --state "$RUNNER_TEMP/plan.json" ${BASE:+--base "$BASE"}
 
   unit-contract:
     name: unit+contract
@@ -134,42 +122,60 @@ jobs:
           -m "(unit or contract) and not live"
           -q --tb=line
 
-  images:
-    name: image ${{ matrix.image }} (${{ matrix.os }})
+  install-benchmark-e2e:
+    name: install to benchmark e2e (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.install == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        image:
-          - nika/base
-          - nika/frr
-          - nika/nginx
-          - nika/wireguard
-          - nika/pox
-          - nika/onos
-          - nika/fabric-controller
-          - nika/tc-bpf
-          - nika/skopeo
-          - nika/vde-switch
-          - nika/routinator
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
     steps:
       - uses: actions/checkout@v5
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - uses: astral-sh/setup-uv@v10.1.0
+      - name: Install host prerequisites
+        # Runners ship Docker. Older Azure kernels keep vrf.ko only in
+        # linux-modules-extra, which newer runner kernels may not publish.
+        run: |
+          if ! sudo modprobe -n vrf; then
+            sudo apt-get update
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          fi
+      - name: Run one-shot installer
+        run: ./scripts/install.sh
+      - name: Verify installed user environment
+        run: |
+          source .venv/bin/activate
+          docker info >/dev/null
+          uv --version
+          nika --help >/dev/null
+          python -c 'import Kathara, docker, kubernetes'
+          clab version
+          gnmic version
+          cmp --silent .env .env.example
+          cmp --silent config/nika.yaml config/nika.example.yaml
+      - name: Run installed benchmark E2E
+        run: |
+          source .venv/bin/activate
+          pytest tests/ci/test_benchmark_startup.py -q
+
+  images:
+    name: image ${{ matrix.image }} (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.has_images == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
+        image: ${{ fromJSON(needs.changes.outputs.images) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nika-setup
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Install (labs)
-        run: uv sync --group labs --group dev
+          uv-version: ${{ env.UV_VERSION }}
       - name: Build and probe image
         env:
           NIKA_CI_IMAGE: ${{ matrix.image }}
@@ -178,224 +184,98 @@ jobs:
   scenario-startup:
     name: startup ${{ matrix.scenario }} (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.has_startup == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        scenario:
-          - dc_clos
-          - campus_lan
-          - enterprise_branch
-          - sdn_l3_clos
-          - p4_dc_fabric
-          - p4_dc_gateway
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
+        scenario: ${{ fromJSON(needs.changes.outputs.startup) }}
     steps:
       - uses: actions/checkout@v5
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - name: Load lab kernel modules
-        run: |
-          sudo modprobe wireguard || true
-          # Azure GitHub runners often lack vrf.ko; probe create instead of failing.
-          if sudo modprobe vrf 2>/dev/null || sudo ip link add nika_vrf_probe type vrf table 110 2>/dev/null; then
-            sudo ip link del nika_vrf_probe 2>/dev/null || true
-            echo "NIKA_CI_VRF=1" >> "$GITHUB_ENV"
-          else
-            echo "NIKA_CI_VRF=0" >> "$GITHUB_ENV"
-            echo "Linux VRF unavailable on this runner; enterprise_branch VRF cases will skip."
-          fi
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: ./.github/actions/nika-setup
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Install (labs)
-        run: uv sync --group labs --group dev
+          uv-version: ${{ env.UV_VERSION }}
       - name: Light scenario startup
         env:
           NIKA_CI_SCENARIO: ${{ matrix.scenario }}
         run: uv run pytest tests/ci/test_scenario_startup.py -q
 
-  failure-inject:
-    name: failure ${{ matrix.case }} (${{ matrix.os }})
+  failure:
+    name: failure ${{ matrix.id }}
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
-    runs-on: ${{ matrix.os }}
+    if: needs.changes.outputs.has_failures == 'true'
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        case:
-          - dc_clos-link_down
+      matrix: ${{ fromJSON(needs.changes.outputs.failures) }}
     steps:
       - uses: actions/checkout@v5
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - uses: astral-sh/setup-uv@v10.1.0
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Install (labs)
-        run: uv sync --group labs --group dev
-      - name: Failure inject smoke
-        env:
-          NIKA_CI_FAILURE_CASE: ${{ matrix.case }}
-        run: uv run pytest tests/ci/test_failure_inject_smoke.py -q
-
-  clab-failure-inject:
-    name: clab failure ${{ matrix.case }} (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.heavy == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        case:
-          - min3clos-link_down
-    steps:
-      - uses: actions/checkout@v5
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - uses: astral-sh/setup-uv@v10.1.0
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Install NIKA tools
+      - name: Free unused tools for Kubernetes labs
+        if: matrix.needs_disk && runner.environment == 'github-hosted'
+        # Kubernetes labs need 30 GiB free on the Docker filesystem to avoid
+        # DiskPressure evictions; remove preinstalled SDKs NIKA does not use.
         run: |
-          if ! sudo modprobe -n vrf; then
-            sudo apt-get update
-            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-          fi
-          ./scripts/install.sh --skip-images
-      - name: Install (labs)
-        run: uv sync --group labs --group dev
-      - name: Clab failure inject smoke
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift "$RUNNER_TOOL_CACHE/CodeQL"
+          df -h "$(docker info --format '{{.DockerRootDir}}')"
+      - uses: ./.github/actions/nika-setup
+        with:
+          containerlab: ${{ matrix.needs_clab }}
+          uv-version: ${{ env.UV_VERSION }}
+      - name: Inject, verify, check symptom, recover
         env:
-          NIKA_CI_FAILURE_CASE: ${{ matrix.case }}
-        run: uv run pytest tests/ci/test_failure_inject_smoke.py -q
+          NIKA_CI_FAILURE_CASE: ${{ toJSON(matrix) }}
+        run: uv run pytest tests/ci/test_failure_case.py -q -s -ra
 
   pipeline:
     name: pipeline kathara dc_clos (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.pipeline_kathara == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
     steps:
       - uses: actions/checkout@v5
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: ./.github/actions/nika-setup
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Install (labs)
-        run: uv sync --group labs --group dev
+          uv-version: ${{ env.UV_VERSION }}
       - name: Mock-agent pipeline smoke
         run: uv run pytest tests/ci/test_pipeline_smoke.py tests/nika/workflows/test_schedule_live.py -q
-
-  clab-startup:
-    name: clab min3clos (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.heavy == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-    steps:
-      - uses: actions/checkout@v5
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - uses: astral-sh/setup-uv@v10.1.0
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Install NIKA tools
-        run: |
-          if ! sudo modprobe -n vrf; then
-            sudo apt-get update
-            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-          fi
-          ./scripts/install.sh --skip-images
-      - name: Install (labs)
-        run: uv sync --group labs --group dev
-      - name: min3clos light startup
-        run: uv run pytest tests/ci/test_clab_startup.py -q
 
   clab-pipeline:
     name: pipeline containerlab min3clos (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.pipeline_containerlab == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
     steps:
       - uses: actions/checkout@v5
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: ./.github/actions/nika-setup
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Install NIKA tools
-        run: |
-          if ! sudo modprobe -n vrf; then
-            sudo apt-get update
-            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-          fi
-          ./scripts/install.sh --skip-images
-      - name: Install (labs)
-        run: uv sync --group labs --group dev
+          containerlab: "true"
+          uv-version: ${{ env.UV_VERSION }}
       - name: Containerlab mock-agent pipeline
         run: uv run pytest tests/nika/workflows/integration/test_pipeline_clab.py -q
 
   engine-build:
     name: build benchmark engine (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.has_engine == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: ${{ fromJSON(needs.changes.outputs.engine_os) }}
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v10.1.0
@@ -422,45 +302,23 @@ jobs:
   engine:
     name: pinned engine ${{ matrix.runtime }} (${{ matrix.os }})
     needs: [changes, engine-build]
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.has_engine == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        runtime: [kathara, containerlab, p4, sdn]
+        os: ${{ fromJSON(needs.changes.outputs.engine_os) }}
+        runtime: ${{ fromJSON(needs.changes.outputs.engine) }}
         exclude:
           # ONOS is emulated on arm64; keep its engine contract on amd64.
           - os: ubuntu-24.04-arm
             runtime: sdn
-        include:
-          - runtime: kathara
-            split: test
-            task: dc_clos__link_detach__m__h240c6b1dc30f
-          - runtime: containerlab
-            split: dev
-            task: min3clos__link_capacity_bott__he7ee68fb5990
-          - runtime: p4
-            split: test
-            task: p4_dc_gateway__p4_tcam_entry__hfd952409a6c1
-          - runtime: sdn
-            split: test
-            task: sdn_l3_clos__flow_rule_shado__he6582a3b1d4e
     steps:
       - uses: actions/checkout@v5
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: ./.github/actions/nika-setup
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Install (labs)
-        run: uv sync --group labs --group dev
+          uv-version: ${{ env.UV_VERSION }}
       - uses: actions/download-artifact@v4
         with:
           name: benchmark-engine-${{ matrix.os }}
@@ -469,16 +327,23 @@ jobs:
         run: |
           docker image load -i "$RUNNER_TEMP/benchmark-engine/engine.tar"
           echo "NIKA_CI_ENGINE_IMAGE=nika/benchmark-engine:$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
+      - name: Select this runtime's task
+        run: |
+          case "${{ matrix.runtime }}" in
+            kathara) split=test task=dc_clos__link_detach__m__h240c6b1dc30f ;;
+            containerlab) split=dev task=min3clos__link_capacity_bott__he7ee68fb5990 ;;
+            p4) split=test task=p4_dc_gateway__p4_tcam_entry__hfd952409a6c1 ;;
+            sdn) split=test task=sdn_l3_clos__flow_rule_shado__he6582a3b1d4e ;;
+          esac
+          echo "NIKA_CI_ENGINE_SPLIT=$split" >> "$GITHUB_ENV"
+          echo "NIKA_CI_ENGINE_TASK_ID=$task" >> "$GITHUB_ENV"
       - name: Oracle trial through the engine
-        env:
-          NIKA_CI_ENGINE_TASK_ID: ${{ matrix.task }}
-          NIKA_CI_ENGINE_SPLIT: ${{ matrix.split }}
         run: uv run pytest tests/benchmark/test_engine_container_e2e.py -q -ra
 
   published-engines:
     name: discover published engines
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.published_engine == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -569,10 +434,8 @@ jobs:
       - unit-contract
       - images
       - scenario-startup
-      - failure-inject
-      - clab-failure-inject
+      - failure
       - pipeline
-      - clab-startup
       - clab-pipeline
       - engine-build
       - engine

@@ -8,7 +8,7 @@ Source: [`tests/`](../../tests/) contains the suites, and [`tests/support/`](../
 - `tests/nika/` → `src/nika/`
 - `tests/benchmark/` → `nika benchmark` (YAML cases + `src/nika/workflows/benchmark/`)
 - `tests/leaderboard/` → `nika leaderboard` (submit packs/validates + release→submit E2E)
-- `tests/ci/` → curated dual-arch GitHub Actions smoke
+- `tests/ci/` → GitHub Actions CI jobs and their planner
 - `tests/support/` → shared helpers
 
 ## Layout
@@ -19,7 +19,7 @@ Source: [`tests/`](../../tests/) contains the suites, and [`tests/support/`](../
 | `tests/benchmark/` | `benchmark/` + workflow run/resume | Batch, release, trials, sandbox benchmark runs; runner YAML load contracts |
 | `tests/compat/` | `src/nika/net_env/compat/` + `src/nika/problems/compat/` + `benchmark/releases/0.1.0/` | 0.1.0 release contracts and isolation of the restored labs and failures |
 | `tests/leaderboard/` | `src/nika/workflows/leaderboard/` + CLI | Pack/validate/submit unit tests; mocked release→submit E2E; opt-in live GitHub PR (`NIKA_LEADERBOARD_E2E=1`) |
-| `tests/ci/` | GitHub Actions smoke | Dual-arch image build, light startup, failure/pipeline/clab curated jobs |
+| `tests/ci/` | GitHub Actions CI | Job planner, image builds, light startups, [failure checks](../../GLOSSARY.md#runs), mock-agent pipeline, installed benchmark |
 | `tests/nika/cli/` | `src/nika/cli/` | CLI smoke and import wiring |
 | `tests/nika/workflows/integration/` | end-to-end session pipeline | env → inject → mock agent → close → metrics → summary |
 | `tests/nika/problems/` | `src/nika/problems/` | Failure injection smoke tests (Kathara + Containerlab) |
@@ -46,21 +46,23 @@ Markers are registered in `pyproject.toml`. Each test declares exactly one execu
 | `e2e` | Complete user, benchmark, scenario, or failure workflow |
 | `sandbox` | Agent sandbox (sbx or E2B) isolation and security |
 | `live` | Real LLM, GitHub, or Batfish service |
-| `ci_smoke` | Curated dual-arch GitHub Actions smoke (`tests/ci/`) |
+| `ci_smoke` | Docker-backed tests that GitHub Actions CI jobs run (`tests/ci/`) |
 | `nightly` | Heavy suites for scheduled runners |
+
+Before running Docker-backed tests, prepare the host as described in [Environment prerequisites](#environment-prerequisites); some tests skip when a prerequisite is missing, so check the skip reasons that `-rs` prints before treating a suite as fully exercised.
 
 ```shell
 # Fast local smoke (no Docker)
 uv run pytest -m "(unit or contract) and not live" -q
 
-# Curated CI smoke (Docker; same set as Actions)
-uv run pytest -m ci_smoke -q
+# Tests marked ci_smoke on this host (Docker with BuildKit); see "Run CI tests locally" for single CI jobs
+uv run pytest -m ci_smoke -q -rs
 
 # Emulator / lab integration (Docker / containerlab)
-uv run pytest -m integration -q
+uv run pytest -m integration -q -rs
 
 # Complete workflows that do not need live credentials
-uv run pytest -m "e2e and not live" -q
+uv run pytest -m "e2e and not live" -q -rs
 
 # Sandbox isolation (serial; sbx or an E2B service, plus Docker)
 uv run pytest -m sandbox -q
@@ -75,37 +77,115 @@ Workflows live under [`.github/workflows/`](../../.github/workflows/):
 
 | Workflow | When | Runners | What |
 |----------|------|---------|------|
-| [`ci.yml`](../../.github/workflows/ci.yml) | PR, push to `main`, manual | `ubuntu-24.04` and `ubuntu-24.04-arm` | `unit`+`contract` (including the published release preflight); dual-arch `nika/*` images; Kathara light startups; one-shot install through user CLI benchmark completion; `dc_clos` and Containerlab `min3clos` mock-agent pipelines; seven engine oracle jobs covering Kathará, Containerlab, P4, and SDN; available published-engine checks |
+| [`ci.yml`](../../.github/workflows/ci.yml) | PR, push to `main` or `dev`, manual | `ubuntu-24.04`; `ubuntu-24.04-arm` as described below | `unit`+`contract` (including the published release preflight); `nika/*` images; Kathará light startups; one-shot install through user CLI benchmark completion; `dc_clos` and Containerlab `min3clos` mock-agent pipelines; engine oracle jobs covering Kathará, Containerlab, P4, and SDN; available published-engine checks; [failure checks](../../GLOSSARY.md#runs) |
 | [`nightly.yml`](../../.github/workflows/nightly.yml) | schedule + manual | dual-arch startup/artifact suites; amd64 benchmark shards | All dev and test tasks from the latest benchmark release through the current engine and in process. Existing startup/artifact suites remain. |
 
-PR jobs shard one environment or image per runner. The engine matrix runs Kathará, Containerlab, and P4 on amd64 and arm64, plus SDN on amd64: seven jobs. SDN stays on amd64 because its ONOS dependency needs emulation on arm64; see the [maintainer decision](https://github.com/sands-lab/nika/issues/309#issuecomment-6624618475). On PRs, the `changes` job picks jobs from the changed paths:
+A pull request runs only the jobs its changed paths need. The `changes` job runs the planner, [`tests/ci/plan.py`](../../tests/ci/plan.py), which holds the path-to-job mapping, and writes the selected jobs, architectures, and failure checks to the run summary. To preview the selection locally, fetch your pull request's target branch and pass it:
 
-| Changed paths | Jobs that run |
-|---------------|---------------|
-| `src/`, `benchmark/`, `config/`, `pyproject.toml`, `uv.lock`, `.python-version`, `ci.yml`, `nightly.yml`, `release-engine-verify.yml` | all |
-| `tests/ci/`, `tests/support/`, `tests/benchmark/`, `tests/nika/workflows/integration/`, `tests/conftest.py` | all |
-| other `tests/` | `unit`+`contract` |
-| `scripts/install.sh`, `.env.example` | install through benchmark |
-| anything else (docs, other workflows, other scripts) | none |
+```shell
+uv run python -m tests.ci.plan --base origin/dev
+```
 
-Pushes and manual runs run every job. `ci-ok` passes when every job passed or was skipped; make it the required check instead of individual jobs. Light startup uses default `nika.runtime_validation.depth: light` inside `nika env run`. Curated cases use published net-env pool scenarios (not test-only fixtures).
+The preview includes your uncommitted and untracked changes; the Actions run summary shows what CI selected.
 
-Shard locally the same way Actions does:
+A [failure check](../../GLOSSARY.md#runs) runs without an agent. To reproduce a failing check from a CI run, see [Rerun a CI failure check](#rerun-a-ci-failure-check); to run a changed task with an agent and its own settings, see [Test a changed task as written](#test-a-changed-task-as-written).
+
+### Environment prerequisites
+
+Start from the Linux host setup in [Installation](../operations/installation.md). Some environments need more than Docker, for CI tests and for task runs alike:
+
+- `enterprise_branch`: a host that supports WireGuard and lets the test create a Linux VRF device, with the `ip` command and `sudo` (passwordless if you cannot create VRF devices directly). If the VRF device cannot be created, pytest skips the test; see [Host kernel lacks the vrf module](../operations/troubleshooting.md#host-kernel-lacks-the-vrf-module-enterprise_branch) to fix it.
+- Containerlab environments such as `min3clos`:
+  - Shared host setup: `clab` on `PATH` and permission to deploy with it (open a new login shell after the installer adds you to `clab_admins`), and [passwordless `sudo` for the host commands NIKA runs](../operations/installation.md#allow-passwordless-sudo-for-containerlab).
+  - Task runs: `gnmic` for Nokia SR Linux devices, the default, or for telemetry. SONiC devices on an arm64 host also need amd64 emulation; see [SONiC routers on Containerlab](../operations/network-scenarios.md#sonic-routers-on-containerlab).
+  - Local CI tests that deploy Containerlab on the host, such as the failure check and the Containerlab pipeline: `gnmic` always; pytest skips the test if `clab` or `gnmic` is missing. The benchmark-engine test needs neither, because the engine image supplies them.
+- Kubernetes environments: a Docker daemon that allows privileged containers, enough free space on the Docker filesystem that Kubernetes does not evict pods during the run (Nightly's Kubernetes startup job requires at least 30 GiB free before pytest), and raised [host inotify limits](../operations/troubleshooting.md#host-inotify-limits-too-low-k3s--xrd). Pytest checks Docker access only; without privileged-container support, disk space, or inotify capacity, startup can still fail.
+- Licensed router profiles: Cisco IOS XR (XRd) needs the raised [host inotify limits](../operations/troubleshooting.md#host-inotify-limits-too-low-k3s--xrd) and its image, as described in [Native IOS XR routers](../operations/network-scenarios.md#native-ios-xr-routers); RouterOS needs `/dev/kvm` access and its image, as described in [RouterOS simple BGP scenario](../operations/network-scenarios.md#routeros-simple-bgp-scenario).
+
+### Run CI tests locally
+
+Run the tests of one CI job locally. Pytest loads the checkout's `.env` without overriding variables you set, so keep `NIKA_CI_*` variables out of `.env`. Prepare the host first: these examples need Docker with BuildKit and the [environment prerequisites](#environment-prerequisites) of the environment they start, or pytest may skip them; `-rs` prints why pytest skipped a test. The failure example below runs the check the planner picks for `bgp_acl_block` when no task changed, so it can differ from the check in a pull request's run summary.
 
 ```shell
 # One image on the host arch
-NIKA_CI_IMAGE=nika/onos uv run pytest tests/ci/test_images.py -q
+NIKA_CI_IMAGE=nika/frr uv run pytest tests/ci/test_images.py -q -rs
 
 # One scenario light startup
-NIKA_CI_SCENARIO=dc_clos uv run pytest tests/ci/test_scenario_startup.py -q
+NIKA_CI_SCENARIO=campus_lan uv run pytest tests/ci/test_scenario_startup.py -q -rs
 
-# One failure-inject case (PR curated)
-NIKA_CI_FAILURE_CASE=dc_clos-link_down uv run pytest tests/ci/test_failure_inject_smoke.py -q
-
-# Optional ISP nightly subset (default is every ISP variant used by a runnable release)
-NIKA_CI_VERIFY_DEPTH=artifact NIKA_CI_ISP_TOPOS=pdh,abilene,janos-us NIKA_CI_ISP_BGP_MODES=ibgp_rr \
-  uv run pytest tests/nika/net_env/isp/test_isp_integration.py -q
+# The check the planner picks for one failure, at full verification depth
+env -u NIKA_CI_FAILURE_CASE NIKA_CI_VERIFY_DEPTH=full NIKA_CI_FAILURE=bgp_acl_block \
+  uv run pytest tests/ci/test_failure_case.py -q -rs
 ```
+
+### Rerun a CI failure check
+
+The host needs the [prerequisites](#environment-prerequisites) for the check's environment, and `uv` on `PATH`. If your original checkout's `.venv/bin` supplies `uv`, `clab`, or `gnmic`, prepend its absolute path to `PATH` before step 3. To rerun the exact check from a CI run:
+
+1. In the failure job's log, copy the commit SHA from its checkout step and assign it to `SHA` in your local shell, and copy the `NIKA_CI_FAILURE_CASE` value from its "Inject, verify, check symptom, recover" step.
+2. Create a clean worktree at that commit. For a pull request it is the test merge.
+
+   ```shell
+   REPO=https://github.com/sands-lab/nika.git  # the repository whose Actions run you are replaying
+   git cat-file -e "$SHA^{commit}" 2>/dev/null || git fetch "$REPO" "$SHA"
+   git worktree add ../nika-replay "$SHA" && cd ../nika-replay
+   ```
+
+   For a Containerlab check, first reuse `clab` and `gnmic` from the original checkout's `.venv/bin`. Only if the host lacks them, run `./scripts/install.sh --skip-images` in the new worktree. It still changes host settings, such as loading and persisting the `vrf` module and raising host limits, and it needs the host prerequisites in [Installation](../operations/installation.md), including the `vrf` kernel module. Then, in a new login shell if the installer changed your groups, activate the environment the installer created in the worktree (`source .venv/bin/activate` by default).
+
+3. Save the copied value to a file, for example `case.json`. CI runs failure checks on amd64, so use an amd64 host to match it. Run it at full verification depth, because artifact depth skips the symptom and recovery checks:
+
+   ```shell
+   NIKA_CI_VERIFY_DEPTH=full NIKA_CI_FAILURE_CASE="$(cat case.json)" \
+     uv run pytest tests/ci/test_failure_case.py -q -rs
+   ```
+
+If the commit is neither in your local repository nor on GitHub, you cannot replay the original check. Use a current CI run that contains the same check, if one exists; a new run may not plan it. For a representative check of the failure, run the failure-by-name example in [Run CI tests locally](#run-ci-tests-locally).
+
+### Test a changed task as written
+
+To run a changed task with its own settings, you need an agent (`--agent oracle` needs no model or [sandbox](../operations/agent-sandbox.md)), any licensed image the task uses, and the [environment prerequisites](#environment-prerequisites); see [Batch mode](../operations/cli-reference.md#batch-mode). A failure check cannot replace this run, because it tests one failure with the environment's business traffic and can use other settings; see [How the planner selects jobs](#how-the-planner-selects-jobs). Set `TASKS` to the task file or task matrix you changed, such as `benchmark/working/cases.yaml`, then list its task IDs. A candidate file under `benchmark/working/pool/` is not a runnable task file; list its tasks with `uv run nika case browse --catalog <file> --json`, export one with `uv run nika case browse --catalog <file> --task-id <task-id> --output case.yaml`, and set `TASKS=case.yaml`.
+
+```shell
+TASKS=benchmark/working/cases.yaml
+uv run nika benchmark list --config "$TASKS"
+```
+
+Set `TASK_ID` to an ID from the list, then run it into a new results directory, so NIKA does not resume an earlier trial:
+
+```shell
+RUN_DIR="results/check-$TASK_ID-$(date +%s)"
+uv run nika benchmark run --config "$TASKS" --task-id "$TASK_ID" --agent oracle --result_dir "$RUN_DIR"
+uv run nika inspect --result-dir "$RUN_DIR"
+```
+
+Confirm the benchmark plan when prompted; declining exits without running a trial.
+
+The command can exit successfully even when the oracle does not solve the task. Open the URL that `nika inspect` prints and select the trial's Scores tab. Check that `detection_score` under Detection is 1.0 and, for a task with a failure, that `f1` under RCA is 1.0. If not, check the trial's `oracle.json` for failed evidence (see [Oracle solver](../benchmarks/oracle-solver.md)). If the evidence passed but the score is low or missing, or the trial has no `oracle.json`, the submission and the trial logs show where the run went wrong.
+
+---
+
+### How the planner selects jobs
+
+The local preview diffs your checkout against its merge base with the target branch, while Actions uses GitHub's pull request file list and compares changed task files in the test merge with the pull request's base commit. The two can therefore differ when the target branch has moved since you branched.
+
+For example, a change only under `docs/` selects no test jobs, and a change to dependencies, `ci.yml`, or a source path the planner has no rule for selects every standard job. *Standard jobs* are the jobs and images that a full run selects. The dedicated `nika/pox` image job is not one of them: that image serves only the 0.1.0 SDN environments, so the job runs only for changes to 0.1.0 compatibility files; the 0.1.0 rule in [`tests/ci/plan.py`](../../tests/ci/plan.py) lists the paths.
+
+Changed failure modules, changed failure tasks under `benchmark/working/` (pull requests only), shared failure code, and some environment changes request failure checks; [`tests/ci/plan.py`](../../tests/ci/plan.py) holds the full mapping, and the preview shows what your change requests. Most environment changes select light startups or mock-agent pipelines; some rules request a representative failure check instead, such as `link_flap` on `isp_abilene` for changes to ISP environment or topology source code, or on `k8s_lab` for shared Kubernetes code. The run summary shows what your change selected; test other affected environments locally. 0.1.0 compatibility failures request no checks.
+
+To see what CI exercised for a changed task, compare the task's environment, backend, topology size, device profile, and `inject` mapping with the `NIKA_CI_FAILURE_CASE` value in the failure job's log. A mismatch means CI ran a representative check for the failure. Matching values show only what the check exercised, not the task's traffic, schedule, or other settings; to verify the complete task, follow [Test a changed task as written](#test-a-changed-task-as-written). [`tests/ci/failure_cases.py`](../../tests/ci/failure_cases.py) defines when a check reuses a task's inject parameters.
+
+The run summary lists the planned pairs, failures for which the planner found no eligible check (for example, those whose environments all need a licensed vendor image), and checks left out by the planner's limit. A planned job can still skip its test, for example when the runner cannot create Linux VRF devices; the job's pytest output shows whether the check ran.
+
+| Event | Jobs | Architectures |
+| --- | --- | --- |
+| Pull request | Jobs selected by the planner | amd64; arm64 too when the pull request changes Kathará image build files, the installer, `.env.example`, dependencies, the Python version, `ci.yml`, or anything under `.github/actions/`; the planner preview shows the selection for your change |
+| Push to `main` or `dev` | Every standard job, including requested `link_down` failure checks on `dc_clos` and `min3clos`, plus checks the pushed changes select, such as the `nika/pox` image job (a push that creates the branch has no changed paths and runs the standard jobs only) | amd64 and arm64 |
+| Manual run | Every standard job, including those `link_down` failure checks | amd64 and arm64 |
+
+Unit and contract tests, failure checks, published-engine checks, and the SDN engine run on amd64 only. For why the SDN engine stays on amd64, see the [maintainer decision](https://github.com/sands-lab/nika/issues/309#issuecomment-6624618475). A pull request that changes dependencies, `ci.yml`, or another path that selects every standard job also requests these `link_down` checks; changed tasks come first under the planner's check limit, so the run summary shows which were scheduled.
+
+`ci-ok` passes when every job passed or was skipped; make it the required check instead of individual jobs. Light startup deploys each environment at size `s` and waits for startup verification at the configured `nika.runtime_validation.depth`, which defaults to `light`. Failure checks and light startups use published pool environments, not test-only fixtures.
 
 ### Maintain self-hosted review runners
 
@@ -171,7 +251,7 @@ If the head, base, or test merge changes during review, the check fails. Use Act
 
 To check the frontend/engine boundary, run [`test_engine_container_e2e.py`](../../tests/benchmark/test_engine_container_e2e.py). It runs an oracle through the normal release workflow and checks the outcome, ground truth, diagnosis score, tool-call errors, and failure presence at `post_inject`, `during_agent`, and `before_cleanup`. It also checks engine provenance and verifies removal of the session's owned containers and runtime resources. A passing process exit code alone is insufficient.
 
-PR CI builds the engine from the tested commit and runs the seven runtime jobs above. It also discovers published releases with resolvable release tags and checks their actual pinned engines.
+When the planner selects engine runtimes, PR CI builds the engine from the tested commit and runs those runtimes; pushes run all of them. Separately, when the planner selects the published-engine checks, CI runs one selected Kathará task for each published release that has a release tag and declares an engine, against that pinned engine, unlike the all-task Nightly verification below; the discovery step in [`ci.yml`](../../.github/workflows/ci.yml) selects each task.
 
 Nightly selects the latest benchmark release by version and runs every task in its dev and test splits. It builds the current engine once and reuses the release verification workflow. Eight amd64 shards run on at most eight separate runners, with one trial at a time per runner. Nightly compares each engine trial with an in-process oracle trial. The other Nightly suites retain artifact verification depth; neither suite asserts failure recovery.
 
@@ -452,9 +532,14 @@ Startup uses fast `startup_verify_lab()`; full healthy baseline checks run in te
 | `test_clab_min3clos_verify.py` | Containerlab | min3clos backend, node inventory, and cross-leaf ping |
 | `isp/test_isp_integration.py` | Kathara + Containerlab | ISP matrix; includes full `verify_lab` |
 
+The last command below reproduces Nightly's reduced ISP coverage: artifact depth skips most full `verify_lab` checks, traffic replay, and the BGP boundary test. [`nightly.yml`](../../.github/workflows/nightly.yml) sets the filters Nightly uses.
+
 ```shell
 uv run pytest tests/nika/net_env/test_kathara_verify.py -q -k 'not Integration'
 uv run pytest tests/nika/net_env/test_scenario_e2e.py -q
+
+NIKA_CI_VERIFY_DEPTH=artifact NIKA_CI_ISP_TOPOS=pdh,abilene,janos-us NIKA_CI_ISP_BGP_MODES=ibgp_rr \
+  uv run pytest tests/nika/net_env/isp/test_isp_integration.py -q -rs  # Containerlab tests skip without clab and gnmic
 ```
 
 Integration tests close only the test-tag session they create (`close_session(session_id=...)`). Do not use `nika session wipe` while other sessions are running.
