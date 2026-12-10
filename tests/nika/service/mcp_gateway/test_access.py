@@ -119,7 +119,7 @@ def test_default_policy_denies_direct_collector_targets(
     ("tool", "collector"),
     [
         ("prometheus_query", "telemetry_collector"),
-        ("netflow_query", "telemetry_collector"),
+        ("flow_records", "telemetry_collector"),
         ("syslog_query", "telemetry_collector"),
         ("int_query_telemetry", "collector"),
     ],

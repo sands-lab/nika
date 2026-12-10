@@ -720,20 +720,22 @@ Benchmark releases keep their tasks as published: a task without `traffic:`, suc
 
 ## Telemetry
 
-Agents can investigate an environment with the evidence operators read from monitoring systems: flow records (NetFlow, IPFIX, or sFlow), device metrics (Prometheus), and syslog. Attach any combination of those kinds when you start a session:
+Agents can investigate an environment with the evidence operators read from monitoring systems: flow records (`netflow`: NetFlow, IPFIX, or sFlow), device metrics (`prometheus`), endpoint reachability and latency probes (`pingmesh`), and `syslog`. To record endpoint reachability, start a session with `pingmesh`:
 
 ```shell
-uv run nika env run dc_clos -s s --telemetry netflow --telemetry prometheus --telemetry syslog
+uv run nika env run dc_clos -s s --telemetry pingmesh
 ```
 
-The same field belongs on a benchmark YAML row. Save this as `telemetry.yaml` and run it:
+Repeat `--telemetry` to add other kinds from the table below. During a benchmark task with `pingmesh`, the agent reads the recorded probes with [`prometheus_query`](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server).
+
+To enable PingMesh for a benchmark task, save this as `telemetry.yaml` and run it:
 
 ```yaml
 cases:
   - scenario: dc_clos
     topo_size: s
     problem: link_down
-    telemetry: [netflow, prometheus, syslog]
+    telemetry: [pingmesh]
     inject:
       host_name: leaf_1
       intf_name: eth0
@@ -747,13 +749,14 @@ A task with `telemetry` has a different task ID from the same environment and in
 
 | Kind | Collector | Agent tool |
 | --- | --- | --- |
-| `netflow` | `nfcapd` (IPFIX/NetFlow) or `sfcapd` (sFlow) | [`netflow_query`](../agents/mcp-servers.md#netflow-kathara_netflow_mcp_server) |
+| `netflow` | `nfcapd` (IPFIX/NetFlow) or `sfcapd` (sFlow). Flow records become queryable about 20 seconds after the traffic on exporters that produce them. | [`flow_records`, `flow_top_talkers`](../agents/mcp-servers.md#netflow-kathara_netflow_mcp_server) |
 | `prometheus` | Prometheus | [`prometheus_query`](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server) |
+| `pingmesh` | Prometheus scrapes blackbox exporters on the endpoints | [`prometheus_query`](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server) (`probe_success`, `probe_duration_seconds`) |
 | `syslog` | rsyslogd (UDP 514) | [`syslog_query`](../agents/mcp-servers.md#syslog-kathara_syslog_mcp_server) |
 
-NIKA probes each device at runtime and configures only the exporters that device supports. Devices that lack an exporter stay unconfigured. If no device supports a requested kind, the environment still deploys and that collector stays empty. `telemetry_configured` in the session log lists the versions that were found.
+For `netflow`, `prometheus`, and `syslog`, NIKA probes each device at runtime and configures only the exporters that device supports. Devices that lack an exporter stay unconfigured. If no device supports a requested kind, the environment still deploys and that collector stays empty. `telemetry_configured` in the session log lists the versions that were found.
 
-Records stay empty until devices export traffic, counters, or log lines. Flow records become queryable about 20 seconds after the traffic. Metric names and PromQL live with [`prometheus_query`](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server).
+PingMesh probes between the endpoints the environment declares. An endpoint takes part when it has a data-plane IPv4 address and its image provides the blackbox exporter and NIKA's TCP responder. In Kathara environments that run Kubernetes with k3s, the nodes run the exporter and responder in pods. `pingmesh_endpoint_supported` is `0` for a declared endpoint that cannot probe. A recorded `0` is a failed probe, while a pair without `probe_success` samples in the queried window has an unknown state, because rotation and failed scrapes also leave gaps; see the [PingMesh scrape checks](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server).
 
 | Platform | `netflow` | `prometheus` | `syslog` |
 | --- | --- | --- | --- |
@@ -761,7 +764,7 @@ Records stay empty until devices export traffic, counters, or log lines. Flow re
 | Kathara Linux (`nika/base`) | not exported | node_exporter | `/dev/log` forwarder |
 | SDN Open vSwitch | OVS NetFlow | OpenFlow port counters | `/dev/log` |
 | P4 BMv2 | not exported | pipeline counters | `/dev/log` from `fabric_mgr` |
-| Containerlab SR Linux | sFlow on extra ethernet | gNMI interfaces and BGP | UDP 514 |
+| Containerlab SR Linux | sFlow interface counters on extra ethernet, no packet samples | gNMI interfaces and BGP | UDP 514 |
 | Containerlab SONiC | IPFIX (`pmacctd` in the router's network namespace) | COUNTERS_DB ports and BGP gauges | rsyslog |
 | Containerlab Linux clients | not exported | not exported | not exported |
 | XRd | not exported | `xr_cli` interfaces and BGP | Linux `/dev/log` forwarder |
@@ -773,7 +776,7 @@ Records stay empty until devices export traffic, counters, or log lines. Flow re
 
 Kathara adds an out-of-band LAN, `telemetry_switch`, and `telemetry_collector`. Each exporting device joins on an extra interface after its scenario interfaces, in VRF `mgmt` (table 4242), so routing protocols never advertise it. node_exporter answers only on that network, and the management interface is left out of Prometheus metrics. vrnetlab maps the extra NIC into RouterOS, so NIKA addresses it there instead of in a Linux VRF and does not add it to OSPF.
 
-Containerlab joins the collector to the lab management network. sFlow cannot use that network, so SR Linux flow records use an extra ethernet port and `ip-vrf` `telemetry`. Prometheus collects SR Linux metrics through gNMI on the lab management network. SR Linux sends syslog to the collector over UDP port 514 on that network; NIKA configures the logging destination through gNMI.
+Containerlab joins the collector to the lab management network. sFlow cannot use that network, so SR Linux exports sFlow over an extra ethernet port in `ip-vrf` `telemetry`. The containerized SR Linux datapath sends only interface counters on that link and takes no packet samples, so SR Linux routers produce no flow records. Prometheus collects SR Linux metrics through gNMI on the lab management network. SR Linux sends syslog to the collector over UDP port 514 on that network; NIKA configures the logging destination through gNMI.
 
 SONiC routers export over the same management network (`eth0`). Their rsyslogd forwards to the collector, and the server is listed in CONFIG_DB `SYSLOG_SERVER`. An exporter in each router serves COUNTERS_DB port counters and FRR BGP sessions, and it answers only on `eth0`. The SONiC virtual switch has no sFlow agent, so a `telemetry_flow_<router>` node that shares the router's network namespace runs one `pmacctd` IPFIX probe per `Ethernet<N>` port.
 

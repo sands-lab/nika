@@ -597,7 +597,9 @@ def resolve_cases(
     return list(load_release(ref, split=split).cases)
 
 
-def _verify_mcp_policy(cases: list[dict[str, Any]], tools: dict[str, Any]) -> None:
+def _verify_mcp_policy(
+    cases: list[dict[str, Any]], tools: dict[str, Any], version: str
+) -> None:
     allowed = set(tools.get("allowed_mcp_servers") or [])
     unknown = allowed - set(MCP_SERVER_SPECS)
     if unknown:
@@ -611,6 +613,7 @@ def _verify_mcp_policy(cases: list[dict[str, Any]], tools: dict[str, Any]) -> No
         servers = set(
             select_diagnosis_servers(
                 row["scenario"],
+                benchmark_version=version,
                 telemetry=row.get("telemetry") or (),
                 device_profile=row.get("device_profile"),
             )
@@ -993,7 +996,7 @@ def verify_local_release_tasks(release: BenchmarkRelease) -> set[str]:
                 release=release.version,
             )
 
-    _verify_mcp_policy(release.cases, release.tools)
+    _verify_mcp_policy(release.cases, release.tools, release.version)
     return release_scenarios
 
 

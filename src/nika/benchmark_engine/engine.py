@@ -260,6 +260,7 @@ class BenchmarkEngine:
             backend=backend,
             telemetry=telemetry_for_session(row),
             device_profile=device_profile_for(row),
+            benchmark_version=row.get("benchmark_version"),
         )
         if SUBMISSION_SERVER not in servers:
             servers.append(SUBMISSION_SERVER)

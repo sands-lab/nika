@@ -32,7 +32,18 @@ TOOL_NODE_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "sdn_onos_rest": (),
     "p4rt_exec": (),
     "int_query_telemetry": (),
-    "netflow_query": (),
+    **{
+        name: ()
+        for name in (
+            "flow_coverage",
+            "flow_timeline",
+            "flow_current_load",
+            "flow_top_talkers",
+            "flow_conversations",
+            "flow_records",
+            "nfdump",
+        )
+    },
     "prometheus_query": (),
     "syslog_query": (),
     "k8s_list_events": (),
@@ -44,7 +55,18 @@ TOOL_IMPLICIT_TARGETS: dict[str, tuple[str, ...]] = {
     "sdn_onos_rest": ("onos",),
     "p4rt_exec": ("fabric_mgr",),
     "int_query_telemetry": ("collector",),
-    "netflow_query": ("telemetry_collector",),
+    **{
+        name: ("telemetry_collector",)
+        for name in (
+            "flow_coverage",
+            "flow_timeline",
+            "flow_current_load",
+            "flow_top_talkers",
+            "flow_conversations",
+            "flow_records",
+            "nfdump",
+        )
+    },
     "prometheus_query": ("telemetry_collector",),
     "syslog_query": ("telemetry_collector",),
     **{

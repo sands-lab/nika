@@ -2,7 +2,7 @@
 
 Use this reference to find the tools available during an agent diagnosis session. The MCP gateway exposes session-scoped HTTP endpoints. Agents load their URLs with `DiagnosisAgent.diagnosis_mcp_config()`; see [Python MCP client](agent-reference.md#python-mcp-client) for a client example.
 
-The [server registry](../../src/nika/mcp/registry.py) selects diagnosis servers from the scenario name, tags, backend, and router platform. Every diagnosis session receives `kathara_base_mcp_server`, `pingmesh_mcp_server`, and `packet_capture_mcp_server`. The base server works with Kathara and Containerlab despite its name. The gateway exposes `task_mcp_server` only after the agent advances to submission.
+The [server registry](../../src/nika/mcp/registry.py) selects diagnosis servers from the scenario name, tags, backend, and router platform. Every diagnosis session receives `kathara_base_mcp_server` and `packet_capture_mcp_server`. PingMesh comes in two forms: tasks of releases `0.1.0` and `0.2.0` receive `pingmesh_mcp_server` with its on-demand snapshot, and other sessions that start with [`pingmesh` telemetry](../operations/network-scenarios.md#telemetry) record continuous measurements that the agent reads with [`prometheus_query`](#prometheus-kathara_prometheus_mcp_server). The base server works with Kathara and Containerlab despite its name. The gateway exposes `task_mcp_server` only after the agent advances to submission.
 
 ## Run commands on environment nodes
 
@@ -25,7 +25,7 @@ Use `exec_shell(host_name, command, timeout=10)` for ordinary commands. Set `tim
 
 | Server | When selected | Tools and purpose |
 | --- | --- | --- |
-| `pingmesh_mcp_server` | Every diagnosis | `run_pingmesh_snapshot` probes endpoint pairs and returns the summary and anomalies first. Pairs are sampled evenly across sources, and the summary reports `candidate_pairs` and whether the probe was capped, by `max_pairs` or, at a high `count`, by the snapshot's time budget. Pairs a scenario isolates by design are probed separately and are anomalies (`policy_violation`) only when reachable. The latency threshold never drops below the scenario's design RTT. Healthy per-pair rows appear only with `include_healthy=true`. A pair that times out or fails is reported as that pair's `unknown` anomaly; the rest of the snapshot still returns. |
+| `pingmesh_mcp_server` | Published releases `0.1.0` and `0.2.0` | `run_pingmesh_snapshot` probes endpoint pairs and returns the summary and anomalies first. Pairs are sampled evenly across sources, and the summary reports `candidate_pairs` and whether the probe was capped, by `max_pairs` or, at a high `count`, by the snapshot's time budget. Pairs a scenario isolates by design are probed separately and are anomalies (`policy_violation`) only when reachable. The latency threshold never drops below the scenario's design RTT. Healthy per-pair rows appear only with `include_healthy=true`. A pair that times out or fails is reported as that pair's `unknown` anomaly; the rest of the snapshot still returns. |
 | `packet_capture_mcp_server` | Every diagnosis | `packet_capture_start`, `packet_capture_stop`, and `packet_capture_inspect` collect bounded packet evidence on a node. |
 | `kathara_frr_mcp_server` | Kathara scenarios tagged `rpki` | `frr_get_rpki_status` gathers RTR cache state and optional prefix validation evidence. |
 | `kathara_iosxr_mcp_server` | Kathara IOS-XR scenarios | `iosxr_exec` runs commands through the XR CLI path. |
@@ -35,8 +35,8 @@ Use `exec_shell(host_name, command, timeout=10)` for ordinary commands. Set `tim
 | `kathara_bmv2_mcp_server` | Kathara P4 scenarios | `p4rt_exec` runs read-only P4Runtime queries through the fabric controller `fabric_mgr`. |
 | `kathara_sdn_mcp_server` | Kathara SDN scenarios | `sdn_onos_rest` queries ONOS REST through `fabric_mgr`. |
 | `kathara_telemetry_mcp_server` | [`p4_dc_gateway`](../operations/network-scenarios.md#p4_dc_gateway) | [`int_query_telemetry`](#telemetry-kathara_telemetry_mcp_server) queries [INT-MX](../../GLOSSARY.md#int-mx) packet traces. Sessions that run the installed NIKA code also get per-port summaries and path counts. |
-| `kathara_netflow_mcp_server` | Sessions started with `telemetry: [netflow]` | `netflow_query` reads and aggregates flow records stored by `telemetry_collector` (IPFIX, NetFlow, or sFlow). |
-| `kathara_prometheus_mcp_server` | Sessions started with `telemetry: [prometheus]` | `prometheus_query` runs PromQL against the device metrics Prometheus stores on `telemetry_collector`. |
+| `kathara_netflow_mcp_server` | Sessions started with `telemetry: [netflow]` | On the current engine, [flow tools](#netflow-kathara_netflow_mcp_server) such as `flow_records` and `flow_top_talkers` read and aggregate flow records stored by `telemetry_collector` (IPFIX, NetFlow, or sFlow). Published releases `0.1.0` and `0.2.0` contain no NetFlow tasks. |
+| `kathara_prometheus_mcp_server` | Sessions started with `telemetry: [prometheus]`; on the current engine, also `netflow` or `pingmesh` | `prometheus_query` runs PromQL against the metrics Prometheus stores on `telemetry_collector`. |
 | `kathara_syslog_mcp_server` | Sessions started with `telemetry: [syslog]` | `syslog_query` reads device syslog stored by `telemetry_collector`. |
 | `k8s_mcp_server` | Kubernetes scenarios when `nika.k8s.access` permits MCP | `k8s_list_events` queries session-scoped Kubernetes events. |
 
@@ -149,13 +149,35 @@ This engine differs from the reference above:
 
 ### NetFlow (`kathara_netflow_mcp_server`)
 
-Call `netflow_query` with a time window, for example `start_time="-600"` for the last ten minutes. To narrow the results, pass `exporter` (a device name) and an nfdump `filter` such as `proto udp and dst ip 10.254.0.6`. To sum packets, bytes, and flows, set `aggregate_by` to one or more of `router`, `inif`, `proto`, `srcip`, `srcport`, `dstip`, and `dstport`. Rows are sorted by `order_by` (`bytes`, `packets`, or `flows`), and `limit` sets how many are returned.
+Call `flow_records` to read individual flow records in a time window, for example `start_time="-600"` (the default) for the last ten minutes. To narrow the results, pass `exporter` (a device name) and an nfdump `filter` such as `proto udp and dst ip 10.254.0.6`. Records include TCP flags and DSCP when the exporter reports them. Each record also carries the input interface name (`in_if_name`) and the topology neighbors on that interface (`link_peers`).
 
-Devices export only the traffic they receive, so a flow appears once for each device on its path. On FRR exporters, `in_if` is the kernel ifindex; `ip -o link` maps it to a name. On OVS exporters in `sdn_l3_clos`, `in_if` is the OpenFlow port; `ovs-ofctl dump-ports-desc` maps it. On Containerlab SR Linux, `in_if` is the sFlow ifIndex. On Containerlab SONiC, `in_if` is the kernel ifindex of the `Ethernet<N>` port; `ip -o link` in the router maps it. On Kathara RouterOS, `in_if` is the traffic-flow interface index. Records become queryable about 20 seconds after the traffic. The server is selected when a session enables `netflow` [telemetry](../operations/network-scenarios.md#telemetry).
+To sum traffic by group, call `flow_top_talkers` with `aggregate_by`, a list of keys from `router`, `inif`, `outif`, `proto`, `srcip`, `dstip`, `srcport`, `dstport`, `tos`, `nexthop`, `srcas`, and `dstas`, or subnet keys such as `srcip4/24`. Groups always keep their exporting device. `order_by` ranks the groups by `bytes` (the default), `packets`, `flows`, `pps`, `bps`, or `bpp`, and `limit` sets how many are returned.
+
+| Tool | Purpose |
+| --- | --- |
+| `flow_coverage` | Lists flow exporters, unsupported nodes, and the newest record time of each exporter. |
+| `flow_conversations` | Pairs forward and reverse counters per conversation on one `exporter`. |
+| `flow_timeline` | Returns flow byte, packet, or flow rates per node over time, optionally split by `proto` or `in_if`. |
+| `flow_current_load` | Compares each exporter's latest rate with its rolling average. |
+| `nfdump` | Runs a read-only nfdump query with an allowlisted set of options and one filter expression. |
+
+Each record is one exporter's observation of the traffic it received. Several exporters can independently record the same flow, and a long-lived flow can produce several records per exporter because exporters periodically export active flows. Any one exporter can also miss a flow, so a missing record alone does not show that a flow avoided that device. Sampled exporters miss short flows. The containerized SR Linux datapath sends sFlow interface counters but no packet samples, so SR Linux exporters produce no flow records, and `flow_coverage` shows no newest record for them. Records become queryable about 20 seconds after the traffic.
+
+NIKA reads each exporter's interface table when telemetry starts, before any failure is injected, so names and peers describe the healthy network. An interface that a failure removes keeps its recorded name. `in_if_name` is empty and `link_peers` is an empty list when the index is not in that table, for example for an interface created later. The index in `in_if` depends on the exporter:
+
+| Exporter | `in_if` |
+| --- | --- |
+| FRR and other Linux devices | Kernel ifindex |
+| SONiC | Kernel ifindex of an `Ethernet<N>` port |
+| OVS in `sdn_l3_clos` | OpenFlow port |
+| Containerlab SR Linux | Interface `ifindex` from SR Linux state |
+| Kathara RouterOS | Traffic-flow interface index |
 
 ### Prometheus (`kathara_prometheus_mcp_server`)
 
-Call `prometheus_query` with a PromQL expression. Each series carries the device as `node`; `device` is an interface name on Linux, OVS, SR Linux, SONiC, IOS XR, and RouterOS series, and `neighbor` is a BGP peer. Omit `start_time` for an instant query. With `start_time` (for example `"-600"`), the tool returns a range at `step` resolution. `limit` sets how many series are returned. Kathara exporters are scraped every 5 seconds; SR Linux and SONiC use a 15-second scrape. `up` shows whether a device answers its scrape. The server is selected when a session enables `prometheus` [telemetry](../operations/network-scenarios.md#telemetry).
+Enable `prometheus` [telemetry](../operations/network-scenarios.md#telemetry) for device metrics, `netflow` for flow counters, or `pingmesh` for endpoint probes. Each kind makes `prometheus_query` available in an ad hoc session. Pass a PromQL expression for an instant query, or set `start_time` (for example `"-600"`) and `step` for a range query. `limit` caps the number of series returned.
+
+For device metrics, `node` identifies the device, `device` names an interface, and `neighbor` identifies a BGP peer. Kathara scrapes device exporters every 5 seconds. SR Linux and SONiC use a 15-second interval. Query `up` to see whether a device answers its scrape.
 
 | Query | What it shows |
 | --- | --- |
@@ -170,8 +192,21 @@ Call `prometheus_query` with a PromQL expression. Each series carries the device
 | `xr_interface_in_packets{node="router1"}` | XRd interface packets |
 | `xr_bgp_peer_up{node="router1"}` | XRd BGP session |
 | `routeros_interface_rx_packets{node="router1"}` | RouterOS interface packets |
+| `probe_success{expected="reachable"} == 0` | Failed PingMesh endpoint probes among the targets probed recently; rotated targets can be missing |
+| `probe_success{expected="isolated"} == 1` | Endpoint pairs that the design isolates but that answer, among the targets probed recently |
 
 Linux nodes export the network stack: `node_network_*`, `node_netstat_*`, `node_sockstat_*`, `node_nf_conntrack_*`, and `node_arp_*`. FRR also exports `frr_bgp_peer_up` and `frr_bgp_peer_prefixes`. OVS exports `openflow_port_*`. P4 fabrics export `p4_ingress_*` and `p4_egress_*`, and on the gateway pipeline SYN and non-SYN flow totals. SR Linux exports `srl_interface_*` and `srl_bgp_peer_up`. SONiC exports `sonic_interface_*` port counters from COUNTERS_DB, which `show interfaces counters` also reads, plus `frr_bgp_peer_up` and `frr_bgp_peer_prefixes`. XRd exports `xr_interface_*` and `xr_bgp_peer_*`. RouterOS exports `routeros_interface_*` and `routeros_bgp_peer_up`.
+
+With `netflow` telemetry, the collector exports `netflow_flows_total`, `netflow_packets_total`, and `netflow_bytes_total`, labeled with `node`, `proto`, and `in_if`. Each exporter counts the traffic it sees, so a sum across nodes adds the bytes and packets observed at every hop; it does not count unique end-to-end flows.
+
+With `pingmesh` telemetry, Prometheus scrapes the blackbox exporters on the endpoints every 15 seconds, and each scrape probes the targets in the current rotation. `probe_success` and `probe_duration_seconds` identify a probe by `source`, `target`, and `module` (`icmp`, `tcp_connect`, `http`, or `dns`) instead of `node`, and `expected` is `reachable` or `isolated` according to the environment design. `probe_duration_seconds` includes connection retries, so it is not a packet-loss measurement. When the probe budget cannot cover every target in one scrape, PingMesh rotates through them; `pingmesh_candidate_targets`, `pingmesh_active_targets`, `pingmesh_coverage_window_seconds`, and `pingmesh_probe_budget_per_second` report the target count, the targets in the current rotation, the time to cover every target, and the budget.
+
+Read the recorded samples of one pair with a range selector, for example `prometheus_query(query='probe_success{source="client_1_1",target="web_1",module="tcp_connect"}[10m]')`. Each entry in the returned `values` is one recorded probe as `[timestamp, value]`. `limit` and the [tool output limit](#tool-output-limit) cap how many series one call returns, so select one `source` and `target` instead of the whole mesh.
+
+- **When a probe changed state.** Read one pair and module over a window at least as long as `pingmesh_coverage_window_seconds`. To search earlier samples, set a fixed UTC `end_time` and omit `start_time`. If a response is truncated, split the interval into shorter, overlapping range selectors with fixed UTC end times until each response fits. Combine the complete samples by timestamp and discard duplicates. Consecutive samples with different values bracket the change. If either side is missing, report that the change time is unknown. Range queries with `start_time` and `step` can repeat a sample across steps.
+- **Current state.** A latest sample of `1` newer than `pingmesh_coverage_window_seconds` means the probe succeeded, a fresh `0` means it failed, and a missing or older sample leaves the pair unknown.
+- **Network or service.** `tcp_connect` probes NIKA's TCP responder on port 9116 of the target, not the target's service. `http` and `dns` probes exercise the service itself, so their failures can come from the service rather than the network; compare them with the `icmp` and `tcp_connect` probes of the same pair before diagnosing reachability.
+- **Missing samples.** `up{job="pingmesh"} == 0` lists scrapes failing now. For an earlier window, read the recorded `up{job="pingmesh"}` samples with a range selector, because failed scrapes leave pairs without samples.
 
 ### Syslog (`kathara_syslog_mcp_server`)
 
@@ -202,9 +237,17 @@ Some tool results, such as long command output, full routing tables, device logs
 
 The limit is part of what the agent observes, like the tool list and the phase rules, so every agent gets the same one and each release's [benchmark engine](../development/benchmark-contracts.md#c-agent-interface) fixes it. A larger or disabled limit would change the task and make scores incomparable, so NIKA has no setting for it.
 
-The limit is a ceiling, not context management. To read less, an agent asks for less: `prometheus_query`, `syslog_query`, `netflow_query`, and `k8s_list_events` take a `limit`; `packet_capture_start` takes a capture filter, `max_packets`, and `max_duration_sec`, and `packet_capture_inspect` takes a display filter and a `limit`; and `exec_shell` commands can pipe through `head` or `grep`. Deciding what stays in the model's context across calls is the harness's job, because only the harness knows its model's context window.
+The limit is a ceiling, not context management. To read less, an agent asks for less: `prometheus_query`, `syslog_query`, `flow_records`, `flow_top_talkers`, and `k8s_list_events` take a `limit`; `packet_capture_start` takes a capture filter, `max_packets`, and `max_duration_sec`, and `packet_capture_inspect` takes a display filter and a `limit`; and `exec_shell` commands can pipe through `head` or `grep`. Deciding what stays in the model's context across calls is the harness's job, because only the harness knows its model's context window.
 
-The truncation warning and elision markers are added on top of that limit, and non-text content is not counted. Text over the limit keeps its first and last 5,000 characters and reports how many were elided. List results, such as `prometheus_query`, `syslog_query`, `netflow_query`, and `k8s_list_events`, keep whole items from both ends and report how many items were elided. Each kept item therefore stays valid JSON. If neither the first nor the last item fits, the result is truncated by characters instead. Both cases start with the same warning that the output was truncated.
+The truncation warning and elision markers are added on top of that limit, and non-text content is not counted. Text over the limit keeps its first and last 5,000 characters and reports how many were elided. List results, such as `prometheus_query`, `syslog_query`, and `k8s_list_events`, keep whole items from both ends and report how many items were elided. Each kept item therefore stays valid JSON. If neither the first nor the last item fits, the result is truncated by characters instead. Both cases start with the same warning that the output was truncated.
+
+On the current engine, a JSON result with a `rows` list keeps its other fields and as many rows as fit, and reports `omitted_rows`. The gateway removes `structuredContent` from every truncated result, so read these fields from the text block after the warning.
+
+| Truncated response | How to continue |
+| --- | --- |
+| `next_offset` advanced past the kept rows | Pass the returned `next_offset` as the next request's `offset` and keep the other arguments unchanged. For a time-bounded query, replace relative bounds such as `start_time="-60"` with fixed UTC times before the first page, as in the [INT pagination steps](#telemetry-query-reference). |
+| `"rows": []` and `next_offset` unchanged | Narrow the query; the first row does not fit with the response fields. |
+| No `next_offset`, as with `flow_records` and `flow_top_talkers` | Use a smaller `limit`, a narrower filter, or a shorter time window. |
 
 ## Submit a diagnosis
 

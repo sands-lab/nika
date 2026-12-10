@@ -37,10 +37,6 @@ _LINE = re.compile(
 )
 
 
-def is_unix(version: str) -> bool:
-    return version == UNIX_VERSION
-
-
 def parse_log_line(line: str) -> dict[str, str] | None:
     """Parse one collector line into time, host, program, and message."""
     text = line.strip()

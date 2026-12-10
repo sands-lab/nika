@@ -122,6 +122,7 @@ def select_session_servers(
     backend: str | None = None,
     telemetry: Iterable[str] = (),
     device_profile: str | None = None,
+    benchmark_version: str | None = None,
 ) -> list[str]:
     """Return all MCP server names for a troubleshooting session.
 
@@ -139,6 +140,7 @@ def select_session_servers(
         backend=backend,
         telemetry=telemetry,
         device_profile=device_profile,
+        benchmark_version=benchmark_version,
     )
     if SUBMISSION_SERVER not in servers:
         servers.append(SUBMISSION_SERVER)
@@ -235,12 +237,13 @@ class MCPServerConfig:
         Omitted *backend*, *telemetry*, and *device_profile* come from the
         stored session so dual-backend labs keep the vendor CLI that ran.
         """
-        stored_backend, stored_telemetry, stored_profile = _session_deployment(
+        stored_backend, stored_telemetry, stored_profile, version = _session_deployment(
             self.session_id
         )
         server_names = select_session_servers(
             scenario_name,
             backend=backend or stored_backend,
+            benchmark_version=version,
             telemetry=stored_telemetry if telemetry is None else telemetry,
             device_profile=(
                 stored_profile if device_profile is None else device_profile
@@ -251,7 +254,7 @@ class MCPServerConfig:
 
 def _session_deployment(
     session_id: str,
-) -> tuple[str | None, tuple[str, ...], str | None]:
+) -> tuple[str | None, tuple[str, ...], str | None, str | None]:
     """Return the lab backend, telemetry and router platform of *session_id*."""
     try:
         from nika.runtime.factory import resolve_backend
@@ -259,8 +262,13 @@ def _session_deployment(
 
         row = SessionStore().get_session(session_id)
     except (FileNotFoundError, OSError):
-        return None, (), None
-    return resolve_backend(row), telemetry_for_session(row), device_profile_for(row)
+        return None, (), None, None
+    return (
+        resolve_backend(row),
+        telemetry_for_session(row),
+        device_profile_for(row),
+        row.get("benchmark_version"),
+    )
 
 
 def load_session_mcp_config(

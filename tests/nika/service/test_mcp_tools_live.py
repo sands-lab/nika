@@ -37,12 +37,12 @@ class TestHostPingmeshCaptureMcpLive(IntegrationTestCase):
     """simple_bgp: generic execution, pingmesh, and capture via MCP gateway."""
 
     def test_core_diagnosis_tools_return_live_evidence(self) -> None:
-        session_id = self._start_env("simple_bgp")
+        session_id = self._start_env("simple_bgp", ["--telemetry", "pingmesh"])
         try:
             self._assert_session_ready(session_id, "simple_bgp")
             servers = [
                 "kathara_base_mcp_server",
-                "pingmesh_mcp_server",
+                "kathara_prometheus_mcp_server",
                 "packet_capture_mcp_server",
             ]
             with mcp_gateway_for_session(session_id, scenario_name="simple_bgp"):
@@ -58,7 +58,7 @@ class TestHostPingmeshCaptureMcpLive(IntegrationTestCase):
                         "curl_web_test",
                         "iperf_test",
                         "active_tcp_probe",
-                        "run_pingmesh_snapshot",
+                        "prometheus_query",
                         "packet_capture_start",
                         "packet_capture_stop",
                         "packet_capture_inspect",
@@ -86,8 +86,13 @@ class TestHostPingmeshCaptureMcpLive(IntegrationTestCase):
                             }
                         )
                     )
-                    out["mesh"] = _text(
-                        await tools["run_pingmesh_snapshot"].ainvoke({})
+                    out["mesh"] = json.dumps(
+                        _tool_rows(
+                            "prometheus_query",
+                            await tools["prometheus_query"].ainvoke(
+                                {"query": "probe_success", "limit": 1}
+                            ),
+                        )
                     )
                     start = _text(
                         await tools["packet_capture_start"].ainvoke(
@@ -203,7 +208,7 @@ class TestHostPingmeshCaptureMcpLive(IntegrationTestCase):
             assert "Routing entry" in results["route"] or "Codes:" in results["route"]
             assert "router bgp" in results["config"]
             mesh = json.loads(results["mesh"])
-            assert "results" in mesh or "endpoints" in mesh
+            assert isinstance(mesh, list) and mesh
             assert json.loads(results["capture_stop"])["capture_id"]
             assert json.loads(results["capture_inspect"])["total_available"] >= 1
             assert results["curl"].count("namelookup:") == 2
@@ -325,7 +330,14 @@ def _tool_rows(name: str, raw: object) -> list[dict]:
     rows: list[dict] = []
     for text in tool_text_list(raw):
         _assert_ok(name, text)
-        rows.append(json.loads(text))
+        item = json.loads(text)
+        rows.extend(
+            item["rows"]
+            if isinstance(item, dict) and "rows" in item
+            else item
+            if isinstance(item, list)
+            else [item]
+        )
     return rows
 
 
@@ -338,7 +350,7 @@ class TestNetflowMcpLive(IntegrationTestCase):
     SRC, DST_IP = "pc_chinng", "10.254.0.22"
     FLOW_FILTER = "src ip 10.254.0.10 and dst ip 10.254.0.22"
 
-    def test_netflow_query_shows_reroute_after_link_down(self) -> None:
+    def test_flow_top_talkers_shows_reroute_after_link_down(self) -> None:
         session_id = self._start_env(self.SCENARIO, ["--telemetry", "netflow"])
         try:
             row = self._assert_session_ready(session_id, self.SCENARIO)
@@ -354,11 +366,14 @@ class TestNetflowMcpLive(IntegrationTestCase):
                 config = load_session_mcp_config(session_id, self.SCENARIO)
                 assert "kathara_netflow_mcp_server" in config
 
-                async def _query(**args) -> list[dict]:
+                async def _query(
+                    tool_name: str = "flow_top_talkers", **args
+                ) -> list[dict]:
                     client = MultiServerMCPClient(connections=config)
                     tools = {t.name: t for t in await client.get_tools()}
                     return _tool_rows(
-                        "netflow_query", await tools["netflow_query"].ainvoke(args)
+                        tool_name,
+                        await tools[tool_name].ainvoke(args),
                     )
 
                 def _exporters(start_time: str) -> set[str]:
@@ -378,6 +393,55 @@ class TestNetflowMcpLive(IntegrationTestCase):
                     before = _exporters("-60")
                 assert before == {"chinng", "iplsng"}
 
+                # NetFlow alone starts Prometheus and serves the flow range tools.
+                assert "kathara_prometheus_mcp_server" in config
+                timeline = []
+                deadline = time.monotonic() + 60
+                while not timeline and time.monotonic() < deadline:
+                    timeline = asyncio.run(
+                        _query(tool_name="flow_timeline", start_time="-120", limit=5)
+                    )
+                    if not timeline:
+                        time.sleep(5)
+                assert timeline and all(row["values"] for row in timeline)
+                load = asyncio.run(_query(tool_name="flow_current_load", limit=5))
+                assert load and all(row["node"] and row["current"] >= 0 for row in load)
+
+                # Records carry the healthy interface table: iplsng receives the
+                # flow on the interface that faces chinng's eth0.
+                records = asyncio.run(
+                    _query(
+                        tool_name="flow_records",
+                        start_time="-120",
+                        exporter="iplsng",
+                        filter=self.FLOW_FILTER,
+                        limit=5,
+                    )
+                )
+                assert records
+                assert all(row["in_if_name"] for row in records)
+                assert all("chinng:eth0" in row["link_peers"] for row in records)
+                assert all(isinstance(row["dscp"], int) for row in records)
+                conversations = asyncio.run(
+                    _query(
+                        tool_name="flow_conversations",
+                        start_time="-120",
+                        exporter="iplsng",
+                        limit=5,
+                    )
+                )
+                assert conversations and "reverse_packets" in conversations[0]
+                coverage = {
+                    row["node"]: row
+                    for row in asyncio.run(_query(tool_name="flow_coverage", limit=50))
+                }
+                assert coverage["iplsng"]["supported"]
+                assert coverage["iplsng"]["newest_record"]
+                (raw,) = asyncio.run(
+                    _query(tool_name="nfdump", args=["-c", "5", self.FLOW_FILTER])
+                )
+                assert raw["text"].strip() and "iplsng" in raw["exporters"]
+
                 self._inject_failure(
                     "link_down",
                     {"host_name": "chinng", "intf_name": "eth0"},
@@ -391,6 +455,17 @@ class TestNetflowMcpLive(IntegrationTestCase):
                 while not rerouted <= after and time.monotonic() < deadline:
                     time.sleep(10)
                     after = _exporters(window_start)
+                # The link went down, but the interface map stays the healthy one.
+                stale = asyncio.run(
+                    _query(
+                        tool_name="flow_records",
+                        start_time="-300",
+                        exporter="iplsng",
+                        filter=self.FLOW_FILTER,
+                        limit=50,
+                    )
+                )
+                assert any("chinng:eth0" in row["link_peers"] for row in stale)
             assert rerouted <= after
         finally:
             self._close_session(session_id)

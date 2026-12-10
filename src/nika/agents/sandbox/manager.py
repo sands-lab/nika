@@ -53,7 +53,7 @@ from nika.agents.sandbox.workspace import (
     write_workspace_text,
 )
 from nika.runtime.factory import resolve_backend
-from nika.runtime.meta import device_profile_for
+from nika.runtime.meta import device_profile_for, meta_get
 from nika.run_config.loader import get_run_config
 from nika.telemetry import telemetry_for_session
 from nika.utils.agent_session_id import resolve_agent_session_id
@@ -187,6 +187,7 @@ class SandboxManager:
                 gateway_agent_url=mcp_gateway_agent_url.rstrip("/"),
                 telemetry=telemetry_for_session(session),
                 device_profile=device_profile_for(session),
+                benchmark_version=meta_get(session, "benchmark_version"),
             ),
             model=model,
             llm_provider=llm_provider,

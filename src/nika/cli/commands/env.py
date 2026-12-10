@@ -4,6 +4,7 @@ import typer
 
 from nika.cli.utils import env_id_from_lab, fmt_table, human_age
 from nika.config import ENV_RESULT_DIR
+from nika.telemetry import TELEMETRY_KINDS
 
 env_app = typer.Typer(help="Network lab scenarios (Kathara and Containerlab).")
 
@@ -164,7 +165,7 @@ def env_run(
         None,
         "--telemetry",
         help=(
-            "Telemetry to attach, repeatable (supported: netflow, prometheus, syslog). "
+            f"Telemetry to attach, repeatable (supported: {', '.join(TELEMETRY_KINDS)}). "
             "Devices without support stay unconfigured."
         ),
     ),

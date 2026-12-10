@@ -16,6 +16,12 @@ def prometheus_query(
 ) -> list[dict]:
     """Query device metrics scraped by Prometheus, in PromQL.
 
+    The endpoint mesh exports probe_success and probe_duration_seconds, labelled source, target, module, and expected.
+    Expected is reachable or isolated, from the network design. Use avg_over_time(probe_success[2m]) for reachability history.
+    Probe duration includes connection retries. It is not a direct packet-loss measurement.
+    Flow counters netflow_flows_total, netflow_packets_total, and netflow_bytes_total carry node, proto, and in_if labels.
+    Summing flow counters across nodes counts traffic once per hop.
+
     Each exporting device is scraped every 5 seconds and labelled ``node``;
     ``device`` is an interface name. Linux nodes export node_exporter series
     for the network stack: interface counters and state (``node_network_*``),
