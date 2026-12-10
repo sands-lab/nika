@@ -119,7 +119,7 @@ def test_default_policy_denies_direct_collector_targets(
     ("tool", "collector"),
     [
         ("prometheus_query", "telemetry_collector"),
-        ("netflow_query", "telemetry_collector"),
+        ("flow_records", "telemetry_collector"),
         ("syslog_query", "telemetry_collector"),
         ("int_query_telemetry", "collector"),
     ],
@@ -143,25 +143,26 @@ def test_collector_queries_honor_tool_and_role_allowlists(
 
 
 @pytest.mark.parametrize(
-    "node",
+    ("node", "reason"),
     [
-        "router1",
-        "pc1",
-        "switch1",
-        "telemetry_switch",
-        "controller",
-        "dns",
-        "dhcp",
-        "routinator",
+        ("router1", "shell_role_not_allowed"),
+        ("pc1", ""),
+        ("switch1", "shell_role_not_allowed"),
+        ("telemetry_switch", "node_role_direct_exec_denied"),
+        ("controller", ""),
+        ("dns", ""),
+        ("dhcp", ""),
+        ("routinator", "node_role_direct_exec_denied"),
     ],
 )
-def test_default_policy_allows_shell_on_lab_devices(deployed_node_access, node) -> None:
-    assert decide_diagnosis_access(
+def test_default_shell_roles_with_collectors(deployed_node_access, node, reason):
+    decision = decide_diagnosis_access(
         policy=AccessPolicy().model_dump(),
         tool_name="exec_shell",
         arguments={"host_name": node},
         **deployed_node_access,
-    ).allowed
+    )
+    assert (decision.allowed, decision.reason) == (not reason, reason)
 
 
 def test_collector_protection_applies_with_explicit_node_id(
@@ -223,24 +224,17 @@ def test_unmapped_tools_require_unrestricted_node_access(deployed_node_access) -
 def test_list_arguments_and_implicit_targets_are_checked() -> None:
     assert decide_diagnosis_access(
         policy=_RESTRICTED,
-        tool_name="run_pingmesh_snapshot",
-        arguments={"sources": ["pc1"], "targets": ["pc2"]},
+        tool_name="iperf_test",
+        arguments={"client_host_name": "pc1", "server_host_name": "pc2"},
         node_roles=_ROLES,
     ).allowed
     denied = decide_diagnosis_access(
         policy=_RESTRICTED,
-        tool_name="run_pingmesh_snapshot",
-        arguments={"sources": ["pc1"], "targets": ["pc2", "router1"]},
+        tool_name="iperf_test",
+        arguments={"client_host_name": "pc1", "server_host_name": "router1"},
         node_roles=_ROLES,
     )
     assert denied.reason == "node_not_allowed"
-    omitted = decide_diagnosis_access(
-        policy=_RESTRICTED,
-        tool_name="run_pingmesh_snapshot",
-        arguments={"sources": ["pc1"]},
-        node_roles=_ROLES,
-    )
-    assert omitted.reason == "explicit_targets_required"
     implicit = decide_diagnosis_access(
         policy=_RESTRICTED,
         tool_name="sdn_onos_rest",
@@ -290,3 +284,64 @@ def test_every_scenario_selects_only_mountable_servers() -> None:
             specs = [MCP_SERVER_SPECS[name] for name in servers]
             assert all(s.backend in {None, backend} for s in specs), scenario
             assert sum(s.role == "routing" for s in specs) <= 1, scenario
+
+
+@pytest.mark.parametrize(
+    ("tool", "argument"),
+    [
+        ("exec_shell", "host_name"),
+        ("device_read", "host_name"),
+        ("iosxr_exec", "router_name"),
+        ("routeros_exec", "router_name"),
+        ("srl_exec_cli", "device_name"),
+        ("sonic_exec_cli", "device_name"),
+    ],
+)
+def test_default_denies_direct_infrastructure_execution_but_keeps_telemetry(
+    tool, argument
+) -> None:
+    policy = {"tools": ["*"], "node_roles": ["*"], "node_ids": []}
+    roles = {"telemetry_collector": "infrastructure"}
+    assert not decide_diagnosis_access(
+        policy=policy,
+        tool_name=tool,
+        arguments={argument: "telemetry_collector"},
+        node_roles=roles,
+    ).allowed
+    for name in (
+        "prometheus_query",
+        "syslog_query",
+        "flow_coverage",
+        "flow_records",
+        "nfdump",
+    ):
+        assert decide_diagnosis_access(
+            policy=policy, tool_name=name, arguments={}, node_roles=roles
+        ).allowed
+
+
+def test_session_policy_uses_recorded_inventory_including_attached_collectors(
+    monkeypatch,
+) -> None:
+    from nika.mcp.gateway.access import node_roles_for_session
+    from nika.utils.session_store import SessionStore
+
+    monkeypatch.setattr(
+        SessionStore,
+        "get_session",
+        lambda self, session: {
+            "metadata": {
+                "machine_identities": {
+                    "telemetry_collector": {
+                        "role": "infrastructure",
+                        "capabilities": ["netflow"],
+                    },
+                    "pc": {"role": "host"},
+                }
+            }
+        },
+    )
+    assert node_roles_for_session("session") == {
+        "telemetry_collector": "infrastructure",
+        "pc": "host",
+    }

@@ -8,6 +8,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from nika.runtime.base import LabRuntime
+from nika.net_env.utils.iosxr.common import (
+    container_interface as iosxr_container_interface,
+)
+from nika.net_env.utils.routeros.common import routeros_container_interface
 from nika.net_env.utils.sonic.common import container_iface
 from nika.service.containerlab.sonic_api import uses_sonic_router
 from nika.service.containerlab.srl_api import srl_linux_intf
@@ -61,9 +65,17 @@ def capture_device(runtime: LabRuntime, device: str, interface: str) -> str:
     (the srbase-default ``e1-N.0`` subinterfaces only see CPU traffic).
     SONiC ports ``EthernetN`` map to the container data interface ``ethK``
     that carries them. A missing device raises instead of producing an empty
-    capture.
+    capture. RouterOS physical ports use the environment's declared layout;
+    IOS XR data ports use their declared Linux interface mapping.
     """
     name = interface.strip()
+    net_env = getattr(runtime, "_net_env", None)
+    identities = getattr(net_env, "machine_identities", None) or {}
+    identity = identities.get(device)
+    if identity is not None and "routeros" in identity.capabilities:
+        name = routeros_container_interface(net_env, device, name) or name
+    elif identity is not None and "iosxr" in identity.capabilities:
+        name = iosxr_container_interface(name) or name
     if getattr(runtime, "backend", None) == "containerlab":
         if runtime.uses_srl_router(device):
             name = srl_linux_intf(name)
@@ -106,10 +118,12 @@ def start_capture(
         timeout=10,
     )
 
+    # Promiscuity changes emit link events that can make FRR rewrite the FIB.
     bpf = capture_filter.strip() if capture_filter else ""
     if backend == "dumpcap":
         cmd_parts = [
             "dumpcap",
+            "-p",
             "-i",
             interface,
             "-w",
@@ -127,7 +141,7 @@ def start_capture(
         capture_cmd = " ".join(shlex.quote(part) for part in cmd_parts)
     else:
         capture_cmd = (
-            f"timeout {int(limits.max_duration_sec)} tcpdump -U -i {quoted_iface} "
+            f"timeout {int(limits.max_duration_sec)} tcpdump -p -U -i {quoted_iface} "
             f"-w {quoted_remote} -c {limits.max_packets}"
         )
         if bpf:
@@ -142,7 +156,24 @@ def start_capture(
     )
     runtime.exec(device, launch, timeout=15)
     pid = runtime.exec(device, f"cat {quoted_pid}", timeout=5).strip()
-    if not pid.isdigit():
+    ready = ""
+    if pid.isdigit():
+        # A nonempty file proves the writer opened its output, including a
+        # capture that has already completed its packet or duration limit.
+        ready = runtime.exec(
+            device,
+            f'pid={pid}; i=0; while [ "$i" -lt 50 ]; do '
+            f"if [ -s {quoted_remote} ]; then echo ready; break; fi; "
+            'kill -0 "$pid" 2>/dev/null || break; '
+            'grep -qE "^State:[[:space:]]*[ZX]" /proc/"$pid"/status '
+            "2>/dev/null && break; "
+            "sleep 0.1; i=$((i + 1)); done",
+            timeout=10,
+        ).strip()
+    if ready != "ready":
+        if pid.isdigit():
+            runtime.exec(device, f"kill {pid} 2>/dev/null || true", timeout=5)
+        runtime.exec(device, f"rm -f {quoted_pid} {quoted_remote}", timeout=5)
         log_tail = runtime.exec(
             device,
             f"tail -n 20 /tmp/capture-{capture_id}.log 2>/dev/null || true",

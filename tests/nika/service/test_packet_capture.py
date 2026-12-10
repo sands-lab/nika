@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
@@ -26,7 +29,9 @@ from nika.service.packet_capture.limits import (
     clamp_inspect_limit,
     clamp_start_limits,
 )
+from nika.service.packet_capture.capture_backend import start_capture
 from nika.service.packet_capture.manager import CaptureManager
+from nika.service.packet_capture.models import CaptureLimits
 from nika.service.packet_capture.protocol_fields import extract_protocol_fields
 from nika.service.containerlab.srl_api import srl_linux_intf
 from tests.support.integration_base import SharedSessionTestCase
@@ -34,6 +39,126 @@ from tests.support.prerequisites import docker_available
 
 
 # --- limits -----------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("version", ["TShark (Wireshark) 4.0.17", ""])
+def test_tshark_version_excludes_stderr_warning(tmp_path, version):
+    binary = tmp_path / "tshark"
+    binary.write_text(
+        "#!/bin/sh\n"
+        "echo 'Running as user root. This could be dangerous.' >&2\n"
+        f"echo '{version}'\n"
+    )
+    binary.chmod(0o755)
+
+    class Runtime:
+        def exec(self, device, command, **kwargs):
+            return subprocess.run(
+                command,
+                shell=True,
+                capture_output=True,
+                text=True,
+                check=True,
+                env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+            ).stdout
+
+    assert inspect.tshark_version(Runtime(), "node") == (version or None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("protocol", "display_filter", "expected_filter", "offset", "total"),
+    [
+        ("tcp", None, "tcp", 0, 4),
+        ("tcp", "ip.src == 192.0.2.1", "(ip.src == 192.0.2.1) and tcp", 0, 2),
+        ("dns", None, "dns", 0, 0),
+        ("tcp", None, "tcp", 4, 4),
+    ],
+)
+def test_protocol_total_and_page_use_the_same_filter(
+    protocol, display_filter, expected_filter, offset, total
+):
+    frames = "\n".join(str(i + 1) for i in range(total))
+    packets = json.dumps([{"_source": {"layers": {}}}] * total)
+    with patch.object(inspect, "_run_tshark", side_effect=[frames, packets]) as tshark:
+        result = inspect.inspect_capture(
+            MagicMock(),
+            "node",
+            "/tmp/capture.pcapng",
+            view="protocol",
+            protocol=protocol,
+            display_filter=display_filter,
+            limit=1,
+            offset=offset,
+        )
+    for call in tshark.call_args_list:
+        args = call.args[3]
+        assert "-Y" in args
+        assert args[args.index("-Y") + 1] == expected_filter
+    assert result["total_available"] == total
+    assert result["returned"] == min(1, max(0, total - offset))
+    assert result["truncated"] is (offset + 1 < total)
+
+
+@pytest.mark.unit
+def test_ipv4_conversations_read_native_tshark_totals():
+    output = (
+        Path(__file__).resolve().parents[2]
+        / "fixtures/packet_capture/tshark_ipv4_conversations.txt"
+    ).read_text()
+    assert inspect._parse_conversations(output) == [
+        {
+            "address_a": "192.0.2.1",
+            "address_b": "192.0.2.2",
+            "frames": 2,
+            "bytes": 1516,
+        }
+    ]
+    assert inspect._parse_conversations("IPv4 Conversations\nFilter:<No Filter>") == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "row",
+    [
+        "192.0.2.1 <-> 192.0.2.2 21 18 kB 21 1655 bytes 42 20 kB 0.5 1.5",
+        "192.0.2.1 <-> 192.0.2.2 21 18000 21 1655 42 20000 0.5 1.5",
+        "192.0.2.1 <-> 192.0.2.2 21 18 kB 21 1655 bytes 42 0.00000002 TB 0.5 1.5",
+    ],
+)
+def test_conversation_bytes_keep_native_units(row):
+    result = inspect._parse_conversations(row)
+    assert result[0]["frames"] == 42
+    assert result[0]["bytes"] == 20000
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("size", ["20 kB", "0.02 MB", "0.00000002 TB", "20000"])
+def test_endpoint_bytes_keep_native_units(size):
+    row = f"192.0.2.1 42 {size} 21 18000 21 1655"
+    assert inspect._parse_endpoints(row) == [
+        {"address": "192.0.2.1", "frames": 42, "bytes": 20000}
+    ]
+
+
+@pytest.mark.unit
+def test_summary_filters_each_statistics_tap(monkeypatch):
+    commands = []
+
+    def run(runtime, device, path, args):
+        commands.append(args)
+        return ""
+
+    monkeypatch.setattr(inspect, "_run_tshark", run)
+    monkeypatch.setattr(inspect, "tshark_version", lambda *args: None)
+    inspect._inspect_summary(None, "node", "/tmp/a.pcap", "tcp.port == 443")
+    taps = [args[args.index("-z") + 1] for args in commands if "-z" in args]
+    assert taps == [
+        "io,phs,tcp.port == 443",
+        "conv,ip,tcp.port == 443",
+        "endpoints,ip,tcp.port == 443",
+    ]
 
 
 @pytest.mark.unit
@@ -242,6 +367,70 @@ class TestProtocolFields:
 
 @pytest.mark.unit
 class TestInspectCapture:
+    @pytest.mark.parametrize(
+        ("limit", "offset", "returned", "truncated"),
+        [(2, 0, 2, True), (2, 2, 2, True), (2, 4, 1, False), (2, 5, 0, False)],
+    )
+    def test_expert_groups_keep_their_meaning_and_paginate(
+        self, limit, offset, returned, truncated
+    ) -> None:
+        output = (
+            Path(__file__).resolve().parents[2]
+            / "fixtures/packet_capture/tshark_expert.txt"
+        ).read_text()
+        frames = "\n".join(str(number) for number in range(1, 17))
+        with patch.object(inspect, "_run_tshark", side_effect=[frames, output]):
+            payload = inspect.inspect_capture(
+                MagicMock(),
+                "pc1",
+                "/tmp/capture.pcapng",
+                view="expert",
+                limit=limit,
+                offset=offset,
+            )
+        expected = [
+            {
+                "frequency": 1,
+                "severity": "note",
+                "group": "Sequence",
+                "protocol": "TCP",
+                "summary": "This frame initiates the connection closing",
+            },
+            {
+                "frequency": 1,
+                "severity": "note",
+                "group": "Sequence",
+                "protocol": "TCP",
+                "summary": "This frame undergoes the connection closing",
+            },
+            {
+                "frequency": 1,
+                "severity": "chat",
+                "group": "Sequence",
+                "protocol": "TCP",
+                "summary": "Connection establish request (SYN): server port 64012",
+            },
+            {
+                "frequency": 1,
+                "severity": "chat",
+                "group": "Sequence",
+                "protocol": "TCP",
+                "summary": "Connection establish acknowledge (SYN+ACK): server port 64012",
+            },
+            {
+                "frequency": 2,
+                "severity": "chat",
+                "group": "Sequence",
+                "protocol": "TCP",
+                "summary": "Connection finish (FIN)",
+            },
+        ]
+        assert payload["data"]["items"] == expected[offset : offset + limit]
+        assert payload["returned"] == returned
+        assert payload["total_available"] == 5
+        assert payload["offset"] == offset
+        assert payload["truncated"] is truncated
+
     def test_packets_view_reports_truncation(self) -> None:
         runtime = MagicMock()
         with patch.object(inspect, "_run_tshark") as mock_tshark:
@@ -262,6 +451,35 @@ class TestInspectCapture:
         assert payload["total_available"] == 1
         assert payload["truncated"] is False
         assert payload["data"]["packets"][0]["protocol"] == "Ethernet"
+
+    @pytest.mark.parametrize("display_filter", [None, "ip.src == 192.0.2.1"])
+    @pytest.mark.parametrize("offset", [0, 1, 2])
+    def test_protocol_total_counts_the_same_filtered_packets(
+        self, display_filter, offset
+    ) -> None:
+        expected_filter = (
+            "http" if display_filter is None else f"({display_filter}) and http"
+        )
+        packets = [_packet({"http": {"http.request.method": "GET"}})] * 2
+
+        def tshark(runtime, device, remote_path, args, **kwargs):
+            assert args[args.index("-Y") + 1] == expected_filter
+            return "1\n2\n" if "fields" in args else json.dumps(packets)
+
+        with patch.object(inspect, "_run_tshark", side_effect=tshark):
+            payload = inspect.inspect_capture(
+                MagicMock(),
+                "pc1",
+                "/tmp/capture.pcapng",
+                view="protocol",
+                protocol="http",
+                display_filter=display_filter,
+                limit=1,
+                offset=offset,
+            )
+        assert payload["total_available"] == 2
+        assert payload["returned"] == (1 if offset < 2 else 0)
+        assert payload["truncated"] is (offset == 0)
 
     def test_protocol_view_requires_protocol(self) -> None:
         runtime = MagicMock()
@@ -296,11 +514,34 @@ class TestInspectCapture:
 
     def test_node_with_tshark_runs_in_node(self) -> None:
         runtime = MagicMock()
-        runtime.exec.return_value = "/usr/bin/tshark"
+        runtime.exec.side_effect = ["/usr/bin/tshark", "__rc=0"]
         with patch.object(inspect, "_host_tshark") as host:
             inspect._run_tshark(runtime, "pc1", "/tmp/x", ["-r", "/tmp/x"])
         host.assert_not_called()
         assert "tshark -r /tmp/x" in runtime.exec.call_args.args[1]
+
+    @pytest.mark.parametrize("native", [False, True])
+    def test_checksum_filters_enable_validation_on_both_decoders(self, native) -> None:
+        import shlex
+
+        runtime = MagicMock()
+        with (
+            patch.object(inspect, "has_tshark", return_value=native),
+            patch.object(inspect, "_read_pcap", return_value=b"PCAP"),
+            patch.object(inspect, "checked_exec", return_value="1\n") as execute,
+            patch.object(inspect, "_host_tshark", return_value="1\n") as host,
+        ):
+            assert (
+                inspect.count_packets(
+                    runtime, "receiver", "/tmp/x", "tcp.checksum.status == 0"
+                )
+                == 1
+            )
+        args = (
+            shlex.split(execute.call_args.args[2]) if native else host.call_args.args[0]
+        )
+        assert args[args.index("-o") + 1] == "tcp.check_checksum:TRUE"
+        assert args[args.index("-Y") + 1] == "tcp.checksum.status == 0"
 
 
 # --- registry / gateway -----------------------------------------------------
@@ -311,7 +552,7 @@ class TestPacketCaptureRegistry:
     def test_selected_by_default(self) -> None:
         servers = select_diagnosis_servers("simple_bgp", backend="kathara")
         assert DIAGNOSIS_PACKET_CAPTURE_SERVER in servers
-        assert servers.index(DIAGNOSIS_PACKET_CAPTURE_SERVER) == 2
+        assert servers.index(DIAGNOSIS_PACKET_CAPTURE_SERVER) == 1
         assert "kathara_frr_mcp_server" not in servers
 
     def test_gateway_mount_registered(self) -> None:
@@ -363,6 +604,8 @@ class FakeRuntime:
                 if (node, path) in self.files or path.endswith(".pcapng")
                 else "no"
             )
+        if "then echo ready; break" in command:
+            return "ready"
         if "wc -c <" in command:
             return "11"
         if "tcpdump -r" in command and "wc -l" in command:
@@ -388,6 +631,7 @@ class TestCaptureLifecycle:
         manager = CaptureManager(runtime=EmptyCaptureRuntime())
         capture_id = manager.start(device="client1", interface="eth0")["capture_id"]
         stopped = manager.stop(capture_id)
+        assert stopped["artifact"]["tshark_version"].startswith("TShark "), stopped
         assert stopped["packet_count"] == 0
         assert stopped["captured_bytes"] == 24
         assert stopped["artifact"]["remote_path"]
@@ -444,6 +688,20 @@ class TestCaptureLifecycle:
             remote_meta_path(capture_id),
         ) in runtime.files
         assert not (tmp_path / "packet_captures").exists()
+
+    def test_stop_without_tshark_still_stops(self, monkeypatch) -> None:
+        def unavailable(*args):
+            raise RuntimeError("tshark failed (rc=125): no image")
+
+        monkeypatch.setattr(inspect, "tshark_version", unavailable)
+        runtime = FakeRuntime()
+        manager = CaptureManager(runtime=runtime)
+        capture_id = manager.start(device="router1", interface="eth0")["capture_id"]
+
+        stopped = manager.stop(capture_id)
+
+        assert stopped["artifact"]["tshark_version"] is None
+        assert read_meta(runtime, capture_id)["status"] == "stopped"
 
     def test_inspect_requires_stopped_capture(self) -> None:
         runtime = FakeRuntime()
@@ -508,6 +766,114 @@ def test_sonic_ports_map_to_container_data_interface(
     assert capture_device(runtime, "leaf1", name) == device
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("converted", "native", "linux"),
+    [
+        (True, "ether2", "eth0"),
+        (True, "ether5", "eth3"),
+        (False, "ether2", "eth1"),
+        (False, "ether5", "eth4"),
+    ],
+)
+def test_routeros_capture_ports_follow_declared_layout(converted, native, linux):
+    from nika.service.packet_capture.capture_backend import capture_device
+
+    runtime = FakeRuntime()
+    runtime._net_env = SimpleNamespace(
+        native_routers={"router1": "routeros"} if converted else {},
+        machine_identities={"router1": SimpleNamespace(capabilities={"routeros"})},
+    )
+    assert capture_device(runtime, "router1", native) == linux
+    assert capture_device(runtime, "router1", "eth2") == "eth2"
+    assert capture_device(runtime, "router1", "any") == "any"
+    assert capture_device(runtime, "client1", native) == native
+
+
+@pytest.mark.unit
+def test_missing_routeros_port_fails_before_capture():
+
+    class MissingPort(FakeRuntime):
+        def exec(self, node, command, timeout=10):
+            if command.startswith("[ -e /sys/class/net/eth97"):
+                self.commands.append((node, command))
+                return "missing"
+            if command.startswith("ls /sys/class/net"):
+                return "lo\neth0\n"
+            return super().exec(node, command, timeout)
+
+    runtime = MissingPort()
+    runtime._net_env = SimpleNamespace(
+        native_routers={"router1": "routeros"},
+        machine_identities={"router1": SimpleNamespace(capabilities={"routeros"})},
+    )
+    with pytest.raises(ValueError, match="ether99.*Available interfaces: lo, eth0"):
+        CaptureManager(runtime=runtime).start(device="router1", interface="ether99")
+    assert not any("nohup" in command for _node, command in runtime.commands)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mode", ["fail", "stall", "ready"])
+def test_capture_writer_startup(mode: str, tmp_path: Path, monkeypatch) -> None:
+    binary = tmp_path / "dumpcap"
+    binary.write_text(
+        "#!/bin/sh\n"
+        'while [ "$#" -gt 0 ]; do if [ "$1" = -w ]; then shift; out=$1; fi; shift; done\n'
+        + {
+            "fail": "echo 'invalid capture filter' >&2; exit 1\n",
+            "stall": "exec sleep 30\n",
+            "ready": 'printf "pcap-header" > "$out"; exec sleep 30\n',
+        }[mode]
+    )
+    binary.chmod(0o755)
+    remote, pid = str(tmp_path / "capture.pcapng"), str(tmp_path / "capture.pid")
+    monkeypatch.setattr(
+        "nika.service.packet_capture.capture_backend.remote_paths",
+        lambda _: (remote, pid),
+    )
+
+    def execute(node, command, *, timeout=10):
+        command = command.replace(
+            f"/tmp/capture-{tmp_path.name}.log", str(tmp_path / "capture.log")
+        )
+        return subprocess.check_output(
+            command,
+            shell=True,
+            text=True,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+            env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        )
+
+    runtime = SimpleNamespace(exec=execute)
+    try:
+        if mode == "ready":
+            assert (
+                start_capture(
+                    runtime,
+                    capture_id=tmp_path.name,
+                    device="node",
+                    interface="lo",
+                    capture_filter=None,
+                    limits=CaptureLimits(max_duration_sec=30, max_packets=10),
+                ).remote_path
+                == remote
+            )
+        else:
+            with pytest.raises(RuntimeError, match="Failed to start capture"):
+                start_capture(
+                    runtime,
+                    capture_id=tmp_path.name,
+                    device="node",
+                    interface="lo",
+                    capture_filter=None,
+                    limits=CaptureLimits(max_duration_sec=30, max_packets=10),
+                )
+    finally:
+        if Path(pid).exists():
+            execute("node", f'kill $(cat "{pid}") 2>/dev/null || true')
+
+
 # --- live e2e ---------------------------------------------------------------
 
 
@@ -530,7 +896,10 @@ class PacketCaptureLiveE2ETest(SharedSessionTestCase):
     def _runtime(self):
         return runtime_for_session(self._session_row(self.session_id))
 
-    def test_start_ping_stop_inspect_workflow(self) -> None:
+    @pytest.mark.parametrize("capture_backend", ["dumpcap", "tcpdump"])
+    def test_start_ping_stop_inspect_workflow(
+        self, capture_backend, monkeypatch
+    ) -> None:
         manager = self._manager()
         session_dir = Path(self._session_row(self.session_id)["session_dir"])
         runtime = self._runtime()
@@ -544,6 +913,26 @@ class PacketCaptureLiveE2ETest(SharedSessionTestCase):
         assert "tcpdump" in tools or "dumpcap" in tools, tools
         assert "tshark" in tools, tools
 
+        available = runtime.exec(
+            self.CAPTURE_HOST, f"command -v {capture_backend} || true"
+        ).strip()
+        if not available:
+            pytest.skip(f"{capture_backend} is not installed in the test image")
+        monkeypatch.setattr(
+            "nika.service.packet_capture.capture_backend.detect_capture_backend",
+            lambda *_: capture_backend,
+        )
+
+        def interface_mode():
+            link = json.loads(
+                runtime.exec(
+                    self.CAPTURE_HOST,
+                    f"ip -j -d link show dev {self.CAPTURE_IFACE}",
+                )
+            )[0]
+            return {key: link.get(key) for key in ("flags", "promiscuity", "allmulti")}
+
+        before_capture = interface_mode()
         started = manager.start(
             device=self.CAPTURE_HOST,
             interface=self.CAPTURE_IFACE,
@@ -555,6 +944,7 @@ class PacketCaptureLiveE2ETest(SharedSessionTestCase):
         assert started["status"] == "running"
 
         time.sleep(1.0)
+        assert interface_mode() == before_capture
         ping_out = runtime.exec(
             self.CAPTURE_HOST,
             f"ping -c 4 -W 2 {self.PING_TARGET}",
@@ -563,6 +953,8 @@ class PacketCaptureLiveE2ETest(SharedSessionTestCase):
         assert "bytes from" in ping_out or "icmp_seq" in ping_out.lower(), ping_out
 
         stopped = manager.stop(capture_id)
+        assert interface_mode() == before_capture
+        assert stopped["artifact"]["tshark_version"].startswith("TShark "), stopped
         assert stopped["packet_count"] >= 1, stopped
         assert stopped["captured_bytes"] > 0, stopped
         assert stopped["artifact"]["device"] == self.CAPTURE_HOST
@@ -675,6 +1067,23 @@ class PacketCaptureLiveE2ETest(SharedSessionTestCase):
         )
         assert protocol["returned"] >= 1, protocol
         assert protocol["data"]["protocol"] == "icmp"
+
+        # The capture contains ICMP only. Other protocols must report zero.
+        absent = manager.inspect(capture_id, view="protocol", protocol="tcp", limit=1)
+        assert absent["returned"] == 0, absent
+        assert absent["total_available"] == 0, absent
+        assert absent["truncated"] is False, absent
+        filtered = manager.inspect(capture_id, view="packets", display_filter="icmp")
+        assert protocol["total_available"] == filtered["total_available"], protocol
+
+        summary = manager.inspect(capture_id, view="summary")
+        assert summary["data"]["tshark_version"].startswith("TShark "), summary
+        conversations = summary["data"]["conversations"]
+        assert conversations, summary
+        assert all(row["frames"] > 0 and row["bytes"] > 0 for row in conversations)
+        assert all(
+            row["port_a"] is None and row["port_b"] is None for row in conversations
+        )
 
         expert = manager.inspect(capture_id, view="expert")
         assert "items" in expert["data"]

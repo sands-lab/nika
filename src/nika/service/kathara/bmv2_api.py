@@ -16,6 +16,7 @@ usage: p4rt_exec "<command> [options]"
 Read-only P4Runtime queries from the fabric controller (fabric_mgr).
 
 commands:
+  probe --switch NAME                   controller and switch P4Runtime liveness
   read [--switch NAME]                  pipeline, ActionSelector members and
                                         groups, ipv4_lpm, runtime tables,
                                         counters and registers, plus mismatches
@@ -44,6 +45,8 @@ def _parser() -> argparse.ArgumentParser:
     for name in ("read", "counters"):
         item = sub.add_parser(name, add_help=False, allow_abbrev=False)
         item.add_argument("--switch")
+    probe = sub.add_parser("probe", add_help=False, allow_abbrev=False)
+    probe.add_argument("--switch", required=True)
     table = sub.add_parser("read-table", add_help=False, allow_abbrev=False)
     table.add_argument("--switch", required=True)
     table.add_argument("--table", required=True)
@@ -69,8 +72,6 @@ def p4rt_command(args: str) -> str | None:
         if not _NAME_RE.match(value):
             raise _UsageError(f"invalid --{option} value: {value!r}")
         argv += [f"--{option}", value]
-    # P4Runtime master arbitration rejects a second client with the same
-    # election id, so manager runs on fabric_mgr are serialized.
     return f"flock -w {LOCK_WAIT_S} {LOCK_FILE} python3 {MANAGER} {' '.join(argv)}"
 
 
@@ -81,7 +82,7 @@ class BMv2APIMixin:
         """Run a read-only ``p4rt_manager.py`` query on fabric_mgr."""
         try:
             command = p4rt_command(args)
-        except _UsageError as exc:
+        except (_UsageError, ValueError) as exc:
             return f"error: {exc}\n\n{P4RT_HELP}"
         if command is None:
             return P4RT_HELP
