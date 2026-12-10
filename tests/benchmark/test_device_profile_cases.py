@@ -142,9 +142,18 @@ def test_generation_expands_native_profiles_only_at_size_s() -> None:
         *(
             ("dc_clos", size, profile)
             for size in ("s", "m", "l")
-            for profile in ("sonic",)
+            for profile in ("nokia_srlinux", "sonic")
         ),
     }
+    # dc_clos defaults to Kathara, so its Containerlab platforms name the backend.
+    containerlab_rows = [
+        options
+        for problem, scenario, _, options in iter_failure_case_specs()
+        if problem == "link_down" and scenario == "dc_clos" and options
+        if options["device_profile"] in ("nokia_srlinux", "sonic")
+    ]
+    assert containerlab_rows
+    assert all(row.get("backend") == "containerlab" for row in containerlab_rows)
 
 
 def test_targets_avoid_native_routers_that_cannot_run_the_failure() -> None:
