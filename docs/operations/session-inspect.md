@@ -8,7 +8,7 @@ The CLI flag surface lives in the [CLI reference: `nika inspect`](cli-reference.
 
 ## Run
 
-The repository and the wheel both include the built front end, so no build step is needed.
+The repository and the wheel both include the built front end, so no build step is needed. If the dashboard does not load, see [missing UI assets](#change-the-ui).
 
 ```shell
 uv run nika inspect --result-dir results
@@ -121,4 +121,4 @@ npm install
 npm run build
 ```
 
-If the browser shows `Not Found` or `Inspect UI assets missing`, `dist/` is missing or incomplete in your checkout. Restore it with `git checkout -- :/src/nika/inspect/www/dist` (works from any directory in the checkout) or rebuild it, then restart `nika inspect`.
+If the dashboard URL shows `Not Found` or `Inspect UI assets missing`, `dist/` is missing or incomplete in your checkout. In a source checkout, rebuild it, or restore the build from your current commit with `git checkout HEAD -- :/src/nika/inspect/www/dist` (works from any directory in the checkout; it overwrites the files that your current commit has in `dist/`); with a wheel install, reinstall `nika`. Then restart `nika inspect`.
