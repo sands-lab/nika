@@ -5,7 +5,7 @@ This dataset lets you train and evaluate models that troubleshoot IP networks fr
 The data comes in two forms:
 
 - **Full recordings**: everything recorded, from every device of the network. One task holds millions of tokens of text, so use them to build your own inputs or features.
-- **Prompts** of up to about 28,500 tokens, ready for a language model: each prompt shows a sample of one recording, a subset of its devices, that always contains the evidence of the fault when there is one. Each task has 10 prompts with different samples. See [Prompts of about 30k tokens](#prompts-of-about-30k-tokens).
+- **Prompts** of at most 30,000 tokens, ready for a language model: each prompt shows a sample of one recording, a subset of its devices, that always contains the evidence of the fault when there is one. Each task has 10 prompts with different samples. You can build prompts for a smaller budget with one command. See [Prompts for language models](#prompts-for-language-models).
 
 A model reads a task's evidence and answers three questions; each task's `answer.json` holds the reference answers:
 
@@ -72,9 +72,10 @@ To fetch only the prompts, without the full recordings, use `--include prompts_3
 dataset/
 ├── README.md                        this page, with the figures in figures/
 ├── index.csv                        one row per task: fault type, network, size, times, path
+├── fault_types.json                 per network, the fault types a prompt lists
 ├── prompts_30k.jsonl                all prompts with their answers, one per line
 └── incidents/<fault_type>/<task_id>/
-    ├── answer.json                  the answer, with the fault time
+    ├── answer.json                  the answer, with the fault time and the views that prove it
     ├── topology.png                 network diagram
     ├── full/                        the whole recording
     │   ├── task.json                network description, devices and their roles
@@ -134,16 +135,16 @@ rx = pd.read_csv(task / "telemetry/prometheus/node_network_receive_bytes_total.c
 pings = pd.read_json(task / "probes/pingmesh.jsonl", lines=True)
 ```
 
-`answer.json` has `is_anomaly`, `fault_category`, and `root_causes`, a list of `fault_type` and `resource_id` pairs. A `resource_id` names the faulty device (`node/client_1_1`) or one of its interfaces (`interface/br1_edge/wg_hq`); a task can list several. The prompts' `answer` uses the same format. A healthy task has `is_anomaly` set to `false`, an empty list, and `null` in the other fields. `fault_injected_at` is the fault time, and `oracle_input` records how the fault was introduced.
+`answer.json` has `is_anomaly`, `fault_category`, and `root_causes`, a list of `fault_type` and `resource_id` pairs. A `resource_id` names the faulty device (`node/client_1_1`) or one of its interfaces (`interface/br1_edge/wg_hq`); a task can list several. The prompts' `answer` uses the same format. A healthy task has `is_anomaly` set to `false`, an empty list, and `null` in the other fields. `fault_injected_at` is the fault time, `oracle_input` records how the fault was introduced, and `evidence_views` names the views that prove the fault as `device/view`, such as `client_1_1/routes` for `full/devices/client_1_1/routes.txt` (empty for a healthy task).
 
 Each Prometheus CSV has a `time` column and one column per device or interface, such as `client_1_1{device=eth0}`. Columns named `*_total` are cumulative counters: to get a rate, subtract consecutive values and divide by the time between them.
 
 > [!IMPORTANT]
-> A whole task is too large for a language-model prompt. In the sample, one task holds 5.6 to 30 MB of text (roughly 1.4 to 7.6 million tokens), mostly one-second counters, flow records, and, in programmable-switch networks, per-packet measurements. Select files, downsample the counters, or summarize them before building a prompt, or use the [prompts](#prompts-of-about-30k-tokens) built for this.
+> A whole task is too large for a language-model prompt. In the sample, one task holds 5.6 to 30 MB of text (roughly 1.4 to 7.6 million tokens), mostly one-second counters, flow records, and, in programmable-switch networks, per-packet measurements. Select files, downsample the counters, or summarize them before building a prompt, or use the [prompts](#prompts-for-language-models) built for this.
 
-## Prompts of about 30k tokens
+## Prompts for language models
 
-A whole recording does not fit in a prompt, so each prompt shows a **sample** of it: 10 devices with 3 **views** each, plus summaries that cover the whole network. A view is one device-state file, such as the routing table, or a summary of one device's counters, logs or flows. When there is a fault, the sample always contains the views that prove it, mixed with views that have nothing to do with it, so a model has to find the evidence the way an engineer would.
+A whole recording does not fit in a prompt, so each prompt shows a **sample** of it: up to 10 devices with 3 **views** each, plus summaries that cover the whole network. A view is one device-state file, such as the routing table, or a summary of one device's counters, logs or flows. When there is a fault, the sample always contains the views that prove it, mixed with views that have nothing to do with it, so a model has to find the evidence the way an engineer would.
 
 ![From a recording to a prompt: the full recording on the left, one prompt with 10 sampled devices and 3 views each on the right](figures/sampling.png)
 
@@ -151,16 +152,16 @@ Every prompt has the same four parts:
 
 1. The network description.
 2. Network tests over the whole network (ping mesh, web and DNS checks, throughput tests), summarized before and after the alert.
-3. The 10 sampled devices with 3 views each. Every view is cut to a similar size, so no device stands out by the amount of text.
+3. The sampled devices with 3 views each. Every view is cut to a similar size, so no device stands out by the amount of text.
 4. The list of fault types and the answer format.
 
-The 10 devices are chosen in three ways:
+The devices are chosen in three ways:
 
 - **Evidence group**: the views that prove the fault, on the device that holds them, and the same views on 2 peer devices of the same role. They are the views an engineer would check to confirm this fault; for a wrong default gateway, for example, the PC's routes, neighbors and interfaces.
-- **Decoy group**: the evidence pattern of another task, picked at random, placed on other devices and mirrored the same way. It shows what an evidence group looks like when nothing is wrong there.
+- **Decoy group**: the evidence pattern of a fault recorded in the same network, placed on other devices of the same roles and mirrored the same way. It shows what an evidence group looks like when nothing is wrong there. Patterns are picked in proportion to how often each fault occurs in the dataset; a network with no recorded fault borrows the patterns of all faults.
 - **Random devices and views** fill the remaining slots, chosen from the whole recording.
 
-A healthy task gets two decoy groups and no evidence group, so prompts with and without a fault have the same shape and length. Run-specific values (times, ages, IDs, process numbers, MAC addresses, keys and passwords) are masked or replaced with names that are consistent within one prompt.
+A healthy task gets two decoy groups and no evidence group, so prompts with and without a fault have the same shape and length. Because decoys copy the same network's faults, each kind of view and each device role appears about as often in prompts with a fault as in healthy prompts of that network, so neither gives the answer away. Run-specific values (times, ages, IDs, process numbers, MAC addresses, keys and passwords) are masked or replaced with names that are consistent within one prompt.
 
 Each task yields 10 prompts that draw different samples. They share the evidence views, the network description and the network tests, so they are 10 samples of one example, not 10 independent examples. Split training and evaluation data by `task_id`, never by prompt.
 
@@ -186,6 +187,21 @@ test_tasks = set(tasks[::4])  # pick your own; whole tasks only
 train = ds.filter(lambda x: x["task_id"] not in test_tasks)
 test = ds.filter(lambda x: x["task_id"] in test_tasks)
 ```
+
+### Build prompts for another token budget
+
+The published prompts are at most 30,000 tokens long. To fit a model with a smaller context window, build your own set from the downloaded dataset, which must include the full recordings. You need [uv](https://docs.astral.sh/uv/) and two scripts from this folder, [`build_prompts.py`](build_prompts.py) and [`prompt_text.py`](prompt_text.py), saved next to each other; NIKA is not needed. For example, for prompts of at most 16,000 tokens:
+
+```bash
+uv run --with tiktoken python build_prompts.py dataset --max-tokens 16000
+```
+
+The command writes `prompts_16k.jsonl` and a `prompts_16k/` folder per task into the dataset folder, next to the published `prompts_30k`. Each prompt uses at most 95% of the budget in `cl100k_base` tokens, which leaves room for other tokenizers. Running it again with the same options gives the same prompts.
+
+Views shrink only down to a size that keeps the evidence whole; below that, a smaller budget shows fewer devices, each still with 3 views of similar size. Random devices leave first, then one decoy group (its peers first), and last the peers of the remaining group. The command prints, per task, the token range, whether the evidence is present, and how many devices and decoy groups the prompts kept; each prompt's `build_checks.jsonl` line records `decoys_fitted`, `first_group_peers` (peers kept of those placed) and `evidence_intact`.
+
+> [!WARNING]
+> The warning `only 0 decoy group(s) fit` means the network is too large for the budget. In a prompt with a fault, the evidence is then the only mirrored group, so a model can narrow the fault down to a few devices without diagnosing it. Healthy prompts of that network lose a decoy group the same way, so prompts with and without a fault still look alike. The prompts are written anyway, so that every network and fault stays in the set: leave out the tasks a warning names, or choose a larger budget, when you need the full difficulty. With 16,000 tokens, this affects three networks of the sample: the campus network, the backbone with BGP, and the programmable gateway.
 
 ## Example: a wrong default gateway
 
@@ -241,17 +257,17 @@ This part is for whoever produces the dataset. Set up [NIKA](../../README.md) fi
        --config recording.yaml --agent recorder --result_dir results/recording -y
    ```
 
-3. Build the dataset folder and draw the topologies. The export accepts several result folders, and also writes the Hugging Face dataset card (`README.md`) with the figures it needs.
+3. Build the dataset folder and draw the topologies. The export accepts several result folders. It also writes the Hugging Face dataset card (`README.md`) with the figures it needs, and stores the evidence views and fault types that prompt building needs, so that users can build prompts without NIKA.
 
    ```bash
    uv run python scripts/offline_recording/export_dataset.py results/recording -o dataset
    uv run scripts/offline_recording/topology/draw_topology.py dataset
    ```
 
-4. Build the prompts. They are written into the dataset folder.
+4. Build the prompts. They are written into the dataset folder; `--max-tokens` sets another budget (default 30000). Before publishing, read the command's warnings and its balance check: for each network, it compares how often each kind of view and each device role appears in prompts with and without a fault, and marks a gap of 0.15 or more with `FLAG`. A flagged view kind can give the answer away without any reading of the evidence.
 
    ```bash
-   uv run --with tiktoken python scripts/offline_recording/build_prompts.py dataset --samples 10
+   uv run --with tiktoken python scripts/offline_recording/build_prompts.py dataset
    ```
 
 5. Publish the folder. You need a Hugging Face token with write access to `nika-bench`; an interrupted upload resumes when you run the command again.

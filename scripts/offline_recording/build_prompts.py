@@ -1,26 +1,29 @@
-"""Build prompts of about 30k tokens from an exported dataset.
+"""Build prompts within a token budget from an exported dataset.
 
 Each prompt is built from one recorded task: the network description, a
 balanced sample of the recorded evidence, network-wide test summaries, the
 fault types, and the answer format.
 
-* Evidence: the views that hold the reference diagnosis of the injected fault
-  (the oracle playbook's evidence steps, mapped to recorded views by command
-  family) are always included.
+* Evidence: the views that prove the injected fault (``evidence_views`` in
+  answer.json, or NIKA's oracle playbook when the dataset lacks them) are
+  always included.
 * Mirrors: the same views are shown for up to two peer devices of the same
   role, so a view's presence never singles out the faulty device.
+* Decoys: evidence patterns of faults recorded in the same deployment, in the
+  dataset's proportions, placed on other devices and mirrored the same way.
+  Faulty tasks get one decoy group, healthy tasks two.
 * Distractors: other devices and other views are sampled at random from the
   whole recording.
 * Balance: every device in a prompt shows the same number of views, and every
-  view is capped at the same size. Healthy tasks get groups of mirrored views
-  with the same shape, chosen at random.
+  view is capped at the same size. A smaller budget drops devices (distractors
+  first, then decoys) instead of cutting views below the evidence floor.
 
-    uv run --with tiktoken python scripts/offline_recording/build_prompts.py \
-        results/dataset --samples 10
+    uv run --with tiktoken python build_prompts.py <dataset> --max-tokens 16000
 
-Writes into the dataset folder: ``prompts_30k.jsonl`` with every sample, and
-for each task ``incidents/<fault_type>/<task_id>/prompts_30k/`` with the
-readable samples and their build checks.
+Needs only this file and prompt_text.py when the dataset stores evidence views
+and fault_types.json. Writes into the dataset folder: ``prompts_16k.jsonl``
+with every sample, and for each task ``incidents/<fault_type>/<task_id>/prompts_16k/``
+with the readable samples and their build checks.
 """
 
 from __future__ import annotations
@@ -47,9 +50,8 @@ from prompt_text import (  # noqa: E402
     normalize,
 )
 
-MAX_TOKENS = 30_000
-BUDGET_NAME = "30k"  # names the output files: prompts_30k.jsonl, prompts_30k/
-TARGET_TOKENS = 28_500  # leaves room for tokenizer differences
+MAX_TOKENS = 30_000  # default budget; --max-tokens sets another
+TOKEN_MARGIN = 0.95  # prompts aim at 95% of the budget, for tokenizer differences
 DEVICES_PER_PROMPT = 10
 VIEWS_PER_DEVICE = 3
 MIRRORS = 2
@@ -65,6 +67,11 @@ GROUP_DEVICE_SHARE = 0.75  # at most this share of a prompt's devices are in gro
 # Group views (evidence, its mirrors, healthy look-alikes) keep at least this.
 MIN_GROUP_CHARS = 2_500
 TIE_TOLERANCE = 0.05  # sizes within 5% of the largest count as tied in QA
+# Balance check: selections drawn per task, and the gap that flags a view kind
+# or role. With 200 draws per side, sampling noise alone has a standard
+# deviation of at most 0.05 (at a share of 0.5), so 0.15 is three of them.
+BALANCE_DRAWS = 200
+BALANCE_GAP = 0.15
 
 # Oracle command families -> recorded device views. Order does not matter; a
 # command that chains several reads maps to all matching views.
@@ -182,7 +189,18 @@ class Task:
         return out
 
     def evidence(self) -> list[tuple[str, str]]:
-        """(device, view) pairs that hold the oracle's evidence."""
+        """(device, view) pairs that prove the fault.
+
+        Read from ``evidence_views`` in answer.json when the export stored
+        them; otherwise derived from NIKA's oracle playbook.
+        """
+        if "evidence_views" in self.label:
+            pairs = [tuple(e.split("/", 1)) for e in self.label["evidence_views"]]
+            return [(d, v) for d, v in pairs if v in self.views.get(d, {})]
+        return self.oracle_evidence()
+
+    def oracle_evidence(self) -> list[tuple[str, str]]:
+        """(device, view) pairs that hold the oracle's evidence (needs NIKA)."""
         from nika.agents.oracle.plan import fault_plan
 
         pairs: list[tuple[str, str]] = []
@@ -445,26 +463,44 @@ class Task:
 
 
 # ------------------------------------------------------------------ selection
-Pattern = list[list[str]]  # view names per device of one evidence group
+Pattern = list[tuple[str, list[str]]]  # (role, view names) per device of a group
+Spec = list[tuple[str, list[str]]]  # (device, view names) of placed devices
 
 
-def pattern_of(evidence: list[tuple[str, str]]) -> Pattern:
-    per_dev: dict[str, list[str]] = collections.defaultdict(list)
-    for dev, view in evidence:
-        per_dev[dev].append(view)
-    return [sorted(v) for v in per_dev.values()]
+def deployment(task: Task) -> tuple:
+    """Network plus its devices and their capabilities; tasks that share it share files."""
+    devices = tuple(
+        sorted((d["name"], *sorted(d["capabilities"])) for d in task.info["devices"])
+    )
+    return task.info.get("network"), devices
+
+
+def deployment_name(task: Task) -> str:
+    caps = {c for d in task.info["devices"] for c in d["capabilities"]} - {"linux"}
+    return f"{task.info.get('network')} ({', '.join(sorted(caps)) or '-'})"
+
+
+def pattern_of(task: Task, evidence: list[tuple[str, str]]) -> Pattern:
+    return [
+        (task.devices[dev]["role"], sorted(views))
+        for dev, views in pattern_to_spec(evidence)
+    ]
 
 
 def realize(
     task: Task, pattern: Pattern, used: set[str], rng: random.Random
-) -> list[tuple[str, list[str]]] | None:
-    """Place a pattern on unused devices of ``task``; ``None`` if it cannot fit."""
+) -> Spec | None:
+    """Place a pattern on unused devices of ``task``; ``None`` if it cannot fit.
+
+    Each pattern device goes to the device that shows most of its views,
+    preferring the pattern device's role.
+    """
     pool = task.pool()
-    placed: list[tuple[str, list[str]]] = []
+    placed: Spec = []
     taken = set(used)
-    for names in pattern:
+    for role, names in pattern:
         options = [
-            (len(set(names) & set(pool[d])), d)
+            ((len(set(names) & set(pool[d])), task.devices[d]["role"] == role), d)
             for d in pool
             if d not in taken and set(names) & set(pool[d])
         ]
@@ -478,16 +514,16 @@ def realize(
 
 
 def mirror(
-    task: Task,
-    spec: list[tuple[str, list[str]]],
-    used: set[str],
-    room: int,
-    rng: random.Random,
-) -> list[tuple[str, list[str]]]:
-    """Peers that show the same views as each device of ``spec``."""
+    task: Task, spec: Spec, used: set[str], room: int, rng: random.Random
+) -> Spec:
+    """Peers that show the same views as each device of ``spec``.
+
+    Every device gets its first peer before any gets its second.
+    """
     pool = task.pool()
-    out = []
+    out: Spec = []
     taken = set(used) | {d for d, _ in spec}
+    ranked = []
     for dev, views in spec:
         role = task.devices[dev]["role"]
         cands = [d for d in pool if d not in taken and set(views) & set(pool[d])]
@@ -498,7 +534,12 @@ def mirror(
                 -len(set(views) & set(pool[d])),
             )
         )
-        for peer in cands[:MIRRORS]:
+        ranked.append((views, cands))
+    for _ in range(MIRRORS):
+        for views, cands in ranked:
+            peer = next((d for d in cands if d not in taken), None)
+            if peer is None:
+                continue
             if len(out) >= room:
                 return out
             out.append((peer, [v for v in views if v in pool[peer]]))
@@ -506,7 +547,7 @@ def mirror(
     return out
 
 
-def control_plane(task: Task, rng: random.Random) -> list[tuple[str, list[str]]]:
+def control_plane(task: Task, rng: random.Random) -> Spec:
     """Controllers that alone hold a view; shown in every prompt of the network.
 
     Each adds one of those views, chosen at random, and leaves its other
@@ -524,13 +565,39 @@ def control_plane(task: Task, rng: random.Random) -> list[tuple[str, list[str]]]
     return out
 
 
+class Selection:
+    """Devices of one prompt, their views, and the order they leave in to fit a budget.
+
+    ``tiers`` lists device sets from the first to drop to the last: fill
+    devices, the second group's peers, the second group, and the first group's
+    peers. The first group (the evidence, or a decoy in a healthy task) and the
+    controllers always stay.
+    """
+
+    def __init__(self, views, protected, tiers, groups, first_peers) -> None:
+        self.views: dict[str, list[str]] = views
+        self.protected: dict[str, set[str]] = protected
+        # (devices, whether dropping them removes a group)
+        self.tiers: list[tuple[list[str], bool]] = tiers
+        self.groups: int = groups  # groups placed (evidence and decoys)
+        self.first_peers: list[str] = first_peers
+
+    def keep(self, dropped: int) -> tuple[dict[str, list[str]], int]:
+        """Views of the devices left after dropping the first ``dropped`` tiers,
+        and the number of groups still shown."""
+        gone = {d for devs, _ in self.tiers[:dropped] for d in devs}
+        lost = sum(ends for _, ends in self.tiers[:dropped])
+        views = {d: v for d, v in self.views.items() if d not in gone}
+        return views, self.groups - lost
+
+
 def select(
     task: Task,
     evidence: list[tuple[str, str]],
     patterns: list[Pattern],
     rng: random.Random,
-) -> tuple[dict[str, list[str]], dict[str, set[str]]]:
-    """Devices and their views, plus each device's protected (group) views.
+) -> Selection:
+    """Devices and their views, each device's protected (group) views, and drop order.
 
     Every prompt holds two groups: the evidence and one decoy for a faulty
     task, two decoys otherwise. Decoys reuse real evidence patterns, and every
@@ -541,36 +608,35 @@ def select(
     chosen: dict[str, list[str]] = {}
     for dev, views in control_plane(task, rng):
         chosen[dev] = list(views)
-    specs = []
+    fixed = set(chosen)
+    specs: list[Spec] = []
     real = [(d, v) for d, v in pattern_to_spec(evidence) if d in pool]
     if real:
         specs.append(real)
     tries = 0
-    while len(specs) < 2 and tries < 50:
+    # Decoys may land on controllers, as the evidence does.
+    while len(specs) < 2 and patterns and tries < 50:
         tries += 1
-        placed = realize(
-            task,
-            rng.choice(patterns),
-            set(chosen) | {d for sp in specs for d, _ in sp},
-            rng,
-        )
-        if (
-            placed
-            and len(placed) + len(chosen) + sum(len(sp) for sp in specs) <= group_room
-        ):
+        grouped = {d for sp in specs for d, _ in sp}
+        placed = realize(task, rng.choice(patterns), grouped, rng)
+        if placed and len(fixed | grouped | {d for d, _ in placed}) <= group_room:
             specs.append(placed)
+    members: list[tuple[list[str], list[str]]] = []  # (core, peers) per group
     for spec in specs:
         for dev, views in spec:
             chosen.setdefault(dev, [])
             chosen[dev] += [v for v in views if v not in chosen[dev]]
         room = group_room - len(chosen)
-        for dev, views in mirror(task, spec, set(chosen), max(0, room), rng):
+        peers = mirror(task, spec, set(chosen), max(0, room), rng)
+        for dev, views in peers:
             chosen[dev] = list(views)
+        members.append(([d for d, _ in spec if d not in fixed], [d for d, _ in peers]))
     chosen = {d: v[:VIEWS_PER_DEVICE] for d, v in chosen.items()}
     protected = {d: set(v) for d, v in chosen.items()}
     others = [d for d in pool if d not in chosen]
     rng.shuffle(others)
-    for d in others[: max(0, DEVICES_PER_PROMPT - len(chosen))]:
+    fill = others[: max(0, DEVICES_PER_PROMPT - len(chosen))]
+    for d in fill:
         chosen[d] = []
     for dev, views in chosen.items():
         rest = [v for v in pool[dev] if v not in views]
@@ -579,10 +645,24 @@ def select(
         rng.shuffle(views)
     devs = list(chosen)
     rng.shuffle(devs)
-    return {d: chosen[d] for d in devs}, protected
+    # Peers leave one at a time, second peers first. A group device that is
+    # also a controller stays with the controllers.
+    tiers = [([d], False) for d in fill]
+    if len(members) > 1:
+        tiers += [([d], False) for d in reversed(members[1][1])]
+        tiers.append((members[1][0], True))
+    if members:
+        tiers += [([d], False) for d in reversed(members[0][1])]
+    return Selection(
+        {d: chosen[d] for d in devs},
+        protected,
+        tiers,
+        len(specs),
+        members[0][1] if members else [],
+    )
 
 
-def pattern_to_spec(evidence: list[tuple[str, str]]) -> list[tuple[str, list[str]]]:
+def pattern_to_spec(evidence: list[tuple[str, str]]) -> Spec:
     per_dev: dict[str, list[str]] = collections.defaultdict(list)
     for dev, view in evidence:
         per_dev[dev].append(view)
@@ -590,7 +670,9 @@ def pattern_to_spec(evidence: list[tuple[str, str]]) -> list[tuple[str, list[str
 
 
 # ------------------------------------------------------------------- assembly
-def _fit(views: dict[str, str], keep: set[str], limit: int) -> dict[str, str]:
+def _fit(
+    views: dict[str, str], keep: set[str], limit: int, group_chars: int
+) -> dict[str, str]:
     """Shrink a device's views to ``limit`` characters, fill views first."""
     fill = {v: t for v, t in views.items() if v not in keep}
     group = {v: t for v, t in views.items() if v in keep}
@@ -607,8 +689,7 @@ def _fit(views: dict[str, str], keep: set[str], limit: int) -> dict[str, str]:
         total = sum(len(t) for t in group.values())
         scale = max(0.0, (total - over) / total)
         group = {
-            v: cap(t, max(MIN_GROUP_CHARS, int(len(t) * scale)))
-            for v, t in group.items()
+            v: cap(t, max(group_chars, int(len(t) * scale))) for v, t in group.items()
         }
     return {v: (group.get(v) or fill.get(v)) for v in views}
 
@@ -618,20 +699,42 @@ def _percentile(values: list[int], pct: int) -> float:
     return ordered[min(len(ordered) - 1, int(len(ordered) * pct / 100))]
 
 
+def clean_views(
+    task: Task, chosen: dict[str, list[str]], pseudo: Pseudonyms
+) -> dict[str, dict[str, str]]:
+    """Masked, pseudonymized, uncut text of each chosen view."""
+    return {
+        dev: {
+            view: collapse_duplicates(
+                normalize(pseudo.apply(task.view_text(dev, view)), task.window)
+            ).strip()
+            for view in views
+        }
+        for dev, views in chosen.items()
+    }
+
+
 def render(
     task: Task,
-    chosen: dict[str, list[str]],
+    full: dict[str, dict[str, str]],
     protected: dict[str, set[str]],
     view_chars: int,
-    pseudo: Pseudonyms,
+    group_chars: int = MIN_GROUP_CHARS,
 ) -> tuple[str, dict]:
-    texts: dict[str, dict[str, str]] = {}
-    for dev, views in chosen.items():
-        texts[dev] = {}
-        for view in views:
-            text = pseudo.apply(task.view_text(dev, view))
-            text = normalize(text, task.window)
-            texts[dev][view] = cap(collapse_duplicates(text).strip(), view_chars)
+    """Device blocks with views cut to ``view_chars``; group views keep at
+    least ``group_chars``."""
+    texts = {
+        dev: {
+            view: cap(
+                text,
+                max(view_chars, group_chars)
+                if view in protected.get(dev, ())
+                else view_chars,
+            )
+            for view, text in views.items()
+        }
+        for dev, views in full.items()
+    }
     # Keep text per device similar: no device gets more text than a low
     # percentile of the devices in the prompt; larger devices give up text in
     # proportion to each view, so most devices end up the same size.
@@ -640,12 +743,14 @@ def render(
     # Never below what the most protected device keeps, so it can tie with others.
     most = max((len(p) for p in protected.values()), default=0)
     limit = max(
-        limit, most * MIN_GROUP_CHARS + (VIEWS_PER_DEVICE - most) * MIN_FILL_CHARS
+        limit,
+        most * min(group_chars, view_chars)
+        + (VIEWS_PER_DEVICE - most) * MIN_FILL_CHARS,
     )
     blocks, sizes = [], {}
     for dev, views in texts.items():
         if totals[dev] > limit > 0:
-            views = _fit(views, protected.get(dev, set()), int(limit))
+            views = _fit(views, protected.get(dev, set()), int(limit), group_chars)
         d = task.devices[dev]
         caps = ", ".join(c for c in d["capabilities"] if c != "linux") or "-"
         body = [f"\n### device {dev} (role: {d['role']}; capabilities: {caps})"]
@@ -663,32 +768,73 @@ def build(
     rng: random.Random,
     faults: str,
     enc,
-) -> tuple[str, dict]:
-    chosen, protected = select(task, evidence, patterns, rng)
-    pseudo = Pseudonyms()
-    description = task.info["description"]
-    tests = normalize(pseudo.apply(task.network_tests()), task.window)
-    head = (
-        HEADER.format(description=description)
-        + "\n## Network tests\n"
-        + tests
-        + "\n\n## Devices\n"
-    )
+    max_tokens: int,
+) -> tuple[str | None, dict]:
+    """One prompt within ``max_tokens``, or ``None`` if not even the evidence fits.
+
+    Views start at START_VIEW_CHARS and shrink down to MIN_GROUP_CHARS, which
+    keeps the evidence intact. When the devices do not fit at that size,
+    devices leave in the selection's drop order, so every view keeps the same
+    size floor and no device stands out by its amount of text. Only when the
+    first group alone does not fit do views shrink further, to MIN_VIEW_CHARS.
+    """
+    sel = select(task, evidence, patterns, rng)
+    target = int(max_tokens * TOKEN_MARGIN)
+    tests = task.network_tests()
     foot = FOOTER.format(faults=faults)
-    view_chars = START_VIEW_CHARS
-    while True:
-        body, sizes = render(task, chosen, protected, view_chars, pseudo)
+    texts: dict[int, tuple[str, dict]] = {}
+
+    def attempt(dropped: int, view_chars: int, group_chars: int) -> dict:
+        views, groups = sel.keep(dropped)
+        if dropped not in texts:
+            pseudo = Pseudonyms()  # fresh per device set, so names count from 1
+            head = (
+                HEADER.format(description=task.info["description"])
+                + "\n## Network tests\n"
+                + normalize(pseudo.apply(tests), task.window)
+                + "\n\n## Devices\n"
+            )
+            texts[dropped] = (head, clean_views(task, views, pseudo))
+        head, full = texts[dropped]
+        body, sizes = render(task, full, sel.protected, view_chars, group_chars)
         prompt = head + body + foot
-        tokens = len(enc.encode(prompt))
-        if tokens <= TARGET_TOKENS or view_chars <= MIN_VIEW_CHARS:
+        return {
+            "prompt": prompt,
+            "chosen": views,
+            "tokens": len(enc.encode(prompt)),
+            "view_chars": view_chars,
+            "group_chars": max(view_chars, group_chars),
+            "chars_by_device": sizes,
+            "groups_fitted": groups,
+        }
+
+    def shrink(dropped: int, start: int, floor: int) -> dict | None:
+        """Largest views, from ``start`` down to ``floor``, that fit."""
+        view_chars = start
+        while True:
+            got = attempt(dropped, max(view_chars, floor), floor)
+            if got["tokens"] <= target:
+                return got
+            if view_chars <= floor:
+                return None
+            view_chars = int(view_chars * 0.85)
+
+    fitted = None
+    for dropped in range(len(sel.tiers) + 1):
+        if attempt(dropped, MIN_GROUP_CHARS, MIN_GROUP_CHARS)["tokens"] <= target:
+            fitted = shrink(dropped, START_VIEW_CHARS, MIN_GROUP_CHARS)
             break
-        view_chars = int(view_chars * 0.85)
-    return prompt, {
-        "chosen": chosen,
-        "tokens": tokens,
-        "view_chars": view_chars,
-        "chars_by_device": sizes,
-    }
+    if fitted is None:  # the first group alone is too large: cut its views too
+        fitted = shrink(len(sel.tiers), MIN_GROUP_CHARS, MIN_VIEW_CHARS)
+    meta = fitted or {"chosen": {}, "tokens": None, "view_chars": None}
+    meta["groups_placed"] = sel.groups
+    meta["first_group_peers"] = (
+        f"{len(set(sel.first_peers) & set(meta['chosen']))}/{len(sel.first_peers)}"
+    )
+    meta["evidence_intact"] = (
+        fitted is not None and fitted["group_chars"] >= MIN_GROUP_CHARS
+    )
+    return meta.pop("prompt", None), meta
 
 
 # ------------------------------------------------------------------------ QA
@@ -722,6 +868,47 @@ def qa(task: Task, evidence, meta, prompt) -> dict:
         "top_view_count": top_view,
         "random_guess_acc": len(faulty & shown) / len(shown) if faulty else None,
     }
+
+
+def balance(rows: list[dict]) -> list[tuple[str, str, float, float, float]]:
+    """Per deployment, how often fault and healthy prompts show each view kind and role.
+
+    For a view kind: the share of prompts that show it. For a role: the mean
+    share of a prompt's devices that have it. Returns (deployment, item,
+    fault value, healthy value, gap) for deployments with both kinds of task,
+    largest gaps first.
+    """
+    by_dep: dict[str, dict[bool, list[dict]]] = collections.defaultdict(
+        lambda: {True: [], False: []}
+    )
+    for r in rows:
+        by_dep[r["deployment"]][r["fault_type"] != "healthy"].append(r)
+    out = []
+    for dep, sides in by_dep.items():
+        if not sides[True] or not sides[False]:
+            continue
+
+        def view_share(lst: list[dict], view: str) -> float:
+            return statistics.fmean(
+                any(view in vs for vs in r["views"].values()) for r in lst
+            )
+
+        def role_share(lst: list[dict], role: str) -> float:
+            return statistics.fmean(
+                sum(x == role for x in r["roles"].values()) / len(r["roles"])
+                for r in lst
+            )
+
+        lists = sides[True] + sides[False]
+        views = {v for r in lists for vs in r["views"].values() for v in vs}
+        roles = {x for r in lists for x in r["roles"].values()}
+        for item, share in [(f"view {v}", (view_share, v)) for v in views] + [
+            (f"role {x}", (role_share, x)) for x in roles
+        ]:
+            fn, key = share
+            f, h = fn(sides[True], key), fn(sides[False], key)
+            out.append((dep, item, f, h, abs(f - h)))
+    return sorted(out, key=lambda x: -x[4])
 
 
 TRAINING_FIELDS = ("id", "task_id", "sample", "network", "fault_type", "tokens")
@@ -763,17 +950,66 @@ def write_outputs(root: Path, name: str, rows: list[dict]) -> None:
             (folder / f"sample_{r['sample']:02d}.txt").write_text(r["prompt"])
 
 
+def budget_name(max_tokens: int) -> str:
+    """16000 -> "16k"; names the output files (prompts_16k.jsonl, prompts_16k/)."""
+    return f"{max_tokens // 1000}k" if max_tokens % 1000 == 0 else str(max_tokens)
+
+
+def fault_lists(root: Path, networks: set[str]) -> dict[str, str]:
+    """The fault types listed in each network's prompts.
+
+    Read from the dataset's fault_types.json when the export stored it;
+    otherwise taken from NIKA's failure registry.
+    """
+    stored = root / "fault_types.json"
+    if stored.exists():
+        entries = json.loads(stored.read_text())
+    else:
+        from nika.workflows.agent.submission import fault_candidates, ownership_entries
+
+        entries = {
+            n: ownership_entries(fault_candidates(None), n) for n in sorted(networks)
+        }
+    return {
+        n: "\n".join(f"- {o['id']}: {o['description']}" for o in entries.get(n, []))
+        for n in networks
+    }
+
+
+def decoy_patterns(
+    tasks: list[Task], evidence: dict[str, list[tuple[str, str]]]
+) -> tuple[dict[tuple, list[Pattern]], list[str]]:
+    """Decoy patterns per deployment, and the deployments that borrow all patterns.
+
+    A deployment's decoys copy the evidence patterns of its own faults, one
+    entry per faulty task, so decoys follow the dataset's fault mix. A
+    deployment without a fault in the dataset uses the patterns of all faults.
+    """
+    own: dict[tuple, list[Pattern]] = collections.defaultdict(list)
+    for t in tasks:
+        if evidence[t.id]:
+            own[deployment(t)].append(pattern_of(t, evidence[t.id]))
+    every = [p for lst in own.values() for p in lst]
+    out, borrowed = {}, []
+    for t in tasks:
+        dep = deployment(t)
+        if dep not in out:
+            out[dep] = own.get(dep) or every
+            if not own.get(dep):
+                borrowed.append(deployment_name(t))
+    return out, borrowed
+
+
 def main() -> None:
     import tiktoken
-
-    from nika.workflows.agent.submission import fault_candidates, ownership_entries
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("dataset", type=Path)
     parser.add_argument(
-        "--name",
-        default=BUDGET_NAME,
-        help="token budget name used in the output names (prompts_<name>)",
+        "--max-tokens",
+        type=int,
+        default=MAX_TOKENS,
+        help="largest prompt in cl100k_base tokens; names the outputs (16000 -> prompts_16k)",
     )
     parser.add_argument(
         "--samples",
@@ -783,18 +1019,18 @@ def main() -> None:
     )
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
+    name = budget_name(args.max_tokens)
     enc = tiktoken.get_encoding(ENCODING)
     index = list(csv.DictReader((args.dataset / "index.csv").open()))
     tasks = [Task(args.dataset, r["task_id"], r["path"]) for r in index]
     evidence = {t.id: t.evidence() if t.label["is_anomaly"] else [] for t in tasks}
-    # Real evidence patterns, reused as decoys in every prompt.
-    patterns = [pattern_of(evidence[t.id]) for t in tasks if evidence[t.id]]
+    patterns, borrowed = decoy_patterns(tasks, evidence)
+    faults = fault_lists(args.dataset, {t.info.get("network") for t in tasks})
     rows, review = [], collections.defaultdict(list)
+    warnings: dict[str, collections.Counter] = collections.defaultdict(
+        collections.Counter
+    )
     for t in tasks:
-        faults = "\n".join(
-            f"- {o['id']}: {o['description']}"
-            for o in ownership_entries(fault_candidates(None), t.info.get("network"))
-        )
         answer = {
             "is_anomaly": t.label["is_anomaly"],
             "root_causes": [
@@ -813,30 +1049,63 @@ def main() -> None:
                     16,
                 )
             )
-            prompt, meta = build(t, evidence[t.id], patterns, rng, faults, enc)
+            prompt, meta = build(
+                t,
+                evidence[t.id],
+                patterns[deployment(t)],
+                rng,
+                faults[t.info.get("network")],
+                enc,
+                args.max_tokens,
+            )
+            if prompt is None:
+                warnings[t.id]["skipped: not even the evidence fits"] += 1
+                continue
+            groups = meta["groups_fitted"]
+            decoys = groups - (1 if evidence[t.id] else 0)
+            if groups < meta["groups_placed"]:
+                warnings[t.id][f"only {decoys} decoy group(s) fit"] += 1
+            kept, placed = meta["first_group_peers"].split("/")
+            if kept != placed:
+                what = "evidence" if evidence[t.id] else "first decoy"
+                warnings[t.id][f"{what} shown with fewer peers"] += 1
+            if not meta["evidence_intact"]:
+                warnings[t.id][f"group views cut below {MIN_GROUP_CHARS} chars"] += 1
             checks = qa(t, evidence[t.id], meta, prompt)
             row = {
                 "id": f"{t.id}__sample_{v + 1:02d}",
                 "task_id": t.id,
                 "sample": v + 1,
                 "network": t.info.get("network"),
+                "deployment": deployment_name(t),
                 "fault_type": fault_type,
                 "path": t.path,
                 "prompt": prompt,
                 "answer": answer,
                 "tokens": meta["tokens"],
                 "devices": list(meta["chosen"]),
+                "views": meta["chosen"],
+                "roles": {d: t.devices[d]["role"] for d in meta["chosen"]},
                 "views_per_device": len(next(iter(meta["chosen"].values()))),
                 "view_chars": meta["view_chars"],
+                "groups_fitted": groups,
+                "decoys_fitted": decoys,
+                "first_group_peers": meta["first_group_peers"],
+                "evidence_intact": meta["evidence_intact"],
                 **checks,
             }
             rows.append(row)
             review[t.id].append(row)
-    write_outputs(args.dataset, args.name, rows)
-    print(f"{'task':28s} n  tokens min/max  proof  views  guess views/chars/random")
+    write_outputs(args.dataset, name, rows)
+    print(f"prompts_{name}: {len(rows)} prompts, at most {args.max_tokens} tokens")
+    print(
+        f"{'task':28s} n  tokens min/max  proof  devices  decoys  guess views/chars/random"
+    )
     for tid, lst in review.items():
         tok = [r["tokens"] for r in lst]
         pp = [r["proof_present"] for r in lst if r["proof_present"] is not None]
+        ndev = [len(r["devices"]) for r in lst]
+        dec = [r["decoys_fitted"] for r in lst]
 
         def g(key: str, lst=lst) -> float:
             vals = [r[key] for r in lst if r[key] is not None]
@@ -844,7 +1113,58 @@ def main() -> None:
 
         print(
             f"{tid:28s} {len(lst)}  {min(tok):6d}/{max(tok):6d}  {sum(pp)}/{len(pp) if pp else '-'}"
-            f"  {lst[0]['views_per_device']}  {g('most_views_guess_acc'):.2f}/{g('most_chars_guess_acc'):.2f}/{g('random_guess_acc'):.2f}"
+            f"  {min(ndev):3d}-{max(ndev):<3d}  {min(dec)}-{max(dec)}"
+            f"  {g('most_views_guess_acc'):.2f}/{g('most_chars_guess_acc'):.2f}/{g('random_guess_acc'):.2f}"
+        )
+    if borrowed:
+        print(
+            "no fault in the dataset, decoys copy the patterns of all faults: "
+            + ", ".join(borrowed)
+        )
+    # Ten prompts per task are too few to tell a leak from chance, so the check
+    # draws more selections (without rendering them); the prompts' own shares
+    # are shown alongside.
+    draws = []
+    for t in tasks:
+        for i in range(BALANCE_DRAWS):
+            rng = random.Random(f"balance:{args.seed}:{t.id}:{i}")
+            sel = select(t, evidence[t.id], patterns[deployment(t)], rng)
+            draws.append(
+                {
+                    "deployment": deployment_name(t),
+                    "fault_type": "healthy" if not evidence[t.id] else "fault",
+                    "views": sel.views,
+                    "roles": {d: t.devices[d]["role"] for d in sel.views},
+                }
+            )
+    shown = {(dep, item): (f, h) for dep, item, f, h, _ in balance(rows)}
+    print(
+        f"fault vs healthy share per deployment, {BALANCE_DRAWS} selections per task "
+        f"(flagged from {BALANCE_GAP}) and the written prompts:"
+    )
+    seen: dict[str, int] = collections.Counter()
+    flagged = 0
+    for dep, item, f, h, gap in balance(draws):
+        seen[dep] += 1
+        if seen[dep] <= 2 or gap >= BALANCE_GAP:
+            flag = "  FLAG" if gap >= BALANCE_GAP else ""
+            flagged += gap >= BALANCE_GAP
+            pf, ph = shown.get((dep, item), (float("nan"), float("nan")))
+            print(
+                f"  {dep:34s} {item:24s} {f:.2f} vs {h:.2f}   prompts {pf:.2f} vs {ph:.2f}{flag}"
+            )
+    print(f"{flagged} view kinds or roles flagged")
+    for tid, counts in warnings.items():
+        print(
+            f"WARNING {tid}: "
+            + "; ".join(
+                f"{what} in {n}/{args.samples} prompts" for what, n in counts.items()
+            )
+        )
+    if any("only 0 decoy" in what for c in warnings.values() for what in c):
+        print(
+            "A prompt without a decoy group shows only the evidence as a mirrored group, "
+            "which gives the fault away: the network is too large for this budget."
         )
 
 

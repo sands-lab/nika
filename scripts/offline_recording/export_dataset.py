@@ -7,8 +7,9 @@ Layout written:
 
     dataset/
       index.csv                          one row per task (no answer besides fault_type)
+      fault_types.json                   per network, the fault types a prompt lists
       incidents/<fault_type>/<task_id>/
-        answer.json                      answer, injection timing, oracle input
+        answer.json                      answer, injection timing, oracle input, evidence views
         full/                            the whole recording (model input)
           before_fault/devices/          device state 30 s before the fault (optional input)
 
@@ -28,7 +29,10 @@ import posixpath
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # Older recordings used other folder names.
 _LEGACY = {"offline_bundle": "recording"}
@@ -137,6 +141,25 @@ def _oracle_input(trial: Path, run: dict) -> list[dict]:
     ]
 
 
+def _evidence_views(root: Path, task_id: str, path: str) -> list[str]:
+    """``device/view`` names of the recorded views that prove the fault."""
+    from build_prompts import Task
+
+    return [f"{d}/{v}" for d, v in Task(root, task_id, path).oracle_evidence()]
+
+
+def _fault_types(networks: list[str]) -> dict[str, list[dict[str, str]]]:
+    from nika.workflows.agent.submission import fault_candidates, ownership_entries
+
+    return {
+        n: [
+            {"id": o["id"], "description": o["description"]}
+            for o in ownership_entries(fault_candidates(None), n)
+        ]
+        for n in sorted(set(networks))
+    }
+
+
 def _copy_model_input(rec: Path, dest: Path) -> None:
     for item in rec.iterdir():
         if item.name.startswith("_"):
@@ -213,6 +236,11 @@ def export(run_dirs: list[Path], out: Path) -> None:
         timeline = json.loads((dest / "timeline.json").read_text())
         timeline["note"] = timeline.get("note", "").replace("nodes/", "devices/")
         (dest / "timeline.json").write_text(json.dumps(timeline, indent=2) + "\n")
+        # Stored so prompts can be built without NIKA.
+        label["evidence_views"] = (
+            _evidence_views(out, task_id, path) if label["is_anomaly"] else []
+        )
+        (instance / "answer.json").write_text(json.dumps(label, indent=1) + "\n")
         rows.append(
             {
                 "task_id": task_id,
@@ -228,6 +256,9 @@ def export(run_dirs: list[Path], out: Path) -> None:
                 "path": path,
             }
         )
+    (out / "fault_types.json").write_text(
+        json.dumps(_fault_types([r["network"] for r in rows]), indent=1) + "\n"
+    )
     if rows:
         with (out / "index.csv").open("w", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=list(rows[0]))

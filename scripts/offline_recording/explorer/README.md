@@ -30,7 +30,7 @@ EXPLORER_DATA=<dataset> uv run uvicorn --app-dir backend explorer_backend.app:ap
 - **Inspect a device**: click it in the topology graph to read and search its state files (routes, interfaces, BGP and so on), and turn on **Diff vs before fault** to see what changed. Click a link to see the traffic counters at each end. **Diagram** shows the task's `topology.png`.
 - **Follow the timeline**: drag on the time bar under the header to zoom every chart and table to a window, and double-click it to reset. Charts mark the alert time, and the fault time once revealed.
 - **Browse monitoring data and network tests** in the bottom tabs: counters, syslog, flow records (NetFlow), network tests (ping mesh, web and DNS checks, throughput tests, traceroutes), per-packet measurements (INT) and controller state. A tab appears only when the task has that data.
-- **Read the prompts**: the **Prompts (30k)** tab lists the task's prompts with their token counts. Select one to read and search its text.
+- **Read the prompts**: each prompt budget has its own tab, such as **Prompts (30k)**, that lists the task's prompts with their token counts. Select one to read and search its text.
 
 ![Prompts tab: the task's 10 prompts with token counts, and the text of the selected one](docs/screenshots/prompts.png)
 
