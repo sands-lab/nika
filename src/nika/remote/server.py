@@ -53,8 +53,17 @@ def serve_remote(
     import nika.workflows.agent.submission  # noqa: F401
     import nika.workflows.failure.inject  # noqa: F401
 
-    app = create_remote_app()
-    logging.getLogger("nika.remote").info(
-        "daemon listening on http://%s:%s", host, port
-    )
+    from nika.config import STATE_DIR
+    from nika.remote.config import ENV_REMOTE_TOKEN, daemon_token, remote_token
+
+    app = create_remote_app(token=daemon_token())
+    log = logging.getLogger("nika.remote")
+    log.info("daemon listening on http://%s:%s", host, port)
+    if not remote_token():
+        log.info(
+            "benchmark engine requests need this lab host's token: set %s on "
+            "agent hosts to the contents of %s",
+            ENV_REMOTE_TOKEN,
+            STATE_DIR / "remote_token",
+        )
     uvicorn.run(app, host=host, port=port, log_level="info")

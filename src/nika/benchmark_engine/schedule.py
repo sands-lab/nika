@@ -9,7 +9,9 @@ class EngineSessionScheduler(RemoteSessionScheduler):
     """The frontend's view of a timeline; the engine holds its schedule."""
 
     def __init__(self, engine, handle):
-        super().__init__(handle.session_id, None, client=engine)
+        super().__init__(
+            handle.session_id, None, client=engine, session_dir=handle.trial_path
+        )
         self.handle = handle
 
     def _call(self, operation, **kwargs):

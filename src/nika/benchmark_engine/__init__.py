@@ -6,7 +6,7 @@ import json
 import os
 import re
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,8 @@ from nika.benchmark_engine.protocol import LifecycleProtocol
 _active: LifecycleProtocol | None = None
 # How spawned trial workers of a run reach its benchmark engine container.
 ENV_ENGINE_URL = "NIKA_ENGINE_URL"
+# Set with ENV_ENGINE_URL when the engine runs on a NIKA Remote lab host.
+ENV_ENGINE_LAB_HOST_ID = "NIKA_ENGINE_LAB_HOST_ID"
 # Set by ``nika engine serve``: the process runs environments, never agents.
 ENV_ENGINE_SERVER = "NIKA_ENGINE_SERVER"
 
@@ -44,12 +46,21 @@ def benchmark_engine() -> LifecycleProtocol:
         return _active
     url = os.environ.get(ENV_ENGINE_URL)
     if url:
-        return _client(url, os.environ.get(ENV_ENGINE_TOKEN, ""))
+        return _client(
+            url,
+            os.environ.get(ENV_ENGINE_TOKEN, ""),
+            os.environ.get(ENV_ENGINE_LAB_HOST_ID, ""),
+        )
     return _in_process()
 
 
 @cache
-def _client(url: str, token: str) -> LifecycleProtocol:
+def _client(url: str, token: str, lab_host_id: str = "") -> LifecycleProtocol:
+    if lab_host_id:
+        from nika.benchmark_engine.lab_host import LabHostEngineClient
+        from nika.remote.client import RemoteClient
+
+        return LabHostEngineClient(RemoteClient(), lab_host_id, token=token)
     return EngineClient(url, token=token)
 
 
@@ -99,36 +110,59 @@ def release_engine_client(
 
 @contextmanager
 def release_engine(
-    pinned: dict[str, Any] | None, *, results_root: Path, name: str
+    pinned: dict[str, Any] | None,
+    *,
+    results_root: Path,
+    name: str,
+    images: list[str] | None = None,
 ) -> Iterator[dict[str, Any] | None]:
     """Run a release on the benchmark engine its manifest pins, if any.
 
     *pinned* is the manifest's ``engine`` block. While the context is open, a
-    container built from ``engine.tag`` serves the run. Yields the engine's
-    ``tag`` and ``image`` for the run's provenance, or ``None`` when the
-    current NIKA's engine runs the release in process.
+    container built from ``engine.tag`` serves the run, on the NIKA Remote lab
+    host when remote mode is on, which also gets the lab *images*. Yields the
+    engine's ``tag`` and ``image`` (and the lab host's ``remote`` URL) for the
+    run's provenance, or ``None`` when the current NIKA's engine runs the
+    release in process.
     """
     if pinned is None:
         yield None
         return
     from nika.firecracker.config import firecracker_enabled
-    from nika.remote.config import is_remote_enabled
+    from nika.remote.config import is_remote_enabled, load_remote_config
 
-    if firecracker_enabled() or is_remote_enabled():
+    if firecracker_enabled():
         raise EngineUnsupported(
-            "Releases that pin a benchmark engine run on this host's Docker; "
-            "Firecracker execution and NIKA Remote do not support them yet."
+            "Releases that pin a benchmark engine run on Docker; Firecracker "
+            "execution does not support them yet."
         )
-    with release_engine_client(pinned, results_root=results_root, name=name) as (
-        client,
-        image,
-    ):
-        exported = {ENV_ENGINE_URL: client.base_url, ENV_ENGINE_TOKEN: client.token}
+    exported: dict[str, str] = {}
+    recorded: dict[str, Any] = {"tag": pinned.get("tag")}
+    with ExitStack() as stack:
+        if is_remote_enabled():
+            from nika.benchmark_engine.lab_host import lab_host_engine
+
+            client, image = stack.enter_context(
+                lab_host_engine(
+                    pinned,
+                    release=name,
+                    results_root=results_root,
+                    images=images or [],
+                )
+            )
+            exported[ENV_ENGINE_LAB_HOST_ID] = client.engine_id
+            recorded["remote"] = load_remote_config().base_url
+        else:
+            client, image = stack.enter_context(
+                release_engine_client(pinned, results_root=results_root, name=name)
+            )
+        recorded["image"] = image
+        exported |= {ENV_ENGINE_URL: client.base_url, ENV_ENGINE_TOKEN: client.token}
         previous = {key: os.environ.get(key) for key in exported}
         os.environ.update(exported)
         try:
             with use_engine(client):
-                yield {"tag": pinned.get("tag"), "image": image}
+                yield recorded
         finally:
             for key, value in previous.items():
                 if value is None:
@@ -232,7 +266,27 @@ def stop_recorded_trial(
     from nika.workflows.benchmark.trial_record import stop_trial
 
     path = Path(str(trial_dir)).resolve()
-    with recorded_trial_engine(engine, path) as client:
+    with ExitStack() as stack:
+        if engine.get("remote"):
+            from nika.benchmark_engine.lab_host import lab_host_engine
+            from nika.remote.client import RemoteClient
+            from nika.remote.config import RemoteConfig
+
+            # The run's lab host keeps the image the run recorded.
+            client, _ = stack.enter_context(
+                lab_host_engine(
+                    {"image": engine["image"]},
+                    release=str(engine.get("release") or "recorded"),
+                    results_root=path.parent.parent,
+                    remote=RemoteClient(
+                        RemoteConfig(
+                            enabled=True, url=str(engine["remote"]), artifact_root=""
+                        )
+                    ),
+                )
+            )
+        else:
+            client = stack.enter_context(recorded_trial_engine(engine, path))
         try:
             stop_trial(
                 client,

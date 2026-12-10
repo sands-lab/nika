@@ -2447,10 +2447,19 @@ def run_benchmark_from_release(
         ):
             print("Aborted.")
             return
+    from nika.remote.config import is_remote_enabled
+
+    # A pinned engine on NIKA Remote deploys labs there, so they need images there.
+    lab_host_images = (
+        check_images
+        and is_remote_enabled()
+        and resolved.manifest.get("engine") is not None
+    )
     with release_engine(
         resolved.manifest.get("engine"),
         results_root=results_root,
         name=resolved.version,
+        images=list(resolved.images.get("required") or []) if lab_host_images else None,
     ) as pinned_engine:
         engine = benchmark_engine()
         description = engine.describe(resolved.version)
@@ -2477,7 +2486,8 @@ def run_benchmark_from_release(
         )
         planned = select_trials(all_trials, task_ids) if task_ids else None
         # With Firecracker execution, labs (and their images) live in the lab images.
-        if check_images and not firecracker_enabled():
+        # A lab-host engine gets the release's images on the lab host instead.
+        if check_images and not firecracker_enabled() and not lab_host_images:
             if is_task_release(resolved.version):
                 from nika.workflows.benchmark.licensed import require_licensed_images
 

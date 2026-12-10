@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hmac
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -25,8 +28,14 @@ from nika.remote.handlers import (
     handle_session_verify,
     handle_schedule,
 )
+from nika.benchmark_engine.protocol import ENGINE_TOKEN_HEADER
+from nika.remote.artifacts import pack_session_dir
+from nika.remote.config import REMOTE_TOKEN_HEADER, daemon_token
+from nika.remote.engines import EngineHost, EngineNotFound
 from nika.remote.protocol import (
+    EngineStartRequest,
     EnvStartRequest,
+    FOLLOWED_LOGS,
     ErrorBody,
     FailureInjectRequest,
     HealthResponse,
@@ -237,8 +246,104 @@ async def session_verify(request: Request) -> JSONResponse:
         return _error_response(exc, status=400)
 
 
-def create_remote_app() -> Starlette:
-    """Build the remote daemon ASGI application (no shared-token auth)."""
+_Handler = Callable[[Request], Awaitable[Response]]
+
+
+def _engine_routes(engines: EngineHost, token: str | None) -> list[Route]:
+    """Routes that run benchmark engines for agent hosts; they need the token."""
+
+    def guarded(handler: _Handler) -> _Handler:
+        async def route(request: Request) -> Response:
+            expected = token or daemon_token()
+            presented = request.headers.get(REMOTE_TOKEN_HEADER, "")
+            if not hmac.compare_digest(presented.encode(), expected.encode()):
+                return JSONResponse(
+                    ErrorBody(error="invalid NIKA Remote token").model_dump(),
+                    status_code=401,
+                )
+            try:
+                return await handler(request)
+            except EngineNotFound as exc:
+                return _error_response(exc, status=404)
+            except FileNotFoundError as exc:
+                return _error_response(exc, status=404)
+            except Exception as exc:  # noqa: BLE001 - map to HTTP error
+                return _error_response(exc, status=400)
+
+        return route
+
+    async def start(request: Request) -> Response:
+        body = EngineStartRequest.model_validate(await request.json())
+        result = await run_in_threadpool(engines.start, body)
+        return JSONResponse(result.model_dump())
+
+    async def lease(request: Request) -> Response:
+        engine_id = request.path_params["engine_id"]
+        await run_in_threadpool(engines.get, engine_id)
+        return JSONResponse({"engine_id": engine_id, "lease_sec": engines.lease_sec})
+
+    async def stop(request: Request) -> Response:
+        engine_id = request.path_params["engine_id"]
+        await run_in_threadpool(engines.stop, engine_id)
+        return JSONResponse({"ok": True, "engine_id": engine_id})
+
+    async def lifecycle(request: Request) -> Response:
+        params = request.path_params
+        status, raw = await run_in_threadpool(
+            engines.forward,
+            params["engine_id"],
+            f"{params['version']}/{params['operation']}",
+            await request.body(),
+            request.headers.get(ENGINE_TOKEN_HEADER, ""),
+        )
+        return Response(raw, status_code=status, media_type="application/json")
+
+    def trial_path(request: Request) -> object:
+        hosted = engines.get(request.path_params["engine_id"])
+        return hosted.local_path(request.query_params["trial_dir"])
+
+    async def files(request: Request) -> Response:
+        path = await run_in_threadpool(trial_path, request)
+        payload = await run_in_threadpool(pack_session_dir, path)
+        return Response(payload, media_type="application/gzip")
+
+    async def log(request: Request) -> Response:
+        from pathlib import Path
+
+        from nika.remote.handlers import read_log_chunk
+
+        name = request.path_params["name"]
+        if name not in FOLLOWED_LOGS:
+            raise ValueError(f"Log {name!r} cannot be followed")
+        path = Path(str(await run_in_threadpool(trial_path, request)))
+        offset = int(request.query_params.get("offset", "0"))
+        chunk = await run_in_threadpool(read_log_chunk, path / name, offset)
+        return JSONResponse(chunk.model_dump())
+
+    prefix = "/v1/engines"
+    return [
+        Route(prefix, guarded(start), methods=["POST"]),
+        Route(f"{prefix}/{{engine_id}}/lease", guarded(lease), methods=["POST"]),
+        Route(f"{prefix}/{{engine_id}}/stop", guarded(stop), methods=["POST"]),
+        Route(f"{prefix}/{{engine_id}}/files", guarded(files), methods=["GET"]),
+        Route(f"{prefix}/{{engine_id}}/logs/{{name}}", guarded(log), methods=["GET"]),
+        Route(
+            f"{prefix}/{{engine_id}}/{{version}}/{{operation}}",
+            guarded(lifecycle),
+            methods=["POST"],
+        ),
+    ]
+
+
+def create_remote_app(
+    *, engines: EngineHost | None = None, token: str | None = None
+) -> Starlette:
+    """Build the remote daemon ASGI application.
+
+    Only the benchmark engine routes check the lab host's token (*token*, by
+    default ``daemon_token()``); the hands-on routes trust the network.
+    """
+    engines = engines or EngineHost()
     routes = [
         Route("/health", health, methods=["GET"]),
         Route("/v1/env/start", env_start, methods=["POST"]),
@@ -276,5 +381,13 @@ def create_remote_app() -> Starlette:
             session_artifacts,
             methods=["GET"],
         ),
+        *_engine_routes(engines, token),
     ]
-    return Starlette(routes=routes)
+
+    @asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        yield
+        # Engines exit with this process; tear their trials down first.
+        await run_in_threadpool(engines.stop_all)
+
+    return Starlette(routes=routes, lifespan=lifespan)

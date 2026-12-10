@@ -22,12 +22,9 @@ affects only `nika benchmark run`.
 
 ## When to use it
 
-Firecracker execution runs working YAML matrices and releases that do not pin a
-[benchmark engine](../development/benchmark-contracts.md#b-lifecycle-protocol).
-It cannot run a release that pins one yet, such as `--release 0.2.0`. To run
-release 0.2.0's tasks, pass its task file as a matrix, for example
-`--config benchmark/releases/0.2.0/test.yaml`; such a run uses the current
-NIKA's code instead of the release's engine and is not an official release run.
+Use Firecracker for working YAML matrices and releases without a [pinned benchmark engine](../development/benchmark-contracts.md#b-lifecycle-protocol). Run a release that pins its engine with `nika.execution.mode: native` and `--release`, on this host or, with `nika.remote.enabled: true`, on a [NIKA Remote lab host](remote.md#run-a-benchmark-release), when its engine meets the requirement in [Trial records](../development/benchmark-contracts.md#trial-records). Release 0.2.0's current pin does not; run 0.2.0 from its own checkout as that section describes.
+
+Passing a release's task file to `--config` runs an ad-hoc matrix with the current checkout's environments. A failure can target a node that exists only in the release's topology, so injection can fail even after the restored environment passes verification.
 
 Use Firecracker execution when you run the same tasks more than once on a host,
 such as several agents or models, or when their environments take minutes to

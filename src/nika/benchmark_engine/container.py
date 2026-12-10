@@ -162,7 +162,14 @@ def _bind(source: Path | str, target: Path | str | None = None, *, ro=False) -> 
 
 
 def _docker_run_args(
-    image: str, *, name: str, run_id: str, results_root: Path, port: int, token: str
+    image: str,
+    *,
+    name: str,
+    run_id: str,
+    results_root: Path,
+    port: int,
+    token: str,
+    results_path: Path | None = None,
 ) -> list[str]:
     for path in (RUNTIME_DIR, CACHE_DIR, results_root):
         path.mkdir(parents=True, exist_ok=True)
@@ -196,7 +203,7 @@ def _docker_run_args(
         *_bind("/var/run/docker.sock"),
         *_bind(RUNTIME_DIR),
         *_bind(CACHE_DIR),
-        *_bind(results_root),
+        *_bind(results_root, results_path),
         *_bind(clab_dir),
         *_bind("/lib/modules", ro=True),
     ]
@@ -244,13 +251,20 @@ def _wait_ready(container: EngineContainer) -> None:
 
 @contextmanager
 def engine_container(
-    image: str, *, run_id: str, results_root: Path
+    image: str,
+    *,
+    run_id: str,
+    results_root: Path,
+    results_path: Path | None = None,
 ) -> Iterator[EngineContainer]:
     """Run one benchmark engine container for a run, then stop it.
 
     The container's log is appended to ``benchmark_engine.log`` in
     *results_root*, after the logs of earlier containers for the same results.
-    The engine also exits by itself when this process ends.
+    The engine sees *results_root* at *results_path*, by default the same
+    path; NIKA Remote mounts a lab-host folder at the agent host's results
+    path, so the trial paths the frontend sends stay valid. The engine also
+    exits by itself when this process ends.
     """
     port = _free_port()
     token = secrets.token_urlsafe(32)
@@ -265,6 +279,7 @@ def engine_container(
         results_root=results_root,
         port=port,
         token=token,
+        results_path=results_path,
     )
     started = _run(args)
     if started.returncode != 0:

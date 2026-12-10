@@ -261,6 +261,20 @@ class TestManifestContracts:
             with pytest.raises(ReleaseError, match=message):
                 check_run_settings(release, agent_type="byo.langgraph")
 
+    def test_host_run_agents_are_refused_for_a_lab_host_engine(
+        self, tmp_path: Path
+    ) -> None:
+        """mock and oracle need the trial's session, which a lab host keeps."""
+        from nika.workflows.benchmark.release import check_run_settings
+
+        release = load_release_from_dir(self._release_dir(tmp_path), split="dev")
+        release.manifest["engine"] = {"tag": "abc123", "api": {"version": 1}}
+        with patch("nika.remote.config.is_remote_enabled", return_value=True):
+            with pytest.raises(ReleaseError, match="without NIKA Remote"):
+                check_run_settings(release, agent_type="oracle")
+            check_run_settings(release, agent_type="byo.langgraph")
+        check_run_settings(release, agent_type="oracle")
+
 
 class TestFreezeRelease:
     def test_freeze_writes_versioned_manifest(self, tmp_path: Path) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import tarfile
+from collections.abc import Collection
 from pathlib import Path
 
 
@@ -18,12 +19,15 @@ def pack_session_dir(session_dir: str | Path) -> bytes:
     return buf.getvalue()
 
 
-def unpack_session_dir(payload: bytes, dest_dir: str | Path) -> Path:
+def unpack_session_dir(
+    payload: bytes, dest_dir: str | Path, *, skip: Collection[str] = ()
+) -> Path:
     """Extract a session artifact tarball into *dest_dir*.
 
     Files are overwritten, except ``*.jsonl`` logs that already exist locally:
     the agent host appends its own events (``agent_start``, the agent trace) to
     the same files, so remote lines it does not have yet are appended instead.
+    Top-level files named in *skip* stay as they are locally.
     """
     dest = Path(dest_dir)
     dest.mkdir(parents=True, exist_ok=True)
@@ -33,6 +37,8 @@ def unpack_session_dir(payload: bytes, dest_dir: str | Path) -> Path:
         for member in tar.getmembers():
             # Python 3.12+: the data filter rejects path traversal (CVE-2007-4559).
             member = tarfile.data_filter(member, str(dest))
+            if Path(member.name).as_posix().removeprefix("./") in skip:
+                continue
             is_log = member.isfile() and member.name.endswith(".jsonl")
             (logs if is_log and (dest / member.name).is_file() else others).append(
                 member
