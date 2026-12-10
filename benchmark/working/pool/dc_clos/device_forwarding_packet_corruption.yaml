@@ -8,15 +8,19 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: spine_1
+      forwarding_device: spine_2
       intf_name: eth0
-      observer_device: client_1_1
-      probe_dst_ip: 10.0.2.11
+      observer_device: client_3_2
+      probe_dst_ip: 10.0.1.11
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: spine_1
+        node: leaf_1
+      fault_type: device_forwarding_packet_corruption
+    - resource:
+        kind: node
+        node: spine_2
       fault_type: device_forwarding_packet_corruption
   - topo_size: s
     device_profile: routeros
@@ -24,12 +28,52 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: spine_1
+      forwarding_device: leaf_2
       intf_name: eth0
-      observer_device: client_1_1
-      probe_dst_ip: 10.0.2.11
       seed: '42'
     root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
+      fault_type: device_forwarding_packet_corruption
+  - topo_size: s
+    backend: containerlab
+    device_profile: nokia_srlinux
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: spine_1
+      intf_name: e1-4
+      observer_device: client_2_1
+      probe_dst_ip: 10.0.4.11
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
+      fault_type: device_forwarding_packet_corruption
+    - resource:
+        kind: node
+        node: spine_1
+      fault_type: device_forwarding_packet_corruption
+  - topo_size: s
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: spine_1
+      intf_name: eth4
+      observer_device: client_2_2
+      probe_dst_ip: 10.0.4.11
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
+      fault_type: device_forwarding_packet_corruption
     - resource:
         kind: node
         node: spine_1
@@ -39,28 +83,120 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: spine_1
-      intf_name: eth0
-      observer_device: client_1_1
-      probe_dst_ip: 10.0.2.11
+      forwarding_device: spine_3
+      intf_name: eth6
+      observer_device: client_2_2
+      probe_dst_ip: 10.0.7.11
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: spine_1
+        node: leaf_7
+      fault_type: device_forwarding_packet_corruption
+    - resource:
+        kind: node
+        node: spine_3
+      fault_type: device_forwarding_packet_corruption
+  - topo_size: m
+    backend: containerlab
+    device_profile: nokia_srlinux
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: spine_2
+      intf_name: e1-6
+      observer_device: client_7_2
+      probe_dst_ip: 10.0.6.11
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_6
+      fault_type: device_forwarding_packet_corruption
+    - resource:
+        kind: node
+        node: spine_2
+      fault_type: device_forwarding_packet_corruption
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: spine_4
+      intf_name: eth8
+      observer_device: client_3_2
+      probe_dst_ip: 10.0.8.11
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_8
+      fault_type: device_forwarding_packet_corruption
+    - resource:
+        kind: node
+        node: spine_4
       fault_type: device_forwarding_packet_corruption
   - topo_size: l
     traffic:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: spine_1
-      intf_name: eth0
-      observer_device: client_1_1
-      probe_dst_ip: 10.0.2.11
+      forwarding_device: spine_2
+      intf_name: eth11
+      observer_device: client_15_1
+      probe_dst_ip: 10.0.12.11
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: spine_1
+        node: leaf_12
+      fault_type: device_forwarding_packet_corruption
+    - resource:
+        kind: node
+        node: spine_2
+      fault_type: device_forwarding_packet_corruption
+  - topo_size: l
+    backend: containerlab
+    device_profile: nokia_srlinux
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: spine_4
+      intf_name: e1-14
+      observer_device: client_1_2
+      probe_dst_ip: 10.0.14.11
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_14
+      fault_type: device_forwarding_packet_corruption
+    - resource:
+        kind: node
+        node: spine_4
+      fault_type: device_forwarding_packet_corruption
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: spine_3
+      intf_name: eth5
+      observer_device: client_1_1
+      probe_dst_ip: 10.0.5.11
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_5
+      fault_type: device_forwarding_packet_corruption
+    - resource:
+        kind: node
+        node: spine_3
       fault_type: device_forwarding_packet_corruption

@@ -20,11 +20,11 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: leaf_1
+      host_name: leaf_3
     root_causes:
     - resource:
         kind: node
-        node: leaf_1
+        node: leaf_3
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: s
     device_profile: routeros
@@ -32,31 +32,70 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: leaf_1
+      host_name: leaf_3
     root_causes:
     - resource:
         kind: node
-        node: leaf_1
+        node: leaf_3
+      fault_type: icmp_frag_needed_filter_misconfiguration
+  - topo_size: s
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: m
     traffic:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: leaf_1
+      host_name: leaf_3
     root_causes:
     - resource:
         kind: node
-        node: leaf_1
+        node: leaf_3
+      fault_type: icmp_frag_needed_filter_misconfiguration
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_6
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_6
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: l
     traffic:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: leaf_1
+      host_name: leaf_9
     root_causes:
     - resource:
         kind: node
-        node: leaf_1
+        node: leaf_9
+      fault_type: icmp_frag_needed_filter_misconfiguration
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_4
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
       fault_type: icmp_frag_needed_filter_misconfiguration

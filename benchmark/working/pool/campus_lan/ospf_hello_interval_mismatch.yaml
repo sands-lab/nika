@@ -12,8 +12,14 @@ failure:
       intf_name: eth7
     root_causes:
     - resource:
-        kind: node
+        kind: interface
         node: server_access_router
+        name: eth7
+      fault_type: ospf_hello_interval_mismatch
+    - resource:
+        kind: interface
+        node: router_core_3
+        name: eth2
       fault_type: ospf_hello_interval_mismatch
   - topo_size: s
     device_profile: iosxr
@@ -25,8 +31,14 @@ failure:
       intf_name: eth2
     root_causes:
     - resource:
-        kind: node
+        kind: interface
         node: router_core_2
+        name: eth2
+      fault_type: ospf_hello_interval_mismatch
+    - resource:
+        kind: interface
+        node: router_dist_2_1
+        name: eth0
       fault_type: ospf_hello_interval_mismatch
   - topo_size: s
     device_profile: routeros
@@ -38,8 +50,14 @@ failure:
       intf_name: eth0
     root_causes:
     - resource:
-        kind: node
+        kind: interface
         node: router_dist_1_1
+        name: eth0
+      fault_type: ospf_hello_interval_mismatch
+    - resource:
+        kind: interface
+        node: router_core_1
+        name: eth2
       fault_type: ospf_hello_interval_mismatch
   - topo_size: m
     traffic:
@@ -50,8 +68,14 @@ failure:
       intf_name: eth0
     root_causes:
     - resource:
-        kind: node
+        kind: interface
         node: router_dist_2_2
+        name: eth0
+      fault_type: ospf_hello_interval_mismatch
+    - resource:
+        kind: interface
+        node: router_core_2
+        name: eth3
       fault_type: ospf_hello_interval_mismatch
   - topo_size: l
     traffic:
@@ -62,6 +86,12 @@ failure:
       intf_name: eth0
     root_causes:
     - resource:
-        kind: node
+        kind: interface
         node: router_dist_2_3
+        name: eth0
+      fault_type: ospf_hello_interval_mismatch
+    - resource:
+        kind: interface
+        node: router_core_2
+        name: eth4
       fault_type: ospf_hello_interval_mismatch

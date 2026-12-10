@@ -18,3 +18,8 @@ failure:
         node: fr1_fr
         name: eth3
       fault_type: ospf_network_type_mismatch
+    - resource:
+        kind: interface
+        node: es1_es
+        name: eth0
+      fault_type: ospf_network_type_mismatch

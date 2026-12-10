@@ -22,13 +22,13 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: leaf_1
+      forwarding_device: leaf_3
       intf_name: eth0
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: leaf_1
+        node: leaf_3
       fault_type: device_flow_blackhole
   - topo_size: s
     device_profile: routeros
@@ -36,8 +36,38 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: leaf_1
+      forwarding_device: leaf_2
       intf_name: eth0
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
+      fault_type: device_flow_blackhole
+  - topo_size: s
+    backend: containerlab
+    device_profile: nokia_srlinux
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: leaf_3
+      intf_name: e1-1
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_3
+      fault_type: device_flow_blackhole
+  - topo_size: s
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: leaf_1
+      intf_name: eth1
       seed: '42'
     root_causes:
     - resource:
@@ -49,24 +79,84 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: leaf_1
+      forwarding_device: leaf_7
       intf_name: eth0
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: leaf_1
+        node: leaf_7
+      fault_type: device_flow_blackhole
+  - topo_size: m
+    backend: containerlab
+    device_profile: nokia_srlinux
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: leaf_2
+      intf_name: e1-1
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
+      fault_type: device_flow_blackhole
+  - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: leaf_5
+      intf_name: eth1
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_5
       fault_type: device_flow_blackhole
   - topo_size: l
     traffic:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: leaf_1
+      forwarding_device: leaf_4
       intf_name: eth0
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: leaf_1
+        node: leaf_4
+      fault_type: device_flow_blackhole
+  - topo_size: l
+    backend: containerlab
+    device_profile: nokia_srlinux
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: leaf_8
+      intf_name: e1-1
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_8
+      fault_type: device_flow_blackhole
+  - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: leaf_4
+      intf_name: eth1
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
       fault_type: device_flow_blackhole

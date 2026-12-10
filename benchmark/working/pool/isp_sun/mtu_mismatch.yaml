@@ -13,12 +13,12 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: n1
-      intf_name: eth1
+      host_name: n27
+      intf_name: eth10
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: n1
-        name: eth1
+        node: n27
+        name: eth10
       fault_type: mtu_mismatch

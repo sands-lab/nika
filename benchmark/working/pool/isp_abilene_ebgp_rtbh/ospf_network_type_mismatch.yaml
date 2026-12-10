@@ -18,3 +18,8 @@ failure:
         node: chinng
         name: eth1
       fault_type: ospf_network_type_mismatch
+    - resource:
+        kind: interface
+        node: nycmng
+        name: eth0
+      fault_type: ospf_network_type_mismatch

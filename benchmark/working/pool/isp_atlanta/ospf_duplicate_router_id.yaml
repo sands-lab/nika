@@ -19,6 +19,10 @@ failure:
         kind: node
         node: n1
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -34,6 +38,10 @@ failure:
     - resource:
         kind: node
         node: n10
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -51,6 +59,10 @@ failure:
         kind: node
         node: n11
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -66,6 +78,10 @@ failure:
     - resource:
         kind: node
         node: n12
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -83,6 +99,10 @@ failure:
         kind: node
         node: n13
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -98,6 +118,10 @@ failure:
     - resource:
         kind: node
         node: n14
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -115,6 +139,10 @@ failure:
         kind: node
         node: n15
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -130,6 +158,10 @@ failure:
     - resource:
         kind: node
         node: n2
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -147,6 +179,10 @@ failure:
         kind: node
         node: n3
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -162,6 +198,10 @@ failure:
     - resource:
         kind: node
         node: n4
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -179,6 +219,10 @@ failure:
         kind: node
         node: n5
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -194,6 +238,10 @@ failure:
     - resource:
         kind: node
         node: n6
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -211,6 +259,10 @@ failure:
         kind: node
         node: n7
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n11
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -227,6 +279,10 @@ failure:
         kind: node
         node: n8
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -242,6 +298,10 @@ failure:
     - resource:
         kind: node
         node: n9
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -259,6 +319,10 @@ failure:
         kind: node
         node: n1
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -274,6 +338,10 @@ failure:
     - resource:
         kind: node
         node: n10
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -291,6 +359,10 @@ failure:
         kind: node
         node: n11
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -306,6 +378,10 @@ failure:
     - resource:
         kind: node
         node: n12
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -323,6 +399,10 @@ failure:
         kind: node
         node: n13
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -338,6 +418,10 @@ failure:
     - resource:
         kind: node
         node: n14
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -355,6 +439,10 @@ failure:
         kind: node
         node: n15
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -370,6 +458,10 @@ failure:
     - resource:
         kind: node
         node: n2
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -387,6 +479,10 @@ failure:
         kind: node
         node: n3
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -402,6 +498,10 @@ failure:
     - resource:
         kind: node
         node: n4
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -419,6 +519,10 @@ failure:
         kind: node
         node: n5
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -434,6 +538,10 @@ failure:
     - resource:
         kind: node
         node: n6
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -451,6 +559,10 @@ failure:
         kind: node
         node: n7
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n11
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -467,6 +579,10 @@ failure:
         kind: node
         node: n8
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -482,6 +598,10 @@ failure:
     - resource:
         kind: node
         node: n9
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -499,6 +619,10 @@ failure:
         kind: node
         node: n1
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -514,6 +638,10 @@ failure:
     - resource:
         kind: node
         node: n10
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -531,6 +659,10 @@ failure:
         kind: node
         node: n11
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -546,6 +678,10 @@ failure:
     - resource:
         kind: node
         node: n12
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -563,6 +699,10 @@ failure:
         kind: node
         node: n13
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -578,6 +718,10 @@ failure:
     - resource:
         kind: node
         node: n14
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -595,6 +739,10 @@ failure:
         kind: node
         node: n15
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -610,6 +758,10 @@ failure:
     - resource:
         kind: node
         node: n2
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -627,6 +779,10 @@ failure:
         kind: node
         node: n3
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -642,6 +798,10 @@ failure:
     - resource:
         kind: node
         node: n4
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -659,6 +819,10 @@ failure:
         kind: node
         node: n5
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -674,6 +838,10 @@ failure:
     - resource:
         kind: node
         node: n6
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -691,6 +859,10 @@ failure:
         kind: node
         node: n7
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n11
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -707,6 +879,10 @@ failure:
         kind: node
         node: n8
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -722,6 +898,10 @@ failure:
     - resource:
         kind: node
         node: n9
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -739,6 +919,10 @@ failure:
         kind: node
         node: n1
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -754,6 +938,10 @@ failure:
     - resource:
         kind: node
         node: n10
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -771,6 +959,10 @@ failure:
         kind: node
         node: n11
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -786,6 +978,10 @@ failure:
     - resource:
         kind: node
         node: n12
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -803,6 +999,10 @@ failure:
         kind: node
         node: n13
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -818,6 +1018,10 @@ failure:
     - resource:
         kind: node
         node: n14
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -835,6 +1039,10 @@ failure:
         kind: node
         node: n15
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -850,6 +1058,10 @@ failure:
     - resource:
         kind: node
         node: n2
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -867,6 +1079,10 @@ failure:
         kind: node
         node: n3
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -882,6 +1098,10 @@ failure:
     - resource:
         kind: node
         node: n4
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -899,6 +1119,10 @@ failure:
         kind: node
         node: n5
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -914,6 +1138,10 @@ failure:
     - resource:
         kind: node
         node: n6
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
@@ -931,6 +1159,10 @@ failure:
         kind: node
         node: n7
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n11
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -947,6 +1179,10 @@ failure:
         kind: node
         node: n8
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n10
+      fault_type: ospf_duplicate_router_id
   - topo_size: s
     igp: ospf
     bgp_mode: none
@@ -962,4 +1198,8 @@ failure:
     - resource:
         kind: node
         node: n9
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: n1
       fault_type: ospf_duplicate_router_id

@@ -1,0 +1,1679 @@
+seed: 42
+main_slices:
+- core
+- healthy
+optional_slices:
+- vendor_twin
+cases:
+- scenario: enterprise_branch
+  problem: arp_acl_block
+  inject:
+    host_name: dc2_corp_pc
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: dc2_corp_pc
+    fault_type: arp_acl_block
+  slice: core
+- scenario: k8s_lab
+  problem: arp_cache_poisoning
+  inject:
+    host_name: client
+  root_causes:
+  - resource:
+      kind: node
+      node: client
+    fault_type: arp_cache_poisoning
+  slice: core
+- scenario: isp_nobel-eu
+  problem: bgp_acl_block
+  inject:
+    host_name: rome
+  topo_size: m
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: rome
+    fault_type: bgp_acl_block
+  slice: core
+- scenario: isp_cost266
+  problem: bgp_asn_misconfig
+  inject:
+    host_name: prague
+  topo_size: l
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: prague
+    fault_type: bgp_asn_misconfig
+  slice: core
+- scenario: isp_abilene_ebgp_rtbh
+  problem: bgp_blackhole_community_leak
+  inject:
+    host_name: kscyng
+    peer_host: pc_kscyng
+    probe_dst_ip: 198.51.100.1
+    symptom_host: iplsng
+  topo_size: s
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: kscyng
+    fault_type: bgp_blackhole_community_leak
+  slice: core
+- scenario: isp_janos-us
+  problem: bgp_hijacking
+  inject:
+    host_name: atlanta
+    observer_host: pc_dallas
+    probe_dst_ip: 203.0.114.1
+    symptom_host: dallas
+    target_network: 203.0.114.0/24
+  topo_size: m
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: atlanta
+    fault_type: bgp_hijacking
+  slice: core
+- scenario: isp_geant
+  problem: bgp_max_prefix_exceeded
+  inject:
+    flood_count: '120'
+    neighbor_ip: 10.0.0.35
+    peer_name: nl1_nl
+    receiver_name: de1_de
+  topo_size: m
+  igp: ospf
+  bgp_mode: ebgp
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: de1_de
+    fault_type: bgp_max_prefix_exceeded
+  - resource:
+      kind: node
+      node: nl1_nl
+    fault_type: bgp_max_prefix_exceeded
+  slice: core
+- scenario: isp_pioro40
+  problem: bgp_missing_route_advertisement
+  inject:
+    host_name: n9
+    peer_host: pc_n9
+    prefix: 203.0.115.0/24
+    probe_dst_ip: 203.0.115.1
+    symptom_host: n0
+  topo_size: l
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: n9
+    fault_type: bgp_missing_route_advertisement
+  slice: core
+- scenario: isp_abilene_ebgp_rpki
+  problem: bgp_rpki_invalid_route_leak
+  inject:
+    host_name: kscyng
+  topo_size: s
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: kscyng
+    fault_type: bgp_rpki_invalid_route_leak
+  slice: core
+- scenario: p4_dc_fabric
+  problem: bmv2_switch_down
+  inject:
+    host_name: leaf_3
+    observer_device: client_3_2
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_3
+    fault_type: bmv2_switch_down
+  slice: core
+- scenario: sdn_l3_clos
+  problem: device_forwarding_packet_corruption
+  inject:
+    forwarding_device: leaf_2
+    intf_name: eth0
+    observer_device: client_1_1
+    probe_dst_ip: 10.0.2.11
+    seed: '42'
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_2
+    fault_type: device_forwarding_packet_corruption
+  slice: core
+- scenario: campus_lan
+  problem: dhcp_missing_subnet
+  inject:
+    host_name: dhcp_server
+    host_name_2: pc_1_1_2_1
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: dhcp_server
+    fault_type: dhcp_missing_subnet
+  slice: core
+- scenario: campus_lan
+  problem: dhcp_service_down
+  inject:
+    host_name: dhcp_server
+    host_name_2: pc_1_1_3_3
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: dhcp_server
+    fault_type: dhcp_service_down
+  slice: core
+- scenario: campus_lan
+  problem: dhcp_spoofed_dns
+  inject:
+    host_name: dhcp_server
+    host_name_2: pc_1_1_1_1
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: dhcp_server
+    fault_type: dhcp_spoofed_dns
+  slice: core
+- scenario: campus_lan
+  problem: dhcp_spoofed_gateway
+  inject:
+    host_name: dhcp_server
+    host_name_2: pc_1_2_4_4
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: dhcp_server
+    fault_type: dhcp_spoofed_gateway
+  slice: core
+- scenario: campus_lan
+  problem: dhcp_spoofed_subnet
+  inject:
+    host_name: dhcp_server
+    host_name_2: pc_1_1_1_1
+    subnet: 10.1.1.0
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: dhcp_server
+    fault_type: dhcp_spoofed_subnet
+  slice: core
+- scenario: dc_clos
+  problem: dns_lookup_latency
+  inject:
+    delay_ms: '1000'
+    host_name: web_1
+    intf_name: eth0
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: web_1
+    fault_type: dns_lookup_latency
+  slice: core
+- scenario: dc_clos
+  problem: dns_port_blocked
+  inject:
+    host_name: web_1
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: web_1
+    fault_type: dns_port_blocked
+  slice: core
+- scenario: dc_clos
+  problem: dns_record_error
+  inject:
+    host_name: web_1
+    target_domain: fabric
+    target_website: web-12
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: web_1
+    fault_type: dns_record_error
+  slice: core
+- scenario: dc_clos
+  problem: dns_service_down
+  inject:
+    host_name: web_1
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: web_1
+    fault_type: dns_service_down
+  slice: core
+- scenario: sdn_l3_clos
+  problem: flow_rule_loop
+  inject:
+    host_name: leaf_5
+    host_name_2: spine_2
+    port_name: eth5
+    port_name_2: eth5
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_5
+    fault_type: flow_rule_loop
+  - resource:
+      kind: node
+      node: spine_2
+    fault_type: flow_rule_loop
+  slice: core
+- scenario: sdn_l3_clos
+  problem: flow_rule_shadowing
+  inject:
+    host_name: spine_3
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: spine_3
+    fault_type: flow_rule_shadowing
+  slice: core
+- scenario: k8s_lab
+  problem: routing_service_down
+  inject:
+    host_name: as1r1
+  root_causes:
+  - resource:
+      kind: node
+      node: as1r1
+    fault_type: routing_service_down
+  slice: core
+- scenario: dc_clos
+  problem: host_incorrect_dns
+  inject:
+    host_name: client_4_1
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: client_4_1
+    fault_type: host_incorrect_dns
+  slice: core
+- scenario: k8s_lab
+  problem: host_incorrect_gateway
+  inject:
+    host_name: client
+  root_causes:
+  - resource:
+      kind: node
+      node: client
+    fault_type: host_incorrect_gateway
+  slice: core
+- scenario: llmd_lab
+  problem: host_incorrect_ip
+  inject:
+    host_name: client
+  root_causes:
+  - resource:
+      kind: interface
+      node: client
+      name: eth0
+    fault_type: host_incorrect_ip
+  slice: core
+- scenario: enterprise_branch
+  problem: host_incorrect_netmask
+  inject:
+    host_name: br4_corp_pc
+    netmask_prefix: '8'
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: interface
+      node: br4_corp_pc
+      name: eth0
+    fault_type: host_incorrect_netmask
+  slice: core
+- scenario: enterprise_branch
+  problem: host_ip_conflict
+  inject:
+    host_name: br3_iot_pc3
+    host_name_2: br3_iot_pc
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: interface
+      node: br3_iot_pc
+      name: eth0
+    fault_type: host_ip_conflict
+  slice: core
+- scenario: p4_dc_fabric
+  problem: host_missing_ip
+  inject:
+    host_name: client_3_2
+    intf_name: eth0
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: interface
+      node: client_3_2
+      name: eth0
+    fault_type: host_missing_ip
+  slice: core
+- scenario: isp_geant_ebgp_rpki
+  problem: host_static_blackhole
+  inject:
+    host_name: at1_at
+  topo_size: m
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: at1_at
+    fault_type: host_static_blackhole
+  slice: core
+- scenario: llmd_lab
+  problem: http_acl_block
+  inject:
+    host_name: client
+  root_causes:
+  - resource:
+      kind: node
+      node: client
+    fault_type: http_acl_block
+  slice: core
+- scenario: isp_janos-us-ca
+  problem: icmp_acl_block
+  inject:
+    host_name: pc_toronto
+  topo_size: l
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: pc_toronto
+    fault_type: icmp_acl_block
+  slice: core
+- scenario: isp_abilene
+  problem: icmp_frag_needed_filter_misconfiguration
+  inject:
+    host_name: atlam5
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: atlam5
+    fault_type: icmp_frag_needed_filter_misconfiguration
+  slice: core
+- scenario: p4_dc_gateway
+  topo_size: m
+  problem: incast_traffic_network_limitation
+  problems:
+  - incast_traffic_network_limitation
+  inject:
+    host_name: service_1_1
+    observer_device: client_1
+    probe_dst_ip: 10.0.1.11
+  root_causes:
+  - resource:
+      kind: interface
+      node: leaf_1
+      name: eth4
+    fault_type: incast_traffic_network_limitation
+  slice: core
+- scenario: p4_dc_gateway
+  problem: int_insufficient_mtu_headroom
+  inject:
+    bmv2_port: '3'
+    host_name: gateway_1
+    int_mtu: '1480'
+    intf_name: eth2
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: interface
+      node: gateway_1
+      name: eth2
+    fault_type: int_insufficient_mtu_headroom
+  slice: core
+- scenario: llmd_lab
+  problem: k8s_clusterip_routing_broken
+  inject:
+    control_node: controller
+    node_name: controller
+  root_causes:
+  - resource:
+      kind: node
+      node: controller
+    fault_type: k8s_clusterip_routing_broken
+  slice: core
+- scenario: k8s_lab
+  problem: k8s_coredns_isolated
+  inject:
+    control_node: controller
+    node_name: controller
+    symptom_host: worker1
+  root_causes:
+  - resource:
+      kind: node
+      node: controller
+    fault_type: k8s_coredns_isolated
+  slice: core
+- scenario: llmd_lab
+  problem: k8s_networkpolicy_deny
+  inject:
+    control_node: controller
+    control_url: http://200.0.0.8/
+    namespace: llm-d
+    pod_selector: gateway.networking.k8s.io/gateway-name=llm-d-gateway
+    symptom_host: client
+    symptom_url: http://llmd/v1/models
+  root_causes:
+  - resource:
+      kind: k8s
+      name: default-deny-ingress
+      namespace: llm-d
+      k8s_kind: NetworkPolicy
+    fault_type: k8s_networkpolicy_deny
+  slice: core
+- scenario: llmd_lab
+  problem: k8s_worker_apiserver_partition
+  inject:
+    control_node: controller
+    node_name: worker4
+  root_causes:
+  - resource:
+      kind: node
+      node: worker4
+    fault_type: k8s_worker_apiserver_partition
+  slice: core
+- scenario: p4_dc_gateway
+  problem: p4_action_selector_member_misconfig
+  inject:
+    host_name: leaf_7
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_7
+    fault_type: p4_action_selector_member_misconfig
+  slice: core
+- scenario: p4_dc_gateway
+  problem: lb_pending_connection_update_race
+  inject:
+    host_name: gateway_2
+    learning_delay_ms: '8000'
+    seed: '42'
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: gateway_2
+    fault_type: lb_pending_connection_update_race
+  slice: core
+- scenario: min3clos
+  problem: link_capacity_bottleneck
+  inject:
+    burst: 16kb
+    host_name: leaf2
+    intf_name: e1-2
+    limit: 32kb
+    rate: 512kbit
+  root_causes:
+  - resource:
+      kind: link
+      name: client2:eth1--leaf2:e1-2
+    fault_type: link_capacity_bottleneck
+  slice: core
+- scenario: isp_ta2
+  problem: link_detach
+  inject:
+    host_name: n39
+    intf_name: eth3
+    peer_host: pc_n46
+    probe_dst_ip: 10.254.0.162
+    symptom_host: pc_n39
+  topo_size: l
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: interface
+      node: n39
+      name: eth3
+    fault_type: link_detach
+  slice: core
+- scenario: isp_dfn-bwin
+  problem: link_down
+  inject:
+    host_name: berlin
+    intf_name: eth7
+    peer_host: pc_nuernberg
+    probe_dst_ip: 10.254.0.34
+    symptom_host: pc_berlin
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: link
+      name: berlin:eth7--nuernberg:eth0
+    fault_type: link_down
+  slice: core
+- scenario: isp_nobel-germany
+  problem: link_flap
+  inject:
+    down_time: '1'
+    host_name: duesseldorf
+    intf_name: eth1
+    peer_host: pc_koeln
+    probe_dst_ip: 10.254.0.38
+    symptom_host: pc_duesseldorf
+    up_time: '1'
+  topo_size: m
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: link
+      name: duesseldorf:eth1--koeln:eth0
+    fault_type: link_flap
+  slice: core
+- scenario: isp_india35
+  problem: link_packet_corruption
+  inject:
+    corruption_percentage: '10'
+    host_name: n_12
+    intf_name: eth2
+    peer_host: pc_n_2
+    probe_dst_ip: 10.254.0.50
+    symptom_host: pc_n_12
+  topo_size: l
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: link
+      name: n_12:eth2--n_2:eth3
+    fault_type: link_packet_corruption
+  slice: core
+- scenario: campus_lan
+  problem: load_balancer_overload
+  inject:
+    backend_cpu_host: backend_web_0
+    backend_probe_host: load_balancer
+    backend_url: http://20.200.0.2/small
+    client_host: pc_1_1_1_1
+    concurrency: '200'
+    control_url: http://web0.local/small
+    cpu_quota: '0.2'
+    duration_sec: '300'
+    host_name: load_balancer
+    load_client_hosts: pc_2_1_1_1
+    load_workers: '4'
+    probe_concurrency: '4'
+    probe_requests: '60'
+    vip_url: http://web99.local/small
+    warmup_sec: '5'
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: load_balancer
+    fault_type: load_balancer_overload
+  slice: core
+- scenario: campus_lan
+  problem: mac_address_conflict
+  inject:
+    host_name: web_server_3
+    host_name_2: dns_server
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: interface
+      node: web_server_3
+      name: eth0
+    fault_type: mac_address_conflict
+  slice: core
+- scenario: enterprise_branch
+  problem: mtu_mismatch
+  inject:
+    host_name: br2_edge
+    intf_name: eth3
+    mtu: '500'
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: interface
+      node: br2_edge
+      name: eth3
+    fault_type: mtu_mismatch
+  slice: core
+- scenario: enterprise_branch
+  problem: nat_mapping_removed_without_drain
+  inject:
+    host_name: br1_edge
+    nat_ip_a: 198.18.1.10
+    nat_ip_b: 198.18.1.11
+    source_prefix: 10.1.40.0/24
+    wan_interface: eth2
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: br1_edge
+    fault_type: nat_mapping_removed_without_drain
+  slice: core
+- scenario: isp_ta1
+  problem: ospf_acl_block
+  inject:
+    host_name: n1
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: n1
+    fault_type: ospf_acl_block
+  slice: core
+- scenario: isp_germany50
+  problem: ospf_area_misconfiguration
+  inject:
+    host_name: ulm
+  topo_size: l
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: ulm
+    fault_type: ospf_area_misconfiguration
+  slice: core
+- scenario: isp_dfn-bwin_ebgp_rtbh
+  problem: ospf_neighbor_missing
+  inject:
+    host_name: muenchen
+  topo_size: s
+  backend: kathara
+  device_profile: frr
+  root_causes:
+  - resource:
+      kind: node
+      node: muenchen
+    fault_type: ospf_neighbor_missing
+  slice: core
+- scenario: p4_dc_fabric
+  problem: p4_action_selector_member_misconfig
+  inject:
+    host_name: leaf_6
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_6
+    fault_type: p4_action_selector_member_misconfig
+  slice: core
+- scenario: p4_dc_fabric
+  problem: p4_ecmp_group_member_missing
+  inject:
+    host_name: leaf_2
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_2
+    fault_type: p4_ecmp_group_member_missing
+  slice: core
+- scenario: p4_dc_gateway
+  problem: p4_ecn_threshold_misconfiguration
+  inject:
+    bmv2_port: '4'
+    host_name: spine_1
+    intf_name: eth3
+    threshold: '1024'
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: interface
+      node: spine_1
+      name: eth3
+    fault_type: p4_ecn_threshold_misconfiguration
+  slice: core
+- scenario: p4_dc_fabric
+  problem: p4_table_entry_misconfig
+  inject:
+    host_name: leaf_3
+    observer_device: client_3_1
+    probe_dst_ip: 10.0.1.11
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_3
+    fault_type: p4_table_entry_misconfig
+  slice: core
+- scenario: p4_dc_gateway
+  problem: p4_table_entry_missing
+  inject:
+    host_name: gateway_7
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: gateway_7
+    fault_type: p4_table_entry_missing
+  slice: core
+- scenario: p4_dc_fabric
+  problem: p4_table_resource_exhaustion
+  inject:
+    host_name: leaf_1
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_1
+    fault_type: p4_table_resource_exhaustion
+  slice: core
+- scenario: p4_dc_gateway
+  problem: p4_tcam_entry_corruption
+  inject:
+    control_source: client_2
+    host_name: gateway_3
+    target_ip: 10.0.4.11
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: gateway_3
+    fault_type: p4_tcam_entry_corruption
+  slice: core
+- scenario: p4_dc_fabric
+  problem: p4runtime_partial_write
+  inject:
+    host_name: leaf_3
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_3
+    fault_type: p4runtime_partial_write
+  slice: core
+- scenario: p4_dc_fabric
+  problem: p4runtime_pipeline_mismatch
+  inject:
+    host_name: leaf_2
+    observer_device: client_2_2
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: leaf_2
+    fault_type: p4runtime_pipeline_mismatch
+  slice: core
+- scenario: llmd_lab
+  problem: receiver_resource_contention
+  inject:
+    duration: '3600'
+    host_name: client
+  root_causes:
+  - resource:
+      kind: node
+      node: client
+    fault_type: receiver_resource_contention
+  slice: core
+- scenario: sdn_l3_clos
+  problem: sdn_controller_crash
+  inject:
+    host_name: onos
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: onos
+    fault_type: sdn_controller_crash
+  slice: core
+- scenario: sdn_l3_clos
+  problem: sender_resource_contention
+  inject:
+    client_host: client_16_2
+    cpu_quota: '0.05'
+    dst_ip: 10.0.13.11
+    duration: '3600'
+    host_name: web_13
+    large_url: http://10.0.13.11/large.bin
+    small_url: http://10.0.13.11/small.bin
+    stress_cpus: '16'
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: web_13
+    fault_type: sender_resource_contention
+  slice: core
+- scenario: p4_dc_gateway
+  problem: silent_egress_packet_loss
+  inject:
+    bmv2_port: '3'
+    host_name: spine_2
+    intf_name: eth2
+    loss_basis_points: '200'
+    seed: '42'
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: interface
+      node: spine_2
+      name: eth2
+    fault_type: silent_egress_packet_loss
+  slice: core
+- scenario: enterprise_branch
+  problem: snat_port_pool_exhaustion
+  inject:
+    host_name: br4_edge
+    port_end: '40063'
+    port_start: '40000'
+    public_ip: 198.18.4.10
+    source_prefix: 10.4.40.0/24
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: br4_edge
+    fault_type: snat_port_pool_exhaustion
+  slice: core
+- scenario: sdn_l3_clos
+  problem: southbound_port_block
+  inject:
+    host_name: onos
+    southbound_port: '6653'
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: onos
+    fault_type: southbound_port_block
+  slice: core
+- scenario: sdn_l3_clos
+  problem: southbound_port_mismatch
+  inject:
+    host_name: onos
+    mismatched_port: '6633'
+    original_port: '6653'
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: onos
+    fault_type: southbound_port_mismatch
+  slice: core
+- scenario: enterprise_branch
+  problem: tcp_receive_window_limited
+  inject:
+    host_name: br1_corp_pc
+    large_url: http://10.0.20.2/large.bin
+    sender_host: hq_srv
+    sender_ip: 10.0.20.2
+    small_url: http://10.0.20.2/small.bin
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: node
+      node: br1_corp_pc
+    fault_type: tcp_receive_window_limited
+  slice: core
+- scenario: p4_dc_gateway
+  problem: tcp_syn_flood_attack
+  inject:
+    attacker_device: client_4
+    duration: '3600'
+    flows: '100'
+    rate_pps: '1000'
+    seed: '42'
+    target_ip: 10.0.1.12
+    target_port: '80'
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: client_4
+    fault_type: tcp_syn_flood_attack
+  slice: core
+- scenario: enterprise_branch
+  problem: vrf_dscp_remarking
+  inject:
+    corp_prefix: 10.0.10.0/24
+    direction: lan_to_overlay
+    dst_host: br1_corp_pc
+    host_name: hq_edge
+    intf_name: wg_br1
+    src_host: hq_corp_pc
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: interface
+      node: hq_edge
+      name: wg_br1
+    fault_type: vrf_dscp_remarking
+  slice: core
+- scenario: dc_clos
+  problem: web_dos_attack
+  inject:
+    attacker_device: client_8_3
+    host_name: web_2
+    observer_device: client_1_1
+    probe_url: http://10.0.2.11/
+  topo_size: m
+  root_causes:
+  - resource:
+      kind: node
+      node: client_8_3
+    fault_type: web_dos_attack
+  slice: core
+- scenario: enterprise_branch
+  problem: wireguard_allowed_ips_misconfiguration
+  inject:
+    host_name: br8_edge
+    intf_name: wg_hq
+    target_prefix: 10.0.20.0/24
+  topo_size: l
+  root_causes:
+  - resource:
+      kind: interface
+      node: br8_edge
+      name: wg_hq
+    fault_type: wireguard_allowed_ips_misconfiguration
+  slice: core
+- scenario: enterprise_branch
+  problem: wireguard_peer_key_misconfiguration
+  inject:
+    host_name: br2_edge
+    intf_name: wg_hq
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: interface
+      node: br2_edge
+      name: wg_dc2
+    fault_type: wireguard_peer_key_misconfiguration
+  - resource:
+      kind: interface
+      node: br2_edge
+      name: wg_hq
+    fault_type: wireguard_peer_key_misconfiguration
+  - resource:
+      kind: interface
+      node: br2_edge
+      name: wg_hq_b
+    fault_type: wireguard_peer_key_misconfiguration
+  slice: core
+- scenario: min3clos
+  problem: healthy
+  inject: {}
+  root_causes: []
+  slice: healthy
+- scenario: isp_di-yuan
+  problem: healthy
+  inject: {}
+  topo_size: s
+  igp: ospf
+  bgp_mode: ebgp
+  rpki: false
+  backend: containerlab
+  device_profile: nokia_srlinux
+  root_causes: []
+  slice: healthy
+- scenario: isp_pdh
+  problem: healthy
+  inject: {}
+  topo_size: s
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: containerlab
+  device_profile: nokia_srlinux
+  root_causes: []
+  slice: healthy
+- scenario: isp_dfn-bwin
+  problem: healthy
+  inject: {}
+  topo_size: s
+  igp: ospf
+  bgp_mode: ebgp
+  rpki: false
+  backend: containerlab
+  device_profile: nokia_srlinux
+  root_causes: []
+  slice: healthy
+- scenario: isp_pdh
+  problem: healthy
+  inject: {}
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: nokia_srlinux
+  root_causes: []
+  slice: healthy
+- scenario: isp_dfn-gwin
+  problem: healthy
+  inject: {}
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: nokia_srlinux
+  root_causes: []
+  slice: healthy
+- scenario: isp_di-yuan
+  problem: healthy
+  inject: {}
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: nokia_srlinux
+  root_causes: []
+  slice: healthy
+- scenario: isp_pdh
+  problem: healthy
+  inject: {}
+  topo_size: s
+  igp: ospf
+  bgp_mode: ebgp
+  rpki: false
+  backend: containerlab
+  device_profile: nokia_srlinux
+  root_causes: []
+  slice: healthy
+- scenario: isp_di-yuan
+  problem: healthy
+  inject: {}
+  topo_size: s
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: containerlab
+  device_profile: nokia_srlinux
+  root_causes: []
+  slice: healthy
+- scenario: enterprise_branch
+  problem: arp_acl_block
+  inject:
+    host_name: dc2_corp_pc
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: dc2_corp_pc
+    fault_type: arp_acl_block
+  slice: vendor_twin
+  backend: kathara
+  device_profile: iosxr
+  router_platform: iosxr
+  vendor_tier: C
+  base_task_id: enterprise_branch__arp_acl_b__h5f111ebb7c7b
+- scenario: enterprise_branch
+  problem: arp_acl_block
+  inject:
+    host_name: dc2_corp_pc
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: dc2_corp_pc
+    fault_type: arp_acl_block
+  slice: vendor_twin
+  backend: kathara
+  device_profile: routeros
+  router_platform: routeros
+  vendor_tier: C
+  base_task_id: enterprise_branch__arp_acl_b__h5f111ebb7c7b
+- scenario: isp_nobel-eu
+  problem: bgp_acl_block
+  inject:
+    host_name: rome
+  topo_size: m
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  root_causes:
+  - resource:
+      kind: node
+      node: rome
+    fault_type: bgp_acl_block
+  slice: vendor_twin
+  router_platform: sonic
+  vendor_tier: C
+  base_task_id: isp_nobel-eu__bgp_acl_block__hec454abf1231
+- scenario: isp_cost266
+  problem: bgp_asn_misconfig
+  inject:
+    host_name: prague
+  topo_size: l
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  root_causes:
+  - resource:
+      kind: node
+      node: prague
+    fault_type: bgp_asn_misconfig
+  slice: vendor_twin
+  router_platform: sonic
+  vendor_tier: C
+  base_task_id: isp_cost266__bgp_asn_misconf__h66ce2d3d6acc
+- scenario: isp_janos-us
+  problem: bgp_hijacking
+  inject:
+    host_name: atlanta
+    observer_host: pc_dallas
+    probe_dst_ip: 203.0.114.1
+    symptom_host: dallas
+    target_network: 203.0.114.0/24
+  topo_size: m
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  root_causes:
+  - resource:
+      kind: node
+      node: atlanta
+    fault_type: bgp_hijacking
+  slice: vendor_twin
+  router_platform: sonic
+  vendor_tier: C
+  base_task_id: isp_janos-us__bgp_hijacking__h7af973147d6e
+- scenario: isp_geant
+  problem: bgp_max_prefix_exceeded
+  inject:
+    flood_count: '120'
+    neighbor_ip: 10.0.0.35
+    peer_name: nl1_nl
+    receiver_name: de1_de
+  topo_size: m
+  igp: ospf
+  bgp_mode: ebgp
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  root_causes:
+  - resource:
+      kind: node
+      node: de1_de
+    fault_type: bgp_max_prefix_exceeded
+  - resource:
+      kind: node
+      node: nl1_nl
+    fault_type: bgp_max_prefix_exceeded
+  slice: vendor_twin
+  router_platform: sonic
+  vendor_tier: C
+  base_task_id: isp_geant__bgp_max_prefix_ex__h23d36b998665
+- scenario: isp_pioro40
+  problem: bgp_missing_route_advertisement
+  inject:
+    host_name: n9
+    peer_host: pc_n9
+    prefix: 203.0.115.0/24
+    probe_dst_ip: 203.0.115.1
+    symptom_host: n0
+  topo_size: l
+  igp: isis
+  bgp_mode: ibgp_rr
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  root_causes:
+  - resource:
+      kind: node
+      node: n9
+    fault_type: bgp_missing_route_advertisement
+  slice: vendor_twin
+  router_platform: sonic
+  vendor_tier: C
+  base_task_id: isp_pioro40__bgp_missing_rou__hfcb9e8a9a67f
+- scenario: campus_lan
+  problem: dhcp_spoofed_dns
+  inject:
+    host_name: dhcp_server
+    host_name_2: pc_1_1_1_1
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: dhcp_server
+    fault_type: dhcp_spoofed_dns
+  slice: vendor_twin
+  backend: kathara
+  device_profile: iosxr
+  router_platform: iosxr
+  vendor_tier: C
+  base_task_id: campus_lan__dhcp_spoofed_dns__h9b143597a475
+- scenario: campus_lan
+  problem: dhcp_spoofed_dns
+  inject:
+    host_name: dhcp_server
+    host_name_2: pc_1_1_1_1
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: dhcp_server
+    fault_type: dhcp_spoofed_dns
+  slice: vendor_twin
+  backend: kathara
+  device_profile: routeros
+  router_platform: routeros
+  vendor_tier: C
+  base_task_id: campus_lan__dhcp_spoofed_dns__h9b143597a475
+- scenario: isp_janos-us-ca
+  problem: icmp_acl_block
+  inject:
+    host_name: pc_toronto
+  topo_size: l
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  root_causes:
+  - resource:
+      kind: node
+      node: pc_toronto
+    fault_type: icmp_acl_block
+  slice: vendor_twin
+  router_platform: sonic
+  vendor_tier: C
+  base_task_id: isp_janos-us-ca__icmp_acl_bl__h374fa5d2b8e3
+- scenario: isp_abilene
+  problem: icmp_frag_needed_filter_misconfiguration
+  inject:
+    host_name: atlam5
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: iosxr
+  root_causes:
+  - resource:
+      kind: node
+      node: atlam5
+    fault_type: icmp_frag_needed_filter_misconfiguration
+  slice: vendor_twin
+  router_platform: iosxr
+  vendor_tier: C
+  base_task_id: isp_abilene__icmp_frag_neede__h15f087697199
+- scenario: isp_abilene
+  problem: icmp_frag_needed_filter_misconfiguration
+  inject:
+    host_name: atlam5
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: routeros
+  root_causes:
+  - resource:
+      kind: node
+      node: atlam5
+    fault_type: icmp_frag_needed_filter_misconfiguration
+  slice: vendor_twin
+  router_platform: routeros
+  vendor_tier: C
+  base_task_id: isp_abilene__icmp_frag_neede__h15f087697199
+- scenario: isp_abilene
+  problem: icmp_frag_needed_filter_misconfiguration
+  inject:
+    host_name: atlam5
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  root_causes:
+  - resource:
+      kind: node
+      node: atlam5
+    fault_type: icmp_frag_needed_filter_misconfiguration
+  slice: vendor_twin
+  router_platform: sonic
+  vendor_tier: C
+  base_task_id: isp_abilene__icmp_frag_neede__h15f087697199
+- scenario: isp_dfn-bwin
+  problem: link_down
+  inject:
+    host_name: berlin
+    intf_name: eth7
+    peer_host: pc_nuernberg
+    probe_dst_ip: 10.254.0.34
+    symptom_host: pc_berlin
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: iosxr
+  root_causes:
+  - resource:
+      kind: link
+      name: berlin:eth7--nuernberg:eth0
+    fault_type: link_down
+  slice: vendor_twin
+  router_platform: iosxr
+  vendor_tier: C
+  base_task_id: isp_dfn-bwin__link_down__s__habd343c6ffb8
+- scenario: campus_lan
+  problem: load_balancer_overload
+  inject:
+    backend_cpu_host: backend_web_0
+    backend_probe_host: load_balancer
+    backend_url: http://20.200.0.2/small
+    client_host: pc_1_1_1_1
+    concurrency: '200'
+    control_url: http://web0.local/small
+    cpu_quota: '0.2'
+    duration_sec: '300'
+    host_name: load_balancer
+    load_client_hosts: pc_2_1_1_1
+    load_workers: '4'
+    probe_concurrency: '4'
+    probe_requests: '60'
+    vip_url: http://web99.local/small
+    warmup_sec: '5'
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: load_balancer
+    fault_type: load_balancer_overload
+  slice: vendor_twin
+  backend: kathara
+  device_profile: iosxr
+  router_platform: iosxr
+  vendor_tier: C
+  base_task_id: campus_lan__load_balancer_ov__h3e3af67de17f
+- scenario: campus_lan
+  problem: load_balancer_overload
+  inject:
+    backend_cpu_host: backend_web_0
+    backend_probe_host: load_balancer
+    backend_url: http://20.200.0.2/small
+    client_host: pc_1_1_1_1
+    concurrency: '200'
+    control_url: http://web0.local/small
+    cpu_quota: '0.2'
+    duration_sec: '300'
+    host_name: load_balancer
+    load_client_hosts: pc_2_1_1_1
+    load_workers: '4'
+    probe_concurrency: '4'
+    probe_requests: '60'
+    vip_url: http://web99.local/small
+    warmup_sec: '5'
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: load_balancer
+    fault_type: load_balancer_overload
+  slice: vendor_twin
+  backend: kathara
+  device_profile: routeros
+  router_platform: routeros
+  vendor_tier: C
+  base_task_id: campus_lan__load_balancer_ov__h3e3af67de17f
+- scenario: enterprise_branch
+  problem: nat_mapping_removed_without_drain
+  inject:
+    host_name: br1_edge
+    nat_ip_a: 198.18.1.10
+    nat_ip_b: 198.18.1.11
+    source_prefix: 10.1.40.0/24
+    wan_interface: eth2
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: br1_edge
+    fault_type: nat_mapping_removed_without_drain
+  slice: vendor_twin
+  backend: kathara
+  device_profile: iosxr
+  router_platform: iosxr
+  vendor_tier: C
+  base_task_id: enterprise_branch__nat_mappi__h9c79300c50ef
+- scenario: enterprise_branch
+  problem: nat_mapping_removed_without_drain
+  inject:
+    host_name: br1_edge
+    nat_ip_a: 198.18.1.10
+    nat_ip_b: 198.18.1.11
+    source_prefix: 10.1.40.0/24
+    wan_interface: eth2
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: node
+      node: br1_edge
+    fault_type: nat_mapping_removed_without_drain
+  slice: vendor_twin
+  backend: kathara
+  device_profile: routeros
+  router_platform: routeros
+  vendor_tier: C
+  base_task_id: enterprise_branch__nat_mappi__h9c79300c50ef
+- scenario: isp_ta1
+  problem: ospf_acl_block
+  inject:
+    host_name: n1
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  root_causes:
+  - resource:
+      kind: node
+      node: n1
+    fault_type: ospf_acl_block
+  slice: vendor_twin
+  router_platform: sonic
+  vendor_tier: C
+  base_task_id: isp_ta1__ospf_acl_block__m__hee99857acb83
+- scenario: isp_germany50
+  problem: ospf_area_misconfiguration
+  inject:
+    host_name: ulm
+  topo_size: l
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  root_causes:
+  - resource:
+      kind: node
+      node: ulm
+    fault_type: ospf_area_misconfiguration
+  slice: vendor_twin
+  router_platform: sonic
+  vendor_tier: C
+  base_task_id: isp_germany50__ospf_area_mis__he78385e65cae
+- scenario: enterprise_branch
+  problem: vrf_dscp_remarking
+  inject:
+    corp_prefix: 10.0.10.0/24
+    direction: lan_to_overlay
+    dst_host: br1_corp_pc
+    host_name: hq_edge
+    intf_name: wg_br1
+    src_host: hq_corp_pc
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: interface
+      node: hq_edge
+      name: wg_br1
+    fault_type: vrf_dscp_remarking
+  slice: vendor_twin
+  backend: kathara
+  device_profile: iosxr
+  router_platform: iosxr
+  vendor_tier: C
+  base_task_id: enterprise_branch__vrf_dscp__hd3bcf0bf81a9
+- scenario: enterprise_branch
+  problem: vrf_dscp_remarking
+  inject:
+    corp_prefix: 10.0.10.0/24
+    direction: lan_to_overlay
+    dst_host: br1_corp_pc
+    host_name: hq_edge
+    intf_name: wg_br1
+    src_host: hq_corp_pc
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: interface
+      node: hq_edge
+      name: wg_br1
+    fault_type: vrf_dscp_remarking
+  slice: vendor_twin
+  backend: kathara
+  device_profile: routeros
+  router_platform: routeros
+  vendor_tier: C
+  base_task_id: enterprise_branch__vrf_dscp__hd3bcf0bf81a9
+- scenario: enterprise_branch
+  problem: wireguard_peer_key_misconfiguration
+  inject:
+    host_name: br2_edge
+    intf_name: wg_hq
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: interface
+      node: br2_edge
+      name: wg_dc2
+    fault_type: wireguard_peer_key_misconfiguration
+  - resource:
+      kind: interface
+      node: br2_edge
+      name: wg_hq
+    fault_type: wireguard_peer_key_misconfiguration
+  - resource:
+      kind: interface
+      node: br2_edge
+      name: wg_hq_b
+    fault_type: wireguard_peer_key_misconfiguration
+  slice: vendor_twin
+  backend: kathara
+  device_profile: iosxr
+  router_platform: iosxr
+  vendor_tier: C
+  base_task_id: enterprise_branch__wireguard__hde3f6159c110
+- scenario: enterprise_branch
+  problem: wireguard_peer_key_misconfiguration
+  inject:
+    host_name: br2_edge
+    intf_name: wg_hq
+  topo_size: s
+  root_causes:
+  - resource:
+      kind: interface
+      node: br2_edge
+      name: wg_dc2
+    fault_type: wireguard_peer_key_misconfiguration
+  - resource:
+      kind: interface
+      node: br2_edge
+      name: wg_hq
+    fault_type: wireguard_peer_key_misconfiguration
+  - resource:
+      kind: interface
+      node: br2_edge
+      name: wg_hq_b
+    fault_type: wireguard_peer_key_misconfiguration
+  slice: vendor_twin
+  backend: kathara
+  device_profile: routeros
+  router_platform: routeros
+  vendor_tier: C
+  base_task_id: enterprise_branch__wireguard__hde3f6159c110

@@ -19,6 +19,10 @@ failure:
         kind: node
         node: amsterdam
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: athens
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -34,6 +38,10 @@ failure:
     - resource:
         kind: node
         node: athens
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -51,6 +59,10 @@ failure:
         kind: node
         node: barcelona
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -66,6 +78,10 @@ failure:
     - resource:
         kind: node
         node: belgrade
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -83,6 +99,10 @@ failure:
         kind: node
         node: berlin
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -98,6 +118,10 @@ failure:
     - resource:
         kind: node
         node: birmingham
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -115,6 +139,10 @@ failure:
         kind: node
         node: bordeaux
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -130,6 +158,10 @@ failure:
     - resource:
         kind: node
         node: brussels
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: athens
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -147,6 +179,10 @@ failure:
         kind: node
         node: budapest
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -162,6 +198,10 @@ failure:
     - resource:
         kind: node
         node: copenhagen
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -179,6 +219,10 @@ failure:
         kind: node
         node: dublin
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -194,6 +238,10 @@ failure:
     - resource:
         kind: node
         node: dusseldorf
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -211,6 +259,10 @@ failure:
         kind: node
         node: frankfurt
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -226,6 +278,10 @@ failure:
     - resource:
         kind: node
         node: glasgow
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: athens
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -243,6 +299,10 @@ failure:
         kind: node
         node: hamburg
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: athens
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -258,6 +318,10 @@ failure:
     - resource:
         kind: node
         node: helsinki
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -275,6 +339,10 @@ failure:
         kind: node
         node: krakow
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -290,6 +358,10 @@ failure:
     - resource:
         kind: node
         node: lisbon
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -307,6 +379,10 @@ failure:
         kind: node
         node: london
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: athens
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -322,6 +398,10 @@ failure:
     - resource:
         kind: node
         node: lyon
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -339,6 +419,10 @@ failure:
         kind: node
         node: madrid
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -354,6 +438,10 @@ failure:
     - resource:
         kind: node
         node: marseille
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -371,6 +459,10 @@ failure:
         kind: node
         node: milan
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -386,6 +478,10 @@ failure:
     - resource:
         kind: node
         node: munich
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -403,6 +499,10 @@ failure:
         kind: node
         node: oslo
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -418,6 +518,10 @@ failure:
     - resource:
         kind: node
         node: palermo
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -435,6 +539,10 @@ failure:
         kind: node
         node: paris
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -450,6 +558,10 @@ failure:
     - resource:
         kind: node
         node: prague
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -467,6 +579,10 @@ failure:
         kind: node
         node: rome
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -482,6 +598,10 @@ failure:
     - resource:
         kind: node
         node: seville
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -499,6 +619,10 @@ failure:
         kind: node
         node: sofia
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -514,6 +638,10 @@ failure:
     - resource:
         kind: node
         node: stockholm
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -531,6 +659,10 @@ failure:
         kind: node
         node: strasbourg
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -546,6 +678,10 @@ failure:
     - resource:
         kind: node
         node: vienna
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -563,6 +699,10 @@ failure:
         kind: node
         node: warsaw
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -579,6 +719,10 @@ failure:
         kind: node
         node: zagreb
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -594,6 +738,10 @@ failure:
     - resource:
         kind: node
         node: zurich
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -611,6 +759,10 @@ failure:
         kind: node
         node: amsterdam
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: athens
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -626,6 +778,10 @@ failure:
     - resource:
         kind: node
         node: athens
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -643,6 +799,10 @@ failure:
         kind: node
         node: barcelona
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -658,6 +818,10 @@ failure:
     - resource:
         kind: node
         node: belgrade
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -675,6 +839,10 @@ failure:
         kind: node
         node: berlin
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -690,6 +858,10 @@ failure:
     - resource:
         kind: node
         node: birmingham
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -707,6 +879,10 @@ failure:
         kind: node
         node: bordeaux
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -722,6 +898,10 @@ failure:
     - resource:
         kind: node
         node: brussels
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: athens
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -739,6 +919,10 @@ failure:
         kind: node
         node: budapest
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -754,6 +938,10 @@ failure:
     - resource:
         kind: node
         node: copenhagen
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -771,6 +959,10 @@ failure:
         kind: node
         node: dublin
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -786,6 +978,10 @@ failure:
     - resource:
         kind: node
         node: dusseldorf
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -803,6 +999,10 @@ failure:
         kind: node
         node: frankfurt
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -818,6 +1018,10 @@ failure:
     - resource:
         kind: node
         node: glasgow
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: athens
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -835,6 +1039,10 @@ failure:
         kind: node
         node: hamburg
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: athens
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -850,6 +1058,10 @@ failure:
     - resource:
         kind: node
         node: helsinki
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -867,6 +1079,10 @@ failure:
         kind: node
         node: krakow
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -882,6 +1098,10 @@ failure:
     - resource:
         kind: node
         node: lisbon
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -899,6 +1119,10 @@ failure:
         kind: node
         node: london
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: athens
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -914,6 +1138,10 @@ failure:
     - resource:
         kind: node
         node: lyon
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -931,6 +1159,10 @@ failure:
         kind: node
         node: madrid
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -946,6 +1178,10 @@ failure:
     - resource:
         kind: node
         node: marseille
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -963,6 +1199,10 @@ failure:
         kind: node
         node: milan
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -978,6 +1218,10 @@ failure:
     - resource:
         kind: node
         node: munich
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -995,6 +1239,10 @@ failure:
         kind: node
         node: oslo
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -1010,6 +1258,10 @@ failure:
     - resource:
         kind: node
         node: palermo
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -1027,6 +1279,10 @@ failure:
         kind: node
         node: paris
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -1042,6 +1298,10 @@ failure:
     - resource:
         kind: node
         node: prague
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -1059,6 +1319,10 @@ failure:
         kind: node
         node: rome
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -1074,6 +1338,10 @@ failure:
     - resource:
         kind: node
         node: seville
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -1091,6 +1359,10 @@ failure:
         kind: node
         node: sofia
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -1106,6 +1378,10 @@ failure:
     - resource:
         kind: node
         node: stockholm
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -1123,6 +1399,10 @@ failure:
         kind: node
         node: strasbourg
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -1138,6 +1418,10 @@ failure:
     - resource:
         kind: node
         node: vienna
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
@@ -1155,6 +1439,10 @@ failure:
         kind: node
         node: warsaw
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -1171,6 +1459,10 @@ failure:
         kind: node
         node: zagreb
       fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
+      fault_type: ospf_duplicate_router_id
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -1186,4 +1478,8 @@ failure:
     - resource:
         kind: node
         node: zurich
+      fault_type: ospf_duplicate_router_id
+    - resource:
+        kind: node
+        node: amsterdam
       fault_type: ospf_duplicate_router_id

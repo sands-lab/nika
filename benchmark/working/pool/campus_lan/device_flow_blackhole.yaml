@@ -9,7 +9,7 @@ failure:
       load_mbps: 1.0
     inject:
       forwarding_device: server_access_router
-      intf_name: eth1
+      intf_name: eth4
       seed: '42'
     root_causes:
     - resource:
@@ -23,7 +23,7 @@ failure:
       load_mbps: 1.0
     inject:
       forwarding_device: server_access_router
-      intf_name: eth1
+      intf_name: eth2
       seed: '42'
     root_causes:
     - resource:
@@ -37,7 +37,7 @@ failure:
       load_mbps: 1.0
     inject:
       forwarding_device: server_access_router
-      intf_name: eth1
+      intf_name: eth3
       seed: '42'
     root_causes:
     - resource:
@@ -50,7 +50,7 @@ failure:
       load_mbps: 1.0
     inject:
       forwarding_device: server_access_router
-      intf_name: eth1
+      intf_name: eth3
       seed: '42'
     root_causes:
     - resource:
