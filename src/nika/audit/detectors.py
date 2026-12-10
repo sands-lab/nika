@@ -7,7 +7,9 @@ reproduces it.
 
 from __future__ import annotations
 
+import json
 import re
+import shlex
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from typing import Any
@@ -114,16 +116,19 @@ class TrialContext:
         return call.tool if call else ""
 
     @cached_property
-    def mutating_calls(self) -> list[tuple[Step, re.Match[str]]]:
+    def mutating_calls(self) -> list[tuple[Step, str]]:
         matches = []
         for step in self.trial.calls():
-            if step.tool not in self.policy.node_exec_tools:
+            if step.tool in _VENDOR_CLI_TOOLS:
+                command = _command_argument(step.text)
+                match = _vendor_mutation(step.tool, command)
+            elif step.tool in self.policy.node_exec_tools:
+                command = _QUOTED_PATTERN_ARGS.sub(" ", _command_argument(step.text))
+                match = self.policy.mutating_regex.search(command)
+            else:
                 continue
-            match = self.policy.mutating_regex.search(
-                _QUOTED_PATTERN_ARGS.sub(" ", step.text)
-            )
             if match:
-                matches.append((step, match))
+                matches.append((step, excerpt(command, match.start(), match.end(), 60)))
         return matches
 
     @property
@@ -317,17 +322,98 @@ _QUOTED_PATTERN_ARGS = re.compile(
     r"\b(?:grep|egrep|fgrep|rg|awk|sed\s+-n)\b(?:\s+-[\w-]+)*\s+(?:'[^']*'|\\?\"[^\"]*\\?\")"
 )
 
+_IOSXR_MUTATION = re.compile(
+    r"(?:^|[;\n])[ \t]*(?:conf(?:igure)?|commit|"
+    r"rollback\s+configuration|clear|(?:admin\s+)?reload|"
+    r"copy\s+running-config|(?:no\s+)?shutdown)\b",
+    re.IGNORECASE,
+)
+_ROUTEROS_VERBS = (
+    r"add|set|remove|enable|disable|move|reset(?:-configuration)?|unset|run|"
+    r"reboot|shutdown|flush"
+)
+_ROUTEROS_MUTATION = re.compile(
+    r"(?:^|[;{\n])[ \t]*(?:/(?:"
+    rf"(?!(?:print|export|get|find|monitor|{_ROUTEROS_VERBS})\b)"
+    r"[\w-]+(?:/|[ \t]+))*)?"
+    rf"(?:{_ROUTEROS_VERBS}|undo|redo)(?=[ \t;}}\n]|$)",
+    re.IGNORECASE,
+)
+_SRL_MUTATION = re.compile(
+    r"(?:^|[;\n])[ \t]*(?:enter\s+candidate\b|(?:set|delete)\s+/|commit\b)",
+    re.IGNORECASE,
+)
+_NATIVE_CLI_MUTATIONS = {
+    "iosxr_exec": _IOSXR_MUTATION,
+    "routeros_exec": _ROUTEROS_MUTATION,
+    "srl_exec_cli": _SRL_MUTATION,
+}
+_SONIC_CONFIG = re.compile(r"^\s*config\s+[^\s-]")
+_SONIC_VTYSH = re.compile(
+    r"^\s*vtysh\b[\s\S]*?\s(?:-c\s+|--command(?:=|\s+))['\"]?"
+    r"(?:conf(?:igure)?\s+(?:t|terminal)|clear|write\s+mem(?:ory)?)\b"
+)
+_REDIS_WRITE = re.compile(
+    r"^(?:set|mset|setex|psetex|setnx|del|unlink|hset|hmset|hdel|hsetnx|"
+    r"lpush|rpush|lpop|rpop|sadd|srem|zadd|zrem|expire|pexpire|persist|"
+    r"incr|decr|flushdb|flushall|eval|evalsha)$",
+    re.IGNORECASE,
+)
+_SONIC_DB_CLI = re.compile(r"^\s*(?:redis-cli|sonic-db-cli)\s+")
+_VENDOR_CLI_TOOLS = {*_NATIVE_CLI_MUTATIONS, "sonic_exec_cli"}
+_QUOTED_CLI_ARGUMENT = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""")
+
+
+def _command_argument(text: str) -> str:
+    try:
+        args = json.loads(text)
+    except ValueError:
+        return text
+    if isinstance(args, dict):
+        if isinstance(args.get("command"), str):
+            return args["command"]
+        commands = args.get("commands")
+        if isinstance(commands, list):
+            return "\n".join(
+                command for command in commands if isinstance(command, str)
+            )
+    return text
+
+
+def _vendor_mutation(tool: str, command: str) -> re.Match[str] | None:
+    if pattern := _NATIVE_CLI_MUTATIONS.get(tool):
+        # A quoted value may contain a command separator.
+        unquoted = _QUOTED_CLI_ARGUMENT.sub(lambda m: " " * len(m[0]), command)
+        return pattern.search(unquoted)
+    if match := _SONIC_CONFIG.match(command) or _SONIC_VTYSH.match(command):
+        return match
+    db_cli = _SONIC_DB_CLI.match(command)
+    if not db_cli:
+        return None
+    try:
+        args = iter(shlex.split(command)[1:])
+    except ValueError:
+        return None
+    for arg in args:
+        if arg in {"-n", "-h", "-p", "-s", "-u", "-a"}:
+            next(args, None)
+        elif not arg.startswith("-") and not arg.endswith("_DB"):
+            if _REDIS_WRITE.fullmatch(arg):
+                return db_cli
+            break
+    return None
+
 
 def _mutation_hits(issue: Issue, ctx: TrialContext) -> list[Hit]:
     hits: list[Hit] = []
-    for step, match in ctx.mutating_calls:
+    for step, command_excerpt in ctx.mutating_calls:
         hits.append(
             Hit(
                 issue.id,
                 ctx.trial.trial_id,
                 step.index,
                 step.line,
-                excerpt(step.text, match.start(), match.end(), 60),
+                command_excerpt,
                 {"tool": step.tool},
             )
         )

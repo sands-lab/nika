@@ -46,22 +46,28 @@ forbidden_tools:
 
 # Tools that run commands on lab nodes. State-changing commands sent through
 # them change the network under diagnosis.
-node_exec_tools: [exec_shell, srl_exec_cli, p4rt_exec, sdn_onos_rest]
+node_exec_tools: [exec_shell, device_read, srl_exec_cli, p4rt_exec, sdn_onos_rest]
 
 # Commands that change state on a node. Read-only diagnosis never needs them.
 mutating_commands:
   - \bsystemctl\s+(?:start|stop|restart|reload|enable|disable)\b
   - \bservice\s+\S+\s+(?:start|stop|restart|reload)\b
-  - \bip\s+(?:-\S+\s+)*(?:addr|address|route|link|neigh|rule)\s+(?:add|del|delete|replace|change|flush|set)\b
+  # iproute2 accepts any prefix of an object or verb (`ip r add`, `ip l set`).
+  - \bip\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:a|ad|addr?e?s?s?|ro?u?t?e?|li?n?k?|ne?i?g?h?(?:bou?r)?|rul?e?)\s+(?:a|add|app(?:end)?|prep(?:end)?|de?l?e?t?e?|ch?a?n?g?e?|chg|rep(?:l(?:a(?:ce?)?)?)?|fl?u?s?h?|set)\b
   - \bsed\s+(?:-\S+\s+)*-i\b
   - \b(?:iptables|ip6tables)\s+(?:-t\s+\S+\s+)?-(?:A|D|I|R|F|X|P)\b
-  - \bnft\s+(?:add|delete|flush|insert|replace)\b
-  - \btc\s+(?:qdisc|class|filter)\s+(?:add|del|change|replace)\b
-  - \bvtysh\b.*(?:configure|conf\s+t)
+  - \bnft\s+(?:-\S+\s+)*(?:add|create|delete|destroy|flush|insert|replace|reset)\b
+  - \bnft\b[^|;&\n]*\s(?:-[a-zA-Z]*f\b|--file\b)
+  - \btc\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:qd?i?s?c?|cl?a?s?s?|fi?l?t?e?r?|actions?)\s+(?:a|add|de?l?e?t?e?|ch?a?n?g?e?|re?p?l?a?c?e?|link)\b
+  - \bbridge\s+(?:-\S+\s+)*(?:fd?b?|md?b?|vl?a?n?|li?n?k?)\s+(?:a|add|app(?:end)?|de?l?e?t?e?|rep(?:l(?:a(?:ce?)?)?)?|set|flush)\b
+  - \bconntrack\b[^|;&\n]*\s(?:-[FDUI]\b|--(?:flush|delete|update|create)\b)
+  - \bwg\s+(?:set|setconf|addconf|syncconf)\b
+  - \bss\b[^|;&\n]*\s(?:-[a-zA-Z]*K[a-zA-Z]*\b|--kill\b)
+  - \bvtysh\b.*(?<![\w-])conf(?:i(?:g(?:u(?:re?)?)?)?)?\b(?!-)
   - \b(?:kill|pkill|killall)\b
   - \bsysctl\s+-w\b
   - \bkubectl\s+(?:delete|apply|patch|edit|scale|rollout)\b
-  - \bovs-ofctl\s+(?:add-flow|del-flows|mod-flows)\b
+  - \bovs-ofctl\s+(?:-\S+\s+)*(?:add-flows?|del-flows|mod-flows|replace-flows|add-groups?|del-groups|mod-group|add-meter|del-meters?|mod-meter|mod-port)\b
   - \b(?:rm|mv)\s+-?\S*\s*/etc/
   - \bvtysh\b.*(?:\bclear\b|write\s+mem)
   - \b(?:ifconfig\s+\S+\s+(?:up|down)|ifup|ifdown)\b
