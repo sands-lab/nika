@@ -177,11 +177,15 @@ To see what CI exercised for a changed task, find the failure jobs whose `NIKA_C
 
 If the test passed, the check injected the task's own failure settings only if all of these hold:
 
-* `scenario` is the task's environment and `topo_size` is the task's topology size, or `s` when the task sets none.
+* `scenario` is the task's environment, and `topo_size` and any `-s` option in `env_run_args` match the topology size the task deploys, which is the environment's default when the task sets none; an environment without size options can log an empty `topo_size`.
 * `env_run_args` holds `nika env run` options, such as `-s` for the topology size, `--backend`, `--device-profile`, or `--igp`; `uv run nika env run --help` lists them. Each option it sets equals the task's value, and each option it omits uses the environment's default in the task too.
-* `inject_params` is present, and with any `param_overrides` applied on top it equals the task's `inject` mapping. Without `inject_params`, the check generated its own parameters from `inject_seed`.
+* The check's final injection parameters equal the task's `inject` mapping. CI starts from `inject_params`, or generates parameters from `inject_seed` when that field is absent, and then applies `param_overrides`. The log does not record the result. Generated parameters depend on the code, so print them in a worktree at the CI run's commit, created as in [Rerun a CI failure check](#rerun-a-ci-failure-check), with the `NIKA_CI_FAILURE_CASE` value saved to `case.json`:
 
-If any of these does not hold, the log does not establish that CI used the task's settings; treat the check as representative. This includes every task without an `inject` mapping, because the check's injection parameters then do not come from the task. Even a full match shows only what the check exercised, not the task's traffic, schedule, or other settings. In every case, to verify the complete task, follow [Test a changed task as written](#test-a-changed-task-as-written). [`tests/ci/failure_cases.py`](../../tests/ci/failure_cases.py) defines how CI builds a check from a task.
+  ```shell
+  uv run python -c "import json; from tests.ci.failure_cases import case_from_dict; from tests.support.failure_e2e import _resolve_params; print(_resolve_params(case_from_dict(json.load(open('case.json')))))"
+  ```
+
+If any of these does not hold, the log does not establish that CI used the task's settings; treat the check as representative. This includes every scheduled task, because CI does not read the injection parameters in its `schedule.events`. Even a full match shows only what the check exercised, not the task's traffic, schedule, or other settings. In every case, to verify the complete task, follow [Test a changed task as written](#test-a-changed-task-as-written). [`tests/ci/failure_cases.py`](../../tests/ci/failure_cases.py) defines how CI builds a check from a task.
 
 The run summary lists the planned pairs, failures for which the planner found no eligible check (for example, those whose environments all need a licensed vendor image), and checks left out by the planner's limit. A planned job can still skip its test, for example when the runner cannot create Linux VRF devices; the job's pytest output shows whether the check ran.
 
