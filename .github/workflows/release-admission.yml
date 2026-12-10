@@ -1,0 +1,113 @@
+name: Release admission
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Repository directory containing dev.yaml and test.yaml
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - 'benchmark/releases/**'
+      - 'benchmark/candidates/**'
+  push:
+    tags: ['benchmark-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-admission-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  admission:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, nika-audit]
+    timeout-minutes: 1440
+    env:
+      AUDIT: /workspace/nika-admission/${{ github.run_id }}-${{ github.run_attempt }}
+      DISPATCH_DIR: ${{ inputs.candidate }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select candidate splits
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p "$AUDIT"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            candidate=$DISPATCH_DIR
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            mapfile -t dirs < <(git diff --name-only "$BASE" HEAD -- benchmark/releases benchmark/candidates | cut -d/ -f1-3 | sort -u)
+            [[ ${#dirs[@]} == 1 ]]
+            candidate=${dirs[0]}
+          else
+            candidate=benchmark/releases/${GITHUB_REF_NAME#benchmark-}
+          fi
+          [[ "$candidate" =~ ^benchmark/(releases|candidates)/[a-zA-Z0-9._-]+$ ]]
+          [[ -f "$candidate/dev.yaml" && -f "$candidate/test.yaml" ]]
+          echo "CANDIDATE=$candidate" >> "$GITHUB_ENV"
+          echo "NIKA_AUDIT_RESULTS_DIR=$AUDIT/live" >> "$GITHUB_ENV"
+          echo "NIKA_RESULT_DIR=$AUDIT/sessions" >> "$GITHUB_ENV"
+          echo "NIKA_STATE_DIR=$AUDIT/state" >> "$GITHUB_ENV"
+      - name: Verify stored configurations and static contracts
+        run: |
+          docker pull "$(uv run python -c 'from nika.validation.netkat.verifier import KATCH_IMAGE; print(KATCH_IMAGE)')" > "$AUDIT/katch.log" 2>&1
+          uv run --extra batfish --extra netlab python -m scripts.benchmark_audit.static_gate \
+            --cases-file "$CANDIDATE/dev.yaml" --cases-file "$CANDIDATE/test.yaml" \
+            --output "$AUDIT/static" > "$AUDIT/static.log" 2>&1
+      - name: Run live admission
+        run: |
+          uv run --extra batfish python -m scripts.benchmark_audit.matrix \
+            --cases-file "$CANDIDATE/dev.yaml" --cases-file "$CANDIDATE/test.yaml" \
+            --static "$AUDIT/static/static.json" --output "$AUDIT/admission.json" > "$AUDIT/live.log" 2>&1
+      - name: Validate receipt and freeze candidate
+        run: |
+          uv run python - > "$AUDIT/freeze.log" 2>&1 <<'PY'
+          import os
+          from pathlib import Path
+          from nika.workflows.benchmark.release import freeze_split_release
+          candidate = Path(os.environ["CANDIDATE"])
+          audit = Path(os.environ["AUDIT"])
+          freeze_split_release(version=candidate.name, source_dir=candidate,
+                               admission_path=audit / "admission.json", out_dir=audit / "frozen")
+          PY
+      - name: Record failed admission
+        if: failure()
+        run: |
+          mkdir -p "$AUDIT"
+          uv run python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ["AUDIT"])
+          logs = {p.name: hashlib.file_digest(p.open("rb"), "sha256").hexdigest()
+                  for p in sorted(root.glob("*.log"))}
+          (root / "failure.json").write_text(json.dumps({"verdict":"fail","logs_sha256":logs}))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: release-admission
+          path: |
+            ${{ env.AUDIT }}/admission.json
+            ${{ env.AUDIT }}/failure.json
+            ${{ env.AUDIT }}/frozen/
+      - name: Close admission sessions and remove the workspace
+        if: always()
+        shell: bash
+        run: |
+          set -u
+          # A cancelled or timed-out job skips live admission's own cleanup.
+          if [[ -d "$AUDIT/state" ]]; then
+            export NIKA_STATE_DIR="$AUDIT/state"
+            uv run nika session ps 2>/dev/null | grep -oE '^[0-9]{8}-[0-9]{6}-[^[:space:]]+' |
+              while read -r session_id; do
+                uv run nika session close --session_id "$session_id" --yes < /dev/null || true
+              done
+          fi
+          rm -rf -- "$AUDIT"

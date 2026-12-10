@@ -17,6 +17,7 @@ import multiprocessing
 import os
 import time
 import traceback
+import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import IO, Any
@@ -27,9 +28,26 @@ from scripts.benchmark_audit.environment import (
     StageResult,
     identity_from_row,
 )
-from scripts.benchmark_audit.live import audit_case, declared_probe
-from scripts.benchmark_audit.provenance import provenance_current
-from nika.config import RUNTIME_DIR
+from scripts.benchmark_audit.live import (
+    audit_case,
+    declared_probe,
+    load_neighbor_environment,
+    neighbor_stage,
+)
+from scripts.benchmark_audit.provenance import (
+    AuditProvenance,
+    provenance_current,
+    record_image_ids,
+)
+from nika.workflows.benchmark.admission_receipt import (
+    AdmissionReceipt,
+    CaseVerdict,
+    case_id,
+    evidence_digest,
+)
+from nika.workflows.benchmark.load_config import load_benchmark_yaml
+from nika.workflows.benchmark.multi_fault import row_problems
+from nika.config import BENCHMARK_VERSION, RUNTIME_DIR
 from nika.net_env.net_env_pool import (
     scenario_fixed_topo_size,
 )
@@ -50,6 +68,7 @@ _ROW_KEYS = (
     "backend",
     "device_profile",
     "traffic",
+    "telemetry",
 )
 
 
@@ -59,13 +78,13 @@ RESULTS_DIR = Path(
 )
 
 
-def _release_rows() -> list[dict[str, Any]]:
+def _release_rows(release) -> list[dict[str, Any]]:
     from nika.workflows.benchmark.release import load_release
 
     return [
         row
         for split in ("dev", "test")
-        for row in load_release("0.2.0", split=split).cases
+        for row in load_release(release, split=split).cases
     ]
 
 
@@ -88,10 +107,26 @@ def _copy_row(row: dict[str, Any]) -> dict[str, Any]:
     return copied
 
 
-def audit_plan() -> list[dict[str, Any]]:
+def audit_plan(release=None, cases_file=None) -> list[dict[str, Any]]:
     """Return each concrete case from the frozen release exactly once."""
-    rows = [_copy_row(row) for row in _release_rows()]
-    seen: set[tuple[str, ...]] = set()
+    source = (
+        [row for path in cases_file for row in load_benchmark_yaml(path)]
+        if cases_file
+        else _release_rows(release or BENCHMARK_VERSION)
+    )
+    rows = []
+    for row in source:
+        concrete = _copy_row(row)
+        if (
+            len(row_problems(row)) > 1
+            or case_id(concrete) != case_id(row)
+            or row.get("schedule")
+        ):
+            raise ValueError(
+                "Live admission requires a single concrete fault or healthy task"
+            )
+        rows.append(concrete)
+    seen: set[str] = set()
     plan: list[dict[str, Any]] = []
     for row in rows:
         key = identity_from_row(row).key()
@@ -128,6 +163,10 @@ def result_current(
         record = json.loads(path.read_text(encoding="utf-8"))
         audit = CaseAudit.model_validate(record["audit"])
     except (ValueError, KeyError, TypeError):
+        return False
+    if ("_shared" in row or "_reverse" in row) and record.get("plan") != plan_digest(
+        row
+    ):
         return False
     provenance = audit.provenance
     probe = (
@@ -333,11 +372,14 @@ def run_audit_row(row: dict[str, Any]) -> dict[str, Any]:
         started = time.monotonic()
         error: str | None = None
         try:
-            audit = audit_case(row)
+            audit = audit_case(
+                row, reverse=row.get("_reverse", ()), shared=row.get("_shared", {})
+            )
         except Exception as exc:  # noqa: BLE001 - one case must not stop the matrix
             error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=8)}"
             audit = _failed_audit(row, f"{type(exc).__name__}: {exc}")
     return {
+        "plan": plan_digest(row),
         "audit": audit.model_dump(mode="json"),
         "diagnosis": diagnose(audit, None if error is None else error),
         "elapsed_sec": round(time.monotonic() - started, 1),
@@ -359,8 +401,151 @@ def _store(row: dict[str, Any], repeat: int, record: dict[str, Any]) -> None:
     )
 
 
+def plan_digest(row):
+    return evidence_digest(
+        [
+            sorted(identity_from_row(other).key() for other in row.get("_reverse", ())),
+            row.get("_shared", {}),
+        ]
+    )
+
+
+def share_neighbors(rows):
+    """Route observations from selected labs with overlapping injection targets."""
+    from collections import defaultdict
+
+    from nika.problems.rca.inventory import iter_link_termination_points, parse_endpoint
+    from scripts.benchmark_audit.confusable import neighbors
+
+    by_deployment = defaultdict(list)
+    links_by_deployment = {}
+
+    def binding(row, fault=""):
+        return identity_from_row({**row, "inject": {}, "problem": fault}).key()
+
+    def targets(row):
+        params = row.get("inject") or {}
+        return [
+            (node, port or "")
+            for node, port in (
+                (
+                    params.get("forwarding_device") or params.get("host_name"),
+                    params.get("intf_name") or params.get("port_name"),
+                ),
+                (params.get("host_name_2"), params.get("port_name_2")),
+            )
+            if node
+        ]
+
+    def overlaps(source, other):
+        left, right = targets(source), targets(other)
+        for node, port in left:
+            for peer, peer_port in right:
+                if node == peer and (not port or not peer_port or port == peer_port):
+                    return True
+        if not left or not right or not any(port for _, port in left + right):
+            return False
+        deployment = binding(source)
+        if deployment not in links_by_deployment:
+            env, _ = load_neighbor_environment(source)
+            links = defaultdict(set)
+            for index, (_, ends) in enumerate(iter_link_termination_points(env)):
+                for end in ends:
+                    node, port = parse_endpoint(end)
+                    links[node, port].add(index)
+                    links[node, ""].add(index)
+            links_by_deployment[deployment] = links
+        links = links_by_deployment[deployment]
+        return any(
+            (port or peer_port) and links[node, port] & links[peer, peer_port]
+            for node, port in left
+            for peer, peer_port in right
+        )
+
+    for row in rows:
+        by_deployment[binding(row, row["problem"])].append(row)
+        row.pop("_reverse", None)
+    for row in rows:
+        source = _copy_row(row)
+        row["_shared"] = {}
+        if is_healthy_case(row["problem"]):
+            continue
+        for fault in neighbors(row["problem"]):
+            matches = [
+                other
+                for other in by_deployment[binding(source, fault)]
+                if overlaps(source, other)
+            ]
+            if matches:
+                row["_shared"][fault] = sorted(
+                    identity_from_row(match).key() for match in matches
+                )
+                for match in matches:
+                    match.setdefault("_reverse", []).append(source)
+
+
+def shard_rows(rows, count):
+    """Keep each source with the labs that collect its negative controls."""
+    remaining = {identity_from_row(row).key(): row for row in rows}
+    groups = []
+    while remaining:
+        pending = [next(iter(remaining))]
+        group = []
+        while pending:
+            row = remaining.pop(pending.pop(), None)
+            if row is None:
+                continue
+            group.append(row)
+            pending.extend(
+                identity_from_row(source).key() for source in row.get("_reverse", ())
+            )
+            for keys in row["_shared"].values():
+                pending.extend(keys)
+        groups.append(group)
+    shards = [[] for _ in range(count)]
+    for group in sorted(groups, key=len, reverse=True):
+        min(shards, key=len).extend(group)
+    return shards
+
+
+def resolved_audit(row, repeat, selected):
+    audit = read_audit(row, repeat)
+    for stage in audit.stages:
+        if stage.stage != "neighbor_oracle" or not row.get("_shared"):
+            continue
+        checks = {
+            k: StageResult.model_validate(v)
+            for k, v in stage.evidence["checks"].items()
+        }
+        for keys in row["_shared"].values():
+            for key in keys:
+                target = selected[key]
+                if not result_current(target, repeat):
+                    continue
+                other = read_audit(target, repeat)
+                observation = other.cross_checks.get(audit.identity.key())
+                if observation is not None:
+                    observation.evidence["provenance"] = other.provenance.model_dump()
+                    checks[key] = observation
+        audit.stages[audit.stages.index(stage)] = neighbor_stage(
+            checks, stage.evidence.get("skipped", {})
+        )
+    return audit
+
+
+def read_audit(row, repeat):
+    return CaseAudit.model_validate(
+        json.loads(result_path(row, repeat).read_text())["audit"]
+    )
+
+
 def run_matrix(
     *,
+    rows=None,
+    shard_index=0,
+    shard_count=1,
+    static=None,
+    output=None,
     jobs: int = 2,
     retry_failed: bool = False,
     scenario: str | None = None,
@@ -381,14 +566,34 @@ def run_matrix(
         )
     pending: list[tuple[dict[str, Any], int]] = []
     selected: list[dict[str, Any]] = []
-    for row in audit_plan():
+    if not 0 <= shard_index < shard_count or repeats < 1:
+        raise ValueError("Invalid shard bounds or repeat count")
+    for row in sorted(rows if rows is not None else audit_plan(), key=case_id):
         if scenario and row["scenario"] != scenario:
             continue
         if fault and row["problem"] != fault:
             continue
         if resource_class and effective_class(row) != resource_class:
             continue
-        selected.append(row)
+        selected.append(_copy_row(row))
+    if not selected:
+        return _refuse("no candidate case matches the selection")
+    share_neighbors(selected)
+    selected = shard_rows(selected, shard_count)[shard_index]
+    from scripts.benchmark_audit.static_gate import run_static
+
+    static_report = (
+        json.loads(static.read_text())
+        if static
+        else run_static(selected, RESULTS_DIR / "static")
+    )
+    commit, dirty = read_git_commit()
+    if not allow_dirty:
+        reason = _evidence_mismatch(static_report, commit, dirty)
+        if reason:
+            return _refuse(reason)
+    by_key = {identity_from_row(row).key(): row for row in selected}
+    for row in selected:
         if force:
             # Repeats beyond this run's count would still feed the report.
             for stale in result_path(row, 0).parent.glob(
@@ -397,13 +602,20 @@ def run_matrix(
                 if int(stale.stem.rsplit("__r", 1)[1]) >= repeats:
                     stale.unlink()
         for repeat in range(repeats):
-            path = result_path(row, repeat)
             if force or not result_current(row, repeat):
                 pending.append((row, repeat))
             elif retry_failed:
-                record = json.loads(path.read_text(encoding="utf-8"))
-                if CaseAudit.model_validate(record["audit"]).admission() != "pass":
+                audit = resolved_audit(row, repeat, by_key)
+                if audit.admission() != "pass":
                     pending.append((row, repeat))
+                    for stage in audit.stages:
+                        if stage.stage == "neighbor_oracle":
+                            for key, check in stage.evidence.get("checks", {}).items():
+                                if key in by_key and check["status"] != "pass":
+                                    pending.append((by_key[key], repeat))
+    pending = list(
+        {(case_id(row), repeat): (row, repeat) for row, repeat in pending}.values()
+    )
     by_class: dict[str, list[tuple[dict[str, Any], int]]] = {}
     for item in sorted(pending, key=lambda item: item[1]):
         by_class.setdefault(effective_class(item[0]), []).append(item)
@@ -413,20 +625,132 @@ def run_matrix(
         item for batch in zip_longest(*groups) for item in batch if item is not None
     ]
     _run_group(queue, jobs=max(1, jobs))
-    passed = 0
+    after, dirty = read_git_commit()
+    reason = (
+        f"HEAD moved from {commit} to {after} during the live audit"
+        if after != commit
+        else _evidence_mismatch(static_report, commit, dirty)
+    )
+    if reason:
+        return _refuse(reason)
+    images = {}
+    cases = {}
     for row in selected:
-        passed += all(
-            result_current(row, repeat)
-            and CaseAudit.model_validate(
-                json.loads(result_path(row, repeat).read_text(encoding="utf-8"))[
-                    "audit"
-                ]
-            ).admission()
-            == "pass"
-            for repeat in range(repeats)
+        key = case_id(row)
+        static_case = static_report["cases"][key]
+        statuses = dict(static_case["stages"])
+        reasons = dict(static_case["reasons"])
+        digests = [static_case["evidence_sha256"]]
+        verdict = "pass"
+        for repeat in range(repeats):
+            audit = resolved_audit(row, repeat, by_key)
+            digests.append(evidence_digest(audit.model_dump()))
+            if audit.admission() != "pass" or not result_current(row, repeat):
+                verdict = "fail"
+            for stage in audit.stages:
+                status = stage.status
+                if (
+                    stage.stage == "control_path"
+                    and status == "unsupported"
+                    and stage.reason == "no_control_path"
+                ):
+                    status = "not_applicable"
+                if statuses.get(stage.stage) in (None, "pass", "not_applicable"):
+                    statuses[stage.stage] = status
+                if stage.reason:
+                    reasons[stage.stage] = stage.reason[:320]
+            provenances = [audit.provenance]
+            for stage in audit.stages:
+                if stage.stage == "neighbor_oracle":
+                    for check in stage.evidence.get("checks", {}).values():
+                        raw = check["evidence"].get("provenance")
+                        provenances.append(
+                            AuditProvenance.model_validate(raw) if raw else None
+                        )
+            for provenance in provenances:
+                if not provenance_current(provenance):
+                    verdict = "fail"
+                    reasons["provenance"] = "audit evidence is not from this commit"
+                    continue
+                try:
+                    record_image_ids(provenance, images)
+                except ValueError as exc:
+                    verdict = "fail"
+                    reasons["provenance"] = str(exc)[:320]
+                    print(
+                        f"admission: {row['scenario']} {row['problem']}: {exc}",
+                        file=sys.stderr,
+                    )
+        case = CaseVerdict(
+            verdict=verdict,
+            stages=statuses,
+            reasons=reasons,
+            evidence_sha256=evidence_digest(digests),
         )
-    print(f"Current passing audits: {passed}/{len(selected)}", flush=True)
-    return bool(selected) and passed == len(selected)
+        if not case.passing(row):
+            case.verdict = "fail"
+        cases[key] = case
+    receipt = AdmissionReceipt(
+        version=1, git_commit=commit, git_dirty=False, images=images, cases=cases
+    )
+    write_receipt(output or RESULTS_DIR / "admission.json", receipt)
+    return all(case.verdict == "pass" for case in cases.values())
+
+
+def _refuse(reason: str) -> bool:
+    """Report why no admission receipt can be written, and fail the run."""
+    print(f"admission: no receipt written: {reason}", file=sys.stderr)
+    return False
+
+
+def _evidence_mismatch(static_report, commit, dirty) -> str | None:
+    """Why static evidence and the working tree cannot back a receipt, if they cannot."""
+    if not commit:
+        return "the git commit could not be read"
+    if dirty:
+        return "the working tree has uncommitted changes"
+    if static_report["git_dirty"]:
+        return "the static gate ran on a dirty working tree"
+    if static_report["git_commit"] != commit:
+        return (
+            f"static evidence is from commit {static_report['git_commit']}, "
+            f"not HEAD {commit}"
+        )
+    return None
+
+
+def write_receipt(path, receipt):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(
+        path, json.loads(json.dumps(receipt.model_dump(), sort_keys=True))
+    )
+
+
+def merge_receipts(paths, rows, output):
+    merged = None
+    for path in paths:
+        receipt = AdmissionReceipt.model_validate_json(path.read_bytes())
+        if merged is None:
+            merged = receipt
+            continue
+        if (
+            receipt.git_commit != merged.git_commit
+            or merged.cases.keys() & receipt.cases.keys()
+        ):
+            raise ValueError("Shard commits differ or case coverage overlaps")
+        for ref, digest in receipt.images.items():
+            if merged.images.setdefault(ref, digest) != digest:
+                raise ValueError(f"Shard image IDs differ for {ref}")
+        merged.cases.update(receipt.cases)
+    if (
+        merged is None
+        or not merged.cases
+        or set(merged.cases) != {case_id(row) for row in rows}
+        or read_git_commit() != (merged.git_commit, False)
+    ):
+        raise ValueError("Shard evidence does not cover the current candidate")
+    write_receipt(output, merged)
+    return all(merged.cases[case_id(row)].passing(row) for row in rows)
 
 
 def _run_group(items: list[tuple[dict[str, Any], int]], *, jobs: int) -> None:
@@ -459,8 +783,36 @@ def _run_group(items: list[tuple[dict[str, Any], int]], *, jobs: int) -> None:
             _store(row, repeat, record)
 
 
+def input_arguments(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--release")
+    group.add_argument(
+        "--cases-file",
+        type=Path,
+        action="append",
+        help="Candidate split YAML (repeatable)",
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Audit every benchmark release case")
+    input_arguments(parser)
+    parser.add_argument("--output", type=Path, default=RESULTS_DIR / "admission.json")
+    if sys.argv[1:2] == ["merge"]:
+        parser.add_argument("receipts", type=Path, nargs="+")
+        args = parser.parse_args(sys.argv[2:])
+        raise SystemExit(
+            0
+            if merge_receipts(
+                args.receipts, audit_plan(args.release, args.cases_file), args.output
+            )
+            else 1
+        )
+    parser.add_argument("--shard-index", type=int, default=0)
+    parser.add_argument("--shard-count", type=int, default=1)
+    parser.add_argument(
+        "--static", type=Path, help="Static gate result for this commit"
+    )
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--retry-failed", action="store_true")
     parser.add_argument(
@@ -479,6 +831,11 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     ok = run_matrix(
+        rows=audit_plan(args.release, args.cases_file),
+        shard_index=args.shard_index,
+        shard_count=args.shard_count,
+        static=args.static,
+        output=args.output,
         jobs=args.jobs,
         retry_failed=args.retry_failed,
         scenario=args.scenario,

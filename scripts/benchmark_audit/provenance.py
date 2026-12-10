@@ -61,3 +61,17 @@ def provenance_current(provenance: AuditProvenance | None) -> bool:
         and not provenance.git_dirty
         and not dirty
     )
+
+
+def record_image_ids(provenance: AuditProvenance, images: dict[str, str]) -> None:
+    """Require each image reference to identify one build across all observations."""
+    import re
+
+    for node, info in provenance.images.items():
+        digest = info.get("image_id") or ""
+        reference = info.get("reference")
+        if not reference or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise ValueError(f"Missing image provenance for node {node}")
+        for ref in [reference, *info.get("repo_digests", ())]:
+            if images.setdefault(ref, digest) != digest:
+                raise ValueError(f"Inconsistent image ID for {ref}")

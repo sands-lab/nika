@@ -112,6 +112,30 @@ def test_frontend_refuses_a_task_list_from_another_split_file(tmp_path) -> None:
     runner.assert_not_called()
 
 
+@pytest.mark.contract
+def test_engine_e2e_shards_follow_list_tasks(monkeypatch):
+    from types import SimpleNamespace
+    from tests.benchmark import test_engine_container_e2e as suite
+
+    monkeypatch.setenv("NIKA_CI_ENGINE_TASK_ID", "all")
+    monkeypatch.setenv("NIKA_CI_ENGINE_SPLIT", "dev,test")
+    monkeypatch.setenv("NIKA_CI_ENGINE_SHARD_INDEX", "1")
+    monkeypatch.setenv("NIKA_CI_ENGINE_SHARD_COUNT", "2")
+    monkeypatch.setattr(suite, "pinned_engine_release", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(
+        suite,
+        "pinned_release_tasks",
+        lambda release: SimpleNamespace(
+            tasks=[SimpleNamespace(task_id=f"opaque-{i}") for i in range(3)]
+        ),
+    )
+    assert [case.id for case in suite._engine_cases()] == [
+        "dev-opaque-1",
+        "test-opaque-0",
+        "test-opaque-2",
+    ]
+
+
 @pytest.mark.e2e
 def test_resume_stops_interrupted_pinned_trial(tmp_path):
     from uuid import uuid4

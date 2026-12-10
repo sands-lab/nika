@@ -8,14 +8,18 @@ Use a task-level `schedule` to control failure injection, recovery, traffic acti
 
 For ad-hoc runs, use a benchmark YAML whose `cases:` list contains relative paths to complete task files, or run one task file directly with `--config`. Each task file defines its scenario, failures, traffic, and schedule. Existing matrices containing only inline tasks remain supported. [Organize task files](scheduling.md#organize-task-files) shows the standard layout.
 
-## Frozen release (`nika-bench@0.2.0`)
+## Benchmark release runs
 
-`0.2.0` publishes public Dev and Test splits. Labels are public for reproducibility. Each version directory under [`benchmark/releases/`](../../benchmark/releases/) includes a `README.md` with suite shape, scenario and failure coverage, and links to the scenario and failure references.
+`0.2.0` publishes Dev and Test splits with public labels for reproducibility. Its [release README](../../benchmark/releases/0.2.0/README.md) summarizes environment and failure coverage. Use `nika benchmark list --release VERSION --split SPLIT` to list tasks in a release split. Commands below assume the repository's `.venv` is activated (otherwise prefix them with `uv run`).
 
 ```shell
-nika benchmark releases
+nika benchmark list --release 0.2.0 --split test
 nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
 ```
+
+When the run meets the submission prerequisites (including structured submission mode and required trial coverage), publish the result with the [leaderboard submission guide](leaderboard-submission.md#before-you-start). See [Trial outcomes and retries](#trial-outcomes-and-retries) if the run is interrupted or needs repair.
+
+The release sets `defaults.n_trials` in `RELEASE.yaml`, expanding the selected tasks to `selected_tasks × n_trials` deterministic trials. Published releases `0.1.0` and `0.2.0` run the full selected split by default; releases on the current task-slice contract run the mandatory tasks (core fault tasks and healthy control tasks) by default and skip optional [vendor-twin](../../GLOSSARY.md#benchmarks) tasks unless you select them explicitly (see [Optional vendor-twin tasks](#optional-vendor-twin-tasks)). Each `--result_dir` has its own trial slots.
 
 The release manifest, `RELEASE.yaml`, decides which code runs a release. When it has an `engine` block, the release runs on its [benchmark engine](../development/benchmark-contracts.md#b-lifecycle-protocol), a container built from the Git reference in `engine.tag`, so its environments, failures, MCP tools, and scoring stay those of the release as NIKA changes. The first run builds the engine image; `nika engine build <tag>` builds it ahead of time. Firecracker execution and NIKA Remote cannot run these releases yet. A release without an `engine` block, and every ad-hoc run, uses the installed NIKA's code, so its results can change when you update NIKA.
 
@@ -23,33 +27,24 @@ Release `0.1.0` still runs with `--release 0.1.0`. [Run release 0.1.0](../compat
 
 The [versioning policy](../../VERSIONING.md) explains what each component of a release version means and which changes produce a new one.
 
-Each release run treats `--result_dir` as **one run** and writes:
+See [Run layout and artifacts](../operations/cli-reference.md#run-layout-and-artifacts) for the release lock, run metadata, and trial directories.
 
-| Path | Role |
-|------|------|
-| `run.json` (and legacy `benchmark_job.json`) | Durable run config: release version/`split`, agent/model/`n_trials`, timeout, `official`, stable `run_id` |
-| `RELEASE.lock.json` | Slim identity lock |
-| `trials/{task_id}__tNN/` | One counted trial. `task_id` is the public case id (same string as filesystem `case_key`). List and describe cases with `nika benchmark list` / `describe`; re-run one trial with `nika benchmark run --task-id`. See the [CLI reference](../operations/cli-reference.md#task-ids). |
+### Optional vendor-twin tasks
 
-Active run progress is recorded under `runtime/benchmark_runs/{run_id}.json`.
+To include vendor twins in a release run, install the images for the target platform. See [Router platform profiles](#router-platform-profiles).
 
-After a finished release run, submit a leaderboard entry (packs and validates automatically). See the [leaderboard submission guide](leaderboard-submission.md).
+For a leaderboard submission, run the mandatory trials first, then add the vendor twins to the same results directory.
+
+1. Complete the selected split's mandatory trials using the [release run command](#benchmark-release-runs). Use the target release and split in place of the example values and omit `--task-id` selectors.
+2. In the same `--result_dir`, rerun that command with `--resume` and one `--task-id` per twin task for each platform you intend to include. Use [the full-platform procedure](../development/benchmark-contracts.md#find-vendor-twin-task-ids) to select the complete set. This invocation runs only the selected twins. Leaderboard packaging requires the mandatory trials from step 1 as well. See [Leaderboard submission](leaderboard-submission.md#before-you-start).
+
+To try an individual twin, rerun the original command with `--resume` and its `--task-id`. Keep any `--run-config`, environment settings, and agent, model, or timeout overrides from that command. Replace any previous task selectors or `--no-resume` flag. This example assumes the original run specified only its release, split, and results directory.
 
 ```shell
-nika leaderboard template -o results/my-run/submission
-# edit metadata.yaml + README.md
-nika leaderboard submit --result_dir results/my-run --submission results/my-run/submission
+uv run nika benchmark run --release "${VERSION:?}" --split "${SPLIT:?}" \
+  --result_dir "${RESULT_DIR:?same directory as the mandatory run}" --resume \
+  --task-id "${TWIN_TASK_ID:?}"
 ```
-
-`defaults.n_trials` in `RELEASE.yaml` is 3 for `0.2.0`. It expands the split to `case_count × n_trials` deterministic trials. Resume skips completed trials, including `outcome=agent_failed` (capability / no submission / tool-heavy or post-LLM case timeout). LLM/API endpoint failures (connection refused, provider 5xx, case-timeout killed mid-LLM after LLM-dominated wall clock, etc.) stamp `outcome=endpoint_failed` instead: they are **not** scored and `--resume` cleans and retries them. This is about the model HTTP endpoint, not the network lab under test. Failures after ground truth is written but before the agent demonstrably started (sandbox CLI missing, MCP gateway URL or bind failure, a worker killed during agent setup) stamp `outcome=infra_failed`. NIKA treats them like `endpoint_failed`: not scored, cleaned, and retried. NIKA counts a failure as `agent_failed` only when `nika.jsonl` has `agent_start` and `messages.jsonl` has at least one model or tool event. A valid `submission.json` makes the trial `success`, even when a later step (agent timeout, sandbox teardown) fails, provided its scheduler completed without errors when present. NIKA also cleans incomplete trials in place, so retries stay within K. Different `--result_dir` values create isolated runs and do not skip each other's trials.
-
-Official `--release` runs default to continuing past trial failures (`continue_on_error=True`) so one bad trial does not abort the job; use `--abort-on-error` to stop immediately. Ad-hoc `--config` batches still default from `benchmark.continue_on_error` in run config. The agent itself runs under `agent.timeout_sec` (default 1800s), which applies to every agent type. Per-case watchdogs use `--case-timeout` / `benchmark.case_timeout_sec` (default 2400s); a timed-out trial is finalized as counted `agent_failed` when the budget was spent on agent work, or as retryable `endpoint_failed` when the kill lands mid-LLM and LLM calls dominated the wall clock. NIKA stops a timed-out worker with SIGTERM and gives it up to 60 seconds to remove its sandbox, stop the MCP gateway, and undeploy the lab before SIGKILL.
-
-After `benchmark.endpoint_failure_threshold` consecutive `endpoint_failed` trials (default 3), NIKA pauses new trials and starts the recovery wait limit. Running trials can finish while NIKA probes the configured model, starting after `endpoint_backoff_initial_sec` (5 seconds) and doubling the interval up to `endpoint_backoff_max_sec` (60 seconds). A successful probe resumes admission. A counted `success` or `agent_failed` outcome resets the failure counter; `infra_failed` does not change it. After `endpoint_wait_timeout_sec` (900 seconds), NIKA aborts running trials and leaves incomplete trials available for `--resume`.
-
-Recovery probes use the agent's API protocol, upstream endpoint, and API key or subscription login. They request a short response and can incur provider charges. Each probe has a time limit within the remaining recovery wait.
-
-Per-trial `run.json` is stamped with the same release identity fields plus `trial_id` / `trial_index` / `outcome`.
 
 ## Working matrix
 
@@ -71,7 +66,7 @@ The runner loads each catalog case as an executable row before creating trials. 
 
 Pool files live at `working/pool/{scenario}/{fault_type}.yaml` (plus `healthy.yaml`). There is no separate manifest file; loaders scan the pool directory.
 
-Failure group files use `scenario` → `failure` → `cases`. Each case carries the deploy profile (`topo_size`, optional [`telemetry`](../operations/network-scenarios.md#telemetry), optional [`traffic`](../operations/network-scenarios.md#background-traffic-profiles), for base ISP scenarios `igp` / `bgp_mode` / `backend` / `device_profile`, and `device_profile` for other environments with native router profiles), scalar `inject`, and materialized `root_causes` in the same shape as frozen release cases. A row without `device_profile` deploys the environment's default routers, including native routers in vendor-specific environments.
+Failure group files use `scenario` → `failure` → `cases`. Each task carries the deploy profile (`topo_size`, optional [`telemetry`](../operations/network-scenarios.md#telemetry), optional [`traffic`](../operations/network-scenarios.md#background-traffic-profiles), for base ISP scenarios `igp` / `bgp_mode` / `backend` / `device_profile`, and `device_profile` for other environments with native router profiles), scalar `inject`, and materialized `root_causes` in the same shape as benchmark release tasks. A row without `device_profile` deploys the environment's default routers, including native routers in vendor-specific environments.
 
 ```yaml
 scenario:
@@ -139,9 +134,13 @@ Compatibility also requires a backend supported by both the failure and the envi
 
 `ProblemBase.is_compatible(scenario, device_profile)` and `runs_on_device_profile` record this compatibility; the coverage matrix below shows it per environment and profile, with the last result of `nika benchmark validate-profiles` (see [Validate device-profile cells](../development/creating-benchmark-tasks.md#validate-device-profile-cells)). `nika benchmark generate --validated-only` keeps IOS XR, RouterOS and SONiC rows only for validated cells.
 
-IOS XR and RouterOS rows need licensed vendor images (`./scripts/install.sh --with-vendor-images`). SONiC rows need no license: `uv run nika images prepare` downloads the SONiC image. Rows of all three platforms run as heavy trials, one at a time. Like `routeros_simple_bgp`, IOS XR and RouterOS rows stay in the pool, and `nika benchmark select` and releases leave out every row that needs a licensed image.
+IOS XR and RouterOS rows need licensed vendor images (`./scripts/install.sh --with-vendor-images`). SONiC rows need no license. `uv run nika images prepare` downloads the SONiC image. See [Batch run options](../operations/cli-reference.md#batch-run-options) for concurrency limits.
 
-Before any lab starts, `nika benchmark run --config` and `nika case run` check that the licensed images their rows need are installed. When one is missing, the run stops and lists the image and the affected rows by scenario and platform. Choose which rows a pool run includes:
+The working pool includes IOS XR and RouterOS rows, and candidate splits can include these platforms as optional vendor twins. `nika benchmark select` and published releases `0.1.0` and `0.2.0` exclude rows that need licensed images. To include an optional licensed vendor twin in a release run, select it with `--task-id`.
+
+For native execution, NIKA checks for licensed router images before deploying a task with `nika case run`, a local ad-hoc batch, or a task-based benchmark release with image checks enabled. A missing image stops these runs and lists the affected rows by environment and platform. The positional `nika benchmark run SCENARIO` path goes straight to deployment. Firecracker release runs use the routers in their environment images. See [Execution modes](../development/benchmark-contracts.md#container-sessions-and-supported-execution-modes) for benchmark engine compatibility.
+
+Choose which rows a pool run includes.
 
 ```shell
 nika benchmark run --config benchmark/working/pool --skip-licensed            # openly available images only
@@ -169,6 +168,42 @@ Run the selected matrix with:
 ```bash
 nika benchmark run --config benchmark/working/cases.yaml
 ```
+
+## Trial outcomes and retries
+
+### Resume an incomplete run
+
+Rerun your original benchmark command with the same `--result_dir` and `--resume` to retry incomplete slots. This also clears completed `score_status=infra_error` slots while other selected trials remain pending. If you need the original trace after a crash, inspect it before retrying because a retry can replace that trial's `trials/{task_id}__tNN/` directory and logs.
+
+```shell
+nika benchmark run --release 0.2.0 --split test --result_dir results/my-run --resume
+```
+
+For optional vendor twins, include their `--task-id` selectors so the affected slots are selected for recovery. See [Optional vendor-twin tasks](#optional-vendor-twin-tasks).
+
+### Rerun an isolated completed `infra_error` slot
+
+If no selected slots remain pending, `--resume` and automatic retry passes stop even when completed trials still carry `score_status=infra_error`. Find the failed trial's full directory name under `results/my-run/trials/`, set `FAILED_TRIAL_ID` to that directory name, and rerun your original benchmark command (keeping the same agent, model, timeout, and other run-identity settings, since NIKA rejects reusing `--result_dir` with different identity settings):
+
+> [!WARNING]
+> `--no-resume` deletes and replaces every selected trial. Remove all existing `--task-id` flags from your original command and pass the failed trial's full directory name as the sole `--task-id` value.
+
+```shell
+nika benchmark run --release 0.2.0 --split test --result_dir results/my-run \
+  --no-resume --task-id "${FAILED_TRIAL_ID:?set to a failed directory name under results/my-run/trials/}"
+```
+
+See [`nika benchmark` batch options](../operations/cli-reference.md#batch-run-options) for the conditions that govern `--resume`, `--no-resume`, `--retry-passes`, `--continue-on-error`, `--abort-on-error`, `--case-timeout`, `agent.timeout_sec`, and outcome classification, and [Trial `score_status`](root-cause-evaluation.md#trial-score_status) for scoring and leaderboard validation.
+
+### Troubleshoot a worker crash
+
+Look in `worker-crashes/{trial_dirname}.json` under the results directory for the exit code, signal number, and last logged error when available. This report survives cleanup. NIKA also records the details as `worker_crash` in a usable trial `run.json`.
+
+### Recover from an endpoint outage
+
+If the model endpoint fails repeatedly, NIKA stops starting new trials. It resumes automatically when the endpoint answers a recovery probe or an active trial finishes with `success` or `agent_failed`. Recovery probes can incur provider charges and can run while other trials are active.
+
+When the recovery deadline expires, NIKA stops the batch and signals active parallel workers to clean up. After the endpoint recovers, `--resume` can retry both interrupted trials and trials that were still queued. See [Resume an incomplete run](#resume-an-incomplete-run) and the `benchmark:` settings in [`config/nika.example.yaml`](../../config/nika.example.yaml).
 
 ## Tags
 
@@ -239,7 +274,7 @@ The generator prints group, concrete option, failure, scenario, healthy, and rej
 
 ## Published releases
 
-Frozen releases keep their published flat `cases:` files and remain independent from candidate generation. Release `0.1.0` includes its original environments, listed in [Where each case runs](../compat/release-0.1.0.md#where-each-case-runs).
+Published benchmark releases keep their flat `cases:` files and remain independent from candidate generation. Release `0.1.0` includes its original environments, listed in [Where each case runs](../compat/release-0.1.0.md#where-each-case-runs).
 
 Configurations and task labels accept `frr_service_down` as an alias for `routing_service_down`. Published releases `0.1.0` and `0.2.0` retain `frr_service_down` in their tasks, ground truth, and RCA candidates, with its original description.
 
@@ -4530,7 +4565,7 @@ Then refresh the capability coverage tables:
 uv run python scripts/render_coverage_matrix.py --write-docs
 ```
 
-Candidate generation does not select cases or create release splits. Frozen releases ship under `benchmark/releases/`.
+Candidate generation does not select tasks or create release splits. Benchmark releases ship under `benchmark/releases/`.
 
 ### Prepare Dev and Test splits
 

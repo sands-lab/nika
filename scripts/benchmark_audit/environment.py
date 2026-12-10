@@ -11,11 +11,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from scripts.benchmark_audit.provenance import AuditProvenance
+from nika.workflows.benchmark.admission_receipt import required_stages
 from nika.workflows.benchmark.resume import benchmark_row_fingerprint
 
 AuditStatus = Literal[
     "pass",
     "fail",
+    "not_applicable",
     "skipped",
     "unsupported",
     "no_evidence",
@@ -25,6 +27,7 @@ AuditStatus = Literal[
 # Higher rank wins when several stage statuses are combined.
 _STATUS_RANK: dict[str, int] = {
     "pass": 0,
+    "not_applicable": 2,
     "not_run": 1,
     "skipped": 2,
     "unsupported": 3,
@@ -49,6 +52,8 @@ class CaseIdentity(BaseModel):
 
     scenario: str
     topo_size: str = ""
+    telemetry: list[str] = Field(default_factory=list)
+    topo: str = ""
     backend: str = ""
     igp: str = ""
     bgp_mode: str = ""
@@ -70,6 +75,8 @@ class CaseIdentity(BaseModel):
                 "bgp_mode": self.bgp_mode,
                 "rpki": self.rpki.lower() == "true",
                 "backend": self.backend,
+                "topo": self.topo,
+                "telemetry": self.telemetry,
                 "device_profile": self.device_profile,
                 "inject": self.inject,
                 "traffic": self.traffic or None,
@@ -96,44 +103,39 @@ class CaseAudit(BaseModel):
     symptom_probe: str = ""
     provenance: AuditProvenance | None = None
 
+    cross_checks: dict[str, StageResult] = Field(default_factory=dict)
+
     def admission(self) -> AuditStatus:
-        required_stages = (
-            {"baseline_lab", "agent_view", "oracle", "final_lab"}
-            if self.identity.fault == "healthy"
-            else {
-                "baseline_lab",
-                "baseline_path",
-                "sham_symptom",
-                "baseline_agent_view",
-                "inject_artifact",
-                "leak_scan",
-                "symptom",
-                "oracle",
-                "persistence_artifact",
-                "persistence_symptom",
-                "final_artifact",
-                "final_symptom",
-            }
+        required = required_stages(
+            self.identity.fault == "healthy", self.identity.traffic
         )
         # A control path is required when the topology has one. When every
         # peer path crosses the root cause, the stage records no_control_path
         # with the reason, and the baseline, negative control, and repeated
         # symptom reads still establish the effect.
-        required = [
-            stage.status
-            for stage in self.stages
-            if not (
+        statuses = []
+        for stage in self.stages:
+            if (
                 stage.stage == "control_path"
                 and stage.status == "unsupported"
                 and stage.reason == "no_control_path"
-            )
-        ]
+            ):
+                continue
+            if stage.status == "not_applicable" and (
+                (stage.stage == "deployed_effect" and stage.reason)
+                or (
+                    stage.stage == "neighbor_oracle"
+                    and stage.reason == "no_confusable_on_scenario"
+                )
+            ):
+                continue
+            statuses.append(stage.status)
         if (
-            required_stages - {stage.stage for stage in self.stages}
-            and admission_status(required) == "pass"
+            required - {stage.stage for stage in self.stages}
+            and admission_status(statuses) == "pass"
         ):
-            required.append("no_evidence")
-        return admission_status(required)
+            statuses.append("no_evidence")
+        return admission_status(statuses)
 
 
 def admission_status(statuses: list[str]) -> AuditStatus:
@@ -191,6 +193,8 @@ def identity_from_row(row: dict[str, Any]) -> CaseIdentity:
     return CaseIdentity(
         scenario=str(row.get("scenario") or ""),
         topo_size=str(row.get("topo_size") or ""),
+        topo=str(row.get("topo") or ""),
+        telemetry=list(row.get("telemetry") or []),
         backend=str(row.get("backend") or ""),
         igp=str(row.get("igp") or ""),
         bgp_mode=str(row.get("bgp_mode") or ""),
