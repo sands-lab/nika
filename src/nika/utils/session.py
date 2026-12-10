@@ -285,6 +285,9 @@ class Session:
             self.store.index.upsert(fields)
 
     def write_gt(self, gt: dict[str, Any]):
+        release = getattr(self, "benchmark_version", None)
+        if release is not None:
+            gt = {**gt, "benchmark_version": release}
         write_json_atomic(Path(self.session_dir) / "ground_truth.json", gt, indent=4)
         if hasattr(self, "session_id"):
             self.store.index.upsert(

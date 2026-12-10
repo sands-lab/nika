@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from nika.config import REPO_ROOT, resolve_results_root
+from nika.config import resolve_results_root
 from nika.workflows.benchmark.official_release import ReleaseSource
 from nika.workflows.benchmark.release import load_run_config
 from nika.workflows.leaderboard import github_cli as gh
@@ -38,6 +38,7 @@ from nika.workflows.leaderboard.remote import (
     submission_branch_name,
 )
 from nika.workflows.leaderboard.schema import (
+    resolve_repo_path,
     IDENTITY_FILENAME,
     METADATA_FILENAME,
     RESULTS_DIRNAME,
@@ -68,15 +69,6 @@ class SubmitResult:
     trajectories_pr_num: int | None = None
     # ``org/repo@sha`` recorded for an open-weight model, else None.
     hf_model: str | None = None
-
-
-def _resolve_package_dir(path: str | Path) -> Path:
-    root = Path(path)
-    if not root.is_absolute():
-        root = (REPO_ROOT / root).resolve()
-    else:
-        root = root.resolve()
-    return root
 
 
 def _load_release_version(package_dir: Path) -> str:
@@ -333,14 +325,14 @@ def _submit_packed_package(
             "nothing to submit: both --skip-github and --skip-trajectories set"
         )
 
-    root = _resolve_package_dir(package_dir)
+    root = resolve_repo_path(package_dir)
     if not root.is_dir():
         raise LeaderboardSubmitError(f"package directory not found: {root}")
 
     traj_root: Path | None = None
     if not skip_trajectories:
         traj_root = (
-            _resolve_package_dir(trajectories_dir)
+            resolve_repo_path(trajectories_dir)
             if trajectories_dir is not None
             else sibling_trajectories_dir(root)
         )

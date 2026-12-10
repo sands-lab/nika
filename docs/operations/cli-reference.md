@@ -106,13 +106,9 @@ Use a fresh directory for each experiment (agent, model, release split, or ad-ho
 ```shell
 nika env run dc_clos -s s --result_dir results/list1
 # → results/list1/20260702-053412-abc123/
-
-nika benchmark run --config benchmark/working/cases.yaml --result_dir results/my-run
-# → results/my-run/run.json
-# → results/my-run/trials/<task_id>__t01/ …
 ```
 
-Batch resume only looks at this directory. See [`--resume`](#batch-run-options).
+See [Batch mode](#batch-mode) for benchmark examples and [`--resume`](#batch-run-options) for retry options.
 
 ### Agent options
 
@@ -161,7 +157,7 @@ nika inspect [--result-dir PATH] [--host 127.0.0.1] [--port 7580] [--no-open]
 ## `nika env`
 
 - **`nika env list`**: print registered scenario ids.
-- **`nika env run NAME [-s s|m|l] [--telemetry KIND] [--traffic PATTERN[,KEY=VALUE...]] [--static-validation|--no-static-validation] [--no-redeploy] [--instance-tag TAG] [--result_dir PATH]`**: deploy one instance, run configured runtime verification, create a session, and print `session_id=…`. Repeat `--telemetry` for `netflow`, `prometheus`, and `syslog`; see [Telemetry](network-scenarios.md#telemetry). `--traffic` adds a background traffic profile, such as `--traffic gravity,load_mbps=4`; see [Background traffic profiles](network-scenarios.md#background-traffic-profiles). Batfish follows `nika.static_validation.enabled` (CLI flags override it for one run). Runtime depth follows `nika.runtime_validation.depth` (default `light`).
+- **`nika env run NAME [-s s|m|l] [--telemetry KIND] [--traffic PATTERN[,KEY=VALUE...]] [--static-validation|--no-static-validation] [--no-redeploy] [--instance-tag TAG] [--result_dir PATH]`**: deploy one instance, run configured runtime verification, create a session, and print `session_id=…`. Repeat `--telemetry` for each [telemetry kind](network-scenarios.md#telemetry) to enable. `--traffic` adds a background traffic profile, such as `--traffic gravity,load_mbps=4`; see [Background traffic profiles](network-scenarios.md#background-traffic-profiles). Batfish follows `nika.static_validation.enabled` (CLI flags override it for one run). Runtime depth follows `nika.runtime_validation.depth` (default `light`).
 
   Deploy options for ISP and multi-backend scenarios:
 
@@ -284,17 +280,22 @@ Implements the experiment pipeline: start env → inject → agent → close ses
 
 ### Batch mode
 
-Omit the `SCENARIO` positional argument to run a case matrix. Pass **`--release`** (alias **`-d`**) for a frozen suite or **`--config`** for a YAML file or candidate pool. With neither flag and no `benchmark.release` in `config/nika.yaml`, NIKA runs the candidate pool at `benchmark/working/pool`.
+Omit the `SCENARIO` positional argument to run a task matrix. Pass **`--release`** (alias **`-d`**) for a benchmark release or **`--config`** for a YAML file or candidate pool. With neither flag and no `benchmark.release` in `config/nika.yaml`, NIKA runs the candidate pool at `benchmark/working/pool`.
 
 ```shell
-# Frozen release
+# Benchmark release
 nika benchmark releases
 nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
 
-# Ad-hoc YAML or full candidate pool
-nika benchmark run --config benchmark/working/cases.yaml --result_dir results/my-run
-nika benchmark run                              # defaults to benchmark/working/pool
-nika benchmark run --config benchmark/working/pool --batch-size 4
+# Selected ad-hoc YAML
+nika benchmark run --config benchmark/working/cases.yaml --result_dir results/my-adhoc-run
+```
+
+On a native host, running the full working pool requires the licensed IOS XR and RouterOS images. See [Prepare vendor images](installation.md#prepare-vendor-images) for installation. Add `--skip-licensed` to run only rows that use openly available images.
+
+```shell
+nika benchmark run --config benchmark/working/pool --skip-licensed --result_dir results/my-open-pool
+nika benchmark run --config benchmark/working/pool --batch-size 4 --result_dir results/my-full-pool
 ```
 
 **Release preflight**: `nika benchmark run --release …` checks the selected release. `nika benchmark releases` lists every release but checks only the default release (`0.2.0`); pass `--all` to check every release. Preflight checks case counts, scenario/problem registration, MCP allowlist, and required Docker images. Missing images are built or pulled through the ordinary deployment path. Deprecated releases are reported and skipped.
@@ -317,7 +318,7 @@ nika benchmark run --release 0.2.0 --split test \
 
 | Command | What it does |
 |---------|----------------|
-| `nika benchmark list` | Without `--release` or `--config`, prints one row per frozen release: version, default split, case count per split, `n_trials`, and status. It reads only the `RELEASE.yaml` manifests and skips preflight. With `--release` (optionally `--split`) or `--config`, prints `SCENARIO`, `PROBLEM`, `DEPLOY`, and `TASK_ID` for each case. Add `--json` for scripts. |
+| `nika benchmark list` | Without `--release` or `--config`, prints one row per benchmark release: version, default split, task count per split, `n_trials`, and status. It reads only the `RELEASE.yaml` manifests and skips preflight. With `--release` (optionally `--split`) or `--config`, prints `SCENARIO`, `PROBLEM`, `DEPLOY`, and `TASK_ID` for each task. Add `--json` for scripts. |
 | `nika benchmark describe TASK_ID` | Prints scenario, problem, deploy fields, inject, and `root_causes`. Accepts a case id or a trial dirname; strips `__tNN`. `--oracle` also prints the task's reference diagnosis, the oracle's playbook steps (see [Oracle solver](../benchmarks/oracle-solver.md)). |
 | `nika benchmark run --task-id ID` | Batch mode only. Repeatable. A case id runs every trial for that case; `{task_id}__t02` runs that trial slot only. Unknown ids fail before any trial starts; with `--release`, NIKA checks them against the task list of the release's benchmark engine after starting it. |
 | `nika benchmark run --skip-licensed` | `--config` batch mode only. Leaves out rows that need licensed vendor images: IOS XR and RouterOS `device_profile` rows, `iosxr_simple_bgp`, `routeros_simple_bgp`. Without it, a run that needs a missing licensed image stops before any lab starts and lists the affected rows. |
@@ -329,7 +330,9 @@ Release runs expand each case to `defaults.n_trials` trials under `{result_dir}/
 
 For batch `--config` or `--release`, `--result_dir` is the run root (see [Results directory](#results-directory---result_dir)). Resume and skip inspect only that directory.
 
-Release runs write `run.json` (and legacy `benchmark_job.json`) plus `RELEASE.lock.json` under `--result_dir`. Ad-hoc `--config` runs write `run.json` only. NIKA writes these files after you confirm the plan. Each trial `run.json` is stamped with `benchmark_id` / `benchmark_version` / `benchmark_split` / `nika_git_commit` / `scoring_id` / `trial_id` / `outcome`. Live progress of release and ad-hoc runs is under `runtime/benchmark_runs/{run_id}.json`.
+Release runs write `run.json`, its legacy copy `benchmark_job.json`, and `RELEASE.lock.json`, a compact record of the release and run identity. Ad-hoc `--config` runs write `run.json` only. NIKA writes these files under `--result_dir` after you confirm the plan. Each release trial's `run.json` records `benchmark_id`, `benchmark_version`, `benchmark_split`, `nika_git_commit`, `scoring_id`, `trial_id`, `trial_index`, and `outcome`.
+
+Live progress for release and ad-hoc runs is at `runtime/benchmark_runs/{run_id}.json` under NIKA's state directory. By default, linked Git worktrees share the main checkout's state directory. Set `NIKA_STATE_DIR` to an absolute path to change it.
 
 The result-dir `run.json` records the run identity: `agent_type`, `model`, `llm_provider`, `max_steps`, `max_tokens`, `reasoning_effort`, `agent_timeout_sec`, `access_role`, `n_trials`, `case_timeout_sec`, `official`, and the release `benchmark_id` / `version` / `split`. A resume with a different value for any of these fails before the plan prints; use a new `--result_dir` instead. Each resume from a different git commit appends an entry to `nika_git_history`. The file also records `schema_version` and a `provenance` block (NIKA version, benchmark engine and its API version, and host Docker and kernel versions); a resume with different provenance appends an entry to `provenance_history`.
 
@@ -353,45 +356,47 @@ Python library warnings are buffered and printed once afterward (Rich **Warnings
 
 ### Batch run options
 
-**`--resume` / `--no-resume`** (default: resume):
-
-| `--resume` | `--no-resume` |
-|------------|---------------|
-| Skip trials with `outcome` in `{success, agent_failed}` | Delete every trial slot under the run |
-| Delete and re-run `endpoint_failed` and `infra_failed` trials | |
-| Rebuild metrics if a finished dir still lacks `outcome` | Re-run all trials |
-| Delete incomplete / `running` dirs, then run the rest | |
-
-Scoped to the current `--result_dir` only.
-
-**`--batch-size`**: max concurrent light trials (default `1`). Sliding window. Parallel groups and timeouts use spawn processes. Batch mode only.
-
-**`--heavy-batch-size`**: max concurrent heavy trials, meaning Containerlab, k8s/llmd/XRd, and topo_size `l` (default `1`). Heavy and light trials never overlap. With `1`, each heavy trial runs alone on the host. When a heavy trial reaches the front of the queue, NIKA stops starting light trials until the running ones finish, so heavy trials do not wait behind the whole light backlog. While heavy trials run, NIKA fills free heavy slots with later heavy trials in the queue. Example: `--batch-size 8 --heavy-batch-size 4`. Batch mode only.
-
-**`--case-timeout SECONDS`** (`benchmark.case_timeout_sec`, default **2400**; `0` disables): stop the trial worker when the budget expires. NIKA sends SIGTERM, waits up to 60 seconds for the worker to remove its sandbox, stop the MCP gateway, and undeploy the lab, then sends SIGKILL. If `ground_truth.json` exists, NIKA finalizes the trial:
-
-| Condition | Outcome |
-|-----------|---------|
-| A valid `submission.json` exists | `success` (counted) |
-| The agent never started (no `agent_start` in `nika.jsonl`, or no model or tool event in `messages.jsonl`) | `infra_failed` (retryable) |
-| The kill landed mid-LLM and LLM calls dominated the wall clock | `endpoint_failed` (retryable) |
-| Otherwise | `agent_failed` (counted, scores 0.0) |
-
-**Inner no-response timeout**: `nika.mcp.read_timeout_sec` in `config/nika.yaml` (default **120**). Hung MCP calls fail on that timer, not the full case budget. Lab `exec` stays ~10s. `max_steps` caps LLM turns, not wall time. `agent.timeout_sec` (default **1800**; `0` disables) caps wall time for the whole agent run, for every agent type. NIKA then stops the agent and cleans up its sandbox before the case budget kills the trial worker.
-
-**`--continue-on-error` / `--abort-on-error`**: after a failed trial, either keep going (summarize at the end) or stop. Official `--release` defaults to continue; ad-hoc `--config` uses `benchmark.continue_on_error`. On abort, NIKA sends SIGTERM to trials still running, gives them the same 60-second cleanup window, and undeploys any session left under the run. With `--resume`, only incomplete trials retry (`agent_failed` stays finished; `endpoint_failed` and `infra_failed` are cleaned and retried).
-
-A failure after ground truth is written, but before the agent demonstrably started, is stamped `infra_failed`. Examples: `sbx` missing or not logged in, a missing `NIKA_MCP_GATEWAY_*` URL, a gateway bind failure, or a worker killed during agent setup. These trials are not scored.
-
-**`--retry-passes N`** (`benchmark.retry_passes`): after the first pass, retry incomplete trials up to `N` more times (implies `--continue-on-error`). Stops early if a pass finishes no new trial. `agent_failed` trials stay finished; `endpoint_failed` and `infra_failed` slots remain retryable.
-
-**`--session-tag TAG`** (`benchmark.session_tag`): embed `TAG` in each session id (`YYYYMMDD-HHMMSS-TAG-{hex}`).
-
-**`--role ROLE`**, **`--run-config PATH`**: same as on `nika agent run`. `--run-config` also sets the config that spawned trial workers load. A release run uses the release's access policy and stops if the role selects a different one.
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--resume` / `--no-resume` | `benchmark.resume` (`true`) | Reuse completed slots or replace the selected slots in the current `--result_dir`. See [Resume and replace trials](#resume-and-replace-trials). |
+| `--batch-size N` | `benchmark.batch_size` (`1`) | Cap concurrent light trials. In Firecracker mode, this is the cap for all trials. With `huge_pages: true`, available huge-page memory can limit concurrency further. |
+| `--heavy-batch-size N` | `benchmark.heavy_batch_size` (`1`) | Cap concurrent heavy trials in native runs. See [Native trial scheduling](#native-trial-scheduling). |
+| `--case-timeout SECONDS` | `benchmark.case_timeout_sec` (`2400`) | Stop a trial worker when its wall-clock budget expires. `0` disables the watchdog. |
+| `--continue-on-error` / `--abort-on-error` | Continue for `--release`. Ad-hoc runs use `benchmark.continue_on_error` (`false`). | Continue or stop when a trial error reaches the batch runner. Use `--abort-on-error --retry-passes 0` to stop even when retries are configured. |
+| `--retry-passes N` | `benchmark.retry_passes` (`0`) | Retry incomplete slots up to `N` times, including `endpoint_failed` and `infra_failed`. A positive value enables continue-on-error. Stops early when a retry pass does not reduce the number of incomplete slots. |
+| `--role ROLE`, `--run-config PATH` | Same as `nika agent run` | Select the access role and run configuration. Spawned workers load the same run configuration. A release run stops if the role selects a policy that differs from the release's policy. |
 
 ```bash
-nika benchmark run --config benchmark/working/cases.yaml --batch-size 4 --retry-passes 2 --result_dir results/my-run
+nika benchmark run --config benchmark/working/cases.yaml --batch-size 4 --retry-passes 2 --result_dir results/my-adhoc-retry-run
 ```
+
+#### Resume and replace trials
+
+`--resume` keeps completed `success` and `agent_failed` slots and attempts to repair missing metrics or outcomes in place. It replaces incomplete, `running`, `endpoint_failed`, and `infra_failed` slots. It clears completed `score_status=infra_error` slots only when another selected trial is pending at preflight.
+
+`--no-resume` deletes and replaces every selected slot. Narrow the selection with `--task-id`. Ad-hoc batches also support `--device-profile` and `--skip-licensed`.
+
+If NIKA cannot stop a session through its recorded engine, it retains the slot and skips the rerun. Read the `retaining trial slot` warning for the affected path, session ID, and cleanup error. If the engine image is unavailable, restore the original image and verify its ID using the [offline regrading instructions](../benchmarks/root-cause-evaluation.md#regrade-a-saved-submission). If the run-level provenance is unreadable, restore the original run record. After resolving the cleanup error, repeat the original command with the same `--result_dir`, trial selectors, and retry mode. For a forced retry of an isolated completed `infra_error` slot, keep `--no-resume` and the single trial ID. See [Trial outcomes and retries](../benchmarks/benchmark-configuration.md#trial-outcomes-and-retries).
+
+#### Native trial scheduling
+
+Heavy trials include Containerlab, topology size `l`, tasks with an explicit `iosxr` or `routeros` device profile, and environments registered as heavy (`k8s_lab`, `llmd_lab`, `iosxr_simple_bgp`). Within one benchmark run, heavy and light trials run at different times. With `--heavy-batch-size 1`, each heavy trial runs alone within its run. Independent benchmark runs and manually started sessions can still share the host. While a heavy trial waits, NIKA can start up to one batch of later light trials before draining the running light trials. While heavy trials run, other heavy trials can fill free slots. Parallel groups use spawned processes.
+
+#### Failure handling and cleanup
+
+On a trial timeout, NIKA sends SIGTERM to the worker and allows up to 60 seconds for sandbox, MCP gateway, and environment cleanup. It sends SIGKILL if the worker is still running. A timeout before readiness leaves the slot incomplete. For a timeout after readiness, see [Timeout outcome precedence](../development/benchmark-contracts.md#timeout-outcome-precedence) and [Trial `score_status`](../benchmarks/root-cause-evaluation.md#trial-score_status).
+
+The `max_steps` budget applies separately to diagnosis and structured submission. See [Agent settings](configuration.md#agent-settings) for the agent's wall-clock budget, [MCP settings](configuration.md#mcp-settings) for client deadlines, and [Run commands on environment nodes](../agents/mcp-servers.md#run-commands-on-environment-nodes) for `exec_shell` and `device_read` timeouts.
+
+| Trial failure | Stops batch under `--abort-on-error --retry-passes 0` |
+| --- | --- |
+| Counted `agent_failed` finalized normally by the worker (for example an agent exception or returning without a submission) | No |
+| Parent watchdog `--case-timeout` kill, including one finalized as `agent_failed` | Yes |
+| Setup, infrastructure, endpoint, or unexpected worker-crash error surfaced to the batch runner | Yes |
+
+On abort in a parallel batch, NIKA signals the other workers, gives them the same cleanup window, and attempts to close sessions left under the run. A serial batch stops after the failed trial's own cleanup.
+
+If cleanup warns that a session remains or that session listing failed, run `nika session ps`. Match the active session IDs to the warning or the trial `run.json` files under the aborted run's `--result_dir`. Confirm that each session belongs to the run before closing it with `nika session close --session_id <id>`.
 
 ### Generate and select candidate cases
 
@@ -402,7 +407,15 @@ nika benchmark run --config benchmark/working/cases.yaml --batch-size 4 --retry-
 
 ### Freeze a release
 
-**`nika benchmark freeze --version VERSION --source DIRECTORY`** copies validated `dev.yaml` and `test.yaml` into `benchmark/releases/VERSION/`. It refuses to overwrite an existing destination.
+**`nika benchmark freeze --version VERSION --source DIRECTORY [--admission PATH]`** validates the [admission receipt](../benchmarks/benchmark-audit.md) and creates `benchmark/releases/VERSION/` with `RELEASE.yaml`, the validated splits (`dev.yaml` and `test.yaml`), and a copy of `admission.json`. It refuses to overwrite an existing destination.
+
+The receipt defaults to `DIRECTORY/admission.json`. For a newly generated receipt, use a Git-ignored path such as `runtime/` or a path outside the repository and pass it with `--admission`. The clean-checkout check includes untracked files.
+
+```shell
+nika benchmark freeze --version 0.3.0 \
+  --source benchmark/candidates/0.3.0 \
+  --admission "${ADMISSION_RECEIPT:?set to the admission.json path produced by release admission}"
+```
 
 ### Migrate root causes
 
@@ -421,6 +434,8 @@ nika benchmark run --config benchmark/working/cases.yaml --batch-size 4 --retry-
 Benchmark exposes `-a`, `-p`, `-m`, `-n`, and `-e`. `-n` applies to every agent. `-e` (`--reasoning-effort`) overrides `agent.reasoning_effort` from `config/nika.yaml` and accepts the same values as `nika agent run -e`.
 
 ### Single-case mode
+
+Use `--session-tag TAG` or `benchmark.session_tag` to label a generated session ID (`YYYYMMDD-HHMMSS-TAG-{hex}`). Batch runs derive session IDs from the trial ID and results directory.
 
 Pass **`SCENARIO`** as the first positional argument (like `nika env run NAME`), plus **`--problem`** and every inject parameter as `--set key=value`. Single-case mode rejects a run with missing inject parameters:
 
@@ -442,7 +457,7 @@ nika eval summary --result_dir results/
 
 Eval commands operate on **closed** sessions only. After a benchmark run (or a manual `nika session close`), use eval for post-hoc scoring:
 
-- **`nika eval metrics [--session_id ID] [--result_dir PATH]`**: write rule-based metrics to `eval_metrics.json`. Scoring contract: [Score a submission](../benchmarks/root-cause-evaluation.md#score-a-submission). With `--result_dir` and no `--session_id`, processes every closed session under that directory. Benchmark writes metrics when each case closes; for a release run, the release's engine computes them. This command regrades with the installed NIKA's scoring code and overwrites them.
+- **`nika eval metrics [--session_id ID] [--result_dir PATH]`**: regrade closed sessions, overwrite `eval_metrics.json`, and update `score_status` in `run.json`. With `--result_dir` and no `--session_id`, the command regrades every closed session under that directory. Bulk regrading can change `no_submission` to `scored` for a timed-out trial with an unfinished schedule. To repair a release run, pass `--session_id` and check that the trial's schedule, if present, completed without error. See [Run offline eval](../benchmarks/root-cause-evaluation.md#run-offline-eval) for the full procedure.
 - **`nika eval judge -p PROVIDER -m MODEL [--session_id ID] [--result_dir PATH]`**: LLM judge → `llm_judge.json`. With `--result_dir` and no `--session_id`, judges every closed session under that directory.
 - **`nika eval summary [filters] [-o PATH] [--result_dir PATH]`**: scan finished sessions, write one CSV, and print a visual summary to the terminal. See [report output](#nika-eval-summary-report-output).
 - **`nika eval clean [-y] [--force]`**: delete historical artifacts under `results/`, runtime session JSON files, and the SQLite index at `runtime/sessions.db`. Refuses when running sessions exist unless **`--force`** is passed.
@@ -470,7 +485,7 @@ All filters are optional and repeatable. Omit filters to include every finished 
 | `-a` / `--agent` | Agent type |
 | `--model` | Agent model id |
 
-Each finished session directory should contain at least `run.json`, `ground_truth.json`, and `eval_metrics.json`. `llm_judge.json` is optional and merged when present.
+The CSV includes closed sessions with `run.json`, `ground_truth.json`, and `eval_metrics.json` that match the selected filters. `llm_judge.json` is optional and merged when present.
 
 ### `nika eval summary` report output
 
@@ -484,16 +499,9 @@ After writing the CSV, the command prints headline scores, run health, a fault-v
 | `--top` | Max rows per breakdown table; `0` shows all (default: 15) |
 | `--json` | Also write the report aggregates to this JSON path |
 
-Scoring matches `nika leaderboard pack`, so the headline here and a submission built from the same directory agree. Full formulas and `score_status` rules: [Score a submission](../benchmarks/root-cause-evaluation.md#score-a-submission).
+Use `--json PATH` for the exact report aggregates, including `n_trials_expected`. The CSV exports stored metric values and omits `score_status`. The report considers `success` and `agent_failed` outcomes and credits numeric scores only for `scored` trials. A filtered report uses the number of CSV rows as its denominator. A closed error or aborted attempt with the required artifacts can enter that denominator while contributing no score. A retryable failure that closes without `eval_metrics.json` is absent from the CSV and the filtered denominator. See [Aggregate (leaderboard and `nika eval summary`)](../benchmarks/root-cause-evaluation.md#aggregate-leaderboard-and-nika-eval-summary) for denominator rules, legacy records, and differences from leaderboard aggregation.
 
-When you compare against the raw CSV:
-
-- Only `scored` trials contribute their real values. Other statuses contribute `0` to the primary mean over `case_count × n_trials`.
-- Missing trials count as `0`. Filters switch the denominator to the selected session count.
-- Healthy controls report `detection_score` separately. Breakdown tables cover fault cases only.
-- The report prints `submission_rate` with conditional means over the `scored` subset.
-
-The same report prints automatically when `nika benchmark run` finishes.
+`nika benchmark run` prints the same report format for the eligible trials it finds in the results directory. On a release with optional vendor twins, a default run uses the mandatory trial count as the minimum denominator. Completed vendor twins already in the directory can contribute scores and increase the denominator if the total number of eligible records exceeds that minimum. A standalone, unfiltered `nika eval summary` uses the full split count from run metadata as its minimum, so the headline means can differ.
 
 ---
 

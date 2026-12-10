@@ -4,24 +4,9 @@ import json
 
 import typer
 
-from nika.cli.utils import require_running_session_id
+from nika.cli.utils import parse_set_options, require_running_session_id
 
 failure_app = typer.Typer(help="Inject faults into the running lab.")
-
-
-def _parse_set_options(raw_items: list[str] | None) -> dict[str, str]:
-    overrides: dict[str, str] = {}
-    for raw in raw_items or []:
-        if "=" not in raw:
-            raise typer.BadParameter(f"Invalid --set value {raw!r}. Use key=value.")
-        key, value = raw.split("=", 1)
-        key = key.strip()
-        if not key:
-            raise typer.BadParameter(
-                f"Invalid --set value {raw!r}. Key cannot be empty."
-            )
-        overrides[key] = value.strip()
-    return overrides
 
 
 @failure_app.command("list")
@@ -57,7 +42,7 @@ def failure_inject(
 
     if not problems:
         raise typer.BadParameter("Provide at least one problem name.")
-    overrides = _parse_set_options(sets)
+    overrides = parse_set_options(sets)
     try:
         inject_failure(problems, session_id=session_id, param_overrides=overrides)
     except (FileNotFoundError, ValueError, RuntimeError) as exc:

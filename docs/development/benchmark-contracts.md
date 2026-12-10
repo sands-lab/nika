@@ -48,6 +48,59 @@ The frontend rejects a configured access role with a different policy, a timeout
 
 Published releases do not change. Corrections follow the [versioning policy](../../VERSIONING.md); editing a published manifest or task file is not a way to update its behavior.
 
+### Find vendor-twin task IDs
+
+Use the release inventory to find all vendor-twin tasks for one platform. The `nika benchmark list --json` output omits `slice` and `router_platform`, which are needed to select the full set. For pinned releases, read the inventory from the benchmark engine. For unpinned releases, derive the IDs from the task rows in the selected split.
+
+Set `VERSION`, `SPLIT`, and `ROUTER_PLATFORM` (for example, `sonic`) and set `TWIN_TASK_FILE` to a new output file. Run the snippet from the repository root. It writes one task ID per line to the file and leaves engine build output in the terminal. It exits with an error if the split has no twins for that platform.
+
+```shell
+uv run python - "${VERSION:?}" "${SPLIT:?}" "${ROUTER_PLATFORM:?}" "${TWIN_TASK_FILE:?}" <<'PY'
+import sys
+from pathlib import Path
+
+from nika.workflows.benchmark.release import load_release, pinned_release_tasks
+from nika.workflows.benchmark.trials import task_id_for_row
+
+version, split, platform, output_path = sys.argv[1:]
+release = load_release(version, split=split, read_tasks=None)
+if release.manifest.get("engine") is not None:
+    ids = [
+        task.task_id
+        for task in pinned_release_tasks(release).tasks
+        if task.slice == "vendor_twin" and task.router_platform == platform
+    ]
+else:
+    ids = [
+        task_id_for_row(row)
+        for row in release.cases
+        if row.get("slice") == "vendor_twin" and row.get("router_platform") == platform
+    ]
+
+if not ids:
+    raise SystemExit(f"No vendor-twin tasks for {platform} in {version} {split}")
+with Path(output_path).open("x", encoding="utf-8") as output:
+    print(*ids, sep="\n", file=output)
+PY
+```
+
+In Bash, save the original benchmark command as an array named `mandatory_run` by wrapping it in `mandatory_run=(...)`. Keep its original run configuration and overrides, export any original environment variable assignments separately, and remove any task selectors or `--no-resume` flag. Pass the full list of IDs to the same command as follows.
+
+```bash
+if ! mapfile -t twin_ids < "${TWIN_TASK_FILE:?}" || (( ${#twin_ids[@]} == 0 )); then
+  echo "Could not read any vendor-twin task IDs" >&2
+  exit 1
+fi
+
+twin_args=()
+for task_id in "${twin_ids[@]}"; do
+  twin_args+=(--task-id "$task_id")
+done
+
+: "${mandatory_run[0]:?save the original benchmark command in the mandatory_run array}"
+"${mandatory_run[@]}" --resume "${twin_args[@]}"
+```
+
 ## B. Lifecycle protocol
 
 [`LifecycleProtocol`](../../src/nika/benchmark_engine/protocol.py) defines the interface the trial loop uses for both the in-process engine and an engine container. [`BenchmarkEngine`](../../src/nika/benchmark_engine/engine.py) implements it. [`EngineClient`](../../src/nika/benchmark_engine/client.py) sends authenticated HTTP requests to the container's [service](../../src/nika/benchmark_engine/server.py).
@@ -74,6 +127,36 @@ For engines returning `scheduled: true`, the frontend opens the gateway before s
 For a timed schedule, `fault_check` checks every currently active fault occurrence on its injecting instance. Planned recovery removes that occurrence from the presence requirement. With no active faults, the result is `not_applicable`; other active faults must still be present. A missing active artifact remains `absent`, and a scheduler failure remains an error. Checks hold the scheduler's mutation locks so injection and recovery cannot produce a partial observation. Agent observations of recovered faults remain valid evidence for the task's diagnosis.
 
 The frontend records `ready: true` in the trial's `run.json` after `begin` returns. Failure handling and resume use that field to determine whether the agent received a valid task. The frontend asks the engine to score completed trials, including on resume when metrics are missing. It does not grade the answer itself. It sends an infrastructure failure it observed, or one recorded as the trial's `agent_error`, as the evidence flag. It then adds token, step, and tool-call counts and validity flags from the trial's traces, writes `eval_metrics.json`, and records `score_status` and `eval_metrics` in the trial's `run.json`.
+
+### Unexpected worker exits
+
+After readiness, the runner preserves a completed trial or a failure outcome the worker already recorded. For an unfinished result with a valid saved submission, it attempts to recover a counted `success` before classifying the exit. Resume keeps completed trials and retries incomplete slots, subject to the [batch resume rules](../operations/cli-reference.md#resume-and-replace-trials).
+
+If the runner reaches worker-exit classification, the first matching rule sets the outcome.
+
+1. A present `schedule-status.json` cannot be read or records an `error` → `infra_failed`.
+2. The trace records an endpoint failure → `endpoint_failed`.
+3. The exit error shows a sandbox or MCP gateway failure → `infra_failed`.
+4. The worker exited on a signal and the trace ends with an unfinished model call → `endpoint_failed`.
+5. The worker exited without a signal and the exception identifies an endpoint failure → `endpoint_failed`.
+6. Any other worker exit → `infra_failed`.
+
+Both outcomes are retryable with `--resume`. The elapsed-time test below applies to watchdog timeouts.
+
+### Timeout outcome precedence
+
+When `--case-timeout` stops a trial worker after the trial reached readiness, the parent watchdog classifies the trial in this order (for kills before readiness, the parent watchdog does not finalize a counted outcome—the worker may record `outcome=aborted` during SIGTERM cleanup or leave no outcome, and either way the slot stays incomplete and retryable by `--resume`):
+
+| Precedence | Condition | Outcome |
+| --- | --- | --- |
+| 1 | A valid `submission.json` exists, and any present `schedule-status.json` records `completed: true` with no `error` | `success` (counted) |
+| 2 | A present `schedule-status.json` is unreadable or records an `error` | `infra_failed` (retryable) |
+| 3 | The trace recorded an endpoint failure | `endpoint_failed` (retryable) |
+| 4 | Either `nika.jsonl` has no `agent_start` event or `messages.jsonl` has no qualifying activity event, such as a model, tool, native harness, or `diagnosis_frozen` event | `infra_failed` (retryable) |
+| 5 | The trace ends inside a model call, and model calls account for at least 80% of elapsed agent time when NIKA classifies the trial | `endpoint_failed` (retryable) |
+| 6 | Otherwise | `agent_failed` (counted) |
+
+For the 80% test, elapsed agent time starts at `agent_start` when available and ends when the watchdog classifies the trial after stopping the worker. If the trace still has an unfinished model call, its measured duration extends through classification and can include time spent shutting down the worker.
 
 ### Trial states
 
@@ -114,6 +197,10 @@ Use `nika session ps`, `nika exec`, and `nika session close` to inspect and clos
 | Firecracker | Supported | Rejected before deployment |
 
 See [Remote execution](../operations/remote.md) and [Firecracker execution](../operations/firecracker.md) for configuration. Pinned remote engines remain follow-up work in [#308](https://github.com/sands-lab/nika/issues/308).
+
+### Recorded engine for offline scoring
+
+For pinned runs, offline scoring starts the exact Docker image recorded at `provenance.engine.image` in the `run.json` next to the `trials/` directory. If `run.json` is absent or lacks both `provenance` and `provenance_history`, NIKA checks the legacy `benchmark_job.json` beside it. Without run-level engine provenance, a copied trial directory is scored by the installed NIKA scorer. All recorded launches must agree on the image ID, and the image must be present locally. When the image has no NIKA commit label, the local release manifest's `engine.image` must resolve to that ID. See [`pinned_run_engine`](../../src/nika/workflows/benchmark/provenance.py) and [`recorded_engine` and `recorded_trial_engine`](../../src/nika/benchmark_engine/__init__.py).
 
 ## C. Agent interface
 

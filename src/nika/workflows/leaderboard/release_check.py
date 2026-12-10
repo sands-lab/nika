@@ -12,6 +12,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
+from nika.problems.compat import is_task_release
 from nika.workflows.benchmark.official_release import (
     OfficialReleaseUnavailable,
     ReleaseReference,
@@ -39,6 +40,12 @@ _HASH_SUFFIX_RE = re.compile(r"__h[0-9a-f]{12}$")
 _STEM_CHARS = 28
 
 
+def release_trials(release: BenchmarkRelease) -> list[Trial]:
+    if release.manifest.get("engine") is not None:
+        return expand_task_trials(pinned_release_tasks(release).tasks, release.n_trials)
+    return expand_trials(release.cases, release.n_trials)
+
+
 def task_stem(task_id: str) -> str:
     """Readable scenario/problem prefix shared by every version of a task id."""
     return _HASH_SUFFIX_RE.sub("", task_id)[:_STEM_CHARS].rstrip("_-")
@@ -49,6 +56,81 @@ class TrialCoverage:
     drifted_tasks: list[str]
     missing: list[str]
     unexpected: list[str]
+
+
+def _trial_field(trial: Trial, field: str):
+    return getattr(trial.task, field) if trial.task else trial.row.get(field)
+
+
+def submission_trials(release, trials, present_ids):
+    """Include all required trials and every twin of each submitted vendor.
+
+    Vendor twins are optional per vendor, since each needs licensed images.
+    Submitting any twin of a vendor requires every twin the release defines for
+    that vendor, so a package cannot choose which twins count.
+    """
+    if not is_task_release(release.version):
+        return trials
+    submitted = {parse_task_selector(value)[0] for value in present_ids}
+    vendors = {
+        _trial_field(trial, "router_platform")
+        for trial in trials
+        if _trial_field(trial, "slice") == "vendor_twin" and trial.case_key in submitted
+    }
+    return [
+        trial
+        for trial in trials
+        if _trial_field(trial, "slice") != "vendor_twin"
+        or _trial_field(trial, "router_platform") in vendors
+    ]
+
+
+def result_identity_mismatches(expected: list[Trial], results) -> list[str]:
+    """Describe submitted results whose task fields disagree with the release.
+
+    Results with an unknown ``trial_id`` are left to the coverage check.
+    """
+    by_id = {trial.trial_id: trial for trial in expected}
+    issues = []
+    for result in results:
+        trial = by_id.get(result.trial_id)
+        if trial is None:
+            continue
+        want = {
+            "case_key": trial.case_key,
+            "trial_index": trial.trial_index,
+            "scenario": trial.task.scenario if trial.task else trial.row["scenario"],
+            "problem": ("+".join(trial.task.faults) or "healthy")
+            if trial.task
+            else str(trial.row["problem"]),
+        }
+        for field, value in want.items():
+            if getattr(result, field) != value:
+                issues.append(
+                    f"{result.trial_id}: {field} {getattr(result, field)!r} "
+                    f"!= release {value!r}"
+                )
+    return issues
+
+
+def aggregation_rows(release, trials):
+    if not is_task_release(release.version):
+        return None
+    rows = []
+    for trial in trials:
+        if trial.trial_index != 1:
+            continue
+        if trial.task is None:
+            rows.append(trial.row)
+        else:
+            task = trial.task
+            rows.append(
+                {
+                    **task.model_dump(exclude_none=True),
+                    "problem": "+".join(task.faults) or "healthy",
+                }
+            )
+    return rows
 
 
 def compare_trial_ids(
@@ -103,13 +185,9 @@ def load_reference(
     """Load the release to check against, recording why it failed if it did."""
     try:
         release, reference = load_reference_release(version, split=split, source=source)
-        if release.manifest.get("engine") is None:
-            trials = expand_trials(release.cases, release.n_trials)
-        else:
-            listed = pinned_release_tasks(release)
-            trials = expand_task_trials(listed.tasks, release.n_trials)
-            if not release.case_count:
-                release = replace(release, case_count=len(listed.tasks))
+        trials = release_trials(release)
+        if not release.case_count:
+            release = replace(release, case_count=len(trials) // release.n_trials)
     except ReleaseError as exc:
         issues.append(
             ValidationIssue(

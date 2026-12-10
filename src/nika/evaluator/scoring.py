@@ -11,9 +11,13 @@ are signaled by raising so callers can stamp ``grading_error`` with nulls.
 
 from __future__ import annotations
 
+from collections import Counter
+
 from pydantic import ValidationError
 
 from nika.evaluator.submissions import DetectionSubmission, RootCauseSubmission
+from nika.problems.compat import is_published_legacy_release
+from nika.problems.compat.scoring import published_endpoint_fold
 from nika.problems.rca import RootCause
 from nika.problems.rca.models import FaultResource, ResourceKind
 from nika.evaluator.score_status import zero_scores
@@ -121,6 +125,51 @@ def parse_root_causes(payload: dict) -> list[RootCause] | None:
 
 
 def score_rca_v2(submission: dict, gt: dict) -> dict[str, float]:
+    return _score_rca(submission, gt, distinct_pairs=False)
+
+
+def score_rca(submission: dict, gt: dict) -> dict[str, float]:
+    return _score_rca(submission, gt, distinct_pairs=True)
+
+
+def score_rca_for_release(
+    submission: dict, gt: dict, *, release: str | None
+) -> dict[str, float]:
+    scorer = score_rca_v2 if is_published_legacy_release(release) else score_rca
+    return scorer(submission, gt)
+
+
+def _truth_groups(causes: list[RootCause], entries: list) -> list[list[RootCause]]:
+    """Collect equivalent ground-truth endpoints for each occurrence.
+
+    A ground-truth entry can carry a string ``group_id``, scoped to its fault
+    type. Flat entries for an ``any`` fault use emission order: each occurrence
+    emits its two endpoints together, with a singleton allowed for old labels.
+    Use group IDs for reordered entries or occurrences with shared endpoints.
+    """
+    from nika.problems.registry import get_problem_class
+
+    groups: dict[tuple[str, str, str | int], list[RootCause]] = {}
+    flat_counts: Counter[str] = Counter()
+    for cause, entry in zip(causes, entries, strict=True):
+        fault_type = cause.fault_type
+        cls = get_problem_class(fault_type)
+        if cls is None or cls.root_cause_resource_match != "any":
+            key = (fault_type, "resource", cause.resource.id)
+        else:
+            group_id = entry.get("group_id") if isinstance(entry, dict) else None
+            if group_id is None:
+                key = (fault_type, "flat", flat_counts[fault_type] // 2)
+                flat_counts[fault_type] += 1
+            elif isinstance(group_id, str) and group_id.strip():
+                key = (fault_type, "explicit", group_id)
+            else:
+                raise GradingError("ground truth group_id must be a non-empty string")
+        groups.setdefault(key, []).append(cause)
+    return list(groups.values())
+
+
+def _score_rca(submission: dict, gt: dict, *, distinct_pairs: bool) -> dict[str, float]:
     """Joint (resource, fault_type) metrics plus localization and type submetrics.
 
     A predicted resource matches a ground-truth resource when it is the same
@@ -153,68 +202,60 @@ def score_rca_v2(submission: dict, gt: dict) -> dict[str, float]:
         }
 
     healthy_verdict = _parse_is_anomaly(submission.get("is_anomaly")) is False
-    from nika.problems.registry import get_problem_class
+    # Published releases fold some faults' endpoints; current scoring does not.
+    fold_resource, fold_cause = published_endpoint_fold(
+        [] if distinct_pairs else gt_list, resource_within
+    )
+    pred_list = [fold_cause(item) for item in pred_list]
+    gt_list = [fold_cause(item) for item in gt_list]
 
-    equivalents: dict[str, list[FaultResource]] = {}
-    for item in gt_list:
-        cls = get_problem_class(item.fault_type)
-        if cls is not None and cls.root_cause_resource_match == "any":
-            equivalents.setdefault(item.fault_type, []).append(item.resource)
-
-    def canonical_resource(
-        resource: FaultResource, fault_type: str | None = None
-    ) -> FaultResource:
-        for name, resources in equivalents.items():
-            if fault_type is not None and name != fault_type:
-                continue
-            if any(resource_within(resource, target) for target in resources):
-                return min(resources, key=lambda target: target.id)
-        return resource
-
-    pred_list = [
-        item.model_copy(
-            update={"resource": canonical_resource(item.resource, item.fault_type)}
-        )
-        for item in pred_list
-    ]
-    gt_list = [
-        item.model_copy(
-            update={"resource": canonical_resource(item.resource, item.fault_type)}
-        )
-        for item in gt_list
-    ]
     pred_pairs = list({item.pair_key(): item for item in pred_list}.values())
-    gt_pairs = list({item.pair_key(): item for item in gt_list}.values())
-
-    def locations(causes: list[RootCause]) -> list[FaultResource]:
-        resources = (canonical_resource(item.resource) for item in causes)
-        return list({resource.id: resource for resource in resources}.values())
-
-    pred_res = locations(pred_list)
-    gt_res = locations(gt_list)
-    pred_types = {item.fault_type for item in pred_list}
-    gt_types = {item.fault_type for item in gt_list}
+    gt_groups = (
+        _truth_groups(gt_list, gt["root_causes"])
+        if distinct_pairs
+        else [[item] for item in {item.pair_key(): item for item in gt_list}.values()]
+    )
+    pred_locations = [fold_resource(item.resource) for item in pred_pairs]
+    pred_res = list({resource.id: resource for resource in pred_locations}.values())
+    locations = [
+        [fold_resource(item.resource) for item in group] for group in gt_groups
+    ]
+    gt_res = list(
+        {
+            frozenset(resource.id for resource in group): group for group in locations
+        }.values()
+    )
 
     pair_tp = _matched(
         pred_pairs,
-        gt_pairs,
+        gt_groups,
         lambda p, t: (
-            p.fault_type == t.fault_type and resource_within(p.resource, t.resource)
+            p.fault_type == t[0].fault_type
+            and any(resource_within(p.resource, item.resource) for item in t)
         ),
     )
-    res_tp = _matched(pred_res, gt_res, resource_within)
+    res_tp = _matched(
+        pred_res, gt_res, lambda p, t: any(resource_within(p, target) for target in t)
+    )
     acc, prec, rec, f1 = _prf(
-        len(pred_pairs), len(gt_pairs), pair_tp, empty_credit=healthy_verdict
+        len(pred_pairs), len(gt_groups), pair_tp, empty_credit=healthy_verdict
     )
     loc_acc, loc_prec, loc_rec, loc_f1 = _prf(
         len(pred_res), len(gt_res), res_tp, empty_credit=healthy_verdict
     )
-    _t_acc, t_prec, t_rec, t_f1 = _prf(
-        len(pred_types),
-        len(gt_types),
-        len(pred_types & gt_types),
-        empty_credit=healthy_verdict,
-    )
+    if distinct_pairs:
+        pred_types = Counter(item.fault_type for item in pred_pairs)
+        gt_types = Counter(group[0].fault_type for group in gt_groups)
+        counts = (
+            len(pred_pairs),
+            len(gt_groups),
+            sum((pred_types & gt_types).values()),
+        )
+    else:
+        pred_types = {item.fault_type for item in pred_list}
+        gt_types = {item.fault_type for item in gt_list}
+        counts = len(pred_types), len(gt_types), len(pred_types & gt_types)
+    _t_acc, t_prec, t_rec, t_f1 = _prf(*counts, empty_credit=healthy_verdict)
     return {
         "rca_accuracy": acc,
         "rca_precision": prec,

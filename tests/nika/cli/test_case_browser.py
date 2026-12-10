@@ -87,8 +87,11 @@ def test_case_export_preserves_task_identity_and_ground_truth(tmp_path: Path) ->
         ("s", None),
         ("s", "iosxr"),
         ("s", "routeros"),
+        ("s", "sonic"),
         ("m", None),
+        ("m", "sonic"),
         ("l", None),
+        ("l", "sonic"),
     }
     assert all(row["e2e_verification"] == "not_recorded" for row in entries)
     row = entries[0]
@@ -130,6 +133,25 @@ def test_case_run_rejects_empty_task_id_before_loading_catalog(tmp_path: Path) -
     )
     assert result.exit_code == 2
     assert "Task id must be a non-empty string" in result.output
+
+
+def test_case_browse_rejects_conflicting_flags_before_loading_catalog(
+    tmp_path: Path,
+) -> None:
+    result = CliRunner().invoke(
+        app,
+        [
+            "case",
+            "browse",
+            "--json",
+            "--output",
+            str(tmp_path / "out.yaml"),
+            "--catalog",
+            str(tmp_path / "unused.yaml"),
+        ],
+    )
+    assert result.exit_code == 2
+    assert "Use either --json or --output." in result.output
 
 
 def test_incompatible_case_is_not_offered(tmp_path: Path) -> None:
@@ -174,6 +196,8 @@ def test_experimental_cases_outside_pool_can_be_discovered_and_exported(
     )
     assert result.exit_code == 0, result.output
     entries = json.loads(result.output)
+    expected = Path(__file__).resolve().parents[2] / "fixtures/case/iosxr_bgp_asn.json"
+    assert entries == json.loads(expected.read_text())
     assert {row["inject"]["host_name"] for row in entries} == {"router1", "router2"}
     assert all(
         row["experimental"] and row["case_source"] == "generated" for row in entries
@@ -205,7 +229,11 @@ def test_interactive_discovery_loads_only_the_chosen_pair(monkeypatch, capsys):
         return value
 
     def load_rows(*, env, failure):
-        assert (env, failure) == (events[0], events[-1])
+        assert events[-2:] in (
+            ["iosxr_simple_bgp", "empty"],
+            ["empty", "bgp_asn_misconfig"],
+        )
+        assert env == "iosxr_simple_bgp" and failure == events[-1]
         if failure == "empty":
             return []
         return [

@@ -203,7 +203,7 @@ def last_session_error(session_dir: str | Path) -> str | None:
     """
     path = Path(session_dir) / SESSION_EVENTS_FILENAME
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         return None
     for line in reversed(lines):

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+import json
+import random
 from typing import Any
 
 from nika.net_env.net_env_pool import list_all_net_envs
@@ -108,20 +111,32 @@ def enrich_candidate(row: dict[str, Any]) -> dict[str, Any]:
     return enriched
 
 
-def collapse_candidates(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep one canonical row per pool context (lowest option id)."""
-    buckets: dict[tuple[Any, ...], dict[str, Any]] = {}
+def collapse_candidates(
+    rows: list[dict[str, Any]], *, seed: int = 42
+) -> list[dict[str, Any]]:
+    """Sample a target per deployment context, then an option for that target."""
+    buckets = defaultdict(lambda: defaultdict(dict))
     for row in rows:
         enriched = enrich_candidate(row)
-        key = enriched["pool_context_key"]
-        option_id = str(
-            enriched.get("candidate_option_id") or benchmark_option_id(enriched)
-        )
+        option_id = enriched.get("candidate_option_id") or benchmark_option_id(enriched)
         enriched["candidate_option_id"] = option_id
-        current = buckets.get(key)
-        if current is None or option_id < str(current["candidate_option_id"]):
-            buckets[key] = enriched
-    return [buckets[key] for key in sorted(buckets)]
+        # A device with multiple prefixes or interfaces gets one draw.
+        nodes = tuple(
+            sorted(
+                {
+                    cause["resource"]["node"]
+                    for cause in row.get("root_causes") or []
+                    if cause["resource"].get("node")
+                }
+            )
+        )
+        buckets[enriched["pool_context_key"]][nodes][option_id] = enriched
+    selected = []
+    for context, targets in sorted(buckets.items()):
+        rng = random.Random(json.dumps([seed, context]))
+        options = targets[rng.choice(sorted(targets))]
+        selected.append(options[rng.choice(sorted(options))])
+    return selected
 
 
 def row_to_case(row: dict[str, Any]) -> dict[str, Any]:

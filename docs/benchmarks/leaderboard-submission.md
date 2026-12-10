@@ -9,12 +9,10 @@ Publish the result of an official benchmark release run on the NIKA leaderboard.
 
 ## Before you start
 
-- A finished `nika benchmark run --release …` against a current (non-deprecated) benchmark release.
-- Authenticated [`gh`](https://cli.github.com/) access (`gh auth login`, or `GH_TOKEN` with `repo` scope).
-- Hugging Face authentication through `hf auth login`, or `HF_TOKEN` in the environment or the repository-root `.env`. The token must permit proposing dataset changes.
-
-> [!IMPORTANT]
-> The run must include every trial the release defines for its split. Agent failures and timeouts count as finished trials with a zero score. Retry infrastructure failures. For grading errors, repair the grading inputs and regrade the saved submissions.
+- A finished `nika benchmark run --release …` against a current (non-deprecated) benchmark release, run with structured submission mode (`agent.submission.mode: structured`, the default; runs using `unstructured` submission mode are rejected by leaderboard packaging).
+- For GitHub scores uploads, authenticate [`gh`](https://cli.github.com/) with `gh auth login` or a `GH_TOKEN` with `repo` scope.
+- For Hugging Face trajectory uploads, authenticate through `hf auth login` or set `HF_TOKEN` in the environment or the repository-root `.env`. The token must permit proposing dataset changes.
+- For open-weight model lookup, NIKA queries the Hugging Face model repository before packing. A private model repository requires read access even with `--skip-trajectories` or `--dry-run`.
 
 **Terms** (see the [glossary](../../GLOSSARY.md)):
 
@@ -23,7 +21,18 @@ Publish the result of an official benchmark release run on the NIKA leaderboard.
 - **Scores package** and **trajectories package**: the two submissions above.
 - **`metadata.yaml`**: the entry's name, authors, model, and agent harness. See [its fields](#metadatayaml).
 
+> [!IMPORTANT]
+> Complete the required trials for the split recorded in your run (Dev or Test).
+>
+> - For `0.1.0` and `0.2.0`, finish every trial in the split.
+> - For releases with optional [vendor-twin](../../GLOSSARY.md#benchmarks) tasks, finish every mandatory trial. The packer automatically includes each optional router platform with at least one counted vendor-twin trial in the results directory and requires every vendor-twin trial for that platform and split.
+>
+> See [Validation errors](#validation-errors) for missing trials, incomplete vendor coverage, infrastructure failures, or grading errors.
+
 ## 🚀 Submit
+
+> [!WARNING]
+> Packing replaces the local scores directory and its sibling `<name>_trajectories/` directory before validation, including in a dry run. To preserve existing packages, set `--out` to a path in a fresh parent directory. Keep the required `YYYYMMDD_<framework>_<model>` basename with the run's normalized harness and model. For example, use `--out results/preview/20261209_react_demo_model` for a ReAct run whose model is `demo-model`.
 
 ```shell
 uv run nika leaderboard submit --result_dir results/my-run \
@@ -39,7 +48,7 @@ The command:
 Maintainers review and merge the PRs; the command never merges them.
 
 > [!TIP]
-> Add `--dry-run` to pack and validate locally without remote authentication. It prints both destination paths.
+> Add `--dry-run` to pack and validate locally without opening pull requests or checking upload credentials. It prints the local scores path and, unless you pass `--skip-trajectories`, the local trajectories path. Packing creates both directories.
 
 > [!NOTE]
 > This form creates minimal metadata. Review the entry's code link, project links, and harness display name before publishing, or use custom metadata.
@@ -63,11 +72,14 @@ nika leaderboard submit --result_dir results/my-run \
 | `--dry-run` | Pack and validate without opening PRs |
 | `--hf-model org/name`, `--hf-revision <commit\|branch\|tag>`, `--proprietary` | Identify the model; see [Record the open-weight model](#record-the-open-weight-model) |
 | `--draft` | Open the GitHub PR as a draft |
-| `--skip-github`, `--skip-trajectories` | Skip one of the two PRs |
+| `--skip-github` | Skip opening the GitHub scores PR |
+| `--skip-trajectories` | Skip opening the Hugging Face trajectories PR |
 | `--title`, `--body` | Set the GitHub PR title and body |
 | `--repo`, `--traj-repo` | Target another scores repository or trajectories dataset |
 | `--release-source local` | Check against this checkout's release files when offline; leaderboard CI still uses the official release |
 | `--skip-validate` | Skip local checks only; GitHub CI still validates scores |
+
+The upload skip flags skip authentication for the corresponding upload. Combine `--skip-github` and `--skip-trajectories` only with `--dry-run`. `nika leaderboard submit` still packs both packages. Unless you pass `--skip-validate`, validation checks and audits the sibling `_trajectories/` package even with `--skip-trajectories` or `--dry-run`.
 
 ## ⚠️ If an upload fails
 
@@ -166,7 +178,7 @@ Both land under `<release_version>/{YYYYMMDD}_{slug}/`, in `submissions/` on Git
 
 ### Audit recorded evidence
 
-`submit` audits its paired trajectories during validation and includes `audit.json` in the scores package. A blocking verdict stops submission; warnings require review. You can repeat the same checks against a scores package and downloaded trajectories:
+`submit` audits its paired trajectories during validation using your installed auditor and knowledge base and includes `audit.json` in the scores package. A blocking verdict stops submission; warnings require review. You can repeat the same checks against a scores package and downloaded trajectories:
 
 ```shell
 uv run nika leaderboard validate <scores-package> \
@@ -186,17 +198,7 @@ Open the pull request's validation check to inspect the audit summary and downlo
 Newly proposed audit rules require maintainer review before adoption. For reviewer setup and workflow maintenance, see [Run leaderboard submission audits](../development/testing.md#run-leaderboard-submission-audits).
 
 
-`submit` runs the same checks as leaderboard CI. You need the details below only when a check fails. It verifies that:
-
-- Identity and trial IDs match the official release. When the run's recorded NIKA commit is available, its task definitions and release settings must match too; an unavailable commit produces a warning.
-- Every trial the release defines is present, and the package metrics match the per-trial results. Trials that are not `scored` count as 0 in primary means.
-- No trial ended with a scoring error. Each trial's `score_status` in its `run.json` is `grading_error` when grading failed, or `infra_error` when the environment, LLM API, or MCP failed. Resume the run to retry `infra_error` trials; for `grading_error`, repair the grading inputs and regrade (see [trial `score_status`](root-cause-evaluation.md#trial-score_status)).
-- Each trial's transcript records model or tool activity, and harness flags meet the [per-flag rate limits](#error_run_validity).
-- The trajectories package has the required per-trial files and the same trial set.
-- Package text contains no secrets or absolute paths.
-- Paired per-trial metrics agree, and the deterministic trajectory audit checks recorded tool use, harness consistency, and known shortcuts.
-
-[Root-cause ground truth and scoring](root-cause-evaluation.md#score-a-submission) describes per-trial metrics and aggregation.
+See [Root-cause ground truth and scoring](root-cause-evaluation.md#score-a-submission) for per-trial metrics and aggregation, and [Validation errors](#validation-errors) for diagnostic codes.
 
 An `empty_trace` flag rejects the submission regardless of its rate. Packing and trajectory validation check the original trial artifacts. Scores validation checks the packaged flags. The `truncated_final_turn` and `infra_error` validity flags reject validation when either flag's rate exceeds the release's harness limit, `evaluation.validity.max_harness_rate` in its manifest (5% when the release declares none). The `no_submission`, `empty_report`, `max_steps_exhausted`, and [`fault_absent_at_cleanup`](#warning_fault_absent) flags are warnings.
 
@@ -225,7 +227,14 @@ uv run nika benchmark run --release <version> --split <split> \
 
 ### `ERROR_TRIALS_MISSING`
 
-Some task × trial slots of the release have no result. Resume the run until every trial finishes, then pack again.
+Some required task × trial slots have no result (completed `score_status=no_submission` trials count as zero and do not trigger this error).
+
+- **Missing mandatory trials**. Rerun the original release command in the same `--result_dir` with `--resume`. Remove existing `--task-id` selectors to select the full mandatory set, or replace them with the IDs of the missing slots.
+- **Missing optional vendor-twin trials**. Resume in the same `--result_dir` with the platform's full twin task list. This works for packing failures, which stop before writing a package. See [Optional vendor-twin tasks](benchmark-configuration.md#optional-vendor-twin-tasks).
+
+If you are diagnosing an existing scores package, run `nika leaderboard validate PACKAGE --format json` for the complete list of missing trial IDs. The default text report shows up to 20 IDs per finding.
+
+An optional vendor with zero counted completed trials is omitted from the package even if attempted, so check that every intended vendor appears. After completing the missing trials, rerun your original `nika leaderboard submit` command (add `--dry-run` to repack and validate locally first).
 
 ### `ERROR_TRIALS_UNEXPECTED`
 
@@ -245,18 +254,11 @@ The package metrics differ from the aggregate NIKA recomputes from the per-trial
 
 ### `ERROR_GRADING_ERROR`
 
-Some trials have `score_status=grading_error`. Repair the grading inputs and [regrade the saved submissions](root-cause-evaluation.md#run-offline-eval), then pack again. Keep the recorded agent answers.
-
-> [!WARNING]
-> This command regrades every closed trial under the directory with the installed NIKA's scoring code and overwrites their metrics, including trials that were graded correctly. A release that runs on a pinned benchmark engine is scored by that engine's code, which can differ from the installed NIKA's, and NIKA has no command that regrades with the engine's code. Run it on such a release only if the installed NIKA scores the same way as the release's engine.
-
-```shell
-uv run nika eval metrics --result_dir results/my-run
-```
+Some trials have `score_status=grading_error`. Use [Run offline eval](root-cause-evaluation.md#run-offline-eval) to check trial eligibility and regrade saved submissions. Once grading succeeds for the affected trials, rerun your original `nika leaderboard submit` command. Add `--dry-run` to rebuild and validate locally first.
 
 ### `ERROR_INFRA_ERROR`
 
-Some trials still have `score_status=infra_error` after the run's retries. Resume the run until none remain.
+A trial with `score_status=infra_error` blocks submission. Recover the affected trials using [Trial outcomes and retries](benchmark-configuration.md#trial-outcomes-and-retries). Once the affected trials finish and no `infra_error` statuses remain, rerun your original `nika leaderboard submit` command. Add `--dry-run` to rebuild and validate the package locally first.
 
 ### `ERROR_RUN_VALIDITY`
 

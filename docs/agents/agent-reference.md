@@ -133,6 +133,10 @@ Use [Run configuration](../operations/configuration.md) for every setting, [CLI]
 | `tool_end` | Matching tool name/call ID, `output` | Tool result. |
 | `tool_error` | Matching tool name/call ID, error details | Failed tool invocation for the transcript. |
 
+In `eval_metrics.json`, `tool_errors` counts diagnosis-phase errors from the gateway log (`tool_calls.jsonl`) when present and otherwise from supported harness events. NIKA writes `null` if it cannot read ground truth or read and parse the trace. That includes `messages.jsonl` and any present `model_calls.jsonl` or `tool_calls.jsonl`. Placeholder metrics written after failed trial evaluation also leave the trace counters `null`.
+
+The count includes MCP tool errors and recognized timeout text, including a standalone `NIKA_DEVICE_READ_TIMEOUT` line. Matching uses the response text, so ordinary output in a recognized form also counts. See [MCP servers](mcp-servers.md#run-commands-on-environment-nodes) for the `device_read` and `exec_shell` response formats.
+
 The logger supplies timestamp and phase. Preserve real usage and errors; do not emit synthetic model events for deterministic code. See [`loggers.py`](../../src/agent/utils/loggers.py), [`usage.py`](../../src/agent/utils/usage.py), and [`trace_parser.py`](../../src/nika/evaluator/trace_parser.py) for supported payload normalization and native CLI/SDK transcript handling.
 
 ## Custom agent integration

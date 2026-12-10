@@ -139,6 +139,11 @@ def test_generation_expands_native_profiles_only_at_size_s() -> None:
         ("dc_clos", "s", "routeros"),
         ("dc_clos", "m", None),
         ("dc_clos", "l", None),
+        *(
+            ("dc_clos", size, profile)
+            for size in ("s", "m", "l")
+            for profile in ("nokia_srlinux", "sonic")
+        ),
     }
 
 
@@ -241,6 +246,30 @@ def test_native_rows_parse_and_need_licensed_images() -> None:
     assert deployment_needs_licensed_images("routeros_simple_bgp")
 
 
+def test_containerlab_profile_rows_keep_their_backend() -> None:
+    # dc_clos defaults to Kathara; min3clos runs only on Containerlab.
+    row = normalize_benchmark_row(
+        {
+            "scenario": "dc_clos",
+            "problem": "link_down",
+            "topo_size": "s",
+            "backend": "containerlab",
+            "device_profile": "sonic",
+            "inject": {"host_name": "client_1_1", "intf_name": "eth0"},
+        }
+    )
+    assert (row["backend"], row["device_profile"]) == ("containerlab", "sonic")
+    fixed = normalize_benchmark_row(
+        {
+            "scenario": "min3clos",
+            "problem": "link_down",
+            "device_profile": "sonic",
+            "inject": {"host_name": "leaf1", "intf_name": "e1-1"},
+        }
+    )
+    assert "backend" not in fixed
+
+
 def test_bgp_md5_targets_originate_paths_in_route_reflector_plans() -> None:
     from nika.net_env.isp.bgp import compile_bgp_plan
     from nika.net_env.isp.igp import IspConfig, compile_isp_plan
@@ -281,7 +310,7 @@ def test_predicate_has_a_device_profile_dimension() -> None:
     assert not max_prefix.is_compatible("isp_abilene/ebgp", "nokia_srlinux")
     assert not max_prefix.is_compatible("isp_abilene/ebgp", backend="containerlab")
     assert max_prefix.is_compatible("isp_abilene/ebgp", backend="kathara")
-    assert not link_down.is_compatible("dc_clos", "sonic")
+    assert link_down.is_compatible("dc_clos", "sonic")
     # SONiC routers run FRR even where the scenario's default routers do not.
     assert routing_down.is_compatible("min3clos", "sonic")
     assert not routing_down.is_compatible("min3clos")
@@ -314,6 +343,7 @@ def test_validation_results_round_trip_and_key_isp_as_one_environment(
         VALIDATED,
         cell_environment,
         load_results,
+        profile_image,
         validated_cells,
         write_results,
     )
@@ -325,6 +355,7 @@ def test_validation_results_round_trip_and_key_isp_as_one_environment(
         "environment": "dc_clos",
         "device_profile": "iosxr",
         "failure": "bgp_asn_misconfig",
+        "image": profile_image("iosxr"),
         "status": VALIDATED,
         "recovery": "restored",
     }
@@ -482,6 +513,7 @@ def test_profile_validation_resumes_and_preserves_other_writers(tmp_path, monkey
             "device_profile": current.device_profile,
             "failure": current.failure,
             "task_id": task_id_for_row(current.row),
+            "image": validation.profile_image(current.device_profile),
             "status": "validated",
             "recovery": "restored",
             "duration_sec": 1,
@@ -520,6 +552,12 @@ def test_profile_validation_resumes_and_preserves_other_writers(tmp_path, monkey
     validation.validate_cells([changed], results_path=path, echo=lambda message: None)
     assert len(calls) == 2
 
+    monkeypatch.setattr(validation, "profile_image", lambda profile: "updated-image")
+    assert cell.key not in validation.validated_cells(path)
+    validation.validate_cells([changed], results_path=path, echo=lambda message: None)
+    assert len(calls) == 3
+    assert cell.key in validation.validated_cells(path)
+
 
 def test_hijack_compatibility_covers_supported_backends() -> None:
     # ISP hijacking supports FRR, SONiC, and SR Linux router operations.
@@ -537,6 +575,32 @@ def test_hijack_compatibility_covers_supported_backends() -> None:
         problem == "bgp_hijacking" and scenario == "min3clos"
         for problem, scenario, *_ in specs
     )
+    # A link failure applied outside the nodes runs on both backends.
+    corruption = get_problem_class("link_packet_corruption")
+    assert corruption.is_compatible("min3clos", "sonic", backend="containerlab")
+    assert corruption.is_compatible("isp_abilene", backend="containerlab")
+
+
+def test_failure_compatibility_requires_a_shared_backend() -> None:
+    receiver = get_problem_class("receiver_resource_contention")
+    assert receiver.is_compatible("dc_clos", "frr", backend="kathara")
+    assert not receiver.is_compatible("dc_clos", "sonic", backend="containerlab")
+    # TTL security runs on Kathara and on SONiC's provider, not on SR Linux.
+    ttl = get_problem_class("bgp_ttl_security_mismatch")
+    assert ttl.is_compatible("enterprise_branch")
+    assert not ttl.is_compatible("min3clos")
+    assert ttl.is_compatible("isp_abilene", "sonic", backend="containerlab")
+    # Multi-backend scenarios retain a usable Kathara deployment.
+    assert ttl.is_compatible("isp_abilene")
+    assert ttl.is_compatible("isp_abilene", backend="kathara")
+    assert not ttl.is_compatible("isp_abilene", backend="containerlab")
+    specs = list(iter_failure_case_specs())
+    min3clos_profiles = {
+        variant.get("device_profile")
+        for problem, scenario, _size, variant in specs
+        if problem == "bgp_ttl_security_mismatch" and scenario == "min3clos"
+    }
+    assert min3clos_profiles == {"sonic"}
     # A link failure applied outside the nodes runs on both backends.
     corruption = get_problem_class("link_packet_corruption")
     assert corruption.is_compatible("min3clos", "sonic", backend="containerlab")
@@ -729,7 +793,10 @@ def test_ospf_timer_mismatch_requires_a_host_serving_cut_edge(profile):
         topo_size="s",
         net_env=env,
     )
-    assert [cause.resource.id for cause in truth.root_causes] == ["node/router_core_1"]
+    assert [cause.resource.id for cause in truth.root_causes] == [
+        "interface/router_core_1/eth2",
+        "interface/router_dist_1_1/eth0",
+    ]
     if profile != "frr":
         assert failure_supports_profile(problem, profile)
     for ends in ospf_router_links(env):
@@ -787,17 +854,18 @@ def test_cached_validation_requires_a_recovery_receipt(tmp_path, monkeypatch, re
         "device_profile": cell.device_profile,
         "failure": cell.failure,
         "task_id": task_id_for_row(row),
+        "image": "test-image",
         "status": validation.VALIDATED,
     }
     if receipt is not None:
         previous["recovery"] = receipt
     path = tmp_path / "validation.yaml"
     validation.write_results({cell.key: previous}, path)
+    monkeypatch.setattr(validation, "profile_image", lambda profile: "test-image")
     assert validation.validated_cells(path) == set()
     run = Mock(return_value={**previous, "recovery": "restored", "duration_sec": 0})
     monkeypatch.setattr(validation, "run_cell", run)
     monkeypatch.setattr(validation, "heavy_lab_lock", nullcontext)
-    monkeypatch.setattr(validation, "profile_image", lambda profile: "test-image")
     monkeypatch.setattr(docker_images, "image_exists", lambda image: True)
     for _ in range(2):
         validation.validate_cells([cell], results_path=path, echo=lambda message: None)

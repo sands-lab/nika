@@ -1,0 +1,52 @@
+[
+  {
+    "e2e_verification": "not_recorded",
+    "experimental": true,
+    "case_source": "generated",
+    "task_label": "iosxr_simple_bgp_bgp_asn_misconfig",
+    "task_id": "iosxr_simple_bgp__bgp_asn_mi__h257e2ac3c0d5",
+    "scenario": "iosxr_simple_bgp",
+    "problem": "bgp_asn_misconfig",
+    "traffic": {
+      "pattern": "uniform",
+      "load_mbps": 1.0
+    },
+    "inject": {
+      "host_name": "router1"
+    },
+    "root_causes": [
+      {
+        "resource": {
+          "kind": "node",
+          "node": "router1"
+        },
+        "fault_type": "bgp_asn_misconfig"
+      }
+    ]
+  },
+  {
+    "e2e_verification": "not_recorded",
+    "experimental": true,
+    "case_source": "generated",
+    "task_label": "iosxr_simple_bgp_bgp_asn_misconfig",
+    "task_id": "iosxr_simple_bgp__bgp_asn_mi__he9eb0f6ab2d6",
+    "scenario": "iosxr_simple_bgp",
+    "problem": "bgp_asn_misconfig",
+    "traffic": {
+      "pattern": "uniform",
+      "load_mbps": 1.0
+    },
+    "inject": {
+      "host_name": "router2"
+    },
+    "root_causes": [
+      {
+        "resource": {
+          "kind": "node",
+          "node": "router2"
+        },
+        "fault_type": "bgp_asn_misconfig"
+      }
+    ]
+  }
+]

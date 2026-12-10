@@ -21,7 +21,6 @@ from nika.problems.rca.inventory import load_offline_net_env
 from nika.problems.support.polling import wait_until
 from nika.runtime.factory import runtime_for_session
 from nika.utils.session import Session
-from nika.validation.dispatcher import VerifierDispatcher
 from nika.validation.netkat.adapters import (
     endpoints_from_model,
     openflow_network,
@@ -32,7 +31,12 @@ from nika.validation.netkat.verifier import NetKatVerifier, write_snapshot
 from nika.workflows.env.start import start_net_env
 from nika.workflows.session.close import close_session
 from nika.workflows.validation.scenario_build import scenario_start_kwargs
+from nika.workflows.validation.static import verify_healthy_cached
 from nika.workflows.validation.scenario_spec import ScenarioExperiment, ScenarioIncident
+
+
+def supports_forwarding_model(model):
+    return type(model) in {OpenFlowClos, P4Clos, GatewayFabricModel}
 
 
 def _frontend(env):
@@ -63,13 +67,15 @@ def _frontend(env):
     return frontends[type(env.model)]
 
 
-def build_forwarding_experiment(scenario, *, topo_size="s"):
+def build_forwarding_experiment(scenario, *, topo_size="s", target=None):
     """Declare endpoint communication independently of generated forwarding rules."""
     env = load_offline_net_env(scenario, topo_size=topo_size)
     _frontend(env)
     healthy = communication_contract(env.model, scenario=scenario, topo_size=topo_size)
     endpoints = endpoints_from_model(env.model)
-    target = next(iter(endpoints))
+    target = next(iter(endpoints)) if target is None else target
+    if target not in endpoints:
+        raise ValueError(f"Unknown endpoint: {target}")
     failed = []
     for intent in healthy.intents:
         if intent.property == "reachability" and target in {
@@ -112,7 +118,7 @@ def _accepted(report):
     )
 
 
-def validate_forwarding_design(spec, output, *, runtime=False):
+def validate_forwarding_design(spec, output, *, runtime=False, healthy_cache=None):
     """Analyze candidates and exercise original predicates without altering startup defaults."""
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -185,9 +191,10 @@ def validate_forwarding_design(spec, output, *, runtime=False):
 
     def analyze(name, contract, model, *, require=True):
         snapshot = write_snapshot(model, output / name)
-        report = VerifierDispatcher([verifier]).run(
-            contract, {"netkat": snapshot}, names=["netkat"]
-        )["netkat"]
+
+        report = verify_healthy_cached(
+            verifier, contract, snapshot, healthy_cache if name == "healthy" else None
+        )
         report.write(output / f"static-{name}.json")
         if require and not _accepted(report):
             raise RuntimeError(f"Original predicates failed static analysis: {name}")
@@ -261,6 +268,7 @@ def validate_forwarding_design(spec, output, *, runtime=False):
     if (
         any(r.status not in {"passed", "failed"} for r in negative.results)
         or {r.intent for r in negative.results if r.status == "failed"} != expected_ids
+        or any(check.status != "passed" for check in negative.sanity)
         or not expected_ids
     ):
         raise RuntimeError(

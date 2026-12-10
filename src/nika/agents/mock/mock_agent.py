@@ -149,8 +149,8 @@ def _mock_diagnosis_tool_calls(
         elif router:
             calls.append(
                 (
-                    "exec_shell",
-                    {"host_name": router, "command": "vtysh -c 'show ip route'"},
+                    "device_read",
+                    {"host_name": router, "commands": ["vtysh -c 'show ip route'"]},
                 )
             )
     return calls
@@ -207,6 +207,7 @@ class MockAgent(DiagnosisAgent):
             backend=backend,
             telemetry=telemetry_for_session(self.session),
             device_profile=device_profile_for(self.session),
+            deployment=self.session,
         )
         gt = _load_ground_truth(getattr(self.session, "session_dir", None))
         preferred = _preferred_devices_from_gt(gt)

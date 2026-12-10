@@ -187,6 +187,7 @@ class SandboxManager:
                 gateway_agent_url=mcp_gateway_agent_url.rstrip("/"),
                 telemetry=telemetry_for_session(session),
                 device_profile=device_profile_for(session),
+                deployment=session,
             ),
             model=model,
             llm_provider=llm_provider,
@@ -248,6 +249,11 @@ class SandboxManager:
             from nika.agents.provider_env import custom_model_claude_env
 
             env.update(custom_model_claude_env(model))
+        if llm_provider == "custom" and spec.id == "cli.codex":
+            from nika.agents.provider_env import custom_model_context_window
+
+            if window := custom_model_context_window(model):
+                env["MODEL_CONTEXT_WINDOW"] = str(window)
         env.update(credential_env)
         return env
 

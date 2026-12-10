@@ -10,7 +10,6 @@ import yaml
 from pydantic import ValidationError
 
 from nika.benchmark_engine.protocol import UnsupportedContractVersion
-from nika.config import REPO_ROOT
 from nika.evaluator.validity import (
     EMPTY_TRACE,
     FAULT_ABSENT_AT_CLEANUP,
@@ -34,9 +33,13 @@ from nika.workflows.leaderboard.meta_input import MetaInputError, parse_metadata
 from nika.workflows.leaderboard.release_check import (
     coverage_issues,
     load_reference,
+    result_identity_mismatches,
+    submission_trials,
+    aggregation_rows,
     run_commit_changes,
 )
 from nika.workflows.leaderboard.schema import (
+    resolve_repo_path,
     IDENTITY_FILENAME,
     METADATA_FILENAME,
     METRICS_FILENAME,
@@ -66,15 +69,6 @@ def _load_yaml(path: Path) -> Any:
 
 def _load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _resolve_submission_dir(path: str | Path) -> Path:
-    root = Path(path)
-    if not root.is_absolute():
-        root = (REPO_ROOT / root).resolve()
-    else:
-        root = root.resolve()
-    return root
 
 
 def _failed(code: str, item: str) -> ValidationReport:
@@ -123,7 +117,7 @@ def validate_leaderboard_submission(
     release's ``evaluation.validity.max_harness_rate``; other flags warn.
     """
     issues = IssueCollector()
-    root = _resolve_submission_dir(submission_dir)
+    root = resolve_repo_path(submission_dir)
 
     if not root.is_dir():
         return _failed("ERROR_PACKAGE_INCOMPLETE", f"submission dir not found: {root}")
@@ -240,6 +234,7 @@ def validate_leaderboard_submission(
             "ERROR_BENCHMARK_MISMATCH", benchmark_identity_mismatches(identity, release)
         )
 
+        expected_trials = submission_trials(release, expected_trials, seen_ids)
         coverage = coverage_issues(
             release,
             reference,
@@ -250,13 +245,21 @@ def validate_leaderboard_submission(
                 release, reference, identity.run.nika_git_commit, issues
             ),
         )
+        identity_mismatches = result_identity_mismatches(expected_trials, trial_results)
+        issues.extend("ERROR_RESULTS_INVALID", identity_mismatches)
         complete = not (
-            coverage.drifted_tasks or coverage.missing or coverage.unexpected
+            coverage.drifted_tasks
+            or coverage.missing
+            or coverage.unexpected
+            or identity_mismatches
         )
 
         if metrics is not None and complete:
             recomputed = aggregate_trial_results(
-                trial_results, n_trials_expected=len(expected_trials)
+                trial_results,
+                n_trials_expected=len(expected_trials),
+                task_rows=aggregation_rows(release, expected_trials),
+                trials_per_task=release.n_trials,
             )
             issues.extend(
                 "ERROR_SCORE_MISMATCH", metrics_nearly_equal(recomputed, metrics)

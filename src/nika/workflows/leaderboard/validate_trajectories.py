@@ -10,7 +10,6 @@ import yaml
 from pydantic import ValidationError
 
 from nika.benchmark_engine.protocol import UnsupportedContractVersion
-from nika.config import REPO_ROOT
 from nika.evaluator.validity import (
     FAULT_ABSENT_AT_CLEANUP,
     detect_trial_validity,
@@ -25,6 +24,7 @@ from nika.workflows.leaderboard.issues import (
 )
 from nika.workflows.leaderboard.meta_input import MetaInputError, parse_metadata_payload
 from nika.workflows.leaderboard.schema import (
+    resolve_repo_path,
     IDENTITY_FILENAME,
     METADATA_FILENAME,
     README_FILENAME,
@@ -40,6 +40,7 @@ from nika.workflows.leaderboard.schema import (
 )
 from nika.workflows.leaderboard.release_check import (
     coverage_issues,
+    submission_trials,
     load_reference,
     run_commit_changes,
 )
@@ -49,18 +50,9 @@ from nika.workflows.leaderboard.secrets import (
 )
 
 
-def _resolve_dir(path: str | Path) -> Path:
-    root = Path(path)
-    if not root.is_absolute():
-        root = (REPO_ROOT / root).resolve()
-    else:
-        root = root.resolve()
-    return root
-
-
 def sibling_trajectories_dir(scores_dir: str | Path) -> Path:
     """Return the default sibling trajectories directory for a scores package."""
-    root = _resolve_dir(scores_dir)
+    root = resolve_repo_path(scores_dir)
     return root.parent / f"{root.name}{TRAJECTORIES_DIR_SUFFIX}"
 
 
@@ -97,7 +89,7 @@ def validate_trajectory_package(
     :func:`~nika.workflows.leaderboard.validate.validate_leaderboard_submission`.
     """
     issues = IssueCollector()
-    root = _resolve_dir(trajectories_dir)
+    root = resolve_repo_path(trajectories_dir)
 
     if not root.is_dir():
         return _failed(
@@ -107,7 +99,7 @@ def validate_trajectory_package(
     try:
         reject_package_symlinks(root)
         if scores_dir is not None:
-            reject_package_symlinks(_resolve_dir(scores_dir))
+            reject_package_symlinks(resolve_repo_path(scores_dir))
     except ValueError as exc:
         return _failed("ERROR_PACKAGE_INCOMPLETE", str(exc))
 
@@ -220,7 +212,7 @@ def validate_trajectory_package(
         coverage_issues(
             release,
             reference,
-            expected_trials,
+            submission_trials(release, expected_trials, present_ids),
             present_ids,
             issues,
             changed_tasks=run_commit_changes(
@@ -229,7 +221,7 @@ def validate_trajectory_package(
         )
 
     if scores_dir is not None:
-        scores_root = _resolve_dir(scores_dir)
+        scores_root = resolve_repo_path(scores_dir)
         scores_identity_path = scores_root / RESULTS_DIRNAME / IDENTITY_FILENAME
         if not scores_identity_path.is_file():
             issues.add(

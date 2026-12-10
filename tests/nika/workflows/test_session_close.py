@@ -143,6 +143,10 @@ def test_close_undeploys_when_runtime_json_is_gone(tmp_path: Path, monkeypatch) 
             "scenario_params": {"lab_name": lab_name, "backend": "kathara"},
         }
     )
+    from nika.validation.symptom import snapshot
+
+    monkeypatch.setattr(snapshot, "_TASKS", {session_id: {}, "other": {}})
+    monkeypatch.setattr(snapshot, "_BASELINES", {session_id: {}, "other": {}})
     store.delete_session(session_id)
     assert not (sessions_dir / f"{session_id}.json").exists()
 
@@ -155,6 +159,7 @@ def test_close_undeploys_when_runtime_json_is_gone(tmp_path: Path, monkeypatch) 
     ):
         close_session(session_id=session_id, session_dir=session_dir)
 
+    assert set(snapshot._TASKS) == set(snapshot._BASELINES) == {"other"}
     env.undeploy.assert_called()
 
 

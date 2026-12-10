@@ -35,9 +35,9 @@ def write_selected_catalog(
     output_path = output or DEFAULT_OUTPUT
     raw_rows = load_candidate_catalog(pool_path)
     candidates = (
-        collapse_candidates(raw_rows)
+        collapse_candidates(raw_rows, seed=seed)
         if skip_audit
-        else eligible_candidates(str(pool_path))
+        else eligible_candidates(str(pool_path), seed=seed)
     )
     # Releases only depend on openly available images (see preflight_release);
     # native router profiles (``device_profile: iosxr`` / ``routeros``) do not.

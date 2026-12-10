@@ -44,9 +44,7 @@ def logged(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     return checks
 
 
-def test_fast_agent_still_records_during_and_before(
-    tmp_path: Path, logged: list[dict]
-) -> None:
+def test_fast_agent_records_one_final_read(tmp_path: Path, logged: list[dict]) -> None:
     fault = _ArtifactFault()
     bind_injected_problem("s-fast", fault, {"host": "r1"})
     record_injection_verify(
@@ -62,10 +60,10 @@ def test_fast_agent_still_records_during_and_before(
     clear_injected_problem("s-fast")
     assert [item["phase"] for item in logged] == [
         "post_inject",
-        "during_agent",
         "before_cleanup",
     ]
     assert all(item["result"] == "present" for item in logged[1:])
+    assert len(fault.calls) == 1
     assert logged[0]["check"] == "verify_fault"
 
 
@@ -79,7 +77,7 @@ def test_absent_artifact_is_only_logged(tmp_path: Path, logged: list[dict]) -> N
     watch.start()
     assert watch.finish() is None
     clear_injected_problem("s-absent")
-    assert [item["result"] for item in logged] == ["absent", "absent"]
+    assert [item["result"] for item in logged] == ["absent"]
     assert all(item["error"] == "fault artifact absent" for item in logged)
 
 
@@ -106,8 +104,9 @@ def test_remote_artifact_is_checked_during_and_before_cleanup(
         }
 
     monkeypatch.setattr(RemoteClient, "fault_artifact", remote_check)
-    watch = PresenceWatch("s-remote", tmp_path, delay_sec=30)
+    watch = PresenceWatch("s-remote", tmp_path, delay_sec=0)
     watch.start()
+    watch._thread.join(timeout=5)
     watch.finish()
     # The engine's timeline logs the post-inject read, not the watch.
     assert len(calls) == 2

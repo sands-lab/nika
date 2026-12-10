@@ -6,6 +6,7 @@ import pytest
 
 from nika.evaluator.scoring import GradingError, score_rca_v2
 from nika.evaluator.score_status import (
+    infer_score_status_from_artifacts,
     is_infra_error_evidence,
     resolve_score_status,
     scores_for_status,
@@ -94,6 +95,65 @@ class TestScoreStatusResolution:
             "submission.json"
         )
         assert is_infra_error_evidence("connection refused at http://localhost:8000/v1")
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "Could not diagnose dns",
+            "Agent used all steps inspecting mcp tools",
+            "Agent did not finish inspecting TLS handshake settings",
+            "Agent diagnosed MTU 500",
+            "Agent diagnosed MTU 529 and logged packet 429",
+            "Agent investigated k3s and kubectl",
+            "Agent did not submit for the kathara task",
+            "Agent ran out of steps after inspecting containerlab deploy options",
+            "OpenAI, Azure OpenAI, and Anthropic models reached max_steps",
+        ],
+    )
+    def test_task_terms_do_not_imply_infra_failure(self, message: str) -> None:
+        assert (
+            infer_score_status_from_artifacts(has_submission=False, agent_error=message)
+            == "no_submission"
+        )
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "OpenAI APIConnectionError: connection reset",
+            "Anthropic APITimeoutError",
+            "Error code: 429",
+            "Provider Error: 429 account quota exhausted",
+            "Response 429 rate_limit reached",
+            "HTTP 529",
+            "529 Overloaded",
+            '{"type": "overloaded_error", "message": "Overloaded"}',
+            '{"type": "rate_limit_error"}',
+            "read ECONNRESET",
+            "stream disconnected before completion",
+            "ReadTimeout",
+            "HTTP status 503",
+            "HTTP/1.1 502 Bad Gateway",
+            "500 Internal Server Error",
+            "Response status code: 504",
+            "MCP transport failed",
+            "Timed out waiting for an MCP response",
+            "FastMCP server disconnected",
+            "DNS resolution failed",
+            "Temporary failure in name resolution",
+            "TLS handshake failed",
+            "SSLCertVerificationError",
+            "kathara start failed",
+            "containerlab destroy failed",
+            "kubectl: unable to connect to the server",
+        ],
+    )
+    def test_transport_failures_are_infra_errors(self, message: str) -> None:
+        assert (
+            infer_score_status_from_artifacts(
+                has_submission=False, run_meta={"agent_error": message}
+            )
+            == "infra_error"
+        )
 
 
 class TestPrimaryAggregation:

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import ANY, patch
@@ -54,6 +56,25 @@ HEALTHY_ROW = {
     "topo_size": "s",
     "inject": {},
 }
+
+
+def _kill_worker_during_tool(*, trial, result_dir, **_kwargs):
+    path = trial_dir(Path(result_dir), trial.case_key, trial.trial_index)
+    prior_crash = Path(result_dir) / "worker-crashes" / f"{path.name}.json"
+    last_error = f"tool stream closed unexpectedly (retry={prior_crash.exists()})"
+    path.mkdir(parents=True)
+    (path / "run.json").write_text(
+        json.dumps({"session_id": trial.trial_id, "status": "running", "ready": True}),
+        encoding="utf-8",
+    )
+    (path / "ground_truth.json").write_text("{}", encoding="utf-8")
+    (path / "nika.jsonl").write_bytes(
+        b'{"event":"agent_start"}\n'
+        + json.dumps({"level": "ERROR", "message": last_error}).encode()
+        + b'\n{"message":"\xe2'
+    )
+    (path / "messages.jsonl").write_text('{"event":"tool_start"}\n', encoding="utf-8")
+    os.kill(os.getpid(), signal.SIGKILL)
 
 
 def _record_worker_releases_dir(**kwargs):
@@ -285,6 +306,23 @@ class TestTrialHelpers:
                 trials=trials, result_dir=tmp_path, resume=True
             )
         assert pending == [0]
+
+    def test_resume_scan_skips_slot_whose_engine_cannot_stop(
+        self, tmp_path: Path
+    ) -> None:
+        trials = expand_trials([ROW_A], n_trials=2)
+        paths = [trial_dir(tmp_path, t.case_key, t.trial_index) for t in trials]
+        for path in paths:
+            path.mkdir(parents=True)
+            (path / "run.json").write_text(
+                json.dumps({"session_id": path.name, "status": "running"})
+            )
+        # An unreadable run record makes ``recorded_engine`` raise.
+        (tmp_path / "run.json").write_text("{not json")
+
+        _root, pending = scan_trials(trials=trials, result_dir=tmp_path, resume=True)
+        assert pending == []
+        assert all(path.is_dir() for path in paths)
 
     @pytest.mark.parametrize("stored_outcome", [None, "success"])
     def test_resume_recovers_solved_trial_interrupted_before_metrics(
@@ -577,6 +615,62 @@ class TestTrialHelpers:
 
 @pytest.mark.contract
 class TestTrialOrchestration:
+    @pytest.mark.parametrize("retry_passes", [0, 1])
+    def test_resume_retries_sigkilled_worker(
+        self, tmp_path: Path, retry_passes: int
+    ) -> None:
+        cases = _mini_cases_yaml(tmp_path / "cases.yaml", rows=[ROW_A])
+        result_dir = tmp_path / "run"
+        trial = expand_trials([ROW_A], n_trials=1)[0]
+        path = trial_dir(result_dir, trial.case_key, trial.trial_index)
+        settings = dict(
+            benchmark_file=str(cases),
+            agent_type="mock",
+            llm_provider=None,
+            model="mock-v1",
+            max_steps=None,
+            n_trials=1,
+            result_dir=str(result_dir),
+            continue_on_error=True,
+            check_images=False,
+        )
+        with (
+            patch(
+                "nika.workflows.benchmark._trial_worker.run_trial_worker",
+                _kill_worker_during_tool,
+            ),
+            patch("nika.workflows.benchmark.run._close_quietly"),
+        ):
+            run_benchmark_trials(**settings, case_timeout=30, retry_passes=retry_passes)
+
+        meta = json.loads((path / "run.json").read_text(encoding="utf-8"))
+        crash = {
+            "exit_code": -signal.SIGKILL,
+            "signal": signal.SIGKILL,
+            "last_error": f"tool stream closed unexpectedly (retry={bool(retry_passes)})",
+        }
+        assert meta["worker_crash"] == crash
+        assert meta["outcome"] == "infra_failed"
+        assert meta["score_status"] == "infra_error"
+        assert not (path / "submission.json").exists()
+        assert not (path / "eval_metrics.json").exists()
+
+        def finish_trial(retried, **_kwargs):
+            assert retried.trial_id == trial.trial_id
+            assert not path.exists()
+            _write_valid_trial(path)
+
+        with patch(
+            "nika.workflows.benchmark.run._run_trial_with_timeout",
+            side_effect=finish_trial,
+        ) as rerun:
+            run_benchmark_trials(**settings, case_timeout=30, resume=True)
+
+        rerun.assert_called_once()
+        assert is_valid_trial(path)
+        saved = result_dir / "worker-crashes" / f"{path.name}.json"
+        assert json.loads(saved.read_text(encoding="utf-8")) == crash
+
     def test_cardinality_and_isolation(self, tmp_path: Path) -> None:
         cases = _mini_cases_yaml(tmp_path / "cases.yaml")
         run_a = tmp_path / "run_a"
@@ -807,8 +901,6 @@ class TestAgentFailedFinalization:
                 ),
                 encoding="utf-8",
             )
-            # Mark the agent as started so classify keeps this as counted
-            # agent_failed (not retryable infra_failed).
             (sdir / "nika.jsonl").write_text(
                 '{"event":"agent_start"}\n', encoding="utf-8"
             )
@@ -831,10 +923,7 @@ class TestAgentFailedFinalization:
                 "nika.benchmark_engine.engine.BenchmarkEngine.begin",
                 side_effect=fake_begin,
             ),
-            patch(
-                "nika.workflows.benchmark.run.start_agent",
-                side_effect=RuntimeError("agent boom"),
-            ),
+            patch("nika.workflows.benchmark.run.start_agent"),
             patch("nika.benchmark_engine.engine.close_session"),
             patch(
                 "nika.workflows.benchmark.run._stamp_release_meta",
@@ -1305,10 +1394,49 @@ class TestReleaseRunE2E:
 )
 @pytest.mark.e2e
 class TestAgentFailedResumeDockerE2E:
-    """Real lab + forced agent failure must count; resume must not re-run."""
+    """Agent failures in a real lab score zero and are retained on resume."""
+
+    def test_agent_failed_trial_is_skipped_on_resume(self, tmp_path: Path) -> None:
+        source = _mini_cases_yaml(tmp_path / "cases.yaml", rows=[ROW_A])
+        result_dir = tmp_path / "agent-failed-e2e-run"
+        settings = dict(
+            benchmark_file=str(source),
+            agent_type="mock",
+            llm_provider=None,
+            model="mock-v1",
+            max_steps=20,
+            result_dir=str(result_dir),
+            case_timeout=0,
+            check_images=False,
+        )
+
+        def _agent_returns_without_submission(**kwargs):
+            from nika.utils.session_store import SessionStore
+
+            row = SessionStore().get_session(kwargs["session_id"])
+            write_agent_started(Path(row["session_dir"]))
+
+        with patch(
+            "nika.workflows.benchmark.run.start_agent",
+            side_effect=_agent_returns_without_submission,
+        ):
+            run_benchmark_trials(**settings)
+
+        key = case_key_for_row(ROW_A)
+        trial_path = trial_dir(result_dir, key, 1)
+        assert is_valid_trial(trial_path)
+        run_meta = json.loads((trial_path / "run.json").read_text(encoding="utf-8"))
+        assert run_meta["outcome"] == "agent_failed"
+        assert run_meta["status"] == "finished"
+        assert (trial_path / "ground_truth.json").is_file()
+        assert not (trial_path / "submission.json").exists()
+
+        with patch("nika.workflows.benchmark.run._run_trial") as mocked_trial:
+            run_benchmark_trials(**settings, resume=True)
+            mocked_trial.assert_not_called()
 
     @staticmethod
-    def _run_worker_with_failing_agent(**worker_kwargs):
+    def _run_worker_with_context_overflow(**worker_kwargs):
         from nika.workflows.benchmark._trial_worker import run_trial_worker
 
         def _agent_turn_then_fail(**kwargs):
@@ -1318,12 +1446,12 @@ class TestAgentFailedResumeDockerE2E:
                 kwargs["diagnosis_ready"]()
             row = SessionStore().get_session(kwargs["session_id"])
             write_agent_started(Path(row["session_dir"]))
-            raise RuntimeError("forced agent failure for resume e2e")
+            raise RuntimeError("context_length_exceeded")
 
         with patch("nika.workflows.benchmark.run.start_agent", _agent_turn_then_fail):
             run_trial_worker(**worker_kwargs)
 
-    def test_agent_failed_trial_is_skipped_on_resume(
+    def test_spawned_release_context_overflow_is_skipped_on_resume(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
@@ -1346,7 +1474,7 @@ class TestAgentFailedResumeDockerE2E:
             ),
             patch(
                 "nika.workflows.benchmark._trial_worker.run_trial_worker",
-                self._run_worker_with_failing_agent,
+                self._run_worker_with_context_overflow,
             ),
         ):
             run_benchmark_from_release(
@@ -1368,9 +1496,12 @@ class TestAgentFailedResumeDockerE2E:
         assert is_valid_trial(trial_path)
         run_meta = json.loads((trial_path / "run.json").read_text(encoding="utf-8"))
         assert run_meta["outcome"] == "agent_failed"
+        assert run_meta["score_status"] == "no_submission"
         assert run_meta["status"] == "finished"
         assert (trial_path / "ground_truth.json").is_file()
         assert not (trial_path / "submission.json").exists()
+        metrics = json.loads((trial_path / "eval_metrics.json").read_text())
+        assert metrics["rca_f1"] == 0.0
 
         with (
             patch(
@@ -1516,11 +1647,10 @@ def test_resume_uses_recorded_engine_and_retains_slot_on_failure(tmp_path, monke
         lambda **kw: pytest.fail("frontend cleanup"),
     )
     engine.stop_trial.side_effect = RuntimeError("engine unavailable")
-    with pytest.raises(RuntimeError, match="engine unavailable"):
-        cleanup_benchmark_session("archived-session", path)
+    assert cleanup_benchmark_session("archived-session", path) is False
     assert path.is_dir()
     engine.stop_trial.side_effect = None
-    cleanup_benchmark_session("archived-session", path)
+    assert cleanup_benchmark_session("archived-session", path) is True
     (handle,) = engine.stop_trial.call_args.args
     assert (handle.session_id, handle.trial_dir) == ("archived-session", str(path))
     assert engine.stop_trial.call_args.kwargs == {"status": "aborted"}

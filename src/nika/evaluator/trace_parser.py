@@ -15,7 +15,7 @@ from pathlib import Path
 from agent.protocols import DIAGNOSIS
 from nika.agents.sandbox.model_calls import MODEL_CALLS_FILENAME, model_call_metrics
 from nika.evaluator.usage import normalize_usage
-from nika.mcp.gateway.tool_log import TOOL_CALLS_FILENAME
+from nika.mcp.gateway.tool_log import TOOL_CALLS_FILENAME, is_tool_timeout
 
 
 class AgentTraceParser:
@@ -29,6 +29,8 @@ class AgentTraceParser:
         self.tool_calls = 0
         self.tool_errors = 0
         self.time_taken = 0
+        self._claude_reply_ids: dict[str | None, set[str]] = {}
+        self._claude_result_turns: dict[str | None, list[int | None]] = {}
 
     def _add_usage(self, usage: dict | None) -> None:
         tokens = normalize_usage(usage)
@@ -40,7 +42,9 @@ class AgentTraceParser:
         event = entry.get("event")
         if event == "tool_start":
             self.tool_calls += 1
-        elif event == "tool_error":
+        elif event == "tool_error" or (
+            event == "tool_end" and is_tool_timeout(entry.get("output"))
+        ):
             self.tool_errors += 1
         elif event == "llm_end":
             self.steps += 1
@@ -51,37 +55,49 @@ class AgentTraceParser:
                 self.tool_calls += 1
         elif event == "item.completed":
             codex_item = (entry.get("codex_event") or {}).get("item") or {}
-            if (
-                codex_item.get("type") == "mcp_tool_call"
-                and codex_item.get("status") == "failed"
+            if codex_item.get("type") == "mcp_tool_call" and (
+                codex_item.get("status") == "failed"
+                or is_tool_timeout(codex_item.get("result"))
             ):
                 self.tool_errors += 1
         elif event == "turn.completed":
             self.steps += 1
             self._add_usage((entry.get("codex_event") or {}).get("usage"))
-        elif event == "assistant":
-            # Claude Code stream-json: tool calls appear in message content blocks.
+        elif event == "assistant" and "claude_event" in entry:
+            # Claude Code can emit an assistant event for each content block.
+            message = (entry.get("claude_event") or {}).get("message") or {}
+            reply_ids = self._claude_reply_ids.setdefault(entry.get("phase"), set())
+            message_id = message.get("id")
+            if isinstance(message_id, str) and message_id:
+                reply_ids.add(message_id)
+            else:
+                self.steps += 1
+            self.tool_calls += sum(
+                1
+                for b in message.get("content") or []
+                if isinstance(b, dict) and b.get("type") == "tool_use"
+            )
+        elif event == "user":
             content = ((entry.get("claude_event") or {}).get("message") or {}).get(
                 "content"
             ) or []
-            self.tool_calls += sum(
+            self.tool_errors += sum(
                 1
-                for b in content
-                if isinstance(b, dict) and b.get("type") == "tool_use"
+                for block in content
+                if isinstance(block, dict)
+                and block.get("type") == "tool_result"
+                and (block.get("is_error") or is_tool_timeout(block.get("content")))
             )
         elif event == "result":
-            # Claude Code stream-json: one result event per phase. ``num_turns``
-            # is the agent loop count (same unit as ``max_steps`` / ``llm_end``).
-            # ``error_max_turns`` means the phase used its whole max_steps budget;
-            # its turns and usage still count.
             claude_event = entry.get("claude_event") or {}
             if (
                 not claude_event.get("is_error")
                 or claude_event.get("subtype") == "error_max_turns"
             ):
-                num_turns = claude_event.get("num_turns")
-                self.steps += int(num_turns) if num_turns is not None else 1
                 self._add_usage(claude_event.get("usage"))
+                self._claude_result_turns.setdefault(entry.get("phase"), []).append(
+                    claude_event.get("num_turns")
+                )
 
     def _apply_host_records(self, session_dir: Path) -> None:
         """Replace counts with the host's records of the session, if any."""
@@ -103,7 +119,10 @@ class AgentTraceParser:
                     if self.phase_filter and entry.get("phase") != self.phase_filter:
                         continue
                     self.tool_calls += 1
-                    self.tool_errors += int(bool(entry.get("is_error")))
+                    self.tool_errors += int(
+                        bool(entry.get("is_error"))
+                        or is_tool_timeout(entry.get("output"))
+                    )
 
     def parse_trace(self) -> dict:
         time_start: datetime | None = None
@@ -129,6 +148,14 @@ class AgentTraceParser:
 
                 self._record_event(entry)
 
+        self.steps += sum(len(ids) for ids in self._claude_reply_ids.values())
+        # num_turns includes tool results. Use it only for result-only phases.
+        self.steps += sum(
+            int(num_turns) if num_turns is not None else 1
+            for phase, results in self._claude_result_turns.items()
+            if phase not in self._claude_reply_ids
+            for num_turns in results
+        )
         self.time_taken = (
             (time_end - time_start).total_seconds() if time_start and time_end else 0
         )

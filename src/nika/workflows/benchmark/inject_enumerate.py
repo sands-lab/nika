@@ -20,6 +20,7 @@ def enumerate_inject_params(
     *,
     isp_options: dict[str, str] | None = None,
     net_env=None,
+    require_workload: bool = True,
 ) -> list[dict[str, str]]:
     """Return legal target variants while retaining canonical auxiliary knobs."""
     base, ctx = _resolve(
@@ -34,5 +35,5 @@ def enumerate_inject_params(
     return [
         option
         for option in _unique(problem_cls.benchmark_inject_options(ctx, base))
-        if workload_exercises(problem_cls, ctx.net_env, option)
+        if not require_workload or workload_exercises(problem_cls, ctx.net_env, option)
     ]

@@ -12,9 +12,9 @@ versioned results file. Run it on demand or nightly, not on every change:
 
     uv run nika benchmark validate-profiles --native-only
 
-Cells run one at a time under the host-wide heavy-lab lock. Recorded cells are
-skipped so an interrupted run resumes, except validated records without
-confirmed recovery; ``--rerun`` repeats all recorded cells.
+Cells run one at a time under the host-wide heavy-lab lock. Resuming a run
+reuses records for the current task and image. Validated records also need
+confirmed recovery. ``--rerun`` repeats all recorded cells.
 """
 
 from __future__ import annotations
@@ -179,7 +179,9 @@ def validated_cells(path: Path = RESULTS_PATH) -> set[str]:
     return {
         key
         for key, record in load_results(path).items()
-        if record["status"] == VALIDATED and record.get("recovery") == "restored"
+        if record["status"] == VALIDATED
+        and record.get("recovery") == "restored"
+        and record.get("image") == profile_image(record["device_profile"])
     }
 
 
@@ -315,17 +317,18 @@ def validate_cells(
             # Reload and persist under the same lock to keep both results.
             records = load_results(results_path)
             recorded = records.get(cell.key)
+            image = profile_image(cell.device_profile)
             if (
                 recorded is not None
                 and not rerun
                 and recorded.get("task_id") == task_id_for_row(cell.row)
+                and recorded.get("image") == image
                 and (
                     recorded.get("status") != VALIDATED
                     or recorded.get("recovery") == "restored"
                 )
             ):
                 continue
-            image = profile_image(cell.device_profile)
             if not image_exists(image):
                 echo(f"skip {cell.key}: image {image} is not installed")
                 continue

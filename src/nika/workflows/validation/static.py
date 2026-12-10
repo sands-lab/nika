@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -69,13 +71,34 @@ def _batfish_snapshot_builder(
             for attribute in ("plan", "traffic", "deployment_configs")
         )
     ):
-        return lambda root: build_isp_snapshot(
-            root=root,
-            contract=contract,
-            plan=net_env.plan,
-            traffic=net_env.traffic,
-            deployment_configs=net_env.deployment_configs,
-        )
+        from nika.validation.batfish.snapshot import normalize_frr_for_batfish
+        from nika.validation.batfish.rpki import project_router_rpki
+
+        def isp_snapshot(root):
+            snapshot = build_isp_snapshot(
+                root=root,
+                contract=contract,
+                plan=net_env.plan,
+                traffic=net_env.traffic,
+                deployment_configs={
+                    node: normalize_frr_for_batfish(
+                        project_router_rpki(net_env, node, config)
+                    )
+                    for node, config in net_env.deployment_configs.items()
+                },
+            )
+            if getattr(net_env, "rpki", False):
+                snapshot = snapshot.model_copy(
+                    update={
+                        "metadata": {
+                            **snapshot.metadata,
+                            "rpki_model": "Fixed SLURM assertions and synchronized RTR",
+                        }
+                    }
+                )
+            return snapshot
+
+        return isp_snapshot
     return None
 
 
@@ -91,3 +114,27 @@ class _FailedBatfishClient:
 
     def sanity_checks(self):  # pragma: no cover - initialize always raises
         raise self._error
+
+
+def verify_healthy_cached(verifier, contract, snapshot, cache):
+    """Reuse a report only for the same analyzed bytes, scope and predicates."""
+    if cache is None:
+        return verifier.verify(contract, snapshot)
+    data = contract.model_dump(mode="json")
+    data["design_source"].pop("benchmark_cases", None)  # Source rows are provenance.
+    files = [
+        (
+            str(path.relative_to(snapshot.path)),
+            hashlib.sha256(path.read_bytes()).hexdigest(),
+        )
+        for path in sorted(snapshot.path.rglob("*"))
+        if path.is_file()
+    ]
+    key = hashlib.sha256(
+        json.dumps(
+            [verifier.name, data, snapshot.metadata, files], sort_keys=True
+        ).encode()
+    ).digest()
+    if key not in cache:
+        cache[key] = verifier.verify(contract, snapshot)
+    return cache[key]

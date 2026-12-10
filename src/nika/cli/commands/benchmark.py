@@ -6,9 +6,9 @@ from typing import Any, Literal
 import typer
 import yaml
 
-from nika.cli.utils import fmt_table
+from nika.cli.utils import fmt_table, parse_set_options
 from nika.cli.warning_capture import install_warning_capture
-from nika.net_env.net_env_pool import scenario_requires_topo_size
+from nika.net_env.net_env_pool import resolve_scenario_topo_size
 from nika.run_config.loader import (
     ENV_RUN_CONFIG,
     export_run_config_env,
@@ -42,21 +42,6 @@ from nika.workflows.benchmark.release import (
 benchmark_app = typer.Typer(
     help="Run curated benchmark cases (env → fault → agent → close + metrics)."
 )
-
-
-def _parse_set_options(raw_items: list[str] | None) -> dict[str, str]:
-    overrides: dict[str, str] = {}
-    for raw in raw_items or []:
-        if "=" not in raw:
-            raise typer.BadParameter(f"Invalid --set value {raw!r}. Use key=value.")
-        key, value = raw.split("=", 1)
-        key = key.strip()
-        if not key:
-            raise typer.BadParameter(
-                f"Invalid --set value {raw!r}. Key cannot be empty."
-            )
-        overrides[key] = value.strip()
-    return overrides
 
 
 def _exit_release_error(exc: Exception) -> None:
@@ -690,16 +675,12 @@ def benchmark_run(
             )
         if not problem:
             raise typer.BadParameter("--problem is required when SCENARIO is given.")
-        if scenario_requires_topo_size(scenario) and not size:
-            raise typer.BadParameter(
-                f"Scenario '{scenario}' requires -s/--size (s, m, or l)."
-            )
-        if not scenario_requires_topo_size(scenario) and size is not None:
-            raise typer.BadParameter(
-                f"Scenario '{scenario}' does not use sizes; omit -s/--size."
-            )
+        try:
+            resolve_scenario_topo_size(scenario, size)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
         topo = size or ""
-        inject_params = _parse_set_options(sets)
+        inject_params = parse_set_options(sets)
         if not inject_params:
             raise typer.BadParameter(
                 "Single-case mode requires complete inject parameters via --set key=value. "
@@ -854,11 +835,12 @@ def benchmark_validate_profiles(
 
     Writes ``benchmark/working/validation/device_profiles.yaml``. Heavy: cells
     run one at a time under ``/tmp/nika-heavy-lab.lock``; run on demand or
-    nightly. Recorded cells are skipped, so a rerun resumes.
+    nightly. A resumed run reuses results for the current task and image.
     """
     from nika.workflows.benchmark.profile_validation import (
         declared_cells,
         load_results,
+        profile_image,
         prune_results,
         validate_cells,
     )
@@ -884,6 +866,7 @@ def benchmark_validate_profiles(
             status = (
                 record.get("status", "-")
                 if record.get("task_id") == task_id_for_row(cell.row)
+                and record.get("image") == profile_image(cell.device_profile)
                 else "-"
             )
             target = "native" if cell.native_target else "frr/linux"
@@ -938,10 +921,17 @@ def benchmark_freeze(
         "--source",
         help="Validated directory containing dev.yaml and test.yaml.",
     ),
+    admission: Path | None = typer.Option(
+        None,
+        "--admission",
+        help="Admission receipt to check. Defaults to admission.json in --source.",
+    ),
 ) -> None:
     """Freeze a validated Dev/Test candidate as a benchmark release."""
     try:
-        release = freeze_split_release(version=version, source_dir=source)
+        release = freeze_split_release(
+            version=version, source_dir=source, admission_path=admission
+        )
         preflight_release(release, check_images=False)
     except (ReleaseError, ValueError) as exc:
         _exit_release_error(exc)

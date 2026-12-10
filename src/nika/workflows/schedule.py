@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from nika.problems.compat import is_task_release
 from nika.problems.rca import ProblemGroundTruth
 from nika.problems.rca.materialize import assert_root_causes_match
 from nika.schedule import Burst, Schedule, ScheduledAction
@@ -313,8 +314,8 @@ class SessionScheduler:
                     "status": "pending",
                 }
                 if self.restored:
-                    existing = self.session.store.list_failure_injections(
-                        session_id=self.session_id
+                    existing = self.session.store.get_session(self.session_id).get(
+                        "failure_injections", []
                     )
                     matches = [
                         i
@@ -404,18 +405,22 @@ class SessionScheduler:
         )
         from nika.workflows.benchmark.healthy import healthy_task_description
 
-        self.session.update_session(
-            "task_description",
+        description = (
             self._initial_failure.problem.get_task_description()
             if self._initial_failure is not None
             else healthy_task_description(self.net_env)
-            + (
+        )
+        if is_task_release(getattr(self.session, "benchmark_version", None)):
+            description += (
+                "\n\nObserve the network throughout this task."
+                "\nReport any abnormal behavior you observe, including behavior that recovers."
+            )
+        elif self._initial_failure is None and not self.plan.static:
+            description += (
                 "\n\nObserve network changes during this task."
                 "\nReport faults observed over time, including faults that recover."
-                if not self.plan.static
-                else ""
-            ),
-        )
+            )
+        self.session.update_session("task_description", description)
         self.session.update_session(
             "failure_domain",
             self._domains[names[0]]
@@ -644,6 +649,13 @@ class SessionScheduler:
                         )
                     prepared = self._prepared[key]
                     if not self.restored:
+                        from nika.service.pingmesh.baseline import (
+                            freeze_session_latency_baseline,
+                        )
+
+                        freeze_session_latency_baseline(
+                            self.session.store.get_session(self.session_id)
+                        )
                         self._active[key] = None
                         self.session.store.update_failure_injection(
                             self.session_id,
@@ -757,7 +769,6 @@ class SessionScheduler:
             raise ScheduleError("Recovery ran before successful activation")
         if key in self._prepared:
             result = self._prepared[key].recover()
-            self._prepared[key].problem.net_env.align_saved_configs()
         else:
             self._bursts[key].stop()
             result = {"verified": True}
@@ -811,8 +822,8 @@ class SessionScheduler:
                     record_injection_verify,
                 )
 
-                rows = self.session.store.list_failure_injections(
-                    session_id=self.session_id
+                rows = self.session.store.get_session(self.session_id).get(
+                    "failure_injections", []
                 )
                 checks = [rows[i]["verify_result"] for i in self._failure_ids.values()]
                 record_injection_verify(

@@ -16,7 +16,11 @@ from pydantic import ValidationError
 
 from nika.config import BENCHMARK_DIR, resolve_results_root
 from nika.evaluator.result_log import MESSAGES_FILENAME
-from nika.net_env.net_env_pool import scenario_requires_topo_size
+from nika.net_env.net_env_pool import (
+    resolve_scenario_topo_size,
+    scenario_requires_topo_size,
+)
+from nika.problems.compat import is_task_release
 from nika.problems.registry import get_problem_class, get_problem_instance
 from nika.firecracker import firecracker_enabled
 from nika.firecracker.case import wants_case_image
@@ -86,7 +90,6 @@ from nika.workflows.benchmark.outcomes import (
     RETRYABLE_OUTCOMES,
     classify_trial_failure,
     is_signal_exit_code,
-    trace_ends_in_llm_call,
 )
 from nika.evaluator.score_status import (
     is_infra_error_evidence,
@@ -98,7 +101,6 @@ from nika.workflows.benchmark.official_release import (
     official_release_drift,
 )
 from nika.workflows.benchmark.release import (
-    DEFAULT_RELEASE_VERSION,
     RUN_CONFIG_FILENAME,
     BenchmarkRelease,
     ReleaseError,
@@ -106,11 +108,13 @@ from nika.workflows.benchmark.release import (
     build_job_metadata,
     build_run_identity,
     check_run_settings,
+    collect_images_for_cases,
     load_release,
     load_run_config,
     normalize_split,
     ensure_release_images,
     release_fields_for_session,
+    releases_dir,
     verify_engine,
     verify_task_list,
     write_job_metadata,
@@ -411,10 +415,6 @@ def _mark_session_aborted(session_dir: Path) -> None:
 
 def default_benchmark_yaml_path() -> str:
     return str(BENCHMARK_DIR / "working" / "pool")
-
-
-def default_release_ref() -> str:
-    return DEFAULT_RELEASE_VERSION
 
 
 def _start_progress_monitoring() -> bool:
@@ -929,10 +929,8 @@ def run_single_case(
     if not verbose:
         quiet_third_party_logging()
 
-    if scenario_requires_topo_size(scenario) and not topo_size:
-        raise ValueError(
-            f"Scenario '{scenario}' requires a non-empty topology size (-s s|m|l)."
-        )
+    if scenario_requires_topo_size(scenario):
+        resolve_scenario_topo_size(scenario, topo_size)
     return _run_engine_trial(
         {
             "task": row,
@@ -1368,6 +1366,24 @@ def _run_trial_case(
     )
 
 
+def _record_worker_crash(
+    results_root: Path,
+    session_dir: Path,
+    *,
+    exit_code: int | None,
+    last_error: str | None,
+) -> None:
+    signal_number = None
+    if exit_code is not None and is_signal_exit_code(exit_code):
+        signal_number = -exit_code if exit_code < 0 else exit_code - 128
+    crash = {"exit_code": exit_code, "signal": signal_number, "last_error": last_error}
+    update_run_json(session_dir, lambda meta: meta.update(worker_crash=crash))
+    # Resume clears the trial directory. Keep the latest crash at the run root.
+    write_json_atomic(
+        results_root / "worker-crashes" / f"{session_dir.name}.json", crash
+    )
+
+
 def _run_trial_with_timeout(
     trial: Trial,
     *,
@@ -1405,7 +1421,6 @@ def _run_trial_with_timeout(
     import multiprocessing
 
     from nika.workflows.benchmark._trial_worker import run_trial_worker
-    from nika.workflows.benchmark.release import releases_dir
 
     current_releases_dir = releases_dir()
     if current_releases_dir != BENCHMARK_DIR / "releases":
@@ -1430,6 +1445,8 @@ def _run_trial_with_timeout(
         if _interrupt_cleanup_active:
             _stop_worker(proc)
             raise KeyboardInterrupt()
+        results_root = resolve_results_root(result_dir)
+        session_dir = trial_dir(results_root, trial.case_key, trial.trial_index)
         if case_timeout > 0 and proc.is_alive():
             # SIGTERM runs the worker's cleanup (sandbox, gateway, lab).
             _stop_worker(proc)
@@ -1443,39 +1460,40 @@ def _run_trial_with_timeout(
                 f"and was killed. {leak_hint}"
             )
             _finalize_timed_out_trial(trial, result_dir=result_dir, error=timeout_error)
+            _record_worker_crash(
+                results_root,
+                session_dir,
+                exit_code=proc.exitcode,
+                last_error=last_session_error(session_dir),
+            )
             raise timeout_error
         if proc.is_alive():
             _stop_worker(proc)
             raise RuntimeError(f"[{trial.trial_id}] trial worker did not exit")
         if proc.exitcode not in (0, None):
-            # Worker may have finalized already; if not and the trial was ready,
-            # classify the crash (agent never started / endpoint → retryable).
-            results_root = resolve_results_root(result_dir)
-            session_dir = trial_dir(results_root, trial.case_key, trial.trial_index)
-            # The worker logged the real cause before dying; surface it here so
-            # the run summary is actionable without opening each trial dir.
             logged = last_session_error(session_dir)
             crash_error = RuntimeError(
                 f"[{trial.trial_id}] trial worker exited with code {proc.exitcode}"
                 + (f": {logged}" if logged else "")
             )
-            # An external watchdog SIGTERM while a model request hangs is an
-            # endpoint failure: finalize it (retryable) even though the
-            # worker's SIGTERM handler marked the session aborted.
-            killed_mid_llm = is_signal_exit_code(
-                proc.exitcode
-            ) and trace_ends_in_llm_call(session_dir)
-            if trial_outcome(session_dir) == "aborted" and not killed_mid_llm:
-                # The worker handled SIGTERM/SIGINT and undeployed its lab;
-                # leave the slot incomplete for --resume.
-                raise crash_error
-            if not trial_ready(session_dir) or (
-                not is_valid_trial(session_dir)
-                and not heal_trial_outcome(session_dir)
-                and not is_finalized_failure(session_dir)
-            ):
-                _finalize_timed_out_trial(
-                    trial, result_dir=result_dir, error=crash_error
+            try:
+                if not trial_ready(session_dir) or (
+                    not is_valid_trial(session_dir)
+                    and not is_finalized_failure(session_dir)
+                    and not (
+                        has_valid_submission(session_dir)
+                        and heal_trial_outcome(session_dir)
+                    )
+                ):
+                    _finalize_timed_out_trial(
+                        trial, result_dir=result_dir, error=crash_error
+                    )
+            finally:
+                _record_worker_crash(
+                    results_root,
+                    session_dir,
+                    exit_code=proc.exitcode,
+                    last_error=logged,
                 )
             raise crash_error
     finally:
@@ -2110,7 +2128,7 @@ def run_benchmark_trials(
         prebuild_images([trials[i] for i in initial_pending], max_parallel=batch_size)
 
     failures: list[str] = []
-    previous_pending: int | None = None
+    pending = initial_pending
     try:
         inspect_url = _maybe_start_inspect(results_root, output_mode=output_mode)
         with BenchmarkProgress(
@@ -2125,9 +2143,7 @@ def run_benchmark_trials(
             output_mode=output_mode,
         ) as progress:
             for attempt in range(retry_passes + 1):
-                if attempt == 0:
-                    pending = initial_pending
-                else:
+                if attempt > 0:
                     _root, pending = scan_trials(
                         trials=trials,
                         result_dir=results_root,
@@ -2143,20 +2159,10 @@ def run_benchmark_trials(
                     _finish_progress([])
                     break
                 if attempt > 0:
-                    if (
-                        previous_pending is not None
-                        and len(pending) >= previous_pending
-                    ):
-                        print(
-                            f"\nRetry made no progress ({len(pending)} trial(s) still "
-                            "incomplete); stopping retries."
-                        )
-                        break
                     print(
                         f"\n[retry {attempt}/{retry_passes}] retrying "
                         f"{len(pending)} incomplete trial(s)"
                     )
-                previous_pending = len(pending)
                 failures = _run_pending(pending, progress=progress)
                 # agent_failed trials count as complete; only incomplete remain.
                 # Read-only: a failed slot keeps its nika.jsonl so the user can
@@ -2181,6 +2187,12 @@ def run_benchmark_trials(
                     failures = [
                         f"incomplete trial {trials[i].trial_id}" for i in still_pending
                     ]
+                if attempt > 0 and len(still_pending) >= len(pending):
+                    print(
+                        f"\nRetry made no progress ({len(still_pending)} trial(s) still "
+                        "incomplete); stopping retries."
+                    )
+                    break
     except (KeyboardInterrupt, EndpointUnavailable) as error:
         print(
             "\nRun aborted. Cleaning up running benchmark sessions "
@@ -2299,8 +2311,11 @@ def run_benchmark_from_release(
             ) from exc
         verify_task_list(resolved, task_list)
         resolved = replace(resolved, case_count=len(task_list.tasks))
+        tasks = task_list.tasks
+        if is_task_release(resolved.version) and not task_ids:
+            tasks = [task for task in tasks if task.slice != "vendor_twin"]
         all_trials = expand_task_trials(
-            task_list.tasks,
+            tasks,
             n_trials,
             # Lab images need the rows; Firecracker runs only in-process engines.
             rows=release_task_rows(resolved.version, resolved.split)
@@ -2310,7 +2325,21 @@ def run_benchmark_from_release(
         planned = select_trials(all_trials, task_ids) if task_ids else None
         # With Firecracker execution, labs (and their images) live in the lab images.
         if check_images and not firecracker_enabled():
-            ensure_release_images(resolved)
+            if is_task_release(resolved.version):
+                from nika.workflows.benchmark.licensed import require_licensed_images
+
+                rows = release_task_rows(resolved.version, resolved.split)
+                selected = [
+                    rows[key]
+                    for key in dict.fromkeys(
+                        trial.case_key
+                        for trial in (planned if planned is not None else all_trials)
+                    )
+                ]
+                require_licensed_images(selected)
+                ensure_release_images(resolved, collect_images_for_cases(selected))
+            else:
+                ensure_release_images(resolved)
 
         # Timeout is operational (run config / CLI), not a release pin.
         if case_timeout is None:

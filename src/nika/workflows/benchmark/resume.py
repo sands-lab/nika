@@ -181,14 +181,22 @@ def benchmark_row_from_case(
 def cleanup_benchmark_session(
     session_id: str | None,
     session_dir: str | Path | None,
-) -> None:
+) -> bool:
     """Remove a partial or failed benchmark session and any runtime state.
 
-    An engine-owned slot is retained for retry if its engine cannot close it.
+    An engine-owned slot is retained for a later resume if its engine cannot
+    close it (including an unreadable ``run.json`` or a missing engine image);
+    this returns False in that case so one bad slot does not abort a scan.
     """
     if session_id:
-        # Preserve the slot and runtime record if its pinned engine cannot stop it.
-        stopped = stop_recorded_trial(session_id, session_dir, status="aborted")
+        try:
+            stopped = stop_recorded_trial(session_id, session_dir, status="aborted")
+        except Exception as stop_error:  # noqa: BLE001 - keep the scan going
+            print(
+                f"WARNING: retaining trial slot {session_dir}: its recorded "
+                f"benchmark engine could not stop session {session_id}: {stop_error}"
+            )
+            return False
         try:
             if not stopped:
                 close_session(
@@ -219,3 +227,4 @@ def cleanup_benchmark_session(
                 shutil.rmtree(path)
             except OSError as rmtree_error:
                 print(f"WARNING: could not remove trial slot {path}: {rmtree_error}")
+    return True

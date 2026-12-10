@@ -601,6 +601,15 @@ def _slot_store_session_id(
     )
 
 
+def _report_retained(retained: list[str]) -> None:
+    if retained:
+        print(
+            f"Skipped {len(retained)} trial slot(s) that could not be cleaned; "
+            f"resume again once their benchmark engine is available: "
+            f"{', '.join(retained)}"
+        )
+
+
 def scan_trials(
     *,
     trials: list[Trial],
@@ -621,6 +630,7 @@ def scan_trials(
     """
     from nika.workflows.benchmark.display import vprint
 
+    retained: list[str] = []
     results_root = Path(result_dir)
     results_root.mkdir(parents=True, exist_ok=True)
     trials_dir = trials_root(results_root)
@@ -641,14 +651,21 @@ def scan_trials(
                     verbose,
                     f"{trial.label} {trial.trial_id} clearing slot (--no-resume)",
                 )
-                cleanup_benchmark_session(
+                if cleanup_benchmark_session(
                     _slot_store_session_id(run_meta, trial, results_root),
                     path,
-                )
-                cleared += 1
+                ):
+                    cleared += 1
+                else:
+                    retained.append(trial.trial_id)
         if cleared and announce and not verbose:
             print(f"Cleared {cleared} existing trial slot(s) (--no-resume)")
-        return results_root, list(range(total))
+        _report_retained(retained)
+        return results_root, [
+            index
+            for index, trial in enumerate(trials)
+            if trial.trial_id not in retained
+        ]
 
     pending: list[int] = []
     completed = 0
@@ -667,10 +684,12 @@ def scan_trials(
         ):
             run_meta = _read_json(path / "run.json") or {}
             vprint(verbose, f"{label} retrying infra_error trial")
-            cleanup_benchmark_session(
+            if not cleanup_benchmark_session(
                 str(run_meta.get("session_id") or path.name),
                 path,
-            )
+            ):
+                retained.append(trial.trial_id)
+                continue
             cleaned += 1
             pending.append(index)
             continue
@@ -684,10 +703,12 @@ def scan_trials(
             if is_infra_error_trial(path):
                 run_meta = _read_json(path / "run.json") or {}
                 vprint(verbose, f"{label} retrying healed infra_error trial")
-                cleanup_benchmark_session(
+                if not cleanup_benchmark_session(
                     str(run_meta.get("session_id") or path.name),
                     path,
-                )
+                ):
+                    retained.append(trial.trial_id)
+                    continue
                 cleaned += 1
                 pending.append(index)
                 continue
@@ -707,10 +728,12 @@ def scan_trials(
             if is_valid_trial(path) or heal_trial_outcome(path, verbose=verbose):
                 if is_infra_error_trial(path):
                     vprint(verbose, f"{label} retrying infra_error trial")
-                    cleanup_benchmark_session(
+                    if not cleanup_benchmark_session(
                         str(run_meta.get("session_id") or path.name),
                         path,
-                    )
+                    ):
+                        retained.append(trial.trial_id)
+                        continue
                     cleaned += 1
                     pending.append(index)
                     continue
@@ -718,10 +741,12 @@ def scan_trials(
                 vprint(verbose, f"{label} skip (already complete: {path})")
                 continue
             vprint(verbose, f"{label} cleaning incomplete trial")
-            cleanup_benchmark_session(
+            if not cleanup_benchmark_session(
                 _slot_store_session_id(run_meta, trial, results_root),
                 path,
-            )
+            ):
+                retained.append(trial.trial_id)
+                continue
             cleaned += 1
 
         pending.append(index)
@@ -736,6 +761,7 @@ def scan_trials(
             print(f"All {total} trial(s) already complete under {results_root}")
     if cleaned and not verbose:
         print(f"Cleaned {cleaned} incomplete trial slot(s)")
+    _report_retained(retained)
 
     return results_root, pending
 

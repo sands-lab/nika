@@ -36,6 +36,7 @@ def _raise_on_sigterm(signum: int, frame: Any) -> None:
 
 def run_trial_worker(*, releases_root: str | None = None, **kwargs: Any) -> None:
     signal.signal(signal.SIGTERM, _raise_on_sigterm)
+    from nika.utils.logger import log_error_event
     from nika.workflows.benchmark.run import _run_trial
 
     if releases_root is not None:
@@ -43,4 +44,8 @@ def run_trial_worker(*, releases_root: str | None = None, **kwargs: Any) -> None
 
         release.RELEASES_DIR = Path(releases_root)
 
-    _run_trial(**kwargs)
+    try:
+        _run_trial(**kwargs)
+    except Exception as error:
+        log_error_event("trial_worker_error", f"{type(error).__name__}: {error}")
+        raise

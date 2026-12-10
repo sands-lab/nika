@@ -40,6 +40,7 @@ from nika.workflows.validation.scenario_spec import (
 )
 from nika.workflows.validation.scenario_build import scenario_start_kwargs
 from nika.workflows.validation.impact import assess_fault_impact
+from nika.workflows.validation.static import verify_healthy_cached
 
 
 # XR commits and configuration replacement can take a minute on a loaded host.
@@ -88,6 +89,8 @@ def validate_scenario_design(
     batfish_verifier: BatfishVerifier | None = None,
     config_generator: str | None = None,
     compare_methods: bool = False,
+    committed: bool = False,
+    healthy_cache=None,
 ):
     if spec.routing_model == "netkat":
         from nika.workflows.validation.forwarding import validate_forwarding_design
@@ -100,7 +103,9 @@ def validate_scenario_design(
             raise ValueError(
                 "Packet-forwarding experiments use their existing domain configuration generators"
             )
-        return validate_forwarding_design(spec, output, runtime=runtime)
+        return validate_forwarding_design(
+            spec, output, runtime=runtime, healthy_cache=healthy_cache
+        )
     if config_generator not in {None, "netlab"}:
         raise ValueError("Unknown configuration generator")
     output = output.resolve()
@@ -117,7 +122,7 @@ def validate_scenario_design(
         "routeros-isp",
     }
     deploy_options = spec.deployment.model_dump(exclude_none=True)
-    if spec.routing_model in ENV_ROUTING_MODELS:
+    if spec.routing_model in ENV_ROUTING_MODELS and not committed:
         deploy_options["routing_model"] = spec.routing_model
     env = get_net_env_instance(
         spec.scenario, topo_size=spec.topo_size, **deploy_options
@@ -153,9 +158,21 @@ def validate_scenario_design(
     if native_srl:
         from nika.net_env.srl_validation import verify_srl_contract
 
+        if (
+            committed
+            and spec.routing_model == "srl-bgp"
+            and env.routing_documents is None
+        ):
+            import yaml
+
+            env.routing_documents = {
+                path.stem: yaml.safe_load(path.read_text())
+                for path in (env.lab_dir / "configs").glob("*.yaml")
+            }
         # Static analysis reads the design rendering; see analysis_render.
         if spec.routing_model != "srl-isp" and (
-            "srl-bgp" not in env.ROUTING_MODELS or spec.completion is None
+            "srl-bgp" not in env.ROUTING_MODELS
+            or (spec.completion is None and not committed)
         ):
             raise ValueError(
                 "SR Linux routing experiments require a supported completion sketch"
@@ -304,7 +321,7 @@ def validate_scenario_design(
     synthesized_here = parameters is None
     if parameters is not None and spec.completion is None:
         raise ValueError("A completed stage requires a declared completion sketch")
-    if spec.completion is not None:
+    if spec.completion is not None and not committed:
         if parameters is None:
             # Native routers translate the completed FRR sketch, so completion
             # reads the same sketch the FRR deployment would use.
@@ -353,6 +370,12 @@ def validate_scenario_design(
 
         snapshot_builder = build_lab_render_snapshot
     generated_configs = None
+    if committed:
+        from nika.net_env.synthesis.rendered import current_configs, stores_configs
+        from nika.workflows.validation.netlab import generate_configs
+
+        if stores_configs(spec.scenario):
+            generated_configs = current_configs(env)
     if config_generator == "netlab":
         from nika.net_env.synthesis.configuration import apply_routing_configs
         from nika.workflows.validation.netlab import (
@@ -503,7 +526,7 @@ def validate_scenario_design(
     def accept(report, path):
         report.write(path)
         if report.status != "passed" or any(
-            row.status != "passed" for row in report.results
+            row.status != "passed" for row in (*report.results, *report.sanity)
         ):
             raise RuntimeError(f"Requirements did not pass: {path}")
         return {"passed": len(report.results), "failed": 0}
@@ -549,9 +572,13 @@ def validate_scenario_design(
                 **({"configs": analysis_configs()} if analysis_render else {}),
                 **builder_kwargs,
             )
-            summary["static"][name] = accept(
-                verifier.verify(contract, snapshot), output / f"static-{name}.json"
+            report = verify_healthy_cached(
+                verifier,
+                contract,
+                snapshot,
+                healthy_cache if name == "healthy" else None,
             )
+            summary["static"][name] = accept(report, output / f"static-{name}.json")
             system_logger.info(
                 "static %s %s %s", spec.scenario, name, summary["static"][name]
             )

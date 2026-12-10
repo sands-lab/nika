@@ -7,6 +7,21 @@ import typer
 from nika.utils.session_resolve import resolve_running_session_id, resolve_session_id
 
 
+def parse_set_options(raw_items: list[str] | None) -> dict[str, str]:
+    overrides: dict[str, str] = {}
+    for raw in raw_items or []:
+        if "=" not in raw:
+            raise typer.BadParameter(f"Invalid --set value {raw!r}. Use key=value.")
+        key, value = raw.split("=", 1)
+        key = key.strip()
+        if not key:
+            raise typer.BadParameter(
+                f"Invalid --set value {raw!r}. Key cannot be empty."
+            )
+        overrides[key] = value.strip()
+    return overrides
+
+
 def env_id_from_lab(lab_name: str | None) -> str:
     """Derive a short display ENV ID from a lab instance name.
 

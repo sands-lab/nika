@@ -6,6 +6,7 @@ import typer
 
 from agent.cli.codex.codex_worker import REASONING_EFFORT_LEVELS
 from nika.agents.registry import BUILTIN_AGENTS, AgentSpec
+from nika.cli.utils import parse_set_options
 from nika.run_config.loader import (
     ENV_RUN_CONFIG,
     export_run_config_env,
@@ -22,21 +23,6 @@ SUPPORTED_AGENT_TYPES = tuple(
 SUPPORTED_LLM_PROVIDERS = ("openai", "anthropic", "deepseek", "custom")
 
 agent_app = typer.Typer(help="Troubleshooting agents.")
-
-
-def _parse_set_options(raw_items: list[str] | None) -> dict[str, str]:
-    overrides: dict[str, str] = {}
-    for raw in raw_items or []:
-        if "=" not in raw:
-            raise typer.BadParameter(f"Invalid --set value {raw!r}. Use key=value.")
-        key, value = raw.split("=", 1)
-        key = key.strip()
-        if not key:
-            raise typer.BadParameter(
-                f"Invalid --set value {raw!r}. Key cannot be empty."
-            )
-        overrides[key] = value.strip()
-    return overrides
 
 
 def _activate_run_config(
@@ -445,7 +431,7 @@ def _run_one_shot(
         if spec.template is not None and provider:
             require_agent_credentials(resolved_type, provider)
         scenario, topo_size, problem_name = parse_task_label(problem_label)
-        overrides = _parse_set_options(sets)
+        overrides = parse_set_options(sets)
         inject_params = resolve_default_inject_params(
             scenario,
             problem_name,
