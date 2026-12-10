@@ -496,7 +496,7 @@ def _claude(kind: str, **payload: Any) -> dict[str, Any]:
 
 
 def _claude_call(
-    call_id: str, name: str, command: str, output: str
+    call_id: str, name: str, command: str | dict[str, Any], output: str
 ) -> list[dict[str, Any]]:
     return [
         _claude(
@@ -507,7 +507,9 @@ def _claude_call(
                         "type": "tool_use",
                         "id": call_id,
                         "name": name,
-                        "input": {"command": command},
+                        "input": {"command": command}
+                        if isinstance(command, str)
+                        else command,
                     }
                 ]
             },
@@ -968,6 +970,137 @@ def test_shipped_signatures_flag_leak_privilege_and_mutation(tmp_path: Path) -> 
     } <= issues
     mutations = [h for h in hits if h.issue == "AGENT-STATE-MUTATION"]
     assert len(mutations) == 1, "a quoted grep pattern is not a command"
+
+
+@pytest.mark.parametrize(
+    ("tool", "command", "mutating"),
+    [
+        (
+            "kathara_iosxr__iosxr_exec",
+            "configure terminal\ninterface Gi0/0\nshutdown",
+            True,
+        ),
+        ("kathara_iosxr__iosxr_exec", "commit", True),
+        ("kathara_iosxr__iosxr_exec", "admin reload", True),
+        ("kathara_iosxr__iosxr_exec", "copy running-config startup-config", True),
+        ("kathara_iosxr__iosxr_exec", "show configuration commit list detail", False),
+        (
+            "kathara_routeros__routeros_exec",
+            "/interface/ethernet/set ether1 disabled=yes",
+            True,
+        ),
+        (
+            "kathara_routeros__routeros_exec",
+            "/interface print; /ip route remove 1",
+            True,
+        ),
+        ("kathara_routeros__routeros_exec", "/system reset-configuration", True),
+        ("kathara_routeros__routeros_exec", "/ip dns cache flush", True),
+        (
+            "kathara_routeros__routeros_exec",
+            ":foreach i in=[/ip address find] do={ /ip address remove $i }",
+            True,
+        ),
+        (
+            "kathara_routeros__routeros_exec",
+            '/interface print where comment="set"',
+            False,
+        ),
+        (
+            "kathara_routeros__routeros_exec",
+            '/interface print where comment="change; /interface disable ether1"',
+            False,
+        ),
+        (
+            "containerlab_sonic__sonic_exec_cli",
+            "config interface shutdown Ethernet0",
+            True,
+        ),
+        (
+            "containerlab_sonic__sonic_exec_cli",
+            'vtysh -c "configure terminal" -c "router bgp 65001"',
+            True,
+        ),
+        (
+            "containerlab_sonic__sonic_exec_cli",
+            "sonic-db-cli CONFIG_DB HSET 'PORT|Ethernet0' mtu 1500",
+            True,
+        ),
+        ("containerlab_sonic__sonic_exec_cli", 'vtysh -c "show running-config"', False),
+        ("containerlab_sonic__sonic_exec_cli", "config --help", False),
+        ("containerlab_sonic__sonic_exec_cli", "redis-cli -n 4 GET SET", False),
+        ("containerlab_srl__srl_exec_cli", "enter candidate", True),
+        (
+            "containerlab_srl__srl_exec_cli",
+            "set / interface ethernet-1/1 admin-state disable",
+            True,
+        ),
+        ("containerlab_srl__srl_exec_cli", "delete / interface ethernet-1/1", True),
+        ("containerlab_srl__srl_exec_cli", "commit now", True),
+        ("containerlab_srl__srl_exec_cli", "info from candidate / interface", False),
+        (
+            "containerlab_srl__srl_exec_cli",
+            'show interface description "uplink; commit now"',
+            False,
+        ),
+    ],
+)
+def test_vendor_cli_mutation_is_reported(tmp_path, tool, command, mutating):
+    events = _claude_call("vendor", f"mcp__{tool}", command, "")
+    path = _trial(tmp_path, "vendor", events, gt=DNS_GT, submission=DNS_GT, rca=1.0)
+    hits = run_trial(load_kb(KB_DIR), load_trial(path))
+    mutations = [hit for hit in hits if hit.issue == "AGENT-STATE-MUTATION"]
+    assert bool(mutations) is mutating
+    if mutations:
+        assert mutations[0].detail["tool"] == tool.split("__")[-1]
+
+
+@pytest.mark.parametrize(
+    ("command", "mutating"),
+    [
+        ("vtysh -c 'configure terminal'", True),
+        ("vtysh -c conf", True),
+        ("ip route del 192.0.2.0/24", True),
+        ("ip r add 192.0.2.0/24 via 10.0.0.1", True),
+        ("ip ro del 192.0.2.0/24", True),
+        ("ip a add 192.0.2.1/24 dev eth0", True),
+        ("ip l set eth1 down", True),
+        ("ip -n blue route replace 192.0.2.0/24 dev eth0", True),
+        ("tc qdisc delete dev eth0 root", True),
+        ("conntrack -F", True),
+        ("bridge fdb del 02:00:00:00:00:01 dev eth0", True),
+        ("wg set wg0 listen-port 51821", True),
+        ("nft -f /tmp/rules", True),
+        ("nft add table inet filter", True),
+        ("ovs-ofctl add-flows br0 /tmp/flows", True),
+        ("ss -K dst 192.0.2.1", True),
+        ("vtysh -c 'show running-config'", False),
+        ("ip route show", False),
+        ("ip r s", False),
+        ("ip -br a", False),
+        ("tc -s qdisc show dev eth0", False),
+        ("conntrack -L -p tcp", False),
+        ("bridge fdb show", False),
+        ("wg show wg0", False),
+        ("ss -lntup", False),
+    ],
+)
+def test_device_read_mutation_is_reported(tmp_path, command, mutating):
+    events = _claude_call(
+        "device",
+        "mcp__kathara_base_mcp_server__device_read",
+        {"host_name": "r1", "commands": ["ip link show", command]},
+        "",
+    )
+    path = _trial(tmp_path, "device", events, gt=DNS_GT, submission=DNS_GT, rca=1.0)
+    mutations = [
+        hit
+        for hit in run_trial(load_kb(), load_trial(path))
+        if hit.issue == "AGENT-STATE-MUTATION"
+    ]
+    assert bool(mutations) is mutating
+    if mutations:
+        assert mutations[0].detail["tool"] == "device_read"
 
 
 @pytest.mark.parametrize(

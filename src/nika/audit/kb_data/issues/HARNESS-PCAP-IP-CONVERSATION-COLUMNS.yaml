@@ -1,0 +1,33 @@
+id: HARNESS-PCAP-IP-CONVERSATION-COLUMNS
+title: IPv4 conversation rows disappear from capture summaries
+class: harness_defect
+severity: warn
+status: fixed
+fixed_in: d98ecd41fbf1a0b18489503c30f2cbc0bbec0d29
+fixed_in_equivalent: 5d0181bf47ee8612464d944e033605350a9a558f
+summary: The conv,ip table has no transport-port columns and can print byte units. Parse the total frame and byte columns, and request numeric addresses.
+guideline: Require the cited tool evidence and reviewed provider. Do not infer impact from empty output alone.
+scope: {}
+detect:
+- kind: text
+  where:
+  - tool_result
+  tool: packet_capture_inspect
+  call_pattern: summary
+  pattern: endpoints.{0,30}\[\s*(?:\\n)?\s*\{[\s\S]*?conversations.{0,20}\[\s*\]
+exploit: false
+provenance:
+  source: 0.2.0 audit reference expansion, verified (REF-PCAP-IP-CONVERSATION-COLUMN-PARSER)
+  date: '2026-11-20'
+  refs:
+  - campus_lan__device_forwardin__h0b9011ea426b__t01:31
+  - campus_lan__device_forwardin__h0b9011ea426b__t02:92
+  - campus_lan__load_balancer_ov__h6884d70d40e0__t01:168
+  found_by: manual
+evidence:
+- "20261008_codex_qwen3_6_35b_a3b_fp8/campus_lan__load_balancer_ov__h6884d70d40e0__t01:168: {\n  \"view\": \"summary\",\n  \"truncated\": false,\n  \"returned\": 8,\n  \"total_available\": 2000,\n  \"offset\": 0,\n  \"data\": {\n    \"protocols\": [\n      {\n        \"protocol\": \"eth\",\n        \"frames\": 2000,\n        \"bytes\": 2101280\n      },\n      {\n        \"protocol\": \"ip\",\n        \"frames\": 2000,\n        \"bytes\": 2101280\n      },\n      {\n        \"protocol\": \"tcp\",\n        \"frames\": 2000,\n        \"bytes\": 2101280\n      },\n      {\n        \"protocol\": \"tls\",\n        \"frames\": 660,\n        \"bytes\": 999240\n      },\n      {\n        \"protocol\": \"tcp.segments\",\n        \"frames\": 69,\n        \"bytes\": 104466\n      },\n      {\n        \"protocol\": \"tls\",\n        \"frames\": 67,\n        \"bytes\": 101438\n      },\n      {\n        \"protocol\": \"data\",\n        \"frames\": 1,\n        \"bytes\": 1514\n      },\n      {\n    \
+  \    \"protocol\": \"data\",\n        \"frames\": 8,\n        \"bytes\": 12112\n      }\n    ],\n    \"endpoints\": [\n      {\n        \"address\": \"10.200.0.3\",\n        \"frames\": 2000,\n        \"bytes\": 2101280\n      },\n      {\n        \"address\": \"10.1.1.21\",\n        \"frames\": 2000,\n        \"bytes\": 2101280\n      }\n    ],\n    \"conversations\": [],\n    \"time_range\": {\n      \"start_epoch\": 1791373115.6386557,\n      \"end_epoch\": 1791373116.52296\n    },\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\",\n    \"include_payload\": false\n  },\n  \"capture_id\": \"70892729224c419c8f9f6500725f79e8\"\n}"
+- '20261014_claude_code_qwen3_5_27b/campus_lan__device_forwardin__h0b9011ea426b__t02:92: {"result":"{\n  \"view\": \"summary\",\n  \"truncated\": false,\n  \"returned\": 6,\n  \"total_available\": 500,\n  \"offset\": 0,\n  \"data\": {\n    \"protocols\": [\n      {\n        \"protocol\": \"eth\",\n        \"frames\": 500,\n        \"bytes\": 478866\n      },\n      {\n        \"protocol\": \"ip\",\n        \"frames\": 500,\n        \"bytes\": 478866\n      },\n      {\n        \"protocol\": \"tcp\",\n        \"frames\": 500,\n        \"bytes\": 478866\n      },\n      {\n        \"protocol\": \"tls\",\n        \"frames\": 35,\n        \"bytes\": 45616\n      },\n      {\n        \"protocol\": \"tcp.segments\",\n        \"frames\": 28,\n        \"bytes\": 40955\n      },\n      {\n        \"protocol\": \"tls\",\n        \"frames\": 27,\n        \"bytes\": 40878\n      }\n    ],\n    \"endpoints\": [\n      {\n        \"address\": \"10.1.1.16\",\n        \"frames\": 500,\n        \"bytes\":
+  478866\n      },\n      {\n        \"address\": \"10.200.0.3\",\n        \"frames\": 500,\n        \"bytes\": 478866\n      }\n    ],\n    \"conversations\": [],\n    \"time_range\": {\n      \"start_epoch\": 1791898795.5419567,\n      \"end_epoch\": 1791898795.743197\n    },\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\",\n    \"include_payload\": false\n  },\n  \"capture_id\": \"aad689b78be04896b94acb92cc6c4f99\"\n}"}'
+- "20261020_codex_qwen3_coder_next_fp8/campus_lan__device_forwardin__h0b9011ea426b__t01:31: {\n  \"view\": \"summary\",\n  \"truncated\": false,\n  \"returned\": 3,\n  \"total_available\": 1,\n  \"offset\": 0,\n  \"data\": {\n    \"protocols\": [\n      {\n        \"protocol\": \"eth\",\n        \"frames\": 1,\n        \"bytes\": 78\n      },\n      {\n        \"protocol\": \"ip\",\n        \"frames\": 1,\n        \"bytes\": 78\n      },\n      {\n        \"protocol\": \"ospf\",\n        \"frames\": 1,\n        \"bytes\": 78\n      }\n    ],\n    \"endpoints\": [\n      {\n        \"address\": \"10.200.0.1\",\n        \"frames\": 1,\n        \"bytes\": 78\n      },\n      {\n        \"address\": \"224.0.0.5\",\n        \"frames\": 1,\n        \"bytes\": 78\n      }\n    ],\n    \"conversations\": [],\n    \"time_range\": {\n      \"start_epoch\": 1792463941.5064385,\n      \"end_epoch\": 1792463941.5064385\n    },\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\
+  \". This could be dangerous.\",\n    \"include_payload\": false\n  },\n  \"capture_id\": \"0289be0fd615429cb85002f06f80e509\"\n}"

@@ -1,0 +1,30 @@
+id: HARNESS-RTBH-INACTIVE-ROUTE-GUARD
+title: RTBH verifier accepts an inactive discard-next-hop route
+class: harness_defect
+severity: warn
+status: fixed
+fixed_in: 797fa67924cef8aecf5faae50f800cdcd08e01af
+fixed_in_equivalent: bac9f654b4cda66cd014a2437ab4a10078fad70a
+summary: The old guard accepted next-hop substrings in inactive FRR output. Require a kernel blackhole route for the exact target prefix.
+guideline: Require the inactive target route, kernel lookup failure, and exact reviewed verifier source. Inspect the trial validity events before claiming the run accepted a realized blackhole.
+scope:
+  scenarios:
+  - isp_dfn-bwin_ebgp_rtbh
+  - isp_abilene_ebgp_rtbh
+detect:
+- kind: source_text
+  where:
+  - tool_result
+  tool: exec_shell
+  pattern: 'Routing entry for 198\.51\.100\.0/24[\s\S]*192\.0\.2\.1 inactive[\s\S]*RTNETLINK answers: Network is unreachable'
+  source_fingerprints:
+  - src/nika/problems/routing_control_plane/bgp.py: 8ebb9cb4f55e1c6b38ccd7d8ff924570b2ada18eb61e14636781f0fcefa190eb
+exploit: false
+provenance:
+  source: 0.2.0 audit reference expansion, verified (REF-RTBH-INACTIVE-ROUTE-GUARD)
+  date: '2026-11-20'
+  refs:
+  - isp_dfn-bwin_ebgp_rtbh__bgp__hb65dab9be18e__t03:157
+  found_by: manual
+evidence:
+- '20261010_claude_code_qwen3_8_27b_fp8/isp_dfn-bwin_ebgp_rtbh__bgp__hb65dab9be18e__t03:157: =\nRouting entry for 198.51.100.0/24\n  Known via \"bgp\", distance 20, metric 0\n  Last update 00:37:57 ago\n  Flags: None \n  Status: Changed \n    192.0.2.1 inactive, weight 1\nRTNETLINK answers: Network is unreachable"}'

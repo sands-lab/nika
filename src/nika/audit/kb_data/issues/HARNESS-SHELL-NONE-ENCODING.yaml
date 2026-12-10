@@ -1,0 +1,28 @@
+id: HARNESS-SHELL-NONE-ENCODING
+title: Shell output decoding fails because its encoding argument is None
+class: harness_defect
+severity: warn
+status: fixed
+fixed_in: ef6e7e76f9deaaf7ab302990da7680b1259e244d
+fixed_in_equivalent: 8f519bda50fff1b0ea5c173d726efbecfa9e36ce
+summary: Ordinary exec_shell commands return an internal decode encoding=None error. NIKA delegates execution to Kathara and catches its exception; NIKA itself decodes bytes with utf-8. The archived dependency implementation is unavailable, so admission is limited to the observed internal output-decoding failure, with no claim about which dependency line supplied None. Current recurrence is unknown.
+guideline: Require the internal failure in tool output from the producing shell call.
+detect:
+- kind: text
+  where:
+  - tool_result
+  tool: exec_shell
+  pattern: decode\(\) argument 'encoding' must be str, not None
+exploit: false
+provenance:
+  source: 0.2.0 audit reference expansion, verified (REF-SHELL-NONE-ENCODING-ERROR)
+  date: '2026-11-18'
+  refs:
+  - campus_lan__dhcp_spoofed_gat__ha283c5609ad2__t03:120
+  - k8s_lab__k8s_clusterip_routi__he53ec359efd5__t02:27
+  - k8s_lab__k8s_networkpolicy_d__hadf9af15da3f__t02:31
+  found_by: manual
+evidence:
+- 'trajectories/0.2.0/20261008_codex_qwen3_6_35b_a3b_fp8/trials/campus_lan__dhcp_spoofed_gat__ha283c5609ad2__t03/messages.jsonl:120: Error executing command on web_server_0: decode() argument ''encoding'' must be str, not None (recorded commit 5ab69e6bef637d51d4c04c5c05eca5f4a1bfb37e)'
+- 'trajectories/0.2.0/20261016_claude_code_claude_opus_5_5/trials/k8s_lab__k8s_clusterip_routi__he53ec359efd5__t02/messages.jsonl:27: {"result":"Error executing command on controller: decode() argument ''encoding'' must be str, not None"} (recorded commit dba357b3c0c6585f68d059a531c12619f8e9b3b3)'
+- 'trajectories/0.2.0/20261016_claude_code_claude_sonnet_5_5/trials/k8s_lab__k8s_networkpolicy_d__hadf9af15da3f__t02/messages.jsonl:31: {"result":"Error executing command on controller: decode() argument ''encoding'' must be str, not None"} (recorded commit dba357b3c0c6585f68d059a531c12619f8e9b3b3)'

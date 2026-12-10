@@ -20,3 +20,5 @@ provenance:
   refs:
   - '#206'
   found_by: live_audit
+evidence:
+- ONOS request bodies now reach curl through standard input. See LEAK-CONTROLLER-HELPER-FILES.

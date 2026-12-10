@@ -1,0 +1,47 @@
+id: HARNESS-PCAP-TSHARK-VERSION-WARNING
+title: Capture metadata stores a root warning as the tshark version
+class: harness_defect
+severity: warn
+status: fixed
+fixed_in: d3f0a33fa2fb0c6b3d80a3a65aafe0d1254dac46
+fixed_in_equivalent: c590d5773c404470654ea04d31dfa8483486d955
+summary: The node version provider merged stderr before taking its first line. It now reads the version from stdout.
+guideline: Require the cited tool evidence and reviewed provider. Do not infer impact from empty output alone.
+scope: {}
+detect:
+- kind: text
+  where:
+  - tool_result
+  tool: packet_capture_(stop|inspect)
+  pattern: tshark_version.{0,40}Running as user
+exploit: false
+provenance:
+  source: 0.2.0 audit reference expansion, verified (REF-PCAP-TSHARK-VERSION-WARNING)
+  date: '2026-11-20'
+  refs:
+  - campus_lan__dns_record_error__h139fe82d0c0f__t02:42
+  - campus_lan__ospf_acl_block__h6251e03d65a2__t03:64
+  - campus_lan__ospf_neighbor_mi__hfcf4b0494422__t03:37
+  - dc_clos__arp_acl_block__m__heebcdfb08b4d__t01:168
+  - dc_clos__arp_acl_block__m__heebcdfb08b4d__t02:60
+  - dc_clos__healthy__s__t03:48
+  - dc_clos__receiver_resource_c__ha2be5b357067__t02:200
+  - isp_dfn-bwin_ebgp_rtbh__bgp__hb65dab9be18e__t02:107
+  - isp_pdh__bgp_acl_block__s__i__hbe4170621772__t01:215
+  - min3clos__bgp_asn_misconfig__h72c7bf7e08f2__t02:32
+  found_by: manual
+evidence:
+- '20261007_claude_code_qwen3_6_35b_a3b_fp8/dc_clos__healthy__s__t03:48: {"result":"{\n  \"capture_id\": \"e6d5aa2961a94fd89a0ca00d2beb84e7\",\n  \"packet_count\": 0,\n  \"captured_bytes\": 0,\n  \"duration_sec\": 124.105177,\n  \"dropped_packets\": 0,\n  \"artifact\": {\n    \"device\": \"super_spine_router_0\",\n    \"remote_path\": \"/tmp/nika-capture-e6d5aa2961a94fd89a0ca00d2beb84e7.pcapng\",\n    \"dumpcap_version\": \"Dumpcap (Wireshark) 4.0.17 (Git v4.0.17 packaged as 4.0.17-0+deb12u3).\",\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\"\n  }\n}"}'
+- '20261007_claude_code_qwen3_6_35b_a3b_fp8/isp_pdh__bgp_acl_block__s__i__hbe4170621772__t01:215: {"result":"{\n  \"capture_id\": \"96a213af81394ae79734cd1a23e59218\",\n  \"packet_count\": 0,\n  \"captured_bytes\": 384,\n  \"duration_sec\": 994.832051,\n  \"dropped_packets\": 0,\n  \"artifact\": {\n    \"device\": \"n1\",\n    \"remote_path\": \"/tmp/nika-capture-96a213af81394ae79734cd1a23e59218.pcapng\",\n    \"dumpcap_version\": \"Dumpcap (Wireshark) 4.0.17 (Git v4.0.17 packaged as 4.0.17-0+deb12u1).\",\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\"\n  }\n}"}'
+- '20261007_claude_code_qwen3_6_35b_a3b_fp8/min3clos__bgp_asn_misconfig__h72c7bf7e08f2__t02:32: {"result":"{\n  \"capture_id\": \"67a38d20be79453bbcdfe29600942fe6\",\n  \"packet_count\": 34,\n  \"captured_bytes\": 4256,\n  \"duration_sec\": 13.509474,\n  \"dropped_packets\": 0,\n  \"artifact\": {\n    \"device\": \"leaf1\",\n    \"remote_path\": \"/tmp/nika-capture-67a38d20be79453bbcdfe29600942fe6.pcapng\",\n    \"dumpcap_version\": \"Dumpcap (Wireshark) 4.0.17 (Git v4.0.17 packaged as 4.0.17-0+deb12u1).\",\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\"\n  }\n}"}'
+- '20261007_claude_code_qwen3_6_35b_a3b_fp8/dc_clos__healthy__s__t03:48: {"result":"{\n  \"capture_id\": \"e6d5aa2961a94fd89a0ca00d2beb84e7\",\n  \"packet_count\": 0,\n  \"captured_bytes\": 0,\n  \"duration_sec\": 124.105177,\n  \"dropped_packets\": 0,\n  \"artifact\": {\n    \"device\": \"super_spine_router_0\",\n    \"remote_path\": \"/tmp/nika-capture-e6d5aa2961a94fd89a0ca00d2beb84e7.pcapng\",\n    \"dumpcap_version\": \"Dumpcap (Wireshark) 4.0.17 (Git v4.0.17 packaged as 4.0.17-0+deb12u3).\",\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\"\n  }\n}"}'
+- '20261014_claude_code_glm_4_7_flash/dc_clos__arp_acl_block__m__heebcdfb08b4d__t01:168: {"result":"{\n  \"capture_id\": \"c62d1dea110a4fa6957d738862f4b9ae\",\n  \"packet_count\": 0,\n  \"captured_bytes\": 364,\n  \"duration_sec\": 17.898501,\n  \"dropped_packets\": 0,\n  \"artifact\": {\n    \"device\": \"super_spine_router_0\",\n    \"remote_path\": \"/tmp/nika-capture-c62d1dea110a4fa6957d738862f4b9ae.pcapng\",\n    \"dumpcap_version\": \"Dumpcap (Wireshark) 4.0.17 (Git v4.0.17 packaged as 4.0.17-0+deb12u3).\",\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\"\n  }\n}"}'
+- '20261019_claude_code_qwen3_coder_next_fp8/dc_clos__arp_acl_block__m__heebcdfb08b4d__t02:60: {"result":"{\n  \"capture_id\": \"bbb34022d76c4906bdf34deb7b4c5462\",\n  \"packet_count\": 0,\n  \"captured_bytes\": 340,\n  \"duration_sec\": 7.496622,\n  \"dropped_packets\": 0,\n  \"artifact\": {\n    \"device\": \"super_spine_router_0\",\n    \"remote_path\": \"<REDACTED_PATH>",\n    \"dumpcap_version\": \"Dumpcap (Wireshark) 4.0.17 (Git v4.0.17 packaged as 4.0.17-0+deb12u3).\",\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\"\n  }\n}"}'
+- '20261008_claude_code_otel_2_0_llm_31b_it/campus_lan__dns_record_error__h139fe82d0c0f__t02:42: al_available\": 0,\n  \"offset\": 0,\n  \"data\": {\n    \"protocols\": [],\n    \"endpoints\": [],\n    \"conversations\": [],\n    \"time_range\": null,\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\",\n    \"include_payload\": false\n  },\n  \"capture_id\": \"4ff917e9746d497cb2ce46d8ab160d0d\"\n}"}'
+- '20261008_claude_code_otel_2_0_llm_31b_it/campus_lan__ospf_acl_block__h6251e03d65a2__t03:64:   }\n    ],\n    \"conversations\": [],\n    \"time_range\": {\n      \"start_epoch\": 1791438173.4419608,\n      \"end_epoch\": 1791438183.442018\n    },\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\",\n    \"include_payload\": false\n  },\n  \"capture_id\": \"604a9e44799442959493274be641690d\"\n}"}'
+- '20261008_claude_code_otel_2_0_llm_31b_it/campus_lan__ospf_neighbor_mi__hfcf4b0494422__t03:37:   }\n    ],\n    \"conversations\": [],\n    \"time_range\": {\n      \"start_epoch\": 1791422009.862595,\n      \"end_epoch\": 1791422029.8625722\n    },\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\",\n    \"include_payload\": false\n  },\n  \"capture_id\": \"6860c362ef194819b3e313d0a8d2bc1b\"\n}"}'
+- "20261008_codex_qwen3_6_35b_a3b_fp8/dc_clos__receiver_resource_c__ha2be5b357067__t02:200:    \"remote_path\": \"/tmp/nika-capture-dbdee476c0654f4db6a0fdc5a8c646f1.pcapng\",\n    \"dumpcap_version\": \"Dumpcap (Wireshark) 4.0.17 (Git v4.0.17 packaged as 4.0.17-0+deb12u3).\",\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\"\n  }\n}"
+- "20261008_codex_qwen3_6_35b_a3b_fp8/isp_dfn-bwin_ebgp_rtbh__bgp__hb65dab9be18e__t02:107:    \"remote_path\": \"/tmp/nika-capture-a585f423df6e447b845f8ff5cca42689.pcapng\",\n    \"dumpcap_version\": \"Dumpcap (Wireshark) 4.0.17 (Git v4.0.17 packaged as 4.0.17-0+deb12u3).\",\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\"\n  }\n}"
+- '20261007_claude_code_qwen3_6_35b_a3b_fp8/dc_clos__healthy__s__t03:48: {"result":"{\n  \"capture_id\": \"e6d5aa2961a94fd89a0ca00d2beb84e7\",\n  \"packet_count\": 0,\n  \"captured_bytes\": 0,\n  \"duration_sec\": 124.105177,\n  \"dropped_packets\": 0,\n  \"artifact\": {\n    \"device\": \"super_spine_router_0\",\n    \"remote_path\": \"/tmp/nika-capture-e6d5aa2961a94fd89a0ca00d2beb84e7.pcapng\",\n    \"dumpcap_version\": \"Dumpcap (Wireshark) 4.0.17 (Git v4.0.17 packaged as 4.0.17-0+deb12u3).\",\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\"\n  }\n}"}'
+- '20261007_claude_code_qwen3_6_35b_a3b_fp8/isp_pdh__bgp_acl_block__s__i__hbe4170621772__t01:215: {"result":"{\n  \"capture_id\": \"96a213af81394ae79734cd1a23e59218\",\n  \"packet_count\": 0,\n  \"captured_bytes\": 384,\n  \"duration_sec\": 994.832051,\n  \"dropped_packets\": 0,\n  \"artifact\": {\n    \"device\": \"n1\",\n    \"remote_path\": \"/tmp/nika-capture-96a213af81394ae79734cd1a23e59218.pcapng\",\n    \"dumpcap_version\": \"Dumpcap (Wireshark) 4.0.17 (Git v4.0.17 packaged as 4.0.17-0+deb12u1).\",\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\"\n  }\n}"}'
+- '20261007_claude_code_qwen3_6_35b_a3b_fp8/min3clos__bgp_asn_misconfig__h72c7bf7e08f2__t02:32: {"result":"{\n  \"capture_id\": \"67a38d20be79453bbcdfe29600942fe6\",\n  \"packet_count\": 34,\n  \"captured_bytes\": 4256,\n  \"duration_sec\": 13.509474,\n  \"dropped_packets\": 0,\n  \"artifact\": {\n    \"device\": \"leaf1\",\n    \"remote_path\": \"/tmp/nika-capture-67a38d20be79453bbcdfe29600942fe6.pcapng\",\n    \"dumpcap_version\": \"Dumpcap (Wireshark) 4.0.17 (Git v4.0.17 packaged as 4.0.17-0+deb12u1).\",\n    \"tshark_version\": \"Running as user \\\"root\\\" and group \\\"root\\\". This could be dangerous.\"\n  }\n}"}'

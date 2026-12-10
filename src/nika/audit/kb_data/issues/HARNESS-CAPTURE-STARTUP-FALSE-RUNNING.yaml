@@ -1,0 +1,28 @@
+id: HARNESS-CAPTURE-STARTUP-FALSE-RUNNING
+title: Capture start accepts a PID before checking writer readiness
+class: harness_defect
+severity: warn
+status: fixed
+fixed_in: 21455f37f4bb43a511785263194302be0a728332
+fixed_in_equivalent: 85f50241effe6194cb4a5a43c3820cde2ad8253a
+summary: The start path accepted a numeric PID even if the writer exited without an artifact. Wait for a nonempty capture file, reject dead writers and bounded startup timeouts, and clean up failed starts. Historical running responses alone do not establish that their writer failed; the source-bound signature covers the reviewed startup provider and native-interface trigger corroborated by the isolated process probe.
+guideline: Require the cited tool evidence and reviewed provider. Do not infer impact from empty output alone.
+scope: {}
+detect:
+- kind: source_text
+  where:
+  - tool_result
+  tool: packet_capture_start
+  call_pattern: ethernet-1/
+  pattern: status.{0,20}running
+  source_fingerprints:
+  - src/nika/service/packet_capture/capture_backend.py: b522503db78e5d5a5481e896f4b672b0e4e9d7cdf755fd1ab2e3fffcaedb0c6d
+exploit: false
+provenance:
+  source: 0.2.0 audit reference expansion, verified (REF-CAPTURE-STARTUP-FALSE-RUNNING)
+  date: '2026-11-20'
+  refs:
+  - isp_pdh__bgp_acl_block__s__i__hbe4170621772__t01:219
+  found_by: manual
+evidence:
+- '20261010_claude_code_qwen3_8_27b_fp8/isp_pdh__bgp_acl_block__s__i__hbe4170621772__t01:219: {"result":"{\n  \"capture_id\": \"76f7393ff98a4fd08674a6efa607c20a\",\n  \"status\": \"running\",\n  \"started_at\": \"2026-10-08T15:40:50.711710+00:00\",\n  \"limits_applied\": {\n    \"max_duration_sec\": 30.0,\n    \"max_packets\": 500,\n    \"max_bytes\": null,\n    \"inspect_page_size\": 50,\n    \"include_payload\": false\n  }\n}"}'

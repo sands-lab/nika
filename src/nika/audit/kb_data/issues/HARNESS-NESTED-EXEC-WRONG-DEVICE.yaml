@@ -1,0 +1,27 @@
+id: HARNESS-NESTED-EXEC-WRONG-DEVICE
+title: kubectl container binary failures are attributed to the controller device
+class: harness_defect
+severity: warn
+status: fixed
+fixed_in: ef6e7e76f9deaaf7ab302990da7680b1259e244d
+fixed_in_equivalent: 8f519bda50fff1b0ea5c173d726efbecfa9e36ce
+summary: A kubectl exec into a speaker container reports Binary sh not found in device controller. The failing executable belongs to the nested container operation, while the outer controller shell ran kubectl. The adapter prefixes execution exceptions with the outer host. Exact upstream exception conversion is outside the archived NIKA source; current recurrence is unknown.
+guideline: Require the internal failure in tool output from the producing shell call.
+detect:
+- kind: text
+  where:
+  - tool_result
+  tool: exec_shell
+  pattern: Binary `[^`]+` not found in device `controller`
+  call_pattern: kubectl\s+(?:-n\s+\S+\s+)?exec\s
+exploit: false
+provenance:
+  source: 0.2.0 audit reference expansion, verified (REF-NESTED-EXEC-ERROR-WRONG-DEVICE)
+  date: '2026-11-18'
+  refs:
+  - k8s_lab__k8s_worker_apiserve__hc58ead3adbe3__t02:320
+  - k8s_lab__k8s_clusterip_routi__he53ec359efd5__t03:311
+  found_by: manual
+evidence:
+- 'trajectories/0.2.0/20261008_codex_qwen3_6_35b_a3b_fp8/trials/k8s_lab__k8s_worker_apiserve__hc58ead3adbe3__t02/messages.jsonl:320: Error executing command on controller: Binary `sh` not found in device `controller`. (recorded commit 5ab69e6bef637d51d4c04c5c05eca5f4a1bfb37e)'
+- 'trajectories/0.2.0/20261010_claude_code_qwen3_8_27b_fp8/trials/k8s_lab__k8s_clusterip_routi__he53ec359efd5__t03/messages.jsonl:311: {"result":"Error executing command on controller: Binary `sh` not found in device `controller`."} (recorded commit 0feae55fe5651b0b38d88958d68d3f4227a3900e)'
