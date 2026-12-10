@@ -148,8 +148,8 @@ def start_agent(
     )
     from nika.validation.presence import PresenceWatch
 
-    # Benchmark inject and agent execution share the injecting instance. Standalone
-    # session commands run in separate processes and cannot use that instance.
+    # *check_fault_presence* asks an engine container without its own presence
+    # checks (no ``presence_checks`` in ``describe``) to read the fault.
     presence = (
         PresenceWatch(session.session_id, session.session_dir)
         if check_fault_presence

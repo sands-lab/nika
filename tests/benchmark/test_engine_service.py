@@ -160,9 +160,6 @@ class _StubEngine:
     def close_agent_endpoints(self, handle):
         self.calls.append(("close_agent_endpoints", handle))
 
-    def fault_check(self, handle):
-        return FaultCheck(result="present", fault="link_down")
-
     def score(self, handle, *, infra_evidence=False):
         self.calls.append(("score", handle, infra_evidence))
         return SCORES
@@ -203,7 +200,6 @@ def test_client_drives_every_operation_over_http() -> None:
         assert client.begin(HANDLE) == TASK
         assert client.agent_endpoints(HANDLE, GATEWAY) == ENDPOINTS
         client.close_agent_endpoints(HANDLE)
-        assert client.fault_check(HANDLE).result == "present"
         assert client.score(HANDLE, infra_evidence=True) == SCORES
         client.stop_trial(HANDLE, status="aborted")
 

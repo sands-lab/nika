@@ -33,3 +33,16 @@ class EngineSessionScheduler(RemoteSessionScheduler):
 
     def wait_agent_start(self):
         self._call("agent-ready")
+
+    def close(self):
+        """Stop observing. ``stop_trial`` closes the timeline on the engine.
+
+        The engine reads the fault's presence there before it recovers the
+        timeline's failures, and skips the reads for an aborted trial.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        with _RUNNERS_LOCK:
+            if _RUNNERS.get(self.session_id) is self:
+                _RUNNERS.pop(self.session_id, None)

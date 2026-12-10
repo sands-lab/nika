@@ -383,7 +383,15 @@ def test_engine_container_preserves_sdn_rest_results_and_errors(tmp_path, monkey
                     (tmp_path / "sdn-rest-evidence.json").write_text(
                         json.dumps(asyncio.run(inspect()), indent=2)
                     )
-                assert engine.fault_check(handle).result == "not_applicable"
+                presence = [
+                    json.loads(line)["data"]
+                    for line in (Path(handle.trial_dir) / "nika.jsonl")
+                    .read_text()
+                    .splitlines()
+                    if json.loads(line).get("event") == "fault_presence_recheck"
+                ]
+                assert "post_inject" in {row["phase"] for row in presence}
+                assert all(row["result"] == "not_applicable" for row in presence)
             finally:
                 try:
                     engine.stop_trial(handle)

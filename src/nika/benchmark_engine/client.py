@@ -229,6 +229,7 @@ class EngineClient:
         self._call("close_agent_endpoints", {"handle": handle.model_dump(mode="json")})
 
     def fault_check(self, handle: TrialHandle) -> FaultCheck:
+        """Read the fault on an engine that does not report ``presence_checks``."""
         return self._model(
             FaultCheck, "fault_check", {"handle": handle.model_dump(mode="json")}
         )

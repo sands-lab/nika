@@ -162,6 +162,17 @@ def test_fault_absent_at_cleanup(tmp_path: Path) -> None:
     assert len(warnings) == 1 and "fault_absent_at_cleanup" in warnings[0]
 
 
+def test_fault_presence_unverified_without_cleanup_record(tmp_path: Path) -> None:
+    trial = _trial(tmp_path / "t")
+    (trial / "ground_truth.json").write_text(json.dumps({"is_anomaly": True}))
+    result = detect_trial_validity(trial)
+    assert result.flags == []
+    assert result.details["fault_presence"] == "unverified"
+
+    healthy = _trial(tmp_path / "healthy")
+    assert "fault_presence" not in detect_trial_validity(healthy).details
+
+
 def test_findings_fail_only_on_harness_flags_over_threshold() -> None:
     counts = {"truncated_final_turn": 6, "max_steps_exhausted": 50}
     errors, warnings = validity_findings(counts, 100)
