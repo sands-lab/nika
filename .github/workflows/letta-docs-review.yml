@@ -1,4 +1,4 @@
-name: Letta Docs Review
+name: Documentation review
 
 # Each PR is reviewed by exactly one of the two events:
 # - pull_request reviews PRs from branches in this repository with the PR's own copy
@@ -10,7 +10,7 @@ name: Letta Docs Review
 #   checked out into pr/ as review data.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main, dev]
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
@@ -25,16 +25,18 @@ permissions:
 
 jobs:
   target:
-    name: Resolve docs review target
+    name: Select docs
     if: github.event.pull_request.draft == false && ((github.event_name == 'pull_request') == (github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Removing a PR's label needs pull-requests: write. This job runs only base code.
     permissions:
       contents: read
+      issues: read
       pull-requests: write
     outputs:
       blocked: ${{ steps.docs.outputs.blocked }}
+      previous: ${{ steps.docs.outputs.previous }}
       changed: ${{ steps.docs.outputs.changed }}
       pr: ${{ steps.docs.outputs.pr }}
       head: ${{ steps.docs.outputs.head }}
@@ -107,6 +109,13 @@ jobs:
             if (!sameRepo && docs.length > 0 && pr.head.sha !== context.payload.pull_request.head.sha) {
               return block(`The PR changed after the ${approval} label was added; a maintainer must add it again.`);
             }
+            // The last published review is the baseline that keeps findings stable
+            // across reruns and pushes. Only this workflow's comments are trusted.
+            const comments = await github.paginate(github.rest.issues.listComments, {...context.repo, issue_number: pull_number});
+            const published = comments.filter(c => c.user.login === 'github-actions[bot]' &&
+              c.body.startsWith('<!-- nika-docs-review -->')).pop();
+            const data = published && published.body.match(/<!-- nika-docs-review-data:([A-Za-z0-9+\/=]+) -->/);
+            core.setOutput('previous', data ? data[1] : '');
             core.setOutput('changed', docs.length > 0 ? 'true' : 'false');
             core.setOutput('pr', pull_number);
             core.setOutput('head', pr.head.sha);
@@ -115,9 +124,9 @@ jobs:
             core.setOutput('files', JSON.stringify(docs.map(f => f.filename)));
 
   hosted:
-    name: Hosted Letta review
+    name: Review with Letta
     needs: target
-    if: needs.target.outputs.changed == 'true' && !contains(github.event.pull_request.labels.*.name, 'docs-review-fallback')
+    if: needs.target.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -210,6 +219,9 @@ jobs:
           # Lets the report check refuse a review that quotes the key.
           LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
           REVIEW_FILES: ${{ needs.target.outputs.files }}
+          REVIEW_COMMIT: ${{ needs.target.outputs.commit }}
+          REVIEW_PREVIOUS: ${{ needs.target.outputs.previous }}
+          REVIEW_CHECKOUT: pr
           REVIEW_COMMENT: ${{ runner.temp }}/docs-review-comment.md
           REVIEW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -228,6 +240,9 @@ jobs:
           elif [ "$handoff" = true ]; then
             echo "::warning::Letta produced no review report; handing the review to the self-hosted fallback. See the Run Letta Code step."
           fi
+          if [ "$handoff" = true ]; then
+            echo "Hosted Letta returned no valid verdict. The self-hosted fallback will review the documentation." >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
           echo "handoff=$handoff" >> "$GITHUB_OUTPUT"
           if [ -s "$REVIEW_COMMENT" ]; then
@@ -235,12 +250,12 @@ jobs:
           fi
 
   fallback:
-    name: Fallback docs review
+    name: Fallback to self-hosted reviewers
     needs: [target, hosted]
-    # Runs when the PR selects the fallback or hosted Letta produced no report.
+    # Run when hosted Letta hands off a review without a verdict.
     if: >-
       always() && needs.target.outputs.changed == 'true' &&
-      (contains(github.event.pull_request.labels.*.name, 'docs-review-fallback') || needs.hosted.outputs.handoff == 'true')
+      needs.hosted.outputs.handoff == 'true'
     runs-on: nika-docs-fallback
     timeout-minutes: 30
     permissions:
@@ -273,6 +288,7 @@ jobs:
           REVIEW_BASE: ${{ needs.target.outputs.base }}
           REVIEW_HEAD: ${{ needs.target.outputs.head }}
           REVIEW_COMMIT: ${{ needs.target.outputs.commit }}
+          REVIEW_PREVIOUS: ${{ needs.target.outputs.previous }}
           REVIEW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         working-directory: pr
         run: |
@@ -309,7 +325,7 @@ jobs:
   gate:
     # Required merge check. Only the responsible event's run reports it; the other
     # run's skipped gate takes another name, because a skipped required check passes.
-    name: ${{ ((github.event_name == 'pull_request') == (github.event.pull_request.head.repo.full_name == github.repository)) && 'Letta Docs Review' || 'Letta Docs Review (other trigger)' }}
+    name: ${{ ((github.event_name == 'pull_request') == (github.event.pull_request.head.repo.full_name == github.repository)) && 'Check if docs passed' || 'Check if docs passed (other trigger)' }}
     needs: [target, hosted, fallback]
     if: always() && github.event.pull_request.draft == false && ((github.event_name == 'pull_request') == (github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
@@ -327,13 +343,14 @@ jobs:
         env:
           REVIEW_PR: ${{ needs.target.outputs.pr }}
           # Same reviewer choice as the verdict below.
-          USE_FALLBACK: ${{ contains(github.event.pull_request.labels.*.name, 'docs-review-fallback') || needs.hosted.outputs.handoff == 'true' }}
+          USE_FALLBACK: ${{ needs.hosted.outputs.handoff == 'true' }}
           HOSTED_COMMENT: ${{ needs.hosted.outputs.comment }}
           FALLBACK_COMMENT: ${{ needs.fallback.outputs.comment }}
         with:
           script: |
             const body = process.env.USE_FALLBACK === 'true' ? process.env.FALLBACK_COMMENT : process.env.HOSTED_COMMENT;
             if (!body.startsWith('<!-- nika-docs-review -->')) return;
+            await core.summary.addRaw(body).write();
             const issue_number = Number(process.env.REVIEW_PR);
             const comments = await github.paginate(github.rest.issues.listComments, {...context.repo, issue_number});
             const previous = comments.find(c => c.user.type === 'Bot' && c.body.startsWith('<!-- nika-docs-review -->'));
@@ -347,7 +364,6 @@ jobs:
           TARGET_RESULT: ${{ needs.target.result }}
           BLOCKED: ${{ needs.target.outputs.blocked }}
           DOCS_CHANGED: ${{ needs.target.outputs.changed }}
-          FALLBACK_SELECTED: ${{ contains(github.event.pull_request.labels.*.name, 'docs-review-fallback') }}
           HOSTED_HANDOFF: ${{ needs.hosted.outputs.handoff }}
           HOSTED_RESULT: ${{ needs.hosted.result }}
           HOSTED_VERDICT: ${{ needs.hosted.outputs.verdict }}
@@ -355,7 +371,7 @@ jobs:
           FALLBACK_VERDICT: ${{ needs.fallback.outputs.verdict }}
         run: |
           if [ "$TARGET_RESULT" != success ]; then
-            echo "::error::Could not resolve the review target. See the Resolve docs review target job."
+            echo "::error::Could not resolve the review target. See the Select docs job."
             exit 1
           fi
           if [ -n "$BLOCKED" ]; then
@@ -366,7 +382,7 @@ jobs:
             echo "No human-facing documentation changed."
             exit 0
           fi
-          if [ "$FALLBACK_SELECTED" = true ] || [ "$HOSTED_HANDOFF" = true ]; then
+          if [ "$HOSTED_HANDOFF" = true ]; then
             reviewer=fallback result=$FALLBACK_RESULT verdict=$FALLBACK_VERDICT
           else
             reviewer="hosted Letta" result=$HOSTED_RESULT verdict=$HOSTED_VERDICT
