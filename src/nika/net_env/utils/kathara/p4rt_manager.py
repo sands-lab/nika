@@ -447,6 +447,10 @@ def describe_update(index: P4InfoIndex, update: p4runtime_pb2.Update) -> str:
         item = entity.action_profile_group
         members = [int(m.member_id) for m in item.members]
         return f"{kind} action_profile_group group_id={item.group_id} members={members}"
+    if entity.HasField("packet_replication_engine_entry"):
+        session = entity.packet_replication_engine_entry.clone_session_entry
+        ports = [r.egress_port for r in session.replicas]
+        return f"{kind} clone_session session_id={session.session_id} ports={ports}"
     entry = entity.table_entry
     names = {int(t.preamble.id): t for t in index.p4info.tables}
     table = names.get(int(entry.table_id))
@@ -538,6 +542,12 @@ def apply_switch(
         ]
     )
     updates = [member_entity(index, m) for m in switch["members"]]
+    for session in switch.get("clone_sessions", []):
+        update = p4runtime_pb2.Update(type=p4runtime_pb2.Update.INSERT)
+        clone = update.entity.packet_replication_engine_entry.clone_session_entry
+        clone.session_id = session["session_id"]
+        clone.replicas.add(egress_port=session["port"], instance=1)
+        updates.append(update)
     updates.extend(group_entity(index, g) for g in switch["groups"])
     updates.extend(lpm_entity(index, e) for e in switch["ipv4_lpm"])
     failed = [

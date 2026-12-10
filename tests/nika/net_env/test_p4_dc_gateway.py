@@ -122,13 +122,14 @@ def test_telemetry_query_aligns_unix_second_event_times(monkeypatch) -> None:
         "flow_id": "flow-a",
         "hop_sequence": [],
     }
-    # The query reads the collector clock first, then the report lines.
-    collector_now_ns = 1_750_000_010_000_000_000
-    monkeypatch.setattr(
-        api,
-        "exec_cmd",
-        lambda *_args, **_kwargs: f"{collector_now_ns}\n{json.dumps(row)}",
-    )
+
+    def execute(host, command, **kwargs):
+        assert host == "collector"
+        assert "--page 1750000000000000000 1750000001000000000" in command
+        assert "flow-a" in command
+        return json.dumps(row)
+
+    monkeypatch.setattr(api, "exec_cmd", execute)
     assert api.int_query_telemetry(
         "1750000000", end_time="1750000001", flow_id="flow-a"
     ) == [row]
@@ -266,6 +267,8 @@ def test_int_pages_preserve_middle_evidence_within_tool_budget(monkeypatch):
 
     records = [{"packet_id": str(i), "hop_sequence": ["x" * 300]} for i in range(100)]
 
+    records[50]["hop_sequence"] = ["x" * 7000]
+
     class API:
         def __init__(self, **kwargs):
             pass
@@ -280,7 +283,13 @@ def test_int_pages_preserve_middle_evidence_within_tool_budget(monkeypatch):
     offset = 0
     while True:
         page = server.int_query_telemetry("0", end_time="1", offset=offset)
-        assert len(json.dumps(page, indent=2)) < 10000
+        assert len(json.dumps(page, indent=2)) <= 7000
+        if "error" in page:
+            assert "next_offset" not in page
+            assert page["trace"]["packet_id"] == "50"
+            seen.append("50")
+            offset = page["offset"] + 1
+            continue
         seen.extend(row["packet_id"] for row in page["records"])
         if page["next_offset"] is None:
             break
