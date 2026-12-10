@@ -70,6 +70,14 @@ class MyScenario(NetworkEnvBase):
         self.load_machines()
 ```
 
+If a host represents a machine the operator would monitor, such as a server in a data center rack, declare the `node_metrics` capability so that telemetry collects its [Prometheus metrics](../operations/network-scenarios.md#which-devices-export-prometheus-metrics). Replace the host's declaration:
+
+```python
+self.declare_machine(pc1.name, role=NodeRole.HOST, capabilities=("linux", "node_metrics"))
+```
+
+The host's image must also provide `prometheus-node-exporter`, `socat`, and an iproute2 `ip` with VRF support on `PATH`; `nika/base` provides all three. On Containerlab, the host also needs a management path that NIKA supports, an explicit `mgmt-ipv4` or `network-mode: none` in its topology entry (see the [management network](../operations/network-scenarios.md#management-network)), and the machine running NIKA needs `gnmic`, which [`./scripts/install.sh`](../operations/installation.md) installs.
+
 Register metadata without importing the backend package:
 
 ```python
@@ -107,6 +115,16 @@ uv run nika env run my_scenario -s s
 uv run nika session inspect
 uv run nika session close -y
 ```
+
+If the scenario declares `node_metrics` hosts, deploy with `--telemetry prometheus` instead and ask the collector which devices it scrapes:
+
+```shell
+uv run nika env run my_scenario -s s --telemetry prometheus
+uv run nika exec telemetry_collector "curl -s http://127.0.0.1:9090/api/v1/query --data-urlencode 'query=up{job=\"node\"}'"
+uv run nika session close -y
+```
+
+Each entry in `data.result` is one scrape target: `metric.node` names the device and `value[1]` is `"1"` when the last scrape succeeded and `"0"` when it failed. A host without `node_metrics` has no entry. In this example, with `node_metrics` on `pc1` only, `pc1` appears with `"1"` and `pc2` does not appear. If `pc1` is missing, open `nika.jsonl` in the session's results directory (by default `results/<session_id>/nika.jsonl`) and find the `telemetry_configured` event whose `data.kind` is `prometheus`. If its `data.unconfigured` list names `pc1`, NIKA could not configure an exporter there; check the image requirements and, on Containerlab, the management path above.
 
 Each SNDlib graph is its own scenario ID (`isp_abilene`, `isp_france`, …). Base ISP scenarios omit `-s` and still accept protocol flags. Kathara (FRR) and Containerlab (Nokia SR Linux) share the same IDs. RPKI and RTBH are named specials only:
 

@@ -30,6 +30,7 @@ FULL_IMAGES = (
     "nika/nginx",
     "nika/onos",
     "nika/fabric-controller",
+    "nika/p4",
     "nika/tc-bpf",
     "nika/skopeo",
     "nika/vde-switch",

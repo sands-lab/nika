@@ -15,6 +15,10 @@ already run node_exporter also write pipeline counters as a textfile that
 node_exporter scrapes; PromQL keeps those series under the switch name.
 XRd routers scrape ``xr_cli`` interface counters the same way. RouterOS
 counters are scraped from the collector over SSH.
+
+As in production networks, operators monitor their own infrastructure but not
+end-user or customer machines: only end hosts that declare ``node_metrics``,
+such as data center servers in a rack, export node metrics.
 """
 
 from __future__ import annotations
@@ -25,10 +29,12 @@ import shlex
 from typing import TYPE_CHECKING, Any
 
 from nika.net_env.verify import exec_or_empty, process_running
+from nika.runtime.spec import NodeRole
 from nika.telemetry import CONFIG_DIR, MGMT_VRF
 
 if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
+    from nika.runtime.spec import NodeIdentity
 
 EXPORTER_PORT = 9100
 PROMETHEUS_URL = "http://127.0.0.1:9090"
@@ -62,6 +68,23 @@ _P4_COUNTERS = (
     ("flow_syn", "p4_flow_syn"),
     ("flow_non_syn", "p4_flow_non_syn"),
 )
+
+
+# Capability of an end host inside the operator's domain, such as a server in a
+# data center rack, that the operator monitors like its infrastructure.
+NODE_METRICS = "node_metrics"
+
+
+def exports_node_metrics(identity: NodeIdentity | None) -> bool:
+    """Whether the device belongs to what an operator monitors.
+
+    Routers, switches, controllers, servers, and services do. End hosts do only
+    when they declare ``NODE_METRICS``; user PCs, customer hosts, and external
+    clients do not.
+    """
+    if identity is None:
+        return True
+    return identity.role is not NodeRole.HOST or NODE_METRICS in identity.capabilities
 
 
 def is_ovs(version: str) -> bool:
@@ -475,8 +498,15 @@ def device_lines(device: dict[str, Any], address: str, version: str = "") -> lis
             "sleep 1; done) &"
         ]
     # The management interface stays out of the metrics, as it stays out of the
-    # topology.
-    hidden = f"'^({device['mgmt_iface']}|{MGMT_VRF}|lo)$'"
+    # topology. Without a VRF it is the backend's own management network, such as
+    # Containerlab's eth0, which already sits outside the scenario's routing.
+    if device.get("mgmt_iface"):
+        hidden_ifaces = (device["mgmt_iface"], MGMT_VRF, "lo")
+        bind_device = f",so-bindtodevice={MGMT_VRF}"
+    else:
+        hidden_ifaces = (device["mgmt_net_iface"], "lo")
+        bind_device = ""
+    hidden = f"'^({'|'.join(hidden_ifaces)})$'"
     exporter = " ".join(
         [
             "prometheus-node-exporter",
@@ -487,11 +517,12 @@ def device_lines(device: dict[str, Any], address: str, version: str = "") -> lis
             f"--collector.textfile.directory={TEXTFILE_DIR}",
             f"--collector.netdev.device-exclude={hidden}",
             f"--collector.netclass.ignored-devices={hidden}",
+            f"--collector.arp.device-exclude={hidden}",
         ]
     )
     relay = (
-        f"socat TCP-LISTEN:{EXPORTER_PORT},bind={address},"
-        f"so-bindtodevice={MGMT_VRF},reuseaddr,fork "
+        f"socat TCP-LISTEN:{EXPORTER_PORT},bind={address}{bind_device},"
+        "reuseaddr,fork "
         f"TCP:127.0.0.1:{EXPORTER_PORT}"
     )
     lines = [
@@ -503,6 +534,26 @@ def device_lines(device: dict[str, Any], address: str, version: str = "") -> lis
         lines.append(f"(while true; do python3 {P4_EXPORTER}; sleep 5; done) &")
     lines.append(f"(while true; do python3 {FRR_BGP_EXPORTER}; sleep 5; done) &")
     return lines
+
+
+def node_job(targets: dict[str, str]) -> dict[str, Any]:
+    """Scrape job for the node_exporter relays at ``targets``, labelled ``node``."""
+    return {
+        "job_name": "node",
+        "scrape_interval": SCRAPE_INTERVAL,
+        "static_configs": [
+            {"targets": [f"{ip}:{EXPORTER_PORT}"], "labels": {"node": name}}
+            for name, ip in sorted(targets.items())
+        ],
+        "metric_relabel_configs": [
+            {
+                "source_labels": ["__name__", "switch"],
+                "regex": "p4_.+;(.+)",
+                "target_label": "node",
+                "replacement": "$1",
+            }
+        ],
+    }
 
 
 def collector_files(
@@ -525,23 +576,7 @@ def collector_files(
     other = {name: ip for name, ip in targets.items() if name not in ros_targets}
     jobs: list[dict[str, Any]] = []
     if other:
-        jobs.append(
-            {
-                "job_name": "node",
-                "static_configs": [
-                    {"targets": [f"{ip}:{EXPORTER_PORT}"], "labels": {"node": name}}
-                    for name, ip in sorted(other.items())
-                ],
-                "metric_relabel_configs": [
-                    {
-                        "source_labels": ["__name__", "switch"],
-                        "regex": "p4_.+;(.+)",
-                        "target_label": "node",
-                        "replacement": "$1",
-                    }
-                ],
-            }
-        )
+        jobs.append(node_job(other))
     if ros_targets:
         jobs.append(
             {

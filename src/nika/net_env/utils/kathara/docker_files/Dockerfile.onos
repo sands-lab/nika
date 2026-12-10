@@ -15,7 +15,8 @@ FROM eclipse-temurin:11-jre-jammy@sha256:68607af464c53b34d7dd3ee25697d53531ec46a
 FROM kathara/base:latest@sha256:8a2e70ac8f51bb283b8549fd686f65f9a1ef4487fe2c81849cb74d301e61970b
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends iproute2 iputils-ping curl nftables && \
+    apt-get install -y --no-install-recommends iproute2 iputils-ping curl nftables \
+        prometheus-node-exporter=1.5.0-1+b6 socat=1.7.4.4-2 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 COPY --from=jre /opt/java/openjdk /opt/java/openjdk

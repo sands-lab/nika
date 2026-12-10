@@ -142,7 +142,8 @@ class DCClos(ClosFrrLabMixin, NativeRouterEnv, NetworkEnvBase):
                     if endpoint.name == dns.name
                     else ("linux", "http")
                     if endpoint.role == "web"
-                    else ("linux",),
+                    # Rack hosts are data center servers the operator monitors.
+                    else ("linux", "node_metrics"),
                     service_type="web" if endpoint.role == "web" else None,
                     reachability_target=True,
                 )
