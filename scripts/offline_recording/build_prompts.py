@@ -626,7 +626,9 @@ def select(
         for dev, views in spec:
             chosen.setdefault(dev, [])
             chosen[dev] += [v for v in views if v not in chosen[dev]]
+    for spec in specs:
         room = group_room - len(chosen)
+        # Peers never reuse a device of any group.
         peers = mirror(task, spec, set(chosen), max(0, room), rng)
         for dev, views in peers:
             chosen[dev] = list(views)
