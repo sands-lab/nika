@@ -7,8 +7,6 @@ description: Write or revise NIKA's human-facing documentation, including guides
 
 Help readers understand the purpose, essential contract, and next action with minimal effort.
 
-Before drafting or revising documentation, use agent-memory’s `memory_list` in namespace `nika.docs-review` and `memory_read` to read the adopted lessons. Apply lessons that cover the change and check the draft against them. If agent-memory is unavailable, continue with the principles below.
-
 ## Writing principles
 
 * **Lead with reader goals and benefits.** Make the reason clear before the action or mechanism. Apply this to document structure, section introductions, and sentence construction: organize around what readers want to achieve, establish the need a section addresses, and connect instructions to their outcome. Explain internals only after readers know what they gain. Convey purpose naturally; avoid formulaic “Why?” headings and extra preamble when context already supplies the reason.
