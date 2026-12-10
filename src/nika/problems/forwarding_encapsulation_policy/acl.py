@@ -17,8 +17,6 @@ from nika.problems.base import (
 )
 from nika.problems.support.benchmark_targets import (
     arp_l2_endpoint_host,
-    first,
-    prefer_named,
 )
 from nika.problems.support.compatible_columns import NON_K8S_HOST_COLUMNS
 from nika.problems.support.dns import dns_client_steps
@@ -237,19 +235,6 @@ def _srl_cpm_drop_179(output: str) -> bool:
         and "action drop" in rules
         for rules in entries.values()
     )
-
-
-def _host_acl_target(ctx) -> str:
-    """Probe-source host whose own ICMP / HTTP traffic the ACL drops."""
-    if ctx.scenario == "enterprise_branch":
-        return prefer_named(
-            ctx.host_pool, "br1_corp_pc", first(ctx.host_pool) or ctx.host0
-        )
-    if ctx.scenario == "k8s_lab":
-        return prefer_named(ctx.host_pool, "client", ctx.host0)
-    if ctx.scenario in {"p4_dc_fabric", "sdn_l3_clos"}:
-        return prefer_named(ctx.host_pool, "client_1_1", ctx.host0)
-    return ctx.host0
 
 
 # ==================================================================
@@ -706,7 +691,9 @@ class ARPAclBlock(_AclRecovery, ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        return {"host_name": arp_l2_endpoint_host(ctx.roles, fallback=ctx.host0)}
+        return {
+            "host_name": arp_l2_endpoint_host(ctx.roles, ctx.rng, fallback=ctx.host0)
+        }
 
     def root_cause_resources(self, params: ARPAclBlockParams):
         return [node_resource(params.host_name)]
@@ -789,7 +776,7 @@ class IcmpAclBlock(_AclRecovery, ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        return {"host_name": _host_acl_target(ctx)}
+        return {"host_name": ctx.host0}
 
     def root_cause_resources(self, params: IcmpAclBlockParams):
         return [node_resource(params.host_name)]
@@ -861,7 +848,7 @@ class HttpAclBlock(_AclRecovery, ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        return {"host_name": _host_acl_target(ctx)}
+        return {"host_name": ctx.host0}
 
     def root_cause_resources(self, params: HttpAclBlockParams):
         return [node_resource(params.host_name)]

@@ -62,10 +62,8 @@ class DHCPMissingSubnet(ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        params = dhcp_server_client(ctx)
-        if ctx.scenario == "campus_lan":
-            params["subnet"] = "10.1.1.0"
-        return params
+        # Injection reads the selected client's subnet from its lease.
+        return dhcp_server_client(ctx)
 
     def __init__(self, scenario_name: str | None, **kwargs):
         super().__init__(scenario_name, **kwargs)

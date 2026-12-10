@@ -190,7 +190,7 @@ class BGPHijacking(ProblemBase):
         targets = _scenario_targets(ctx.net_env)
         if targets:
             return _target_params(ctx.rng.choice(targets))
-        return access_router_victim(ctx, prefer_site_edge=False)
+        return access_router_victim(ctx)
 
     @classmethod
     def benchmark_inject_options(cls, ctx, base):

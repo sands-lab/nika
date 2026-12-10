@@ -93,11 +93,14 @@ def wrong_local_group_id(
 
 
 def fabric_table_entry_prefix(
-    intent: dict[str, Any], switch: str, scenario_name: str | None
+    intent: dict[str, Any],
+    switch: str,
+    scenario_name: str | None,
+    dst_ip: str | None = None,
 ) -> str | None:
     """Resolve the LPM prefix for table-entry faults on supported P4 fabrics."""
     if scenario_name == "p4_dc_fabric":
-        dst_ip = probe_victim_ip(intent)
+        dst_ip = dst_ip or probe_victim_ip(intent)
         return lpm_prefix_for_dst(intent, switch, dst_ip)
     return lpm_prefix(intent, switch)
 
@@ -109,12 +112,6 @@ def fabric_misconfig_group_id(
     if scenario_name == "p4_dc_fabric":
         return wrong_local_group_id(intent, switch, prefix)
     return other_group_id(intent, switch, prefix)
-
-
-def gateway_backend_leaf(model: Any) -> str:
-    """Return the leaf switch hosting the default VIP backend pool."""
-    backend = model.backend_pool[0]
-    return str(backend.attached_switch)
 
 
 def ecmp_target(intent: dict[str, Any], switch: str) -> tuple[str, int, int, str]:

@@ -25,8 +25,6 @@ from nika.problems.support.oracle import (
 from nika.problems.support.benchmark_targets import (
     choice,
     device_interfaces,
-    first,
-    prefer_named,
     resolve_link_flap_params,
 )
 from nika.runtime.base import RuntimeCapabilityError
@@ -45,9 +43,15 @@ class SwitchInternalPacketCorruptionParams(BaseModel):
     forwarding_device: str = Field(description="Target forwarding device.")
     intf_name: str = Field(description="Forwarding device egress interface.")
     seed: int = Field(default=42, ge=0, le=2**31 - 1)
+    probe_dst_ip: str | None = Field(
+        default=None, description="Destination IP of the symptom probe path."
+    )
+    observer_device: str | None = Field(
+        default=None, description="Probe source host for the symptom path."
+    )
 
 
-def _spine_egress_toward_leaf(net_env, leaf_router: str) -> tuple[str, str] | None:
+def _spine_egress_toward_leaf(net_env, leaf_router: str, rng) -> tuple[str, str] | None:
     """Return spine egress intf toward a leaf router."""
     matches: list[tuple[str, str]] = []
     for _key, tps in iter_link_termination_points(net_env):
@@ -64,7 +68,7 @@ def _spine_egress_toward_leaf(net_env, leaf_router: str) -> tuple[str, str] | No
                 matches.append((other_host, other_intf))
     if not matches:
         return None
-    return sorted(matches)[0]
+    return rng.choice(sorted(matches))
 
 
 def _leaf_router_for_web(net_env, web_host: str) -> tuple[str, str] | None:
@@ -82,11 +86,10 @@ def _leaf_router_for_web(net_env, web_host: str) -> tuple[str, str] | None:
     return None
 
 
-def _workload_transit_egress(net_env) -> tuple[str, str] | None:
+def _workload_transit_egress(net_env, rng) -> tuple[str, str] | None:
     """Forwarding-device egress that the scenario's bulk business traffic crosses.
 
-    Prefers a device with no end host attached (a spine or core), so the
-    affected flows cross the fabric between two edge devices.
+    Each eligible device gets one draw regardless of its port count.
     """
     workload = net_env.business_workload()
     if workload is None:
@@ -99,13 +102,8 @@ def _workload_transit_egress(net_env) -> tuple[str, str] | None:
     )
     if not hops:
         return None
-    hosts = set(net_env.hosts or [])
-    edge = set()
-    for _key, tps in iter_link_termination_points(net_env):
-        nodes = {parse_endpoint(str(ep))[0] for ep in tps}
-        if nodes & hosts:
-            edge |= nodes
-    return next((hop for hop in hops if hop[0] not in edge), hops[0])
+    device = rng.choice(sorted({node for node, _ in hops}))
+    return rng.choice([hop for hop in hops if hop[0] == device])
 
 
 def _probe_path_corruption_target(ctx) -> dict[str, str]:
@@ -123,8 +121,8 @@ def _probe_path_corruption_target(ctx) -> dict[str, str]:
         net_env,
         rng,
         "kathara",
-        host_pool=[],
-        host0="",
+        host_pool=ctx.host_pool,
+        host0=ctx.host0,
     )
     params: dict[str, str] = {"seed": str(ctx.seed)}
     if flap.get("probe_dst_ip"):
@@ -135,64 +133,86 @@ def _probe_path_corruption_target(ctx) -> dict[str, str]:
     if scenario == "sdn_l3_clos":
         model = getattr(net_env, "model", None)
         if model is not None and getattr(model, "client_endpoints", None):
-            observer = model.client_endpoints()[0]
             victim = next(
-                web for web in model.web_endpoints() if web.leaf_id != observer.leaf_id
+                (
+                    web
+                    for web in model.web_endpoints()
+                    if web.ip == flap.get("probe_dst_ip")
+                ),
+                None,
             )
-            web_leaf = f"leaf_{victim.leaf_id}"
-            port = model.port_to_peer(web_leaf, victim.name)
-            params.update(
-                forwarding_device=web_leaf,
-                intf_name=port.name if port is not None else "eth0",
-                probe_dst_ip=victim.ip,
-                observer_device=observer.name,
-            )
-            return params
-
-    if scenario == "dc_clos":
-        web_hosts = list(ctx.servers.get("web") or [])
-        web = prefer_named(web_hosts, "web_1", first(web_hosts) or ctx.web0)
-        leaf_match = _leaf_router_for_web(net_env, web) if web else None
-        if leaf_match is not None:
-            leaf_router, _leaf_intf = leaf_match
-            spine_match = _spine_egress_toward_leaf(net_env, leaf_router)
-            if spine_match is not None:
-                spine, spine_intf = spine_match
+            if victim is not None:
+                web_leaf = f"leaf_{victim.leaf_id}"
+                port = model.port_to_peer(web_leaf, victim.name)
                 params.update(
-                    forwarding_device=spine,
-                    intf_name=spine_intf,
+                    forwarding_device=web_leaf,
+                    intf_name=port.name if port is not None else "eth0",
                 )
                 return params
 
+    if scenario == "dc_clos":
+        web_hosts = list(ctx.servers.get("web") or [])
+        web = rng.choice(web_hosts) if web_hosts else None
+        leaf_match = _leaf_router_for_web(net_env, web) if web else None
+        if leaf_match is not None:
+            leaf_router, _leaf_intf = leaf_match
+            spine_match = _spine_egress_toward_leaf(net_env, leaf_router, rng)
+            if spine_match is not None:
+                spine, spine_intf = spine_match
+                endpoint = next(
+                    (e for e in net_env.model.web_endpoints() if e.name == web), None
+                )
+                observers = [
+                    c
+                    for c in net_env.model.client_endpoints()
+                    if endpoint is not None and c.leaf_id != endpoint.leaf_id
+                ]
+                if observers:
+                    observer = rng.choice(observers)
+                    params.update(
+                        observer_device=observer.name,
+                        probe_dst_ip=endpoint.ip,
+                        forwarding_device=spine,
+                        intf_name=spine_intf,
+                    )
+                    return params
+
     if scenario == "campus_lan":
-        core_candidates = [n for n in routers if "router_core" in n] or list(routers)
-        target = (
-            "router_core_2"
-            if "router_core_2" in core_candidates
-            else choice(rng, core_candidates, core_candidates[0])
-        )
-        ifaces = device_interfaces(net_env).get(target) or ["eth0"]
-        params.update(
-            forwarding_device=target,
-            intf_name=ifaces[-1] if ifaces else "eth0",
-        )
-        return params
+        # Replies from the web service cross the access switch port facing the PC.
+        host = ctx.host0
+        for _, tps in iter_link_termination_points(net_env):
+            ends = [parse_endpoint(str(tp)) for tp in tps]
+            if any(node == host for node, _ in ends):
+                access_ports = [
+                    (node, intf) for node, intf in ends if node in forwarding
+                ]
+                if access_ports:
+                    node, intf = rng.choice(access_ports)
+                    params.update(
+                        forwarding_device=node, intf_name=intf, observer_device=host
+                    )
+                    return params
 
     if scenario == "enterprise_branch":
-        edge = (
-            "hq_edge"
-            if "hq_edge" in routers
-            else choice(rng, list(routers), routers[0])
-        )
-        ifaces = device_interfaces(net_env).get(edge) or []
-        corp_ifaces = sorted(i for i in ifaces if not i.startswith("wg_"))
-        params.update(
-            forwarding_device=edge,
-            intf_name=corp_ifaces[-1] if corp_ifaces else "eth0",
-        )
-        return params
+        # File downloads cross the CORP LAN port on their destination edge.
+        sites = [site for site in net_env.spec.sites.values() if not site.is_hub]
+        if sites:
+            site = rng.choice(sites)
+            corp = next(
+                ((i, lan) for i, lan in enumerate(site.lans) if lan.role == "corp"),
+                None,
+            )
+            if corp is not None:
+                port, lan = corp
+                if lan.host_names:
+                    params.update(
+                        forwarding_device=f"{site.name}_edge",
+                        intf_name=f"eth{port}",
+                        observer_device=rng.choice(lan.host_names),
+                    )
+                    return params
 
-    transit = _workload_transit_egress(net_env)
+    transit = _workload_transit_egress(net_env, rng)
     if transit is not None:
         params.update(forwarding_device=transit[0], intf_name=transit[1])
         return params
@@ -220,15 +240,20 @@ def server_facing_port(ctx) -> tuple[str, str] | None:
         *(ctx.roles.get("web") or []),
         ctx.web0,
     ]
-    for server in dict.fromkeys(s for s in servers if s):
-        for _key, tps in iter_link_termination_points(ctx.net_env):
-            ends = [parse_endpoint(str(tp)) for tp in tps]
-            if len(ends) != 2 or server not in {node for node, _ in ends}:
-                continue
-            node, intf = next(end for end in ends if end[0] != server)
+    servers = {s for s in servers if s}
+    ports: dict[str, set[str]] = defaultdict(set)
+    for _key, tps in iter_link_termination_points(ctx.net_env):
+        ends = [parse_endpoint(str(tp)) for tp in tps]
+        if len(ends) != 2 or not servers & {node for node, _ in ends}:
+            continue
+        for node, intf in ends:
             if node in devices:
-                return node, intf
-    return None
+                ports[node].add(intf)
+    if not ports:
+        return None
+    # Each eligible device gets one draw regardless of its port count.
+    node = ctx.rng.choice(sorted(ports))
+    return node, ctx.rng.choice(sorted(ports[node]))
 
 
 def tcp_probe_pairs(

@@ -117,29 +117,20 @@ def prefer_named(items: list[str], preferred: str, fallback: str) -> str:
     return first(items) or fallback
 
 
-def prefer_prefixed_node(
-    nodes: list[str],
-    *,
-    prefix: str,
-    preferred: str,
-    fallback: str,
-) -> str:
-    filtered = [n for n in nodes if str(n).startswith(prefix)]
-    return prefer_named(filtered, preferred, fallback)
-
-
 def bmv2_leaves(bmv2: list[str]) -> list[str]:
     return [n for n in bmv2 if str(n).startswith("leaf_")]
 
 
-def arp_l2_endpoint_host(roles: dict[str, list[str]], *, fallback: str) -> str:
-    """Pin ARP L2 faults onto the scenario's probe-aligned ``l2_endpoints``."""
+def arp_l2_endpoint_host(
+    roles: dict[str, list[str]], rng: random.Random, *, fallback: str
+) -> str:
+    """Choose an endpoint from the scenario's declared L2 probe hosts."""
     if "l2_endpoints" not in roles:
         return fallback
     endpoints = roles["l2_endpoints"]
     if not endpoints:
         raise ValueError("scenario declares no l2_endpoints hosts for ARP L2 faults")
-    return endpoints[0]
+    return rng.choice(endpoints)
 
 
 def role_subset(
@@ -258,23 +249,25 @@ def resolve_link_flap_params(
     model = getattr(net_env, "model", None)
     if callable(getattr(model, "probe_endpoints", None)):
         if model.client_endpoints():
-            observer = model.client_endpoints()[0]
-            victim = next(
+            observer = rng.choice(model.client_endpoints())
+            candidates = [
                 web for web in model.web_endpoints() if web.leaf_id != observer.leaf_id
-            )
-            params.update(
-                host_name=observer.name,
-                intf_name="eth0",
-                probe_dst_ip=victim.ip,
-                observer_device=observer.name,
-            )
-            return params
+            ]
+            if candidates:
+                victim = rng.choice(candidates)
+                params.update(
+                    host_name=observer.name,
+                    intf_name="eth0",
+                    probe_dst_ip=victim.ip,
+                    observer_device=observer.name,
+                )
+                return params
 
     if scenario == "p4_dc_gateway":
         model = getattr(net_env, "model", None)
         if model is not None:
-            observer = model.clients[0]
-            victim = model.backend_pool[0]
+            observer = rng.choice(model.clients)
+            victim = rng.choice(model.backend_pool)
             params.update(
                 host_name=observer.name,
                 intf_name="eth0",
@@ -284,28 +277,32 @@ def resolve_link_flap_params(
             return params
 
     if scenario == "min3clos":
+        from nika.net_env.min3clos.workload import CLIENT_IP
         from nika.problems.rca.inventory import topology_for_targets
 
-        # leaf1's port toward client1; its name depends on the router platform.
-        leaf_port = next(
-            end.split(":", 1)[1]
+        # The recovering access port faces the probe client on each platform.
+        observer, peer = rng.sample(sorted(CLIENT_IP), 2)
+        leaf, port = next(
+            end.split(":", 1)
             for link in topology_for_targets(net_env)
-            if "client1:eth1" in link
+            if f"{observer}:eth1" in link
             for end in link
-            if end.startswith("leaf1:")
+            if end.startswith("leaf")
         )
         params.update(
-            host_name="leaf1",
-            intf_name=leaf_port,
+            host_name=leaf,
+            intf_name=port,
             up_time=CARRIER_FLAP_UP_SEC,
-            probe_dst_ip="10.0.0.27",
-            observer_device="client1",
+            probe_dst_ip=CLIENT_IP[peer],
+            observer_device=observer,
         )
         return params
 
     if scenario == "enterprise_branch":
-        corp_src = (
-            "br1_corp_pc" if "br1_corp_pc" in host_pool else (first(host_pool) or host0)
+        corp_src = choice(
+            rng,
+            [h for h in host_pool if "_corp_pc" in h and not h.startswith("hq_")],
+            host0,
         )
         params.update(
             host_name=corp_src,
@@ -317,10 +314,10 @@ def resolve_link_flap_params(
 
     if scenario == "campus_lan":
         params.update(
-            host_name="pc_1_1_1_1",
+            host_name=host0,
             intf_name="eth0",
             probe_dst_ip="10.200.0.3",
-            observer_device="pc_1_1_1_1",
+            observer_device=host0,
         )
         return params
 
@@ -343,22 +340,25 @@ def resolve_link_corruption_params(
     """Pin link_packet_corruption on the probe path with a low corrupt rate."""
     model = getattr(net_env, "model", None)
     if callable(getattr(model, "probe_endpoints", None)):
-        if model.leaf_spine_links:
-            observer = model.client_endpoints()[0]
-            victim = next(
+        clients = model.client_endpoints()
+        if model.leaf_spine_links and clients:
+            observer = rng.choice(clients)
+            candidates = [
                 web for web in model.web_endpoints() if web.leaf_id != observer.leaf_id
-            )
-            leaf = f"leaf_{victim.leaf_id}"
-            port = model.port_to_peer(leaf, victim.name)
-            if port is None:
-                raise ValueError(f"No declared attachment for {victim.name}")
-            return {
-                "host_name": leaf,
-                "intf_name": port.name,
-                "probe_dst_ip": victim.ip,
-                "observer_device": observer.name,
-                "corruption_percentage": "12",
-            }
+            ]
+            if candidates:
+                victim = rng.choice(candidates)
+                leaf = f"leaf_{victim.leaf_id}"
+                port = model.port_to_peer(leaf, victim.name)
+                if port is None:
+                    raise ValueError(f"No declared attachment for {victim.name}")
+                return {
+                    "host_name": leaf,
+                    "intf_name": port.name,
+                    "probe_dst_ip": victim.ip,
+                    "observer_device": observer.name,
+                    "corruption_percentage": "12",
+                }
 
     params = resolve_link_flap_params(
         scenario,
@@ -390,51 +390,31 @@ def resolve_path_mtu_target(
     params: dict[str, str] = {"mtu": "500"}
 
     if scenario == "dc_clos":
-        # Lower MTU on the leaf host-facing egress that serves the default
-        # web endpoint (a unique egress despite fabric ECMP).
+        # A web-facing leaf port carries its endpoint traffic even under ECMP.
         from nika.problems.rca.inventory import (
             iter_link_termination_points,
             parse_endpoint,
         )
 
-        web_hosts = list((getattr(net_env, "servers", None) or {}).get("web") or [])
-        host = None
-        intf = None
-        for web in web_hosts:
-            needle_prefix = f"{web}:"
-            for _key, tps in iter_link_termination_points(net_env):
-                endpoints = [str(ep) for ep in tps]
-                web_ep = next(
-                    (ep for ep in endpoints if ep.startswith(needle_prefix)), None
+        web_hosts = set((net_env.servers or {}).get("web") or [])
+        attachments = []
+        for _key, tps in iter_link_termination_points(net_env):
+            endpoints = [parse_endpoint(str(ep)) for ep in tps]
+            if len(endpoints) == 2 and any(node in web_hosts for node, _ in endpoints):
+                attachments.extend(
+                    (node, iface) for node, iface in endpoints if node in routers
                 )
-                if web_ep is None or len(endpoints) != 2:
-                    continue
-                other = endpoints[0] if endpoints[1] == web_ep else endpoints[1]
-                peer_host, peer_intf = parse_endpoint(other)
-                if peer_host.startswith("leaf_"):
-                    host = peer_host
-                    intf = peer_intf
-                    break
-            if host is not None:
-                break
-        if host is None:
-            candidates = [n for n in routers if str(n).startswith("leaf_")]
-            host = (
-                "leaf_2"
-                if "leaf_2" in candidates
-                else choice(rng, candidates, "leaf_1")
-            )
-            host_ifaces = ifaces_by_device.get(host) or ["eth0"]
-            ordered = sorted(host_ifaces, key=lambda name: (len(name), name))
-            intf = ordered[-1] if ordered else "eth0"
-        params.update(host_name=host, intf_name=intf or "eth0")
+        if not attachments:
+            raise NoValidTargetError("No router egress serves a web endpoint")
+        host, intf = rng.choice(sorted(attachments))
+        params.update(host_name=host, intf_name=intf)
         return params
 
     if scenario == "campus_lan":
         candidates = [
             n for n in routers if "router_core" in n or "router_dist" in n
         ] or list(routers)
-        host = choice(rng, candidates, candidates[0] if candidates else "router_core_1")
+        host = rng.choice(candidates)
         params.update(
             host_name=host,
             intf_name=first_iface(ifaces_by_device.get(host) or [], "eth0"),
@@ -442,19 +422,15 @@ def resolve_path_mtu_target(
         return params
 
     if scenario == "enterprise_branch":
-        host = (
-            "br1_edge"
-            if "br1_edge" in routers
-            else choice(rng, list(routers), "br1_edge")
+        # Each site's primary WAN peer has an address for the DF probe.
+        site = rng.choice(
+            [
+                site
+                for site in net_env.spec.sites.values()
+                if f"{site.name}_edge" in routers
+            ]
         )
-        host_ifaces = ifaces_by_device.get(host) or []
-        if "eth2" in host_ifaces:
-            intf = "eth2"
-        elif host_ifaces:
-            intf = host_ifaces[-1]
-        else:
-            intf = "eth2"
-        params.update(host_name=host, intf_name=intf)
+        params.update(host_name=f"{site.name}_edge", intf_name=f"eth{len(site.lans)}")
         return params
 
     if scenario == "k8s_lab":
@@ -478,7 +454,7 @@ def resolve_path_mtu_target(
 
         inventory = loaded_inventory(net_env)
         link_params = isp_inject_params(
-            "link_capacity_bottleneck", inventory, inventory.get("bgp")
+            "link_capacity_bottleneck", inventory, inventory.get("bgp"), rng=rng
         )
         params.update(
             host_name=str(link_params["host_name"]),
@@ -536,16 +512,12 @@ def endpoint_target(
     ``l2_endpoints`` role, and ``with_intf`` picks an interface for host faults.
     """
     rng, net_env, backend, scenario = ctx.rng, ctx.net_env, ctx.backend, ctx.scenario
-    host_pool, host0 = ctx.host_pool, ctx.host0
+    host0 = ctx.host0
     params: dict[str, str] = {}
-    if detach and scenario in {"sdn_l3_clos", "p4_dc_fabric"}:
-        # Detach a client access link; removing fabric switch ports breaks controllers.
-        params["host_name"] = prefer_named(host_pool, "client_1_1", host0)
-        params["intf_name"] = "eth0"
-    elif detach and scenario == "min3clos":
-        client = prefer_named(host_pool, "client2", host0)
-        params["host_name"] = client
-        params["intf_name"] = choice_interface(rng, net_env, client, backend)
+    if detach and scenario in {"sdn_l3_clos", "p4_dc_fabric", "min3clos"}:
+        # Detaching a fabric switch port can sever its controller connection.
+        params["host_name"] = host0
+        params["intf_name"] = choice_interface(rng, net_env, host0, backend)
     elif detach and scenario == "campus_lan":
         # Detach web0.local (10.200.0.3); LB backends are off the default probe path.
         web_pool = list(ctx.servers.get("web") or []) or list(
@@ -556,7 +528,7 @@ def endpoint_target(
     elif link and callable(
         getattr(getattr(net_env, "model", None), "probe_endpoints", None)
     ):
-        observer, service, _ = net_env.model.probe_endpoints()
+        observer, service, _ = net_env.model.probe_endpoints(host0)
         params.update(
             host_name=observer.name,
             intf_name="eth0",
@@ -566,27 +538,17 @@ def endpoint_target(
     elif scenario == "min3clos" and link:
         params["host_name"] = ctx.router0
         params["intf_name"] = choice_interface(rng, net_env, ctx.router0, backend)
-    elif scenario == "enterprise_branch":
-        if l2_endpoint:
-            corp_src = arp_l2_endpoint_host(ctx.roles, fallback=host0)
-        else:
-            corp_src = (
-                "br1_corp_pc"
-                if "br1_corp_pc" in host_pool
-                else first(host_pool) or host0
-            )
-        params["host_name"] = corp_src
-        if link:
-            params["intf_name"] = "eth0"
-        elif with_intf:
-            params["intf_name"] = choice_interface(rng, net_env, corp_src, backend)
     else:
         if l2_endpoint:
-            params["host_name"] = arp_l2_endpoint_host(ctx.roles, fallback=host0)
+            params["host_name"] = arp_l2_endpoint_host(
+                ctx.roles, ctx.rng, fallback=host0
+            )
         else:
             params["host_name"] = host0
         if link or with_intf:
-            params["intf_name"] = choice_interface(rng, net_env, host0, backend)
+            params["intf_name"] = choice_interface(
+                rng, net_env, params["host_name"], backend
+            )
     return params
 
 
@@ -599,7 +561,9 @@ def isp_link_target(ctx: InjectTargetContext) -> dict[str, str]:
 
     inventory = loaded_inventory(ctx.net_env)
     params: dict[str, str] = {}
-    params.update(isp_inject_params(ctx.problem, inventory, inventory.get("bgp")))
+    params.update(
+        isp_inject_params(ctx.problem, inventory, inventory.get("bgp"), rng=ctx.rng)
+    )
     device = params.get("host_name")
     iface = params.get("intf_name")
     if device and iface:
@@ -635,14 +599,22 @@ def p4_gateway_port_target(
     }
 
 
-def access_router_victim(
-    ctx: InjectTargetContext, *, prefer_site_edge: bool
-) -> dict[str, str]:
-    """Router whose attached end hosts lose reachability (ISP-aware).
+def p4_client_ingresses(ctx: InjectTargetContext) -> list[dict[str, str]]:
+    """Ingress switches paired with clients that send service traffic through them."""
+    model = ctx.net_env.model
+    if hasattr(model, "clients"):
+        return [
+            {"host_name": c.attached_switch, "observer_device": c.name}
+            for c in model.clients
+        ]
+    return [
+        {"host_name": f"leaf_{c.leaf_id}", "observer_device": c.name}
+        for c in model.client_endpoints()
+    ]
 
-    ``prefer_site_edge`` pins ``hq_edge`` / ``br1_edge`` on enterprise_branch
-    without drawing.
-    """
+
+def access_router_victim(ctx: InjectTargetContext) -> dict[str, str]:
+    """Choose a router with an attached victim host."""
     from nika.net_env.isp.identity import is_isp_scenario
 
     params: dict[str, str] = {}
@@ -656,24 +628,12 @@ def access_router_victim(
                 ctx.problem,
                 inventory,
                 bgp_inv if isinstance(bgp_inv, dict) else None,
-            )
-        )
-    elif ctx.scenario == "enterprise_branch" and prefer_site_edge:
-        victim_pool = role_subset(ctx.router_pool, ctx.roles, "access_routers")
-        params["host_name"] = (
-            "hq_edge"
-            if "hq_edge" in victim_pool
-            else (
-                "br1_edge"
-                if "br1_edge" in victim_pool
-                else first(victim_pool) or ctx.router0
+                rng=ctx.rng,
             )
         )
     else:
         victim_pool = role_subset(ctx.router_pool, ctx.roles, "access_routers")
-        params["host_name"] = choice(
-            ctx.rng, victim_pool, first(victim_pool) or ctx.router0
-        )
+        params["host_name"] = choice(ctx.rng, victim_pool, ctx.router0)
     return params
 
 
@@ -685,15 +645,13 @@ def dhcp_server_client(ctx: InjectTargetContext) -> dict[str, str]:
         [h for h in host_pool if h != ctx.dhcp0] or host_pool,
         ctx.host0,
     )
-    if ctx.scenario == "campus_lan" and "pc_1_1_1_1" in host_pool:
-        client = "pc_1_1_1_1"
     return {"host_name": ctx.dhcp0, "host_name_2": client}
 
 
 def k8s_control_node(ctx: InjectTargetContext) -> str:
-    """Kubernetes control-plane node (first controller, else first node)."""
+    """Choose a controller to access the Kubernetes API."""
     k8s_nodes = ctx.roles.get("k8s_nodes") or []
-    return first(ctx.roles.get("k8s_controllers")) or first(k8s_nodes) or ctx.host0
+    return choice(ctx.rng, ctx.roles.get("k8s_controllers") or k8s_nodes, ctx.host0)
 
 
 # ----------------------------------------------------------------------

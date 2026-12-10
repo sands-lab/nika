@@ -240,6 +240,18 @@ def test_native_rows_parse_and_need_licensed_images() -> None:
         }
     )
     assert row["device_profile"] == "routeros"
+    # dc_clos also runs on Kathara, so its Containerlab rows keep the backend.
+    row = normalize_benchmark_row(
+        {
+            "scenario": "dc_clos",
+            "problem": "link_down",
+            "topo_size": "s",
+            "backend": "containerlab",
+            "device_profile": "sonic",
+            "inject": {"host_name": "leaf_router_0_0", "intf_name": "eth0"},
+        }
+    )
+    assert (row["backend"], row["device_profile"]) == ("containerlab", "sonic")
     with pytest.raises(ValueError):
         normalize_benchmark_row(
             {

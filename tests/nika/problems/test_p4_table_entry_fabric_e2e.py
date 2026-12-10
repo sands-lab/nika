@@ -37,13 +37,14 @@ class P4TableEntryFabricE2ETest(IntegrationTestCase):
     def test_inject_verify_symptom_unreachable(
         self, problem: str, topo_size: str
     ) -> None:
-        path = get_probe_path(SCENARIO, topo_size=topo_size)
-        assert path is not None and path.http_url
-
         params = resolve_inject_params(problem, SCENARIO, topo_size, seed=0)
-        assert params["host_name"] == "leaf_1"
-        assert params.get("probe_dst_ip")
-        assert params.get("observer_device")
+        path = get_probe_path(
+            SCENARIO,
+            topo_size=topo_size,
+            deploy_overrides={"probe_source": params["observer_device"]},
+        )
+        assert path and path.src_host == params["observer_device"]
+        assert path.http_url == f"http://{params['probe_dst_ip']}/"
 
         session_id = None
         try:
@@ -84,6 +85,8 @@ class P4TableEntryFabricE2ETest(IntegrationTestCase):
             )
             assert ok is True, symptom
             assert symptom.get("after", {}).get("http_ok") is False, symptom
+            assert instance.recover_fault(parsed)["verified"]
+            assert http_ok(runtime, path.src_host, path.http_url)
         finally:
             if session_id is not None:
                 self._close_session(session_id)

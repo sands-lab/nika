@@ -13,13 +13,13 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: atlam5
+      host_name: nycmng
       intf_name: eth1
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: atlam5
+        node: nycmng
         name: eth1
       fault_type: mtu_mismatch
   - topo_size: s
@@ -32,14 +32,14 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: atlam5
-      intf_name: eth0
+      host_name: losang
+      intf_name: eth1
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: atlam5
-        name: eth0
+        node: losang
+        name: eth1
       fault_type: mtu_mismatch
   - topo_size: s
     igp: isis
@@ -51,14 +51,14 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: atlam5
-      intf_name: eth0
+      host_name: chinng
+      intf_name: eth1
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: atlam5
-        name: eth0
+        node: chinng
+        name: eth1
       fault_type: mtu_mismatch
   - topo_size: s
     igp: isis
@@ -70,12 +70,12 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: atlam5
-      intf_name: eth1
+      host_name: iplsng
+      intf_name: eth3
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: atlam5
-        name: eth1
+        node: iplsng
+        name: eth3
       fault_type: mtu_mismatch

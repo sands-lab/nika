@@ -225,7 +225,7 @@ CORE_E2E_CASES = (
             inject_params={"host_name": host},
         )
         for scenario, host in (
-            ("dc_clos", "leaf_router_0_0"),
+            ("dc_clos", "leaf_1"),
             ("enterprise_branch", "br1_edge"),
         )
     ),
@@ -451,7 +451,7 @@ CORE_E2E_CASES = (
             inject_params={"host_name": host},
         )
         for scenario, host in (
-            ("dc_clos", "leaf_router_0_0"),
+            ("dc_clos", "leaf_1"),
             ("enterprise_branch", "br1_edge"),
         )
         for profile_args in (
@@ -668,7 +668,7 @@ CORE_E2E_CASES = (
         problem="bgp_ttl_security_mismatch",
         scenario="dc_clos",
         env_run_args=("-s", "s", "--device-profile", "iosxr"),
-        inject_params={"host_name": "leaf_router_0_0"},
+        inject_params={"host_name": "leaf_1"},
         sleep_after_inject_sec=30.0,
     ),
     FailureE2ECase(
@@ -684,7 +684,7 @@ CORE_E2E_CASES = (
             problem="bgp_session_policy_missing",
             scenario="dc_clos",
             env_run_args=("-s", "s", "--device-profile", profile),
-            inject_params={"host_name": "leaf_router_0_1"},
+            inject_params={"host_name": "leaf_2"},
         )
         for profile in ("iosxr", "routeros")
     ),

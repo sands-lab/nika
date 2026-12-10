@@ -9,7 +9,7 @@ failure:
       load_mbps: 1.0
     inject:
       forwarding_device: hq_edge
-      intf_name: eth0
+      intf_name: eth1
       seed: '42'
     root_causes:
     - resource:
@@ -23,7 +23,7 @@ failure:
       load_mbps: 1.0
     inject:
       forwarding_device: hq_edge
-      intf_name: eth0
+      intf_name: eth1
       seed: '42'
     root_causes:
     - resource:

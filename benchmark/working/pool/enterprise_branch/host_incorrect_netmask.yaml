@@ -8,12 +8,12 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_corp_pc
+      host_name: br2_corp_pc
       netmask_prefix: '8'
     root_causes:
     - resource:
         kind: interface
-        node: br1_corp_pc
+        node: br2_corp_pc
         name: eth0
       fault_type: host_incorrect_netmask
   - topo_size: s
@@ -22,12 +22,12 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_corp_pc
+      host_name: hq_srv
       netmask_prefix: '8'
     root_causes:
     - resource:
         kind: interface
-        node: br1_corp_pc
+        node: hq_srv
         name: eth0
       fault_type: host_incorrect_netmask
   - topo_size: s
@@ -49,12 +49,12 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_corp_pc
+      host_name: br4_corp_pc
       netmask_prefix: '8'
     root_causes:
     - resource:
         kind: interface
-        node: br1_corp_pc
+        node: br4_corp_pc
         name: eth0
       fault_type: host_incorrect_netmask
   - topo_size: l
@@ -62,11 +62,11 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_corp_pc
+      host_name: hq_corp_pc2
       netmask_prefix: '8'
     root_causes:
     - resource:
         kind: interface
-        node: br1_corp_pc
+        node: hq_corp_pc2
         name: eth0
       fault_type: host_incorrect_netmask

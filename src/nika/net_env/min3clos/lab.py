@@ -339,12 +339,19 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
 
     @classmethod
     def default_probe_path(cls, *, topo_size: str = "s", **deploy_kwargs) -> ProbePath:
+        from nika.net_env.min3clos.workload import CLIENT1_TO_CLIENT2, CLIENT_IP
+
+        # A fault on either client probes toward the other one across the fabric.
+        src = deploy_kwargs.get("probe_source")
+        src = src if src in CLIENT_IP else "client1"
+        (peer,) = set(CLIENT_IP) - {src}
+        leaf = CLIENT1_TO_CLIENT2[1 if src == "client1" else -1][0]
         return ProbePath(
-            src_host="client1",
-            dst_ip="10.0.0.27",
+            src_host=src,
+            dst_ip=CLIENT_IP[peer],
             http_url=None,
-            control_plane_host="leaf1",
-            peer_host="client2",
+            control_plane_host=leaf,
+            peer_host=peer,
         )
 
     def startup_verify_lab(self) -> dict:

@@ -8,15 +8,15 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_edge
+      host_name: hq_edge
       port_end: '40063'
       port_start: '40000'
-      public_ip: 198.18.1.10
-      source_prefix: 10.1.40.0/24
+      public_ip: 198.18.0.10
+      source_prefix: 10.0.40.0/24
     root_causes:
     - resource:
         kind: node
-        node: br1_edge
+        node: hq_edge
       fault_type: snat_port_pool_exhaustion
   - topo_size: s
     device_profile: iosxr
@@ -24,15 +24,15 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_edge
+      host_name: dc2_edge
       port_end: '40063'
       port_start: '40000'
-      public_ip: 198.18.1.10
-      source_prefix: 10.1.40.0/24
+      public_ip: 198.18.10.10
+      source_prefix: 10.10.40.0/24
     root_causes:
     - resource:
         kind: node
-        node: br1_edge
+        node: dc2_edge
       fault_type: snat_port_pool_exhaustion
   - topo_size: s
     device_profile: routeros
@@ -40,43 +40,43 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_edge
+      host_name: br2_edge
       port_end: '40063'
       port_start: '40000'
-      public_ip: 198.18.1.10
-      source_prefix: 10.1.40.0/24
+      public_ip: 198.18.2.10
+      source_prefix: 10.2.40.0/24
     root_causes:
     - resource:
         kind: node
-        node: br1_edge
+        node: br2_edge
       fault_type: snat_port_pool_exhaustion
   - topo_size: m
     traffic:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_edge
+      host_name: br4_edge
       port_end: '40063'
       port_start: '40000'
-      public_ip: 198.18.1.10
-      source_prefix: 10.1.40.0/24
+      public_ip: 198.18.4.10
+      source_prefix: 10.4.40.0/24
     root_causes:
     - resource:
         kind: node
-        node: br1_edge
+        node: br4_edge
       fault_type: snat_port_pool_exhaustion
   - topo_size: l
     traffic:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: br1_edge
+      host_name: br3_edge
       port_end: '40063'
       port_start: '40000'
-      public_ip: 198.18.1.10
-      source_prefix: 10.1.40.0/24
+      public_ip: 198.18.3.10
+      source_prefix: 10.3.40.0/24
     root_causes:
     - resource:
         kind: node
-        node: br1_edge
+        node: br3_edge
       fault_type: snat_port_pool_exhaustion

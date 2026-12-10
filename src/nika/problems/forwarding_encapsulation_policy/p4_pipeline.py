@@ -33,22 +33,31 @@ def _fabric_table_entry_target(ctx) -> dict[str, str]:
     """Observer leaf plus an off-leaf web probe on p4_dc_fabric, else any BMv2."""
     if ctx.scenario != "p4_dc_fabric":
         return {"host_name": choice(ctx.rng, ctx.bmv2, ctx.host0)}
+    return ctx.rng.choice(_fabric_table_entry_options(ctx))
+
+
+def _fabric_table_entry_options(ctx):
     model = ctx.net_env.model
-    observer = model.client_endpoints()[0]
-    victim = next(
-        web for web in model.web_endpoints() if web.leaf_id != observer.leaf_id
-    )
-    return {
-        "host_name": f"leaf_{observer.leaf_id}",
-        "observer_device": observer.name,
-        "probe_dst_ip": victim.ip,
-    }
+    rows = []
+    for client in model.client_endpoints():
+        # The HTTP probe reaches the remote web endpoint selected for this client.
+        _, web, _ = model.probe_endpoints(client.name)
+        rows.append(
+            {
+                "host_name": f"leaf_{client.leaf_id}",
+                "observer_device": client.name,
+                "probe_dst_ip": web.ip,
+            }
+        )
+    return rows
 
 
 class P4TableEntryMissingParams(BaseModel):
     """Parameters for removing a P4Runtime forwarding entry."""
 
     host_name: str = Field(description="Target BMv2 switch name.")
+    observer_device: str | None = None
+    probe_dst_ip: str | None = None
 
 
 class P4TableEntryMissing(ProblemBase):
@@ -67,8 +76,7 @@ class P4TableEntryMissing(ProblemBase):
     @classmethod
     def benchmark_inject_options(cls, ctx, base):
         if ctx.scenario == "p4_dc_fabric":
-            # Off-path leaves do not forward the default client_1_1 HTTP probe.
-            return [base]
+            return _fabric_table_entry_options(ctx)
         return super().benchmark_inject_options(ctx, base)
 
     def __init__(self, scenario_name: str | None, **kwargs):
@@ -82,7 +90,9 @@ class P4TableEntryMissing(ProblemBase):
         import time
 
         intent = load_intent(self.runtime)
-        prefix = fabric_table_entry_prefix(intent, params.host_name, self.scenario_name)
+        prefix = fabric_table_entry_prefix(
+            intent, params.host_name, self.scenario_name, params.probe_dst_ip
+        )
         if not prefix:
             raise RuntimeError(f"No IPv4 LPM prefix on {params.host_name}")
         self._original_entities = [
@@ -127,7 +137,7 @@ class P4TableEntryMissing(ProblemBase):
         """Verify that the selected live P4Runtime entry is absent."""
         intent = load_intent(self.runtime)
         prefix = self._cleared_prefix or fabric_table_entry_prefix(
-            intent, params.host_name, self.scenario_name
+            intent, params.host_name, self.scenario_name, params.probe_dst_ip
         )
         observed = run_manager(
             self.runtime, "read", "--switch", params.host_name, timeout=60
@@ -153,7 +163,9 @@ class P4TableEntryMissing(ProblemBase):
     def oracle_playbook(self, params: P4TableEntryMissingParams) -> OraclePlaybook:
         switch = params.host_name
         intent = declared_intent(self.net_env)
-        prefix = fabric_table_entry_prefix(intent, switch, self.scenario_name)
+        prefix = fabric_table_entry_prefix(
+            intent, switch, self.scenario_name, params.probe_dst_ip
+        )
         local = [e["name"] for e in attached_endpoints(intent, switch)]
         dst = endpoint_in(intent, prefix, exclude=local)
 
@@ -199,6 +211,8 @@ class P4TableEntryMisconfigParams(BaseModel):
     """Parameters for changing a P4Runtime forwarding entry."""
 
     host_name: str = Field(description="Target BMv2 switch name.")
+    observer_device: str | None = None
+    probe_dst_ip: str | None = None
 
 
 class P4TableEntryMisconfig(ProblemBase):
@@ -217,8 +231,7 @@ class P4TableEntryMisconfig(ProblemBase):
     @classmethod
     def benchmark_inject_options(cls, ctx, base):
         if ctx.scenario == "p4_dc_fabric":
-            # Off-path leaves do not forward the default client_1_1 HTTP probe.
-            return [base]
+            return _fabric_table_entry_options(ctx)
         return super().benchmark_inject_options(ctx, base)
 
     def __init__(self, scenario_name: str | None, **kwargs):
@@ -230,7 +243,9 @@ class P4TableEntryMisconfig(ProblemBase):
 
     def inject_fault(self, params: P4TableEntryMisconfigParams):
         intent = load_intent(self.runtime)
-        prefix = fabric_table_entry_prefix(intent, params.host_name, self.scenario_name)
+        prefix = fabric_table_entry_prefix(
+            intent, params.host_name, self.scenario_name, params.probe_dst_ip
+        )
         if prefix is None:
             raise RuntimeError(f"No IPv4 LPM prefix on {params.host_name}")
         other = fabric_misconfig_group_id(
@@ -283,7 +298,7 @@ class P4TableEntryMisconfig(ProblemBase):
         intent = load_intent(self.runtime)
         details = self._misconfig_details or {}
         prefix = details.get("prefix") or fabric_table_entry_prefix(
-            intent, params.host_name, self.scenario_name
+            intent, params.host_name, self.scenario_name, params.probe_dst_ip
         )
         group_id = details.get("group_id")
         if group_id is None and prefix:
@@ -317,7 +332,9 @@ class P4TableEntryMisconfig(ProblemBase):
     def oracle_playbook(self, params: P4TableEntryMisconfigParams) -> OraclePlaybook:
         switch = params.host_name
         intent = declared_intent(self.net_env)
-        prefix = fabric_table_entry_prefix(intent, switch, self.scenario_name)
+        prefix = fabric_table_entry_prefix(
+            intent, switch, self.scenario_name, params.probe_dst_ip
+        )
         wrong = fabric_misconfig_group_id(intent, switch, prefix, self.scenario_name)
         intended = next(
             int(e["group_id"])

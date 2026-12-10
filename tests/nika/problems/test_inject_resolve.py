@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+from nika.net_env.clos.design import build_clos_fabric_model
+from nika.net_env.p4_dc_gateway.topology_model import build_gateway_fabric_model
+
 from nika.config import BENCHMARK_DIR
 from nika.workflows.benchmark.inject_enumerate import enumerate_inject_params
 from nika.workflows.benchmark.inject_resolve import (
@@ -413,15 +416,22 @@ def test_p4_dc_fabric_corruption_pins_leaf_spine_on_probe_path() -> None:
 def test_p4_dc_fabric_table_entry_failures_pin_probe_path() -> None:
     for problem in ("p4_table_entry_missing", "p4_table_entry_misconfig"):
         inject = resolve_inject_params(problem, "p4_dc_fabric", "s", seed=0)
-        assert inject["host_name"] == "leaf_1", problem
-        assert inject.get("probe_dst_ip") == "10.0.2.11", problem
-        assert inject.get("observer_device") == "client_1_1", problem
+        model = build_clos_fabric_model("s")
+        client, web, _ = model.probe_endpoints(inject["observer_device"])
+        assert client.name == inject["observer_device"]
+        assert inject["host_name"] == f"leaf_{client.leaf_id}"
+        assert inject["probe_dst_ip"] == web.ip
         validate_benchmark_case("p4_dc_fabric", problem, inject, "s")
         for topo_size in ("s", "m", "l"):
             rows = enumerate_inject_params(problem, "p4_dc_fabric", topo_size)
-            assert rows == [
-                resolve_inject_params(problem, "p4_dc_fabric", topo_size, seed=42)
-            ], topo_size
+            model = build_clos_fabric_model(topo_size)
+            assert {r["host_name"] for r in rows} == set(model.leaves)
+            for row in rows:
+                src, dst, _ = model.probe_endpoints(row["observer_device"])
+                assert (row["host_name"], row["probe_dst_ip"]) == (
+                    f"leaf_{src.leaf_id}",
+                    dst.ip,
+                )
 
 
 def test_p4_dc_fabric_pipeline_mismatch_pins_probe_path() -> None:
@@ -429,8 +439,11 @@ def test_p4_dc_fabric_pipeline_mismatch_pins_probe_path() -> None:
         inject = resolve_inject_params(
             "p4runtime_pipeline_mismatch", "p4_dc_fabric", topo_size, seed=0
         )
-        assert inject["host_name"] == "leaf_1", topo_size
-        assert "observer_device" not in inject
+        client, _, _ = build_clos_fabric_model(topo_size).probe_endpoints(
+            inject["observer_device"]
+        )
+        assert client.name == inject["observer_device"]
+        assert inject["host_name"] == f"leaf_{client.leaf_id}"
         assert "probe_dst_ip" not in inject
         validate_benchmark_case(
             "p4_dc_fabric", "p4runtime_pipeline_mismatch", inject, topo_size
@@ -443,7 +456,7 @@ def test_p4_dc_fabric_partial_write_pins_ingress_leaf() -> None:
             inject = resolve_inject_params(
                 "p4runtime_partial_write", "p4_dc_fabric", topo_size, seed=seed
             )
-            assert inject["host_name"] == "leaf_1", (topo_size, seed)
+            assert inject["host_name"] in build_clos_fabric_model(topo_size).leaves
         validate_benchmark_case(
             "p4_dc_fabric",
             "p4runtime_partial_write",
@@ -454,17 +467,28 @@ def test_p4_dc_fabric_partial_write_pins_ingress_leaf() -> None:
         )
 
 
-def test_p4_dc_gateway_partial_write_pins_backend_leaf() -> None:
+def test_p4_dc_gateway_partial_write_draws_leaves_with_crossable_routes() -> None:
     from nika.net_env.p4_dc_gateway.topology_model import build_gateway_fabric_model
+    from nika.problems.forwarding_encapsulation_policy.p4_runtime import (
+        declared_intent,
+        partial_write_routes,
+    )
+    from nika.problems.rca.inventory import load_offline_net_env
 
     for topo_size in ("s", "m", "l"):
         model = build_gateway_fabric_model(topo_size)  # type: ignore[arg-type]
-        expected = model.backend_pool[0].attached_switch
-        for seed in range(5):
-            inject = resolve_inject_params(
+        selected = {
+            resolve_inject_params(
                 "p4runtime_partial_write", "p4_dc_gateway", topo_size, seed=seed
-            )
-            assert inject["host_name"] == expected, (topo_size, seed)
+            )["host_name"]
+            for seed in range(5)
+        }
+        assert len(selected) > 1 and selected <= set(model.leaves)
+        intent = declared_intent(load_offline_net_env("p4_dc_gateway", topo_size))
+        for leaf in model.leaves:
+            pair = partial_write_routes(intent, leaf)
+            assert pair["host"] != pair["sender"]
+            assert pair["victim"] != pair["control"]
         validate_benchmark_case(
             "p4_dc_gateway",
             "p4runtime_partial_write",
@@ -480,7 +504,12 @@ def test_p4_dc_gateway_pipeline_mismatch_pins_gateway() -> None:
         inject = resolve_inject_params(
             "p4runtime_pipeline_mismatch", "p4_dc_gateway", topo_size, seed=0
         )
-        assert inject["host_name"] == "gateway_1", topo_size
+        client = next(
+            c
+            for c in build_gateway_fabric_model(topo_size).clients
+            if c.name == inject["observer_device"]
+        )
+        assert inject["host_name"] == client.attached_switch
         validate_benchmark_case(
             "p4_dc_gateway", "p4runtime_pipeline_mismatch", inject, topo_size
         )
@@ -674,13 +703,25 @@ def test_link_flap_core_inject_timing_and_probe_fields(
         assert params.get("probe_dst_ip", "").startswith("10.")
         assert params["probe_dst_ip"] != "20.0.0.1"
     elif scenario == "min3clos":
-        assert params["host_name"] == "leaf1"
+        from nika.net_env.min3clos.workload import CLIENT_IP
+
+        client = params["observer_device"]
+        assert client in CLIENT_IP
+        assert params["host_name"] == client.replace("client", "leaf")
         assert params["intf_name"] == "e1-2"
-        assert params["probe_dst_ip"] == "10.0.0.27"
-        assert params["observer_device"] == "client1"
+        assert params["probe_dst_ip"] in {
+            ip for c, ip in CLIENT_IP.items() if c != client
+        }
     elif scenario == "dc_clos":
-        assert params["host_name"] == "client_1_1"
-        assert params["probe_dst_ip"] == "10.0.2.11"
+        model = build_clos_fabric_model(topo)
+        client = next(
+            c for c in model.client_endpoints() if c.name == params["host_name"]
+        )
+        assert params["observer_device"] == client.name
+        assert any(
+            w.ip == params["probe_dst_ip"] and w.leaf_id != client.leaf_id
+            for w in model.web_endpoints()
+        )
     elif scenario == "enterprise_branch":
         assert params["probe_dst_ip"] == "10.0.20.2"
     elif scenario == "simple_bgp":
@@ -710,21 +751,15 @@ def test_link_flap_isp_inject_uses_one_second_flap() -> None:
 
 
 @pytest.mark.parametrize(
-    ("scenario", "expected_host"),
-    [
-        ("enterprise_branch", "br1_corp_pc"),
-        ("sdn_l3_clos", "client_1_1"),
-        ("p4_dc_fabric", "client_1_1"),
-        ("dc_clos", None),
-    ],
+    "scenario", ["enterprise_branch", "sdn_l3_clos", "p4_dc_fabric", "dc_clos"]
 )
-def test_link_detach_inject_params_pin_probe_path(
-    scenario: str, expected_host: str | None
-) -> None:
+def test_link_detach_targets_a_client_access_port(scenario):
+    from nika.problems.rca.inventory import load_offline_net_env
+
+    env = load_offline_net_env(scenario, TOPO_SIZE)
     params = resolve_inject_params("link_detach", scenario, TOPO_SIZE, seed=0)
-    if expected_host is not None:
-        assert params["host_name"] == expected_host
-    assert params.get("intf_name")
+    assert params["host_name"] in env.target_roles()["hosts"]
+    validate_benchmark_case(scenario, "link_detach", params, TOPO_SIZE)
 
 
 @pytest.mark.parametrize("seed", (0, 1, 4, 7))
@@ -759,17 +794,31 @@ def test_bmv2_switch_down_inject_params_prefer_path_critical_switch(seed: int) -
     fabric = resolve_inject_params(
         "bmv2_switch_down", "p4_dc_fabric", TOPO_SIZE, seed=seed
     )
-    assert fabric["host_name"] == "leaf_1"
+    observer, _, _ = build_clos_fabric_model(TOPO_SIZE).probe_endpoints(
+        fabric["observer_device"]
+    )
+    assert observer.name == fabric["observer_device"]
+    assert fabric["host_name"] == f"leaf_{observer.leaf_id}"
     gateway = resolve_inject_params(
         "bmv2_switch_down", "p4_dc_gateway", TOPO_SIZE, seed=seed
     )
-    assert gateway["host_name"] == "gateway_1"
+    client = next(
+        c
+        for c in build_gateway_fabric_model(TOPO_SIZE).clients
+        if c.name == gateway["observer_device"]
+    )
+    assert gateway["host_name"] == client.attached_switch
 
 
 def test_sender_resource_contention_inject_params_target_dc_clos_http_server() -> None:
     params = resolve_inject_params("sender_resource_contention", "dc_clos", "s", seed=1)
-    assert params["host_name"] == "web_1"
-    assert params["client_host"] == "client_2_1"
+    model = build_clos_fabric_model("s")
+    web = next(w for w in model.web_endpoints() if w.name == params["host_name"])
+    client = next(
+        c for c in model.client_endpoints() if c.name == params["client_host"]
+    )
+    assert web.leaf_id != client.leaf_id
+    assert web.ip == params["dst_ip"]
     assert params["large_url"].endswith("/large.bin")
     assert params["small_url"].endswith("/small.bin")
     assert float(params["cpu_quota"]) == 0.05
@@ -793,7 +842,9 @@ def test_tcp_receive_window_limited_inject_params_target_http_client() -> None:
     params = resolve_inject_params(
         "tcp_receive_window_limited", "enterprise_branch", "m", seed=1
     )
-    assert params["host_name"] == "br1_corp_pc"
+    validate_benchmark_case(
+        "enterprise_branch", "tcp_receive_window_limited", params, "m"
+    )
     assert params["sender_host"] == "hq_srv"
     assert params["large_url"].endswith("/large.bin")
 
@@ -852,7 +903,17 @@ def test_device_flow_blackhole_targets_server_facing_port(topo_size: str) -> Non
         "device_flow_blackhole", "enterprise_branch", topo_size, seed=42
     )
     assert inject["forwarding_device"] == "hq_edge"
-    assert inject["intf_name"] == ("eth0" if topo_size == "s" else "eth1")
+    from nika.problems.rca.inventory import (
+        iter_link_termination_points,
+        load_offline_net_env,
+    )
+
+    env = load_offline_net_env("enterprise_branch", topo_size)
+    endpoint = f"{inject['forwarding_device']}:{inject['intf_name']}"
+    assert any(
+        endpoint in ends and "hq_srv:eth0" in ends
+        for _, ends in iter_link_termination_points(env)
+    )
     validate_benchmark_case(
         "enterprise_branch", "device_flow_blackhole", inject, topo_size
     )

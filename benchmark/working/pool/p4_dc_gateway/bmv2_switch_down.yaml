@@ -9,6 +9,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_1
+      observer_device: client_1
     root_causes:
     - resource:
         kind: node
@@ -20,6 +21,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_2
+      observer_device: client_2
     root_causes:
     - resource:
         kind: node
@@ -31,6 +33,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_1
+      observer_device: client_1
     root_causes:
     - resource:
         kind: node
@@ -42,6 +45,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_2
+      observer_device: client_2
     root_causes:
     - resource:
         kind: node
@@ -53,6 +57,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_3
+      observer_device: client_3
     root_causes:
     - resource:
         kind: node
@@ -64,6 +69,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_4
+      observer_device: client_4
     root_causes:
     - resource:
         kind: node
@@ -75,6 +81,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_1
+      observer_device: client_1
     root_causes:
     - resource:
         kind: node
@@ -86,6 +93,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_2
+      observer_device: client_2
     root_causes:
     - resource:
         kind: node
@@ -97,6 +105,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_3
+      observer_device: client_3
     root_causes:
     - resource:
         kind: node
@@ -108,6 +117,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_4
+      observer_device: client_4
     root_causes:
     - resource:
         kind: node
@@ -119,6 +129,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_5
+      observer_device: client_5
     root_causes:
     - resource:
         kind: node
@@ -130,6 +141,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_6
+      observer_device: client_6
     root_causes:
     - resource:
         kind: node
@@ -141,6 +153,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_7
+      observer_device: client_7
     root_causes:
     - resource:
         kind: node
@@ -152,6 +165,7 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: gateway_8
+      observer_device: client_8
     root_causes:
     - resource:
         kind: node

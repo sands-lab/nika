@@ -16,7 +16,410 @@ failure:
         kind: node
         node: leaf_1
       fault_type: p4_table_entry_misconfig
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_1
+      observer_device: client_1_2
+      probe_dst_ip: 10.0.2.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_1
+      fault_type: p4_table_entry_misconfig
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2
+      observer_device: client_2_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
+      fault_type: p4_table_entry_misconfig
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2
+      observer_device: client_2_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
+      fault_type: p4_table_entry_misconfig
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_3
+      observer_device: client_3_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_3
+      fault_type: p4_table_entry_misconfig
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_3
+      observer_device: client_3_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_3
+      fault_type: p4_table_entry_misconfig
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_4
+      observer_device: client_4_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
+      fault_type: p4_table_entry_misconfig
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_4
+      observer_device: client_4_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
+      fault_type: p4_table_entry_misconfig
   - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_1
+      observer_device: client_1_1
+      probe_dst_ip: 10.0.2.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_1
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_1
+      observer_device: client_1_2
+      probe_dst_ip: 10.0.2.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_1
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_1
+      observer_device: client_1_3
+      probe_dst_ip: 10.0.2.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_1
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2
+      observer_device: client_2_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2
+      observer_device: client_2_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2
+      observer_device: client_2_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_3
+      observer_device: client_3_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_3
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_3
+      observer_device: client_3_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_3
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_3
+      observer_device: client_3_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_3
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_4
+      observer_device: client_4_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_4
+      observer_device: client_4_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_4
+      observer_device: client_4_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_5
+      observer_device: client_5_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_5
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_5
+      observer_device: client_5_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_5
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_5
+      observer_device: client_5_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_5
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_6
+      observer_device: client_6_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_6
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_6
+      observer_device: client_6_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_6
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_6
+      observer_device: client_6_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_6
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_7
+      observer_device: client_7_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_7
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_7
+      observer_device: client_7_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_7
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_7
+      observer_device: client_7_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_7
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_8
+      observer_device: client_8_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_8
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_8
+      observer_device: client_8_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_8
+      fault_type: p4_table_entry_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_8
+      observer_device: client_8_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_8
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
     traffic:
       pattern: uniform
       load_mbps: 1.0
@@ -35,10 +438,608 @@ failure:
       load_mbps: 1.0
     inject:
       host_name: leaf_1
-      observer_device: client_1_1
+      observer_device: client_1_2
       probe_dst_ip: 10.0.2.11
     root_causes:
     - resource:
         kind: node
         node: leaf_1
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_1
+      observer_device: client_1_3
+      probe_dst_ip: 10.0.2.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_1
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_10
+      observer_device: client_10_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_10
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_10
+      observer_device: client_10_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_10
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_10
+      observer_device: client_10_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_10
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_11
+      observer_device: client_11_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_11
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_11
+      observer_device: client_11_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_11
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_11
+      observer_device: client_11_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_11
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_12
+      observer_device: client_12_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_12
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_12
+      observer_device: client_12_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_12
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_12
+      observer_device: client_12_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_12
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_13
+      observer_device: client_13_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_13
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_13
+      observer_device: client_13_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_13
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_13
+      observer_device: client_13_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_13
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_14
+      observer_device: client_14_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_14
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_14
+      observer_device: client_14_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_14
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_14
+      observer_device: client_14_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_14
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_15
+      observer_device: client_15_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_15
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_15
+      observer_device: client_15_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_15
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_15
+      observer_device: client_15_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_15
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_16
+      observer_device: client_16_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_16
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_16
+      observer_device: client_16_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_16
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_16
+      observer_device: client_16_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_16
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2
+      observer_device: client_2_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2
+      observer_device: client_2_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2
+      observer_device: client_2_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_3
+      observer_device: client_3_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_3
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_3
+      observer_device: client_3_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_3
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_3
+      observer_device: client_3_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_3
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_4
+      observer_device: client_4_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_4
+      observer_device: client_4_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_4
+      observer_device: client_4_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_4
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_5
+      observer_device: client_5_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_5
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_5
+      observer_device: client_5_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_5
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_5
+      observer_device: client_5_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_5
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_6
+      observer_device: client_6_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_6
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_6
+      observer_device: client_6_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_6
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_6
+      observer_device: client_6_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_6
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_7
+      observer_device: client_7_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_7
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_7
+      observer_device: client_7_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_7
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_7
+      observer_device: client_7_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_7
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_8
+      observer_device: client_8_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_8
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_8
+      observer_device: client_8_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_8
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_8
+      observer_device: client_8_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_8
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_9
+      observer_device: client_9_1
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_9
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_9
+      observer_device: client_9_2
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_9
+      fault_type: p4_table_entry_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_9
+      observer_device: client_9_3
+      probe_dst_ip: 10.0.1.11
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_9
       fault_type: p4_table_entry_misconfig

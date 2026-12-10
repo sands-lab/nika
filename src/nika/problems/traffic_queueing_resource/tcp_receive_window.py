@@ -13,7 +13,6 @@ from nika.problems.base import (
     build_verify_result,
 )
 from nika.problems.rca import node_resource
-from nika.problems.support.benchmark_targets import first
 from nika.problems.support.oracle import Check, OraclePlaybook, ping, shell
 from nika.problems.traffic_queueing_resource.tcp_rwnd_helpers import (
     DEFAULT_BDP_DIVISOR,
@@ -124,13 +123,10 @@ class TcpReceiveWindowLimited(ProblemBase):
         # Fault the HTTP client (TCP receiver of server->client bulk download).
         if ctx.scenario != "enterprise_branch":
             return {"host_name": ctx.host0}
-        host_pool = ctx.host_pool
+        # Only active bulk-download clients exercise the receiver window.
+        receivers = ctx.net_env.business_workload().targets(BULK_DOWNLOAD)
         return {
-            "host_name": (
-                "br1_corp_pc"
-                if "br1_corp_pc" in host_pool
-                else (first(host_pool) or ctx.host0)
-            ),
+            "host_name": ctx.rng.choice(receivers)[0],
             "sender_host": "hq_srv",
             "sender_ip": "10.0.20.2",
             "small_url": "http://10.0.20.2/small.bin",

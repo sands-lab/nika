@@ -151,7 +151,10 @@ class LbConnectionStateExhaustion(ProblemBase):
         if ctx.scenario != "p4_dc_gateway":
             return {"host_name": ctx.host0}
         # Below the keep-alive sessions one client site holds open at once.
-        return {"host_name": "gateway_1", "max_connections": "4"}
+        return {
+            "host_name": ctx.rng.choice(ctx.net_env.model.gateways),
+            "max_connections": "4",
+        }
 
     def root_cause_resources(self, params: LbConnectionStateExhaustionParams):
         return [node_resource(params.host_name)]
@@ -292,7 +295,7 @@ class LbPendingConnectionUpdateRace(ProblemBase):
         if ctx.scenario != "p4_dc_gateway":
             return {"host_name": ctx.host0}
         return {
-            "host_name": "gateway_1",
+            "host_name": ctx.rng.choice(ctx.net_env.model.gateways),
             "learning_delay_ms": "8000",
             "seed": str(ctx.seed),
         }
@@ -447,10 +450,23 @@ class SnatPortPoolExhaustion(ProblemBase):
     def benchmark_inject_params(cls, ctx):
         if ctx.scenario != "enterprise_branch":
             return {"host_name": ctx.host0}
+        from nika.net_env.enterprise_branch.addressing import (
+            edge_name_for,
+            nat_public_ip,
+        )
+
+        site, guest = ctx.rng.choice(
+            [
+                (site, lan)
+                for site in ctx.net_env.spec.sites.values()
+                for lan in site.lans
+                if lan.role == "guest"
+            ]
+        )
         return {
-            "host_name": "br1_edge",
-            "source_prefix": "10.1.40.0/24",
-            "public_ip": "198.18.1.10",
+            "host_name": edge_name_for(site.name),
+            "source_prefix": guest.prefix,
+            "public_ip": nat_public_ip(site.site_id),
             "port_start": "40000",
             "port_end": "40063",
         }
@@ -676,6 +692,7 @@ class NatMappingRemovedWithoutDrain(ProblemBase):
     def benchmark_inject_params(cls, ctx):
         if ctx.scenario != "enterprise_branch":
             return {"host_name": ctx.host0}
+        # Only br1 owns two routed public aliases for the address transition.
         return {
             "host_name": "br1_edge",
             "source_prefix": "10.1.40.0/24",

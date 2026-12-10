@@ -77,7 +77,7 @@ def _ground_truth_check(
     assert_root_causes_match(truth, expected)
 
 
-def audit_candidate_pool(path: str) -> dict[str, Any]:
+def audit_candidate_pool(path: str, *, seed: int = 42) -> dict[str, Any]:
     """Audit a candidate catalog and return a structured report."""
     raw_rows = load_candidate_catalog(path)
     registry_failures = set(list_avail_problem_instances())
@@ -136,7 +136,7 @@ def audit_candidate_pool(path: str) -> dict[str, Any]:
                     }
                 )
 
-    collapsed = collapse_candidates(raw_rows)
+    collapsed = collapse_candidates(raw_rows, seed=seed)
     gt_issues: list[dict[str, Any]] = []
     gt_passed = 0
     for row in collapsed:
@@ -189,9 +189,9 @@ def audit_candidate_pool(path: str) -> dict[str, Any]:
     }
 
 
-def eligible_candidates(path: str) -> list[dict[str, Any]]:
+def eligible_candidates(path: str, *, seed: int = 42) -> list[dict[str, Any]]:
     """Return collapsed, audit-passing candidates for selection."""
-    report = audit_candidate_pool(path)
+    report = audit_candidate_pool(path, seed=seed)
     summary = report["summary"]
     if not report["eligible_for_selection"]:
         raise ValueError(
@@ -204,4 +204,4 @@ def eligible_candidates(path: str) -> list[dict[str, Any]]:
             "Candidate pool is missing registry failures: "
             f"{summary['missing_failures']}"
         )
-    return collapse_candidates(load_candidate_catalog(path))
+    return collapse_candidates(load_candidate_catalog(path), seed=seed)

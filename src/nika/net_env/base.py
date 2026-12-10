@@ -158,7 +158,7 @@ class NetworkEnvBase:
 
         - ``edges``: site edge routers.
         - ``l2_endpoints``: probe-path hosts that anchor L2 (ARP) endpoint
-          faults, preferred first. When absent, any host may be used.
+          faults. When absent, any host may be used.
         """
         hosts = list(self.hosts or [])
         routers = list(self.routers or [])

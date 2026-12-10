@@ -13,9 +13,9 @@ failure:
       pattern: gravity
       load_mbps: 1.0
     inject:
-      host_name: palo_alto
+      host_name: ann_arbor
     root_causes:
     - resource:
         kind: node
-        node: palo_alto
+        node: ann_arbor
       fault_type: icmp_frag_needed_filter_misconfiguration

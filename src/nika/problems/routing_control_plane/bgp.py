@@ -301,11 +301,18 @@ class BGPAsnMisconfig(ProblemBase):
         # Misconfigure a router other than the ACL-blocked one.
         acl = dict(params_by_problem["bgp_acl_block"])
         asn = dict(params_by_problem["bgp_asn_misconfig"])
-        routers = list(ctx.net_env.routers or [])
-        if acl.get("host_name") == asn.get("host_name") and len(routers) >= 2:
-            asn["host_name"] = (
-                routers[1] if routers[0] == acl.get("host_name") else routers[0]
+        if acl.get("host_name") == asn.get("host_name"):
+            routers = (
+                ctx.net_env.target_roles().get("routers") or ctx.net_env.routers or []
             )
+            alternatives = [
+                r
+                for r in routers
+                if r != acl.get("host_name")
+                and "bgp" in ctx.net_env.machine_identities[r].capabilities
+            ]
+            if alternatives:
+                asn["host_name"] = ctx.rng.choice(alternatives)
         params_by_problem["bgp_asn_misconfig"] = asn
         return params_by_problem
 
@@ -869,7 +876,7 @@ class BGPMissingAdvertise(ProblemBase):
             from nika.net_env.isp.inject_targets import isp_inject_params
 
             inventory, bgp_inv = _ensure_bgp_inventory(cls, ctx)
-            return dict(isp_inject_params(ctx.problem, inventory, bgp_inv))
+            return dict(isp_inject_params(ctx.problem, inventory, bgp_inv, rng=ctx.rng))
         advertise_pool = role_subset(ctx.router_pool, ctx.roles, "bgp_originators")
         return {
             "host_name": choice(
@@ -1694,7 +1701,7 @@ class BGPBlackholeCommunityLeak(ProblemBase):
             _plan, bgp_inv = _compile_isp_bgp_inventory(
                 ctx.scenario, igp="ospf", bgp_mode="ebgp", rtbh=True
             )
-        return dict(isp_inject_params(ctx.problem, inventory, bgp_inv))
+        return dict(isp_inject_params(ctx.problem, inventory, bgp_inv, rng=ctx.rng))
 
     symptom_desc = (
         "Reachability to a legitimately originated business prefix is lost while "
@@ -2065,7 +2072,7 @@ class BGPRPKIInvalidRouteLeak(ProblemBase):
                 bgp_mode=str(isp_opts.get("bgp_mode") or "ebgp"),
                 rpki=True,
             )
-        return dict(isp_inject_params(ctx.problem, inventory, bgp_inv))
+        return dict(isp_inject_params(ctx.problem, inventory, bgp_inv, rng=ctx.rng))
 
     symptom_desc = (
         "Some BGP speakers learn RPKI-invalid routes from a leaked origin while "

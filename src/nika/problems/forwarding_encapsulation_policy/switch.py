@@ -12,7 +12,8 @@ from nika.problems.support.polling import wait_until
 from pydantic import BaseModel, Field
 
 from nika.problems.rca import node_resource
-from nika.problems.support.benchmark_targets import choice, prefer_prefixed_node
+from nika.problems.support.benchmark_targets import p4_client_ingresses
+from nika.problems.support.benchmark_targets import choice
 
 from nika.problems.base import (
     FailureDomain,
@@ -33,6 +34,7 @@ class Bmv2SwitchDownParams(BaseModel):
     """Parameters for injecting a BMv2 switch down fault."""
 
     host_name: str = Field(description="Target BMv2 switch name.")
+    observer_device: str | None = None
 
 
 class Bmv2SwitchDown(ProblemBase):
@@ -47,15 +49,16 @@ class Bmv2SwitchDown(ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        if ctx.scenario == "p4_dc_fabric":
-            return {
-                "host_name": prefer_prefixed_node(
-                    ctx.bmv2, prefix="leaf_", preferred="leaf_1", fallback="leaf_1"
-                )
-            }
-        if ctx.scenario == "p4_dc_gateway":
-            return {"host_name": ctx.net_env.model.clients[0].attached_switch}
+        if ctx.scenario in {"p4_dc_fabric", "p4_dc_gateway"}:
+            return ctx.rng.choice(p4_client_ingresses(ctx))
         return {"host_name": choice(ctx.rng, ctx.bmv2, ctx.host0)}
+
+    @classmethod
+    def benchmark_inject_options(cls, ctx, base):
+        if base.get("observer_device"):
+            # Each probe enters through the switch whose pipeline fails.
+            return p4_client_ingresses(ctx)
+        return super().benchmark_inject_options(ctx, base)
 
     def __init__(self, scenario_name: str | None, **kwargs):
         super().__init__(scenario_name, **kwargs)

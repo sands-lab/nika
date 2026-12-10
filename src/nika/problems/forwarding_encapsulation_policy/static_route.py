@@ -111,7 +111,7 @@ class StaticBlackHole(ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        return access_router_victim(ctx, prefer_site_edge=True)
+        return access_router_victim(ctx)
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
