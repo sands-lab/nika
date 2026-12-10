@@ -178,10 +178,10 @@ To see what CI exercised for a changed task, find the failure jobs whose `NIKA_C
 If the test passed, the check injected the task's own failure settings only if all of these hold:
 
 * `scenario` is the task's environment and `topo_size` is the task's topology size, or `s` when the task sets none.
-* `env_run_args` is empty or only `-s <size>`, so the check used the environment's default backend and device profile; the task must use those defaults too.
-* `inject_params` equals the task's `inject` mapping, and `param_overrides` is absent or empty.
+* `env_run_args` holds `nika env run` options, such as `-s` for the topology size, `--backend`, `--device-profile`, or `--igp`; `uv run nika env run --help` lists them. Each option it sets equals the task's value, and each option it omits uses the environment's default in the task too.
+* `inject_params` is present, and with any `param_overrides` applied on top it equals the task's `inject` mapping. Without `inject_params`, the check generated its own parameters from `inject_seed`.
 
-If any of these does not hold, the log does not establish that CI used the task's settings, even when an override might reproduce them; treat the check as representative. This includes every task without an `inject` mapping, because the check's injection parameters then do not come from the task. Even a full match shows only what the check exercised, not the task's traffic, schedule, or other settings. In every case, to verify the complete task, follow [Test a changed task as written](#test-a-changed-task-as-written). [`tests/ci/failure_cases.py`](../../tests/ci/failure_cases.py) defines how CI builds a check from a task.
+If any of these does not hold, the log does not establish that CI used the task's settings; treat the check as representative. This includes every task without an `inject` mapping, because the check's injection parameters then do not come from the task. Even a full match shows only what the check exercised, not the task's traffic, schedule, or other settings. In every case, to verify the complete task, follow [Test a changed task as written](#test-a-changed-task-as-written). [`tests/ci/failure_cases.py`](../../tests/ci/failure_cases.py) defines how CI builds a check from a task.
 
 The run summary lists the planned pairs, failures for which the planner found no eligible check (for example, those whose environments all need a licensed vendor image), and checks left out by the planner's limit. A planned job can still skip its test, for example when the runner cannot create Linux VRF devices; the job's pytest output shows whether the check ran.
 
