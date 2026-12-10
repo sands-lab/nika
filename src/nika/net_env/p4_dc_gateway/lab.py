@@ -11,6 +11,7 @@ from typing import Literal
 from Kathara.manager.Kathara import Kathara
 from Kathara.model.Lab import Lab
 
+from nika.net_env.utils.static_http import static_http_commands
 from nika.net_env.base import NetworkEnvBase, ProbePath
 from nika.net_env.probe_intent import ProbeIntent
 from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER, MANAGER_DIR
@@ -18,6 +19,7 @@ from nika.net_env.p4_dc_fabric.lab import _switch_startup
 from nika.net_env.p4_dc_gateway.topology_model import (
     BASE_IMAGE,
     CLIENT_ACCESS_MTU,
+    INT_MIRROR_PORT,
     COLLECTOR_IMAGE,
     COLLECTOR_TELEMETRY_IP,
     CONTROLLER_IMAGE,
@@ -68,6 +70,7 @@ STATUS_DATAGRAM_BYTES = 1400
 
 
 class P4DcGateway(NetworkEnvBase):
+    ARCHIVE_JOBS = True
     LAB_NAME = "p4_dc_gateway"
     TOPO_LEVEL = "medium"
     VERIFY_MAX_WAIT_SEC = 600
@@ -162,7 +165,7 @@ class P4DcGateway(NetworkEnvBase):
         self.declare_machine(
             "collector",
             role=NodeRole.INFRASTRUCTURE,
-            capabilities=("linux", "telemetry"),
+            capabilities=("linux", "telemetry", "int_collector"),
         )
         for name in self.model.fabric_switches():
             self.lab.connect_machine_to_link(name, "oob_control")
@@ -173,7 +176,18 @@ class P4DcGateway(NetworkEnvBase):
         for name, machine in switches.items():
             info = self.model.switch_info[name]
             ports = self.model.ports[name]
-            cmds = _switch_startup(ports, info.device_id, len(ports), info.oob_ip)
+            cmds = _switch_startup(
+                ports,
+                info.device_id,
+                len(ports),
+                info.oob_ip,
+                extra_interfaces=f"-i {INT_MIRROR_PORT}@int-mirror",
+            )
+            cmds[:0] = [
+                "ip link add int-mirror type veth peer name int-reports",
+                "ip link set int-mirror up",
+                "ip link set int-reports up",
+            ]
             telemetry_eth = len(ports) + 1
             cmds.insert(
                 -2, f"ip addr add {info.telemetry_ip}/24 dev eth{telemetry_eth}"
@@ -185,9 +199,8 @@ class P4DcGateway(NetworkEnvBase):
             port_map = {port.name: port.bmv2_port for port in ports}
             cmds.append(
                 "python3 hop_exporter.py "
-                f"--switch-id {info.device_id} --role {info.role} "
+                f"--switch-id {info.device_id} --switch-name {name} --role {info.role} "
                 f"--collector {COLLECTOR_TELEMETRY_IP} "
-                f"--ports '{json.dumps(port_map)}' "
                 ">/tmp/hop-exporter.log 2>&1 &"
             )
             if info.role == "gateway":
@@ -223,7 +236,9 @@ class P4DcGateway(NetworkEnvBase):
                     (
                         *web_content_commands(LARGE_OBJECT_MB),
                         f"echo '{item.name}' > /var/www/html/index.html",
-                        "nginx || service nginx start || true",
+                        *static_http_commands(
+                            self.lab.get_machine(item.name), docroot="/var/www/html"
+                        ),
                     )
                 )
             self.lab.create_file_from_list(commands, f"{item.name}.startup")
@@ -250,6 +265,10 @@ class P4DcGateway(NetworkEnvBase):
             "collector.startup",
         )
         self.load_machines()
+
+    def native_lab_cpus(self) -> int:
+        """Reserve one guest vCPU per three software forwarding switches."""
+        return -(-len(self.model.switch_info) // 3)
 
     def deploy(self):
         super().deploy()

@@ -10,9 +10,8 @@ The case image in ``<root>/cases/<key>/`` keeps:
 * ``vm.state`` and ``disk.img`` (a copy-on-write clone: only changed blocks);
 * ``case.json``: the lab image key and the injected session's id.
 
-Trials of the case restore it, adopt the injected session (its ground truth
-moves with it) and skip verification and injection. The key covers the lab
-image key and the case row, so a new lab image builds new case images.
+Trials restore the injected session and verify that the fault still manifests.
+The key covers the lab image key and the case row.
 """
 
 from __future__ import annotations
@@ -29,6 +28,7 @@ from typing import Any
 
 from nika.firecracker import memdiff
 from nika.firecracker.config import firecracker_settings
+from nika.firecracker.fib import capture_guest_fib, fib_verification_enabled
 from nika.firecracker.image import (
     MEMORY,
     STATE,
@@ -43,7 +43,7 @@ from nika.firecracker.image import (
     root,
     variant_for_row,
 )
-from nika.firecracker.vmm import DISK, Firecracker, firecracker_binary
+from nika.firecracker.vmm import DISK, VSOCK, Firecracker, firecracker_binary
 
 ZDIFF = "mem.zdiff"
 CASE_META = "case.json"
@@ -57,6 +57,8 @@ class CaseImage:
     path: Path
     image: LabImage
     session_id: str
+    has_symptom_baseline: bool = False
+    fib: dict[str, Any] | None = None
 
 
 def cases_dir() -> Path:
@@ -64,13 +66,15 @@ def cases_dir() -> Path:
 
 
 def wants_case_image(row: dict[str, Any]) -> bool:
-    """Case images are on and the row injects a failure."""
+    """Case images require an untimed failure with a single symptom baseline."""
     from nika.workflows.benchmark.healthy import is_healthy_case
+    from nika.workflows.benchmark.multi_fault import row_problems
 
     return (
         row.get("schedule") is None
         and firecracker_settings().case_images
         and not is_healthy_case(row.get("problem"))
+        and len(row_problems(row)) == 1
     )
 
 
@@ -96,7 +100,14 @@ def _ready_case(key: str) -> CaseImage | None:
     # Its memory diff applies only to the lab image build it was taken from.
     if image is None or meta.get("image_created") != image.created:
         return None
-    return CaseImage(key=key, path=path, image=image, session_id=meta["session_id"])
+    return CaseImage(
+        key=key,
+        path=path,
+        image=image,
+        session_id=meta["session_id"],
+        has_symptom_baseline=meta.get("has_symptom_baseline", False),
+        fib=meta.get("fib"),
+    )
 
 
 def ensure_case(row: dict[str, Any]) -> CaseImage:
@@ -133,24 +144,25 @@ def ensure_case(row: dict[str, Any]) -> CaseImage:
 def _build_case(build: Path, key: str, row: dict[str, Any]) -> None:
     from nika.firecracker.trial import TrialLab
     from nika.utils.session_store import SessionStore
-    from nika.workflows.benchmark.multi_fault import nested_inject_map, row_problems
+    from nika.workflows.benchmark.multi_fault import row_problems
     from nika.workflows.failure.inject import inject_failure
+    from nika.remote.workflows import _client
 
+    problems = row_problems(row)
+    if len(problems) != 1:
+        raise ValueError("A case image requires a single fault symptom baseline.")
     (build / "builder.json").write_text(
         json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "row": row})
     )
     session_id = f"case-{key}"
     results = build / "results"
-    problems = row_problems(row)
-    overrides = (
-        nested_inject_map(row) if len(problems) > 1 else dict(row.get("inject") or {})
-    )
     expected = (
         None
         if row.get("root_causes_status") == "unresolved"
         else row.get("root_causes")
     )
     timings: dict[str, float] = {}
+    fib = None
     with TrialLab(variant_for_row(row), trial_key=session_id, owner=str(build)) as lab:
         assert lab.image is not None
         lab.attach(
@@ -160,15 +172,20 @@ def _build_case(build: Path, key: str, row: dict[str, Any]) -> None:
         )
         try:
             started = time.monotonic()
+            baseline = _client().symptom_baseline(session_id, task=row)
+            if not baseline.get("ok"):
+                raise RuntimeError(f"Healthy symptom baseline failed: {baseline}")
             inject_failure(
                 problem_names=problems,
                 session_id=session_id,
-                param_overrides=overrides,
+                param_overrides=dict(row.get("inject") or {}),
                 expected_root_causes=expected,
             )
             timings["inject_sec"] = round(time.monotonic() - started, 1)
             started = time.monotonic()
             vm = Firecracker(lab.dir, firecracker_binary())
+            if fib_verification_enabled():
+                fib = capture_guest_fib(lab.dir / VSOCK, session_id)
             vm.snapshot("case.state", "case.mem")
             timings["snapshot_sec"] = round(time.monotonic() - started, 1)
             started = time.monotonic()
@@ -192,6 +209,8 @@ def _build_case(build: Path, key: str, row: dict[str, Any]) -> None:
                 "session_id": session_id,
                 "problem": row.get("problem"),
                 "variant": variant_for_row(row),
+                "has_symptom_baseline": True,
+                **({"fib": fib} if fib is not None else {}),
                 "diff_pages": sizes["pages"],
                 "diff_bytes": sizes["bytes"],
                 **timings,

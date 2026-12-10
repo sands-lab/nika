@@ -6,6 +6,7 @@ from typing import Any
 
 from nika.net_env.p4_dc_gateway.topology_model import (
     CLIENT_ACCESS_MTU,
+    INT_MIRROR_PORT,
     CONN_TABLE_CAPACITY,
     CONNECTION_LEARNING_DELAY_MS,
     P4RUNTIME_PORT,
@@ -93,6 +94,7 @@ def build_gateway_intent(model: GatewayFabricModel) -> dict[str, Any]:
             "device_id": info.device_id,
             "address": f"{info.oob_ip}:{P4RUNTIME_PORT}",
             "telemetry_ip": info.telemetry_ip,
+            "clone_sessions": [{"session_id": 1, "port": INT_MIRROR_PORT}],
             "members": members,
             "groups": groups,
             "ipv4_lpm": routes,

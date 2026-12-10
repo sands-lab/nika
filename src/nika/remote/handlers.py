@@ -251,6 +251,27 @@ def handle_fault_artifact(session_id: str) -> dict[str, Any]:
     return recheck_bound_artifact(session_id)
 
 
+def handle_symptom_baseline(session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Read a failure's healthy symptom baseline before a case image injects it."""
+    from nika.validation.symptom.snapshot import capture_baseline, capture_task_baseline
+
+    if body.get("task") is not None:
+        return capture_task_baseline(session_id, body["task"])
+    return capture_baseline(
+        session_id, str(body["fault"]), dict(body.get("inject") or {})
+    )
+
+
+def handle_symptom(session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Check the symptom of the failure a restored case image carries."""
+    from nika.validation.symptom.snapshot import evaluate_on_snapshot
+
+    meta = SessionStore().get_session(session_id)
+    if meta.get("status") != "running":
+        raise ValueError(f"Session '{session_id}' is not running.")
+    return evaluate_on_snapshot(session_id, str(body["baseline_session"]))
+
+
 def handle_mcp_attach(session_id: str, request: McpAttachRequest) -> McpAttachResponse:
     meta = SessionStore().get_session(session_id)
     if meta.get("status") != "running":
@@ -481,34 +502,117 @@ def handle_session_rebind(
     return SessionRebindResponse(session_id=new_id, session=session_public_dict(new_id))
 
 
-def handle_session_verify(session_id: str) -> dict[str, Any]:
+def handle_session_verify(
+    session_id: str, *, initial_baseline: bool = False
+) -> dict[str, Any]:
     """Verify a running environment before failure injection.
 
-    Protocol recovery requires full checks. Other sessions use the configured depth.
+    Initial baselines and protocol recovery require full checks.
     """
     from nika.net_env.verify import verify_lab_with_retry
+    from nika.telemetry import (
+        PINGMESH,
+        telemetry_for_session,
+        telemetry_ready_timeout,
+        telemetry_running,
+    )
     from nika.workflows.session.close import session_net_env
 
     meta = SessionStore().get_session(session_id)
     if meta.get("status") != "running":
         raise ValueError(f"Session '{session_id}' is not running.")
+    if initial_baseline and bound_injected_problem(session_id) is not None:
+        raise ValueError("Cannot seal an initial baseline with an injected failure")
     bind_session_dir(str(meta["session_dir"]))
     net_env = session_net_env(meta)
     started = time.monotonic()
-    result = verify_lab_with_retry(net_env, full=bool(meta.get("runtime_restored")))
-    verified = result is not None  # None: the scenario has no startup verification
-    outcome = "passed again" if verified else "skipped (no startup verification)"
+    fresh_after = time.time()
+    result = verify_lab_with_retry(
+        net_env, full=initial_baseline or bool(meta.get("runtime_restored"))
+    )
+    observed: dict[str, Any] = {}
+    if PINGMESH in telemetry_for_session(meta):
+        from nika.net_env.probe_intent import ProbeIntent
+        from nika.problems.support.polling import wait_until
+        from nika.service.kathara.prometheus_api import prometheus_query_for
+        from nika.service.lab.host_api import create_host_api
+        from nika.service.pingmesh.baseline import capture_latency_baseline
+        from nika.service.pingmesh.recorded import recorded_mesh
+
+        metadata = meta.get("metadata") or {}
+        plan = metadata.get("telemetry")
+        if not isinstance(plan, dict) or "devices" not in plan:
+            raise RuntimeError("Declared Pingmesh has no deployed telemetry plan.")
+        api = create_host_api(
+            lab_name=meta["lab_name"], backend=resolve_backend(meta), session_meta=meta
+        )
+        intent = ProbeIntent.from_metadata(metadata)
+        runtime = net_env._build_runtime()
+        baselines = None
+        last_scrape = None
+
+        def mesh_ready() -> bool:
+            nonlocal baselines, last_scrape
+            if not telemetry_running(runtime, plan):
+                return False
+            fresh = prometheus_query_for(
+                api, query='min(timestamp(up{job="pingmesh"}))', limit=1
+            )
+            if not (
+                bool(fresh)
+                and isinstance(fresh[0].get("value"), (int, float))
+                and fresh[0]["value"] >= fresh_after
+            ):
+                return False
+            scrape = fresh[0]["value"]
+            if scrape == last_scrape:
+                return False
+            if baselines is None:
+                baselines = capture_latency_baseline(api, meta["session_dir"], intent)
+            mesh = recorded_mesh(api, intent=intent, baselines=baselines)
+            last_scrape = scrape
+            observed.update(mesh)
+            return not observed["anomalies"]
+
+        if not wait_until(mesh_ready, telemetry_ready_timeout(plan), interval_s=5):
+            raise RuntimeError(
+                "Restored Pingmesh is not ready: "
+                f"{observed.get('summary', 'no recorded samples')}"
+            )
+    scenario_verified = result is not None
+    latency = (
+        observed.get("summary", {}).get("latency_status", "unverified")
+        if observed
+        else None
+    )
+    verified = scenario_verified and latency not in ("unverified", "failed")
+    if initial_baseline and scenario_verified:
+        net_env.seal_baseline()
+    outcome = (
+        "passed again"
+        if verified
+        else "ready; latency unverified"
+        if scenario_verified
+        else "skipped (no startup verification)"
+    )
+    checks = dict((result or {}).get("checks") or {})
+    if observed:
+        checks["pingmesh_readiness"] = True
+        checks["pingmesh_latency"] = None if latency == "unverified" else True
     log_event(
         "env_reverify",
         f"Lab verification {outcome} for {meta.get('scenario_name')} "
         f"({meta.get('lab_name')})",
         session_id=session_id,
         verified=verified,
-        checks=(result or {}).get("checks"),
+        checks=checks,
+        latency_status=latency,
         duration_ms=round((time.monotonic() - started) * 1000, 1),
     )
     return {
         "session_id": session_id,
+        "ready": True,
         "verified": verified,
-        "checks": (result or {}).get("checks"),
+        "checks": checks,
+        "pingmesh": observed,
     }

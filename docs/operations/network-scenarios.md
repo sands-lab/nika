@@ -25,14 +25,7 @@ See [SONiC routers on Containerlab](#sonic-routers-on-containerlab) to select SO
 
 ### Concurrency and `--batch-size`
 
-Benchmark runs use two concurrency limits (see [`benchmark` settings](configuration.md#benchmark-settings)), both sliding windows that default to `1`:
-
-- `--batch-size` caps light trials: ``s``/``m`` Kathara cases.
-- `--heavy-batch-size` caps heavy trials: Containerlab, `k8s_lab` / `llmd_lab` / `iosxr_simple_bgp`, and any topo_size ``l`` case.
-
-Heavy and light trials never run at the same time. With the default `--heavy-batch-size 1`, each heavy session runs alone on the host. Raise it only when the host has capacity for several heavy labs at once, for example `--batch-size 8 --heavy-batch-size 4`.
-
-Why heavy labs need a separate cap:
+Concurrent native deployments can exhaust host and backend resources. See [Batch run options](cli-reference.md#batch-run-options) for how NIKA limits concurrent trials.
 
 - `k8s_lab` and `llmd_lab` each run six privileged k3s nodes. Concurrent labs exhaust host inotify capacity and the k3s server exits. `iosxr_simple_bgp` needs the same raised limits. See [Host inotify limits too low](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd).
 - Every lab adds entries to the host's shared neighbor table. Large or concurrent labs overflow the kernel default and drop packets at random. See [Host neighbor table overflows](troubleshooting.md#host-neighbor-table-overflows-large-or-concurrent-labs).
@@ -233,7 +226,7 @@ This benchmark scenario connects one external client to each gateway, fully mesh
 
 The shared v1model pipeline provides IPv4 LPM, five-tuple ActionSelector ECMP, packet and byte counters, fixed INT-MX source and sink processing, four-position SYN and non-SYN counting Bloom filters, per-port ECN thresholds, and queue occupancy.
 
-BMv2 sends packets as fast as its CPU allows, so its egress queue stays empty. Each egress port therefore keeps a virtual queue that drains one packet per 16384 µs (about 61 packets per second) and holds at most 64 packets. The `queue_occupancy` register reports that depth, and ECN marks ECT packets when the depth reaches the port threshold. The virtual queue never drops packets.
+BMv2 sends packets as fast as its CPU allows, so its real egress queue stays shallow. Each egress port therefore keeps a modeled queue that drains one packet per 16384 µs (about 61 packets per second) and holds at most 64 packets. The `queue_occupancy` register stores the modeled depth computed for the last data packet on the port. The pipeline accounts for elapsed drain time when it processes the next packet, so a register read after traffic stops can still show a full queue. The model marks ECT packets with ECN when the depth reaches the port threshold and never drops a packet. Each INT hop reports the modeled depth used for its ECN decision, including the current packet up to the 64-packet cap. `hop_latency` is the BMv2 ingress-to-egress interval in nanoseconds at microsecond resolution.
 
 Each gateway serves the TCP VIP `20.0.0.1:80` as a SilkRoad-style stateful L4 load balancer. A versioned 64-bucket DIP pool picks a backend for a new connection, and a gateway-local agent (`lb_agent.py`) learns the connection about 5 ms after its SYN by pinning the five-tuple to that DIP in the 256-entry `lb_conn_table` (RST, FIN, and idleness remove it). The agent reads its learning delay and connection limit (`max_connections`, 256) from `/etc/lb-agent/config.json`. A connection it cannot pin because the table is full stays mapped by the pool hash alone. The two backends of the VIP (`service_1_1`, `service_1_2`) are meant to be reached through `20.0.0.1:80`. The gateway rewrites the source of a reply to the VIP only for connections it translated, so a client that connects to a backend address directly talks to an ordinary host.
 
@@ -720,20 +713,26 @@ Benchmark releases keep their tasks as published: a task without `traffic:`, suc
 
 ## Telemetry
 
-Agents can investigate an environment with the evidence operators read from monitoring systems: flow records (NetFlow, IPFIX, or sFlow), device metrics (Prometheus), and syslog. Attach any combination of those kinds when you start a session:
+Agents can investigate an environment with the evidence operators read from monitoring systems: flow records (`netflow`: NetFlow, IPFIX, or sFlow), device metrics (`prometheus`), endpoint reachability and latency probes (`pingmesh`), and `syslog`. Start with PingMesh for endpoint probes. Repeat `--telemetry` to add another kind.
 
 ```shell
-uv run nika env run dc_clos -s s --telemetry netflow --telemetry prometheus --telemetry syslog
+uv run nika env run dc_clos -s s --telemetry pingmesh
 ```
 
-The same field belongs on a benchmark YAML row. Save this as `telemetry.yaml` and run it:
+Save the printed `session_id` and use it to close the session after inspecting telemetry.
+
+```shell
+uv run nika session close --session_id "${SESSION_ID:?set to the printed session_id}"
+```
+
+To include telemetry in a benchmark task, add the kinds you need to its `telemetry` list. Save this as `telemetry.yaml` and run it.
 
 ```yaml
 cases:
   - scenario: dc_clos
     topo_size: s
     problem: link_down
-    telemetry: [netflow, prometheus, syslog]
+    telemetry: [pingmesh]
     inject:
       host_name: leaf_1
       intf_name: eth0
@@ -747,13 +746,16 @@ A task with `telemetry` has a different task ID from the same environment and in
 
 | Kind | Collector | Agent tool |
 | --- | --- | --- |
-| `netflow` | `nfcapd` (IPFIX/NetFlow) or `sfcapd` (sFlow) | [`netflow_query`](../agents/mcp-servers.md#netflow-kathara_netflow_mcp_server) |
+| `netflow` | `nfcapd` (IPFIX/NetFlow) or `sfcapd` (sFlow) | [`flow_records`, `flow_top_talkers`](../agents/mcp-servers.md#netflow-kathara_netflow_mcp_server) |
 | `prometheus` | Prometheus | [`prometheus_query`](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server) |
+| `pingmesh` | Prometheus scrapes blackbox exporters on the endpoint probers | [`prometheus_query`](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server) (`probe_success` / `probe_duration_seconds`) |
 | `syslog` | rsyslogd (UDP 514) | [`syslog_query`](../agents/mcp-servers.md#syslog-kathara_syslog_mcp_server) |
 
-NIKA probes each device at runtime and configures only the exporters that device supports. Devices that lack an exporter stay unconfigured. If no device supports a requested kind, the environment still deploys and that collector stays empty. `telemetry_configured` in the session log lists the versions that were found.
+For `netflow`, `prometheus`, and `syslog`, NIKA checks device support at runtime and configures the supported exporters. If no device supports a requested kind, the environment still deploys, but there is no device data for that kind. `telemetry_configured` in the session log lists the versions found.
 
-Records stay empty until devices export traffic, counters, or log lines. Flow records become queryable about 20 seconds after the traffic. Metric names and PromQL live with [`prometheus_query`](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server).
+PingMesh runs active probes between endpoints declared by the environment. Coverage depends on which endpoints have a usable data-plane IPv4 address and support the prober. When the probe budget limits simultaneous coverage, PingMesh rotates through the eligible pairs. See [`prometheus_query`](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server) for probe metrics and PromQL.
+
+Flow records become queryable about 20 seconds after the traffic.
 
 | Platform | `netflow` | `prometheus` | `syslog` |
 | --- | --- | --- | --- |

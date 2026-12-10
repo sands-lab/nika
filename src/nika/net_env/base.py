@@ -54,6 +54,8 @@ class NetworkEnvBase:
     BASELINE_TRAFFIC: ClassVar[dict] = {"pattern": "uniform", "load_mbps": 1.0}
     # Remove deploy-time file copies and align saved configs (see seal_baseline).
     SEAL_BASELINE: ClassVar[bool] = True
+    # Stage an idle local archive batch on every endpoint at deployment.
+    ARCHIVE_JOBS: ClassVar[bool] = False
     """
     Base class for network environments."""
 
@@ -158,7 +160,7 @@ class NetworkEnvBase:
 
         - ``edges``: site edge routers.
         - ``l2_endpoints``: probe-path hosts that anchor L2 (ARP) endpoint
-          faults, preferred first. When absent, any host may be used.
+          faults. When absent, any host may be used.
         """
         hosts = list(self.hosts or [])
         routers = list(self.routers or [])
@@ -346,6 +348,10 @@ class NetworkEnvBase:
         """
         self._ensure_runtime_files()
         deployed = self._build_runtime().deploy()
+        if deployed is not False and self.ARCHIVE_JOBS:
+            from nika.net_env.utils.archive_jobs import prepare_archive_jobs
+
+            prepare_archive_jobs(self._build_runtime(), self.archive_job_hosts())
         if deployed is False or self._has_readiness_verifier():
             return
         import time
@@ -353,6 +359,12 @@ class NetworkEnvBase:
         from nika.runtime.shared.settings import lab_settings
 
         time.sleep(lab_settings().deploy_settle_sec)
+
+    def archive_job_hosts(self) -> list[str]:
+        endpoints = set(self.hosts or [])
+        for hosts in (self.servers or {}).values():
+            endpoints.update(hosts)
+        return sorted(endpoints)
 
     def verify_lab(self) -> dict | None:
         """Return post-deploy verification result, or ``None`` when not implemented."""
@@ -387,7 +399,7 @@ class NetworkEnvBase:
         """Leave no pristine on-disk baseline that a fault could be diffed against.
 
         Drops the backend's deploy-time file copies, saves running configurations
-        on FRR and SR Linux, and refreshes saved-file metadata on their peers.
+        on FRR, SR Linux, and SONiC, and refreshes saved-file metadata on their peers.
         """
         if not self.SEAL_BASELINE:
             return
@@ -419,6 +431,15 @@ class NetworkEnvBase:
         ]
         if srl_routers:
             runtime.lab_api.srl_align_saved_configs(srl_routers, timestamp)
+        sonic_routers = [
+            node
+            for node, identity in self.machine_identities.items()
+            if "sonic" in identity.capabilities
+        ]
+        if sonic_routers:
+            from nika.net_env.utils.sonic.common import align_saved_configs
+
+            align_saved_configs(runtime, sonic_routers, timestamp)
 
     def business_workload(self) -> "BusinessWorkload | None":
         """Always-on traffic of the scenario's users and services.

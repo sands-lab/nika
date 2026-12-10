@@ -1,4 +1,4 @@
-"""Mint the campus_lan lab PKI: the campus CA, CA-signed server certificates, and re-issues.
+"""Issue and verify certificates for the campus_lan lab PKI.
 
 Lab-only. The CA is trusted only inside NIKA lab containers.
 """
@@ -8,12 +8,16 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import ipaddress
+import subprocess
 from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from nika.config import pkg_path
+from nika.problems.endpoint_application.tls_pki import reissue_certificate
 
 
 def _time(text: str) -> dt.datetime:
@@ -46,18 +50,27 @@ def _load_cert(path: Path) -> x509.Certificate:
     return x509.load_pem_x509_certificate(path.read_bytes())
 
 
+def _validity(args: argparse.Namespace) -> tuple[dt.datetime, dt.datetime]:
+    now = dt.datetime.now(dt.UTC)
+    return (
+        _time(args.not_before) if args.not_before else now - dt.timedelta(days=365),
+        _time(args.not_after) if args.not_after else now + dt.timedelta(days=36_500),
+    )
+
+
 def make_ca(args: argparse.Namespace) -> None:
     key = _new_key()
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, args.cn)])
     ski = x509.SubjectKeyIdentifier.from_public_key(key.public_key())
+    not_before, not_after = _validity(args)
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
         .issuer_name(name)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(_time(args.not_before))
-        .not_valid_after(_time(args.not_after))
+        .not_valid_before(not_before)
+        .not_valid_after(not_after)
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .add_extension(
             x509.KeyUsage(
@@ -96,14 +109,19 @@ def issue_server(args: argparse.Namespace) -> None:
         x509.IPAddress(ipaddress.ip_address(i)) for i in args.ip
     ]
     ca_ski = ca_cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+    not_before, not_after = _validity(args)
+    if not args.not_before:
+        not_before = max(not_before, ca_cert.not_valid_before_utc)
+    if not args.not_after:
+        not_after = min(not_after, ca_cert.not_valid_after_utc)
     cert = (
         x509.CertificateBuilder()
         .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, args.cn)]))
         .issuer_name(ca_cert.subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(_time(args.not_before))
-        .not_valid_after(_time(args.not_after))
+        .not_valid_before(not_before)
+        .not_valid_after(not_after)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(
             x509.KeyUsage(
@@ -141,24 +159,45 @@ def reissue(args: argparse.Namespace) -> None:
     """Copy a certificate with a new serial and the given fields changed, signed by the CA."""
     ca_key, ca_cert = _load_key(Path(args.ca_key)), _load_cert(Path(args.ca_cert))
     src = _load_cert(Path(args.cert))
-    if src.issuer != ca_cert.subject:
-        raise SystemExit(f"{args.cert} is not issued by {args.ca_cert}")
-    builder = (
-        x509.CertificateBuilder()
-        .subject_name(src.subject)
-        .issuer_name(src.issuer)
-        .public_key(src.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(
-            _time(args.not_before) if args.not_before else src.not_valid_before_utc
-        )
-        .not_valid_after(
-            _time(args.not_after) if args.not_after else src.not_valid_after_utc
-        )
+    cert = reissue_certificate(
+        src,
+        ca_cert,
+        ca_key,
+        not_before=_time(args.not_before)
+        if args.not_before
+        else src.not_valid_before_utc,
+        not_after=_time(args.not_after) if args.not_after else src.not_valid_after_utc,
     )
-    for ext in src.extensions:
-        builder = builder.add_extension(ext.value, critical=ext.critical)
-    _write_cert(builder.sign(ca_key, hashes.SHA256()), Path(args.out))
+    _write_cert(cert, Path(args.out))
+
+
+def verify_server(args: argparse.Namespace) -> None:
+    ca = _load_cert(args.ca_cert)
+    staged = _load_cert(args.cert)
+    deployed = _load_cert(args.reference_cert)
+
+    if staged.not_valid_before_utc < ca.not_valid_before_utc:
+        raise SystemExit("Server certificate becomes valid before the CA certificate")
+    if staged.not_valid_after_utc > ca.not_valid_after_utc:
+        raise SystemExit("Server certificate expires after the CA certificate")
+
+    try:
+        staged_sans = staged.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName
+        ).value
+        deployed_sans = deployed.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName
+        ).value
+    except x509.ExtensionNotFound as exc:
+        raise SystemExit("Both server certificates must have SANs") from exc
+    if set(staged_sans) != set(deployed_sans):
+        raise SystemExit("Staged SANs differ from the reference server certificate")
+
+    result = subprocess.run(
+        ["openssl", "verify", "-CAfile", args.ca_cert, args.cert], check=False
+    )
+    if result.returncode:
+        raise SystemExit(result.returncode)
 
 
 def main() -> None:
@@ -167,33 +206,46 @@ def main() -> None:
 
     ca = sub.add_parser("ca", help="Create a self-signed CA key and certificate.")
     ca.add_argument("--cn", default="NIKA Campus CA")
-    ca.add_argument("--not-before", required=True)
-    ca.add_argument("--not-after", required=True)
+    ca.add_argument("--not-before")
+    ca.add_argument("--not-after")
     ca.add_argument("--key", required=True)
     ca.add_argument("--cert", required=True)
     ca.set_defaults(func=make_ca)
 
     srv = sub.add_parser("server", help="Issue a CA-signed TLS server certificate.")
-    srv.add_argument("--ca-key", required=True)
-    srv.add_argument("--ca-cert", required=True)
+    srv.add_argument("--ca-key", default=pkg_path("net_env/campus_lan/campus-ca.key"))
+    srv.add_argument("--ca-cert", default=pkg_path("net_env/campus_lan/campus-ca.crt"))
     srv.add_argument("--cn", required=True)
     srv.add_argument("--dns", action="append", default=[])
     srv.add_argument("--ip", action="append", default=[])
-    srv.add_argument("--not-before", required=True)
-    srv.add_argument("--not-after", required=True)
+    srv.add_argument("--not-before")
+    srv.add_argument("--not-after")
     srv.add_argument("--key", required=True, help="Server key to write or reuse.")
     srv.add_argument("--reuse-key", action="store_true")
     srv.add_argument("--cert", required=True)
     srv.set_defaults(func=issue_server)
 
     re = sub.add_parser("reissue", help="Re-issue a certificate with a new serial.")
-    re.add_argument("--ca-key", required=True)
-    re.add_argument("--ca-cert", required=True)
+    re.add_argument("--ca-key", default=pkg_path("net_env/campus_lan/campus-ca.key"))
+    re.add_argument("--ca-cert", default=pkg_path("net_env/campus_lan/campus-ca.crt"))
     re.add_argument("--cert", required=True, help="Certificate to copy.")
     re.add_argument("--not-before")
     re.add_argument("--not-after")
     re.add_argument("--out", required=True)
     re.set_defaults(func=reissue)
+
+    verify = sub.add_parser("verify", help="Verify a staged campus server certificate.")
+    verify.add_argument("--cert", type=Path, required=True)
+    verify.add_argument(
+        "--ca-cert", type=Path, default=pkg_path("net_env/campus_lan/campus-ca.crt")
+    )
+    verify.add_argument(
+        "--reference-cert",
+        type=Path,
+        default=pkg_path("net_env/campus_lan/campus-repository.crt"),
+        help="Deployed server certificate to compare SANs with.",
+    )
+    verify.set_defaults(func=verify_server)
 
     args = parser.parse_args()
     args.func(args)

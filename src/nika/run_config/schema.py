@@ -34,6 +34,7 @@ class RemoteSettings(BaseModel):
 # nika.firecracker.image.vm_memory_mib); ``vm_memory_overrides`` entries take
 # precedence over both.
 DEFAULT_VM_MEMORY_OVERRIDES = {
+    "p4_dc_gateway": "8GiB",
     "dc_clos": "8GiB",
     "k8s_lab": "8GiB",
     "llmd_lab": "8GiB",
@@ -411,6 +412,9 @@ class DiagnosisAccessPolicy(BaseModel):
     tools: list[str] = Field(default_factory=lambda: ["*"])
     node_roles: list[str] = Field(default_factory=lambda: ["*"])
     node_ids: list[str] = Field(default_factory=list)
+    shell_node_roles: list[Literal["host", "server", "service", "controller"]] = Field(
+        default_factory=lambda: ["host", "server", "service", "controller"]
+    )
 
 
 class AgentAccessSettings(BaseModel):

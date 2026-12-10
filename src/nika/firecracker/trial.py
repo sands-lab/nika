@@ -29,6 +29,11 @@ from typing import Any
 from nika.remote.config import RemoteConfig, remote_override
 from nika.firecracker.case import ZDIFF, CaseImage, ensure_case
 from nika.firecracker.config import firecracker_settings
+from nika.firecracker.fib import (
+    capture_guest_fib,
+    compare_fib,
+    fib_verification_enabled,
+)
 from nika.firecracker.image import (
     DAEMON_PORT,
     GATEWAY_PORT,
@@ -47,14 +52,43 @@ from nika.firecracker.vmm import (
     VmmError,
     VsockForwarder,
     firecracker_binary,
-    guest_exec,
     kill_pid_file,
     pid_alive,
     wait_http_ok,
 )
 
 TRIAL_META = "trial.json"
+CASE_SYMPTOM_READY_SEC = 600.0
+LAB_RESTORE_VERIFY_SEC = 2100.0
 _active: TrialLab | None = None
+
+
+def _wait_for_case_symptom(session_id: str, case: CaseImage) -> None:
+    """Wait for the existing combined symptom and artifact check."""
+    from nika.remote.workflows import _client
+
+    if not case.has_symptom_baseline:
+        raise VmmError(f"Case image {case.key} has no healthy symptom baseline")
+    deadline = time.monotonic() + CASE_SYMPTOM_READY_SEC
+    client = _client()
+    result = {"error": "Symptom probe returned no result"}
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            result = client.symptom(
+                session_id, baseline_session=case.session_id, timeout=remaining
+            )
+        except TimeoutError as exc:
+            result = {"error": f"Symptom probe timed out: {exc}"}
+            break
+        if result.get("ok"):
+            return
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(2.0, remaining))
+    raise VmmError(
+        f"Case image {case.key} failed symptom and artifact verification "
+        f"within {CASE_SYMPTOM_READY_SEC:g}s of restore. Last result: {result}"
+    )
 
 
 def trials_dir() -> Path:
@@ -146,6 +180,9 @@ class TrialLab:
             memory=self.image.path / MEMORY,
             uffd_socket=uffd,
         )
+        if server is not None:
+            _wait_prefetch(server, Path(str(uffd) + ".ready"))
+            vm.api("PATCH", "/vm", {"state": "Resumed"})
         self.timings["restore_sec"] = round(time.monotonic() - started, 2)
         uds = self.dir / VSOCK
         try:
@@ -164,8 +201,6 @@ class TrialLab:
                 raise
             log = (self.dir / "uffd.log").read_text(errors="replace").strip()
             raise VmmError(f"{err}; page server log: {log.splitlines()[-1:]}") from err
-        # Snapshot time is stale; align UTC logs before exposing the restored lab.
-        guest_exec(uds, f"date --set=@{time.time():.6f} >/dev/null", timeout=30)
         self.timings["ready_sec"] = round(time.monotonic() - started, 2)
         if server is not None:
             _watch_page_server(server, vm, self.trial_key, self._released)
@@ -204,26 +239,45 @@ class TrialLab:
             session_dir=session_dir,
             restore_runtime=True,
         )
-        if self.case is not None:
-            # The lab carries its failure: check the injected artifact instead.
-            # Right after a restore (several copies at once, a loaded lab) the
-            # check can take much longer than during the agent's run.
-            check = _client().fault_artifact(new_id, timeout=180.0)
-            if not check.get("present"):
-                close_session(session_id=new_id, undeploy=False, status="error")
-                raise VmmError(
-                    f"case image {self.case.key}: injected fault not present "
-                    f"after restore: {check}"
+        fib = None
+        try:
+            if self.case is not None:
+                _wait_for_case_symptom(new_id, self.case)
+            elif firecracker_settings().verify_after_restore:
+                # The saved lab is already sealed. The remote verifier uses a
+                # full health check when rebind recovered transient protocols.
+                try:
+                    check = _client().verify_session(
+                        new_id,
+                        timeout=LAB_RESTORE_VERIFY_SEC,
+                    )
+                except TimeoutError as exc:
+                    raise VmmError(
+                        f"Lab image {self.image.key} readiness check timed out"
+                    ) from exc
+                if not check.get("ready"):
+                    raise VmmError(f"Lab image {self.image.key} is not ready: {check}")
+            if fib_verification_enabled():
+                saved = self.case if self.case else self.image
+                if saved.fib is None:
+                    raise VmmError(f"Image {saved.key} has no saved FIB digest")
+                fib = compare_fib(
+                    saved.fib, capture_guest_fib(self.dir / VSOCK, new_id)
                 )
-        elif firecracker_settings().verify_after_restore:
+            self.timings["attach_sec"] = round(time.monotonic() - started, 2)
+            _record_trial_timings(new_id, self.image, self.timings, self.case, fib)
+            if fib and fib["status"] == "mismatch":
+                changed = ", ".join(fib["changed_routers"])
+                raise VmmError(f"IPv4 FIB mismatch after restore on {changed}")
+        except BaseException as exc:
             try:
-                _client().verify_session(new_id)
-            except BaseException:
-                # As a failed cold start does: leave no running session behind.
                 close_session(session_id=new_id, undeploy=False, status="error")
-                raise
-        self.timings["attach_sec"] = round(time.monotonic() - started, 2)
-        _record_trial_timings(new_id, self.image, self.timings, self.case)
+            except Exception as cleanup_error:  # noqa: BLE001
+                from nika.utils.session_store import SessionStore
+
+                exc.add_note(f"Could not close restored guest session: {cleanup_error}")
+                SessionStore().delete_session(new_id, status="error")
+            raise
         return new_id
 
     def __exit__(self, *exc_info: object) -> None:
@@ -261,6 +315,19 @@ def _start_page_server(
             raise VmmError(f"page server did not start; see {run_dir}/uffd.log")
         time.sleep(0.01)
     return proc
+
+
+def _wait_prefetch(
+    server: subprocess.Popen, ready: Path, *, timeout: float = 600
+) -> None:
+    """Keep the guest paused until its saved working memory is populated."""
+    deadline = time.monotonic() + timeout
+    while not ready.exists():
+        if server.poll() is not None:
+            raise VmmError("page server exited before memory prefetch completed")
+        if time.monotonic() >= deadline:
+            raise VmmError("page server memory prefetch timed out")
+        time.sleep(0.01)
 
 
 def _watch_page_server(
@@ -308,12 +375,18 @@ def gateway_route(sandbox_backend: str | None) -> tuple[str, str | None]:
 
 
 def _record_trial_timings(
-    session_id: str, image: LabImage, timings: dict, case: CaseImage | None = None
+    session_id: str,
+    image: LabImage,
+    timings: dict,
+    case: CaseImage | None = None,
+    fib: dict[str, Any] | None = None,
 ) -> None:
     from nika.utils.logger import log_event
     from nika.utils.session_store import SessionStore
 
     restored = {"image": image.key, **({"case": case.key} if case else {})}
+    if fib is not None:
+        restored["fib_verification"] = fib
     metadata = image.path / META
     if metadata.is_file():
         native_hub = json.loads(metadata.read_text()).get("native_hub")

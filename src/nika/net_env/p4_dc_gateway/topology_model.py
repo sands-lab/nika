@@ -39,6 +39,7 @@ LB_AGENT = "/lb_agent.py"
 LB_AGENT_CONFIG = "/etc/lb-agent/config.json"
 LB_AGENT_STATUS = "/var/lib/lb-agent/status.json"
 # INT collector output, read by the telemetry API and the verification probes.
+INT_MIRROR_PORT = 64
 INT_REPORTS = "/var/lib/int-collector/int_reports.jsonl"
 
 # gateways, spines, leaves, external clients, HTTP services

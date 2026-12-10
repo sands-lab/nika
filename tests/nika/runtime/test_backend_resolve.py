@@ -20,6 +20,17 @@ class BackendResolveTest:
             "nika.agents.sandbox.backend.prepare_configured_sandbox_templates",
             lambda: [],
         )
+        monkeypatch.setattr(
+            "nika.workflows.env.start.apply_telemetry", lambda env, kinds: {}
+        )
+        monkeypatch.setattr(
+            "nika.workflows.env.start._configure_telemetry",
+            lambda *args, **kwargs: None,
+        )
+        monkeypatch.setattr(
+            "nika.workflows.env.start._initialize_pingmesh_latency",
+            lambda *args, **kwargs: None,
+        )
 
     def test_legacy_session_defaults_to_kathara(self) -> None:
         meta = {

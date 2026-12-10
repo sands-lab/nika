@@ -13,8 +13,8 @@ import ipaddress
 import json
 import os
 import queue
-import sys
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
@@ -29,13 +29,7 @@ ACTION_FWD = "ipv4_forward"
 PROFILE = "ecmp_selector"
 COUNTER_INGRESS = "ingress_port_counter"
 COUNTER_EGRESS = "egress_port_counter"
-ELECTION_LOW = 1
 LOG_PATH = "/var/log/p4rt/controller.log"
-
-
-def _die(msg: str, code: int = 1) -> None:
-    print(json.dumps({"ok": False, "error": msg}), file=sys.stderr)
-    raise SystemExit(code)
 
 
 def load_json(path: str) -> Any:
@@ -136,18 +130,20 @@ def decode_prefix(value: bytes, prefix_len: int) -> str:
 
 
 class SwitchClient:
-    def __init__(self, address: str, device_id: int):
+    def __init__(self, address: str, device_id: int, *, primary: bool = True):
         self.address = address
         self.device_id = device_id
+        self.election_id = time.time_ns() if primary else 0
         self.channel = grpc.insecure_channel(address)
         self.stub = p4runtime_pb2_grpc.P4RuntimeStub(self.channel)
         self._requests: queue.Queue = queue.Queue()
         self._arbitration = threading.Event()
-        self._arbitration_error: str | None = None
-        self.stream = self.stub.StreamChannel(self._iter_requests())
-        self._listener = threading.Thread(target=self._listen, daemon=True)
-        self._listener.start()
-        self._become_master()
+        self._arbitration_error: Exception | None = None
+        if primary:
+            self.stream = self.stub.StreamChannel(self._iter_requests())
+            self._listener = threading.Thread(target=self._listen, daemon=True)
+            self._listener.start()
+            self._become_master()
 
     def _iter_requests(self):
         while True:
@@ -162,30 +158,32 @@ class SwitchClient:
                 if msg.HasField("arbitration"):
                     status = msg.arbitration.status
                     if status.code != 0:
-                        self._arbitration_error = (
+                        self._arbitration_error = RuntimeError(
                             f"arbitration lost: code={status.code} {status.message}"
                         )
                     self._arbitration.set()
         except grpc.RpcError as exc:
-            self._arbitration_error = str(exc)
+            self._arbitration_error = exc
             self._arbitration.set()
 
     def _become_master(self) -> None:
         req = p4runtime_pb2.StreamMessageRequest()
         req.arbitration.device_id = self.device_id
         req.arbitration.election_id.high = 0
-        req.arbitration.election_id.low = ELECTION_LOW
+        req.arbitration.election_id.low = self.election_id
         self._requests.put(req)
         if not self._arbitration.wait(timeout=10):
             raise TimeoutError(f"P4Runtime arbitration timeout on {self.address}")
         if self._arbitration_error:
-            raise RuntimeError(self._arbitration_error)
+            raise self._arbitration_error
 
     def set_pipeline(self, p4info: p4info_pb2.P4Info, device_config: bytes) -> None:
+        if not self.election_id:
+            raise RuntimeError("P4Runtime writes require a primary connection")
         req = p4runtime_pb2.SetForwardingPipelineConfigRequest()
         req.device_id = self.device_id
         req.election_id.high = 0
-        req.election_id.low = ELECTION_LOW
+        req.election_id.low = self.election_id
         req.action = p4runtime_pb2.SetForwardingPipelineConfigRequest.VERIFY_AND_COMMIT
         req.config.p4info.CopyFrom(p4info)
         req.config.p4_device_config = device_config
@@ -213,10 +211,12 @@ class SwitchClient:
         }
 
     def write(self, updates: list[p4runtime_pb2.Update], atomic: int) -> None:
+        if not self.election_id:
+            raise RuntimeError("P4Runtime writes require a primary connection")
         req = p4runtime_pb2.WriteRequest()
         req.device_id = self.device_id
         req.election_id.high = 0
-        req.election_id.low = ELECTION_LOW
+        req.election_id.low = self.election_id
         req.atomicity = atomic
         req.updates.extend(updates)
         self.stub.Write(req, timeout=30)
@@ -447,6 +447,10 @@ def describe_update(index: P4InfoIndex, update: p4runtime_pb2.Update) -> str:
         item = entity.action_profile_group
         members = [int(m.member_id) for m in item.members]
         return f"{kind} action_profile_group group_id={item.group_id} members={members}"
+    if entity.HasField("packet_replication_engine_entry"):
+        session = entity.packet_replication_engine_entry.clone_session_entry
+        ports = [r.egress_port for r in session.replicas]
+        return f"{kind} clone_session session_id={session.session_id} ports={ports}"
     entry = entity.table_entry
     names = {int(t.preamble.id): t for t in index.p4info.tables}
     table = names.get(int(entry.table_id))
@@ -504,7 +508,7 @@ def controller_write(
     stamp = _now()
     lines = [
         f"{stamp} Write device={device} device_id={client.device_id} "
-        f"election_id={ELECTION_LOW} atomicity={atomicity} "
+        f"election_id={client.election_id} atomicity={atomicity} "
         f"updates={len(updates)} failed={failed}"
     ]
     for position, (update, status) in enumerate(zip(updates, statuses)):
@@ -518,8 +522,8 @@ def controller_write(
     return statuses
 
 
-def connect(switch: dict[str, Any]) -> SwitchClient:
-    return SwitchClient(switch["address"], int(switch["device_id"]))
+def connect(switch: dict[str, Any], *, primary: bool = True) -> SwitchClient:
+    return SwitchClient(switch["address"], int(switch["device_id"]), primary=primary)
 
 
 def apply_switch(
@@ -538,6 +542,12 @@ def apply_switch(
         ]
     )
     updates = [member_entity(index, m) for m in switch["members"]]
+    for session in switch.get("clone_sessions", []):
+        update = p4runtime_pb2.Update(type=p4runtime_pb2.Update.INSERT)
+        clone = update.entity.packet_replication_engine_entry.clone_session_entry
+        clone.session_id = session["session_id"]
+        clone.replicas.add(egress_port=session["port"], instance=1)
+        updates.append(update)
     updates.extend(group_entity(index, g) for g in switch["groups"])
     updates.extend(lpm_entity(index, e) for e in switch["ipv4_lpm"])
     failed = [
@@ -795,7 +805,10 @@ def observed_switch(client: SwitchClient, index: P4InfoIndex) -> dict[str, Any]:
         "counters": counters,
         "registers": registers,
         "runtime_config": runtime_config,
-        "arbitration": {"master": True, "election_id": ELECTION_LOW},
+        "arbitration": {
+            "master": bool(client.election_id),
+            "election_id": client.election_id,
+        },
     }
 
 
@@ -887,6 +900,28 @@ def cmd_apply(args: argparse.Namespace) -> None:
         raise SystemExit(2)
 
 
+def cmd_probe(args: argparse.Namespace) -> None:
+    """Distinguish a reachable management controller from an unavailable switch."""
+    intent = load_json(args.intent)
+    switch = intent["switches"][args.switch]
+    channel = grpc.insecure_channel(switch["address"])
+    request = p4runtime_pb2.GetForwardingPipelineConfigRequest(
+        device_id=int(switch["device_id"])
+    )
+    request.response_type = p4runtime_pb2.GetForwardingPipelineConfigRequest.COOKIE_ONLY
+    result = {"controller_reachable": True, "switch": args.switch, "reachable": False}
+    try:
+        p4runtime_pb2_grpc.P4RuntimeStub(channel).GetForwardingPipelineConfig(
+            request, timeout=3
+        )
+        result["reachable"] = True
+    except grpc.RpcError as exc:
+        result["status"] = exc.code().name
+    finally:
+        channel.close()
+    print(json.dumps(result))
+
+
 def cmd_read(args: argparse.Namespace) -> None:
     intent = load_json(args.intent)
     p4info = load_p4info(args.p4info)
@@ -898,7 +933,7 @@ def cmd_read(args: argparse.Namespace) -> None:
     summary = {}
     for name in names:
         switch = intent["switches"][name]
-        client = connect(switch)
+        client = connect(switch, primary=False)
         try:
             observed = observed_switch(client, index)
             payload[name] = observed
@@ -970,7 +1005,7 @@ def cmd_read_table(args: argparse.Namespace) -> None:
             )
         )
         return
-    client = connect(intent["switches"][args.switch])
+    client = connect(intent["switches"][args.switch], primary=False)
     try:
         rows = table_rows(client, index, args.table)
     finally:
@@ -986,7 +1021,7 @@ def cmd_counters(args: argparse.Namespace) -> None:
     payload = {}
     summary = {}
     for name in names:
-        client = connect(intent["switches"][name])
+        client = connect(intent["switches"][name], primary=False)
         try:
             observed = observed_switch(client, index)
             payload[name] = observed["counters"]
@@ -1025,7 +1060,9 @@ def cmd_delete_lpm(args: argparse.Namespace) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="P4Runtime fabric manager", fromfile_prefix_chars="@"
+        prog="p4rt_exec",
+        description="P4Runtime fabric manager",
+        fromfile_prefix_chars="@",
     )
     parser.add_argument("--intent", default="/tmp/p4_fabric/intent.json")
     parser.add_argument("--p4info", default="/tmp/p4_fabric/fabric.p4info.txt")
@@ -1040,6 +1077,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_delete.add_argument("--switch", required=True)
     p_delete.add_argument("--prefix", required=True)
     p_delete.set_defaults(func=cmd_delete_lpm)
+
+    p_probe = sub.add_parser("probe")
+    p_probe.add_argument("--switch", required=True)
+    p_probe.set_defaults(func=cmd_probe)
 
     p_read = sub.add_parser("read")
     selection = p_read.add_mutually_exclusive_group()
@@ -1061,7 +1102,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
-    args.func(args)
+    try:
+        args.func(args)
+    except (grpc.RpcError, TimeoutError) as exc:
+        result = {"ok": False, "command": args.cmd, "switch": args.switch}
+        if isinstance(exc, grpc.RpcError):
+            result.update(status=exc.code().name, error=exc.details())
+        else:
+            result.update(status="DEADLINE_EXCEEDED", error=str(exc))
+        print(json.dumps(result))
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

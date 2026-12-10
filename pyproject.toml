@@ -43,6 +43,7 @@ dependencies = [
     "uvicorn>=0.47.0,<0.48",
     "zstandard>=0.25.0,<0.26",
     "prometheus-client>=0.26.0,<1",
+    "scipy>=1.13,<2",
 ]
 
 [project.optional-dependencies]
@@ -78,7 +79,7 @@ include = ["nika*", "agent*"]
 "nika.net_env.isp.topologies" = ["*.xml", "*.graphml"]
 "nika.net_env.k8s_lab" = ["lab.conf", "*.startup", "*/etc/**/*", "*/k8s/*.yaml", "shared/*.yaml"]
 "nika.net_env.llmd_lab" = ["lab.conf", "*.startup", "*/etc/**/*", "*/k8s/*.yaml"]
-"nika.net_env.campus_lan" = ["nginx.conf", "rendered/*/*"]
+"nika.net_env.campus_lan" = ["nginx.conf", "*.crt", "*.key", "rendered/*/*"]
 "nika.net_env.dc_clos" = ["rendered/*/*"]
 "nika.net_env.enterprise_branch" = ["rendered/*/*"]
 "nika.net_env.isp" = ["rendered/*/*/*"]

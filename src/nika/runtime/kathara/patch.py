@@ -8,6 +8,8 @@ import threading
 from collections.abc import Iterator
 from typing import Optional
 
+from nika.runtime.shared.containers import patch_closed_pool_return
+
 _logger = logging.getLogger(__name__)
 
 
@@ -130,5 +132,85 @@ def patch_kathara_privileged_without_root() -> None:
     DockerMachine.create = create  # type: ignore[method-assign]
 
 
+patch_closed_pool_return()
 patch_kathara_file_conversion()
 patch_kathara_privileged_without_root()
+
+
+def patch_kathara_exec_output() -> None:
+    """Preserve binary output while recognizing OCI missing-binary errors."""
+    from Kathara.exceptions import MachineBinaryError
+    from Kathara.manager.docker.DockerMachine import DockerMachine, OCI_RUNTIME_RE
+    from docker.errors import APIError
+
+    if getattr(DockerMachine._exec_run, "_nika_exec_output", False):
+        return
+
+    def exec_run(
+        self,
+        container,
+        cmd,
+        stdout=True,
+        stderr=True,
+        stdin=False,
+        tty=False,
+        privileged=False,
+        user="",
+        detach=False,
+        stream=False,
+        socket=False,
+        environment=None,
+        workdir=None,
+        demux=False,
+    ):
+        response = self.client.api.exec_create(
+            container.id,
+            cmd,
+            stdout=stdout,
+            stderr=stderr,
+            stdin=stdin,
+            tty=tty,
+            privileged=privileged,
+            user=user,
+            environment=environment,
+            workdir=workdir,
+        )
+        try:
+            output = self.client.api.exec_start(
+                response["Id"],
+                detach=detach,
+                tty=tty,
+                stream=stream,
+                socket=socket,
+                demux=demux,
+            )
+        except APIError as error:
+            match = OCI_RUNTIME_RE.search(error.explanation)
+            if match:
+                raise MachineBinaryError(
+                    match.group(3) or match.group(4), container.labels["name"]
+                ) from error
+            raise
+        inspection = self.client.api.exec_inspect(response["Id"])
+        exit_code = inspection["ExitCode"]
+        # Docker reports PID zero when OCI failed before starting the process.
+        # A started command may print the same error about a nested container.
+        if exit_code and inspection.get("Pid") == 0 and not (socket or stream):
+            stdout_output = output[0] if demux and output else output
+            if isinstance(stdout_output, bytes):
+                stdout_output = stdout_output.decode(errors="replace")
+            if stdout_output and (match := OCI_RUNTIME_RE.search(stdout_output)):
+                raise MachineBinaryError(
+                    match.group(3) or match.group(4), container.labels["name"]
+                )
+        return {
+            "exit_code": None if socket or stream else exit_code,
+            "Id": response["Id"],
+            "output": output,
+        }
+
+    exec_run._nika_exec_output = True
+    DockerMachine._exec_run = exec_run
+
+
+patch_kathara_exec_output()

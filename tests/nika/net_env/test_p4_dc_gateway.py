@@ -114,7 +114,11 @@ def test_burst_and_telemetry_share_five_tuple_flow_id() -> None:
     )
 
 
-def test_telemetry_query_aligns_unix_second_event_times(monkeypatch) -> None:
+def test_telemetry_query_aligns_unix_second_event_times(tmp_path, monkeypatch) -> None:
+    import subprocess
+
+    from nika.service.kathara import telemetry_api
+
     api = KatharaTelemetryAPI.__new__(KatharaTelemetryAPI)
     api.lab = SimpleNamespace(name="p4_dc_gateway_a1b2c3")
     row = {
@@ -122,13 +126,31 @@ def test_telemetry_query_aligns_unix_second_event_times(monkeypatch) -> None:
         "flow_id": "flow-a",
         "hop_sequence": [],
     }
-    # The query reads the collector clock first, then the report lines.
-    collector_now_ns = 1_750_000_010_000_000_000
-    monkeypatch.setattr(
-        api,
-        "exec_cmd",
-        lambda *_args, **_kwargs: f"{collector_now_ns}\n{json.dumps(row)}",
+    reports = tmp_path / "reports.jsonl"
+    reports.write_text(
+        "\n".join(
+            json.dumps(record)
+            for record in [
+                row,
+                {
+                    **row,
+                    "packet_timestamp": 1_750_000_002_000_000_000,
+                    "packet_id": "later",
+                },
+                {**row, "flow_id": "another-flow"},
+            ]
+        )
+        + "\n"
     )
+    monkeypatch.setattr(telemetry_api, "INT_REPORTS", str(reports))
+
+    def execute(host, command, *, timeout):
+        assert host == "collector" and timeout == 20
+        return subprocess.run(
+            ["sh", "-c", command], capture_output=True, text=True, check=True
+        ).stdout
+
+    monkeypatch.setattr(api, "exec_cmd", execute)
     assert api.int_query_telemetry(
         "1750000000", end_time="1750000001", flow_id="flow-a"
     ) == [row]
@@ -169,7 +191,11 @@ def test_gateway_client_access_ports_have_lower_mtu() -> None:
 def test_p4_mcp_servers_expose_only_live_interfaces() -> None:
     from nika.mcp.servers.kathara import bmv2_server, telemetry_server
 
-    assert set(bmv2_server.mcp._tool_manager._tools) == {"p4rt_exec"}
+    assert set(bmv2_server.mcp._tool_manager._tools) == {
+        "p4rt_exec",
+        "lb_get_state",
+        "bmv2_get_ports",
+    }
     assert set(telemetry_server.mcp._tool_manager._tools) == {"int_query_telemetry"}
 
 

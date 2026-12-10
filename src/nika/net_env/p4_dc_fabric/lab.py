@@ -10,9 +10,13 @@ from Kathara.manager.Kathara import Kathara, Machine
 from Kathara.model.Lab import Lab
 
 from nika.net_env.clos.requirements import communication_contract
+from nika.net_env.utils.static_http import static_http_commands
 from nika.net_env.base import NetworkEnvBase, ProbePath
 from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER, MANAGER_DIR
 from nika.net_env.p4_dc_fabric.topology_model import (
+    ENDPOINT_PORT_RATE,
+    ENDPOINT_PORT_BURST,
+    ENDPOINT_QUEUE_LIMIT,
     BASE_IMAGE,
     FABRIC_CONTROLLER_IMAGE,
     FABRIC_MGR_OOB_IP,
@@ -70,7 +74,12 @@ class HostMeta:
 
 
 def _switch_startup(
-    ports: list, device_id: int, oob_eth: int, oob_ip: str
+    ports: list,
+    device_id: int,
+    oob_eth: int,
+    oob_ip: str,
+    *,
+    extra_interfaces: str = "",
 ) -> list[str]:
     cmds = [
         "sysctl -w net.ipv6.conf.all.disable_ipv6=1 || true",
@@ -82,10 +91,15 @@ def _switch_startup(
         eth = port.name
         cmds.append(f"ip link set {eth} address {port.mac}")
         cmds.append(f"ip link set {eth} up")
+        if port.role in {"host", "client", "service"}:
+            cmds.append(
+                f"tc qdisc replace dev {eth} root tbf rate {ENDPOINT_PORT_RATE} "
+                f"burst {ENDPOINT_PORT_BURST} limit {ENDPOINT_QUEUE_LIMIT}"
+            )
         port_args.append(f"-i {port.bmv2_port}@{eth}")
     cmds.append(f"ip addr add {oob_ip}/16 dev eth{oob_eth}")
     cmds.append(f"ip link set eth{oob_eth} up")
-    iface = " ".join(port_args)
+    iface = " ".join([*port_args, extra_interfaces]).strip()
     cmds.append(
         f"simple_switch_grpc {iface} --device-id {device_id} "
         f"--no-p4 -- --grpc-server-addr 0.0.0.0:9559 >/dev/null 2>&1 &"
@@ -97,6 +111,7 @@ def _switch_startup(
 
 
 class P4DcFabric(NetworkEnvBase):
+    ARCHIVE_JOBS = True
     build_model = staticmethod(build_clos_fabric_model)
     L2_CAPABILITIES = frozenset()
     LAB_NAME = "p4_dc_fabric"
@@ -123,7 +138,7 @@ class P4DcFabric(NetworkEnvBase):
             Per-leaf rack prefix 10.0.<leaf>.0/24 with virtual gateway MAC {VIRTUAL_ROUTER_MAC}.
             BMv2 simple_switch_grpc; OOB control network 172.31.0.0/16;
             IPv4 LPM + ActionSelector ECMP programmed from one topology model.
-            Each leaf hosts one nginx web server (web_<leaf>, 10.0.<leaf>.11) and
+            Each leaf hosts one static HTTP server (web_<leaf>, 10.0.<leaf>.11) and
             client hosts. Clients load pages and small objects from the web
             servers all the time and download large.bin ({LARGE_OBJECT_MB} MB)
             from one of them every few minutes. web_{QUERY_LEAF} also runs a
@@ -219,7 +234,9 @@ class P4DcFabric(NetworkEnvBase):
                         [
                             *web_content_commands(LARGE_OBJECT_MB),
                             f"echo 'p4_dc_fabric web_{leaf_id}' > /var/www/html/index.html",
-                            "nginx || service nginx start || true",
+                            *static_http_commands(
+                                host_meta.machine, docroot="/var/www/html"
+                            ),
                         ]
                     )
                 host_meta.eth_index += 1

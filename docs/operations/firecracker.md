@@ -39,20 +39,17 @@ labs give the same scores as native ones with the mock agent; with a real agent,
 scores differed on some tasks in both directions (see
 [Compatibility and scores](#compatibility-and-scores)).
 
-Firecracker execution needs:
+All Firecracker runs need:
 
 * Linux on x86-64 with KVM, on bare metal or in a VM. Labs that run VMs
   themselves (RouterOS) do not work in a VM inside another VM.
 * A btrfs filesystem for the images: about 35 GiB for release 0.2.0's test
   split, plus up to 20 GiB free while images are built. XFS also works, without
   compression, at about 3.5 times the size.
-* Memory to reserve as huge pages: the installer reserves half of the host's
-  memory, which other applications can then no longer use (see
-  [Huge pages and disk](#huge-pages-and-disk)).
 
-Stay with native execution for a single run of a few tasks, where each
-environment would be deployed once anyway, or on a host without KVM, the
-disk or the memory to reserve as huge pages.
+The default huge-page mode also needs reserved huge pages and access to `/dev/userfaultfd` (Linux 6.1 or newer). Case images need `/dev/userfaultfd` even with `huge_pages: false`. Ordinary lab-image restores with `huge_pages: false` and `case_images: false` use file-backed 4 KiB pages and can run without either resource. See [Huge pages](#huge-pages) for restore behavior and [Huge pages and disk](#huge-pages-and-disk) for sizing.
+
+Stay with native execution for a single run of a few tasks, where each environment would be deployed once anyway, or on a host that lacks KVM or space for the images.
 [Performance reference](#performance-reference) has the measurements per
 environment, including build time, disk use and break-even point.
 
@@ -75,7 +72,7 @@ The installer makes these changes, which persist across reboots:
 |---|---|
 | KVM access | Adds you to the group that owns `/dev/kvm`. |
 | Huge pages | Reserves half of the host's memory as 2 MiB huge pages, now and at boot (`/etc/sysctl.d/99-nika-hugepages.conf`), or keeps a larger reservation the host already has. |
-| userfaultfd | Gives the `kvm` group access to `/dev/userfaultfd` (`/etc/udev/rules.d/99-nika-userfaultfd.rules`). The page server that restores copies onto huge pages uses it. |
+| userfaultfd | Gives the `kvm` group access to `/dev/userfaultfd` (`/etc/udev/rules.d/99-nika-userfaultfd.rules`) when the host kernel exposes it (requires Linux 6.1 or newer). NIKA requires `/dev/userfaultfd` for huge-page and case-image restores. |
 | Firecracker root | Mounts a btrfs loop file, `runtime/firecracker.img`, at `runtime/firecracker` through `/etc/fstab`, unless the root is already on btrfs or XFS. It installs `btrfs-progs` with apt when `mkfs.btrfs` is missing. |
 | Kathara network plugin | Installs it in the host's Docker. The base image copies it, with the runtime images and the k8s and Helm caches that the installer prepares, because the VM has no network of its own. |
 | Run config | Sets `nika.execution.mode: firecracker` in `config/nika.yaml`. |
@@ -93,7 +90,7 @@ virtualization; the installer checks it and tells you when it is off.
 
 ### Huge pages and disk
 
-Every running copy holds its VM memory in huge pages, and the reserved memory is
+With `huge_pages: true`, every running copy holds its VM memory in huge pages, and the reserved memory is
 unavailable to everything else. A copy uses huge pages only for the memory its
 lab uses (`nika firecracker list` shows it per lab image: about 1 GiB for small
 Kathara labs, 2–5 GiB for ISP, k8s and SR Linux labs), but it can grow to its
@@ -133,7 +130,7 @@ the installer.
 Every lab image starts from a base image (Ubuntu with Docker, NIKA and this
 host's runtime images, plus the router images it has: RouterOS and Cisco XRd
 (see [Prepare vendor images](installation.md#prepare-vendor-images)) and the
-SONiC virtual switch that `nika images prepare` downloads). The first
+SONiC virtual switch that `nika images prepare` pulls and tags). The first
 Firecracker run builds it, which takes about 20 minutes, and later runs rebuild
 it when this host's runtime images or Kathara plugins, or NIKA's base image
 setup, change. Other code changes do not: lab images receive the current
@@ -176,21 +173,11 @@ the runner schedules for that:
 
 ### Huge pages
 
-Firecracker execution needs huge pages (`huge_pages: true`, the default). VM
-memory uses the 2 MiB huge pages reserved in
-[host setup](#set-up-the-host-once), and a page server
-(`nika.firecracker.uffd`) copies the memory the lab uses into each copy right after
-the restore (well under a second for a small lab). Restored labs run at full
-speed at once: `dc_clos -s s` passes its verification again 4 s after a restore,
-against 25–44 s without huge pages, and image builds are about twice as fast.
-Every running copy needs its own huge pages for the memory its lab uses.
+Firecracker uses huge pages by default (`huge_pages: true`). VM memory uses the 2 MiB huge pages reserved in [host setup](#set-up-the-host-once). With huge pages or a case image, a page server preloads saved memory and any case-image changes before Firecracker resumes the guest. Sparse pages load on first access. The first restore may read the memory image from disk. Later restores can use the host's page cache.
 
-`huge_pages: false` remains for experiments only. Copies then run on 4 KiB
-pages, and every page a lab touches after a restore costs a separate fault,
-which is expensive on hosts that are themselves VMs. Lab daemons can miss their
-watchdog deadlines (for example FRR's `watchfrr` exits), and with case images,
-where each copy receives its own memory from the page server, a `docker exec`
-in the lab takes 7–9 s while several copies restore at once.
+Each running copy needs its own huge pages for the memory it uses.
+
+With `huge_pages: false`, ordinary lab-image restores use file-backed 4 KiB pages. Loading touched pages after restore can slow startup, especially on hosts that are themselves VMs. Lab daemons such as FRR's `watchfrr` can miss watchdog deadlines. Case-image restores still use the page server to preload memory. Both huge-page restores and case-image restores require `/dev/userfaultfd`.
 
 ### VM size
 
@@ -245,33 +232,31 @@ Case images change how trials start:
   repeating the startup verification, and fails if it is not.
 * Healthy tasks restore the lab image as before.
 
-The restore times above assume the lab image's memory is in the page cache,
-which is usual because trials of one environment variant run together. The first
-restore of a variant reads that memory from disk: 10–40 s for most labs and
-about 100 s for `isp_pdh` (15 GiB).
-
 ## What changes in a trial
 
 * A trial's results directory has the same files as a native trial, plus:
-  * `image.nika.jsonl`: the image build's events;
+  * `image.nika.jsonl`: events from the image build and the restore before trial rebinding.
   * `run.json` → `firecracker`: restore timings and the lab image used.
   * `env_stop` records that the lab was discarded with its VM copy;
     `failures_ended` and `session_cleared` come from the VM.
-* Restored environment images resume transient protocols before failure injection. In `enterprise_branch`, Linux WireGuard edges retain their peers and running configuration while renegotiating session keys. Linux invalidates old sending keys when the VM generation changes. NIKA briefly suppresses handshake initiations at one end of each tunnel to prevent simultaneous retries from colliding, then removes its temporary rules. RouterOS peers keep their restored state, and NIKA records unsupported recovery in the environment logs.
-* Environments with protocol recovery pass full environment verification; other environments use the configured [`nika.runtime_validation.depth`](configuration.md#runtime-validation). Set `verify_after_restore: false` to skip verification. Protocol recovery still runs. [Case images](#case-images-optional) preserve their injected state, run protocol recovery, then check that the injected failure remains. They skip healthy-environment verification.
+* After restoring a lab image, NIKA resumes transient protocols before failure injection when the lab requires it. In `enterprise_branch`, Linux WireGuard peers renegotiate session keys after restore. RouterOS peers keep their restored state, and NIKA logs `env_restore_unsupported` for those peers in the trial's `image.nika.jsonl`. See the [WireGuard restore implementation](../../src/nika/net_env/enterprise_branch/wireguard.py) for handshake details.
+* A restored lab image passes a readiness check before the trial starts. NIKA runs full environment verification when the restore recovers protocols. If the restore did not require protocol recovery, NIKA uses the configured [`nika.runtime_validation.depth`](configuration.md#runtime-validation). Set `nika.execution.firecracker.verify_after_restore: false` in `config/nika.yaml` to skip the lab image readiness check. Protocol recovery still runs. A [case image](#case-images-optional) is checked for both the injected failure artifact and its observable symptom after protocol recovery.
 * Lab-host events in `nika.jsonl` and `messages.jsonl` carry
   `"origin": "remote"` and stream to the host about once a second.
-* Teardown discards the VM copy instead of undeploying the lab.
+* Teardown discards the VM copy instead of undeploying the environment.
 * Resume, retries, `--case-timeout` and `--batch-size` work as in native runs.
   Copies that a crashed run left behind are deleted when the same results
   directory runs again, or by `nika firecracker clean`.
 
+### Forwarding state
+
+As a debug aid, set `NIKA_FIRECRACKER_VERIFY_FIB=1` when building images and when running trials to compare saved and restored IPv4 route and next-hop state. NIKA captures forwarding information base (FIB) digests for Linux routers running FRR or SONiC and compares them after restore (without sending data-plane traffic). A mismatch fails the restore and identifies the changed routers in `run.json` under `firecracker.fib_verification`.
+
+Enabling FIB verification changes the lab and case image cache keys. The first run with this option can build new images even when the ordinary images are cached.
+
 ### Clock
 
-Before exposing a restored environment, NIKA aligns its UTC clock with the
-restore host. Guest uptime and monotonic protocol timers continue from the saved
-state. `run.json` records any clock difference between the agent and lab hosts
-as `remote_clock_offset_sec`.
+The guest resumes its saved UTC clock without a wall-clock jump to the restore host. Guest uptime and monotonic protocol timers also continue from the saved state. `run.json` records the offset between the agent and lab clocks as `remote_clock_offset_sec`.
 
 * Agent timing metrics use host timestamps only.
 * `nika inspect` shifts lab-host rows onto the host clock, so the timeline stays
@@ -419,8 +404,6 @@ Lab images pay off within the first run for every environment except `isp_pdh` i
   The router VM then spends all its time on timer interrupts, never leaves its
   BIOS, and verification fails. Labs without inner VMs work at any depth. These
   labs are tested on AMD; the Intel (VMX) path is implemented but not tested.
-* **Huge pages are required.** Without them (`huge_pages: false`), restored
-  labs run slowly for their first minute, and much longer when several case
-  images restore at once (see [Huge pages](#huge-pages)).
+* **4 KiB restores can be slower.** See [Huge pages](#huge-pages) for memory loading and `/dev/userfaultfd` requirements.
 * **Only benchmark runs use Firecracker.** `nika env run`, `nika case run` and
   task-mode `nika agent run` still deploy from scratch.

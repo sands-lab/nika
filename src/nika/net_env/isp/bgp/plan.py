@@ -5,6 +5,7 @@ from __future__ import annotations
 import heapq
 from dataclasses import dataclass, replace
 from ipaddress import IPv4Network
+from collections import deque
 from typing import Any, Literal
 
 from nika.net_env.isp.bgp.config import (
@@ -744,3 +745,15 @@ def _inventory(
         ],
         "deny_prefixes": list(deny_prefixes),
     }
+
+
+def as_reachable(as_adj: dict[int, set[int]], source: int) -> set[int]:
+    seen = {source}
+    queue: deque[int] = deque([source])
+    while queue:
+        current = queue.popleft()
+        for neighbor in as_adj.get(current, ()):
+            if neighbor not in seen:
+                seen.add(neighbor)
+                queue.append(neighbor)
+    return seen

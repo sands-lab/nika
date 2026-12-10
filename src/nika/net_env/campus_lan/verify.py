@@ -25,7 +25,6 @@ WEB_SERVER = "web_server_0"
 LOAD_BALANCER = "load_balancer"
 
 HOST_GATEWAY = "10.1.1.1"
-HOST_STATIC_IP = "10.1.1.2"
 HOST_PEER_STATIC_IP = "10.2.1.2"
 DNS_SERVER_IP = "10.200.0.2"
 WEB0_IP = "10.200.0.3"
@@ -142,11 +141,6 @@ def _dist_gateway_configured(
 def _host_has_ipv4(runtime: LabRuntime, host: str = PROBE_HOST) -> bool:
     output = runtime.exec(host, "ip -4 -o addr show dev eth0", timeout=10)
     return "inet " in output
-
-
-def _host_static_ip_ok(runtime: LabRuntime, host: str = PROBE_HOST) -> bool:
-    output = runtime.exec(host, "ip -4 -o addr show dev eth0", timeout=10)
-    return HOST_STATIC_IP in output
 
 
 def _host_dhcp_ip_ok(runtime: LabRuntime, host: str = PROBE_HOST) -> bool:

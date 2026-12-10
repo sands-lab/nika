@@ -13,13 +13,12 @@ from typing import ClassVar
 from nika.config import clab_workdir
 from nika.net_env.base import ProbePath
 from nika.net_env.utils.containerlab.base import ContainerlabNetworkEnv
+from nika.net_env.utils.sonic.deploy import SonicDeployMixin
 from nika.runtime.containerlab import render_topology
 from nika.runtime.containerlab.parse import parse_clab_topology
 from nika.runtime.spec import LabSpec
 from nika.net_env.utils.sonic.common import (
     KIND as SONIC_KIND,
-    activate_sonic_routers,
-    ensure_sonic_image,
     sonic_port,
 )
 from nika.net_env.utils.sonic.render import (
@@ -28,10 +27,9 @@ from nika.net_env.utils.sonic.render import (
     translate_frr_design,
     write_node_files as write_sonic_node_files,
 )
-from nika.utils.dependencies import require_gnmic
 
 
-class ContainerlabMin3Clos(ContainerlabNetworkEnv):
+class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
     ROUTING_PARAMETER_KINDS = frozenset({"bgp_exports"})
     ROUTING_MODELS = frozenset({"srl-bgp"})
     # ref: https://containerlab.dev/lab-examples/min-clos/
@@ -257,25 +255,6 @@ class ContainerlabMin3Clos(ContainerlabNetworkEnv):
         from nika.net_env.isp.containerlab.lab import LINUX_IMAGE
 
         return {LINUX_IMAGE}
-
-    def deploy(self) -> None:
-        if self.sonic:
-            ensure_sonic_image()
-        else:
-            require_gnmic()
-        self._ensure_docker_images()
-        already_existed = self.lab_exists()
-        super().deploy()
-        if already_existed:
-            return
-        if self.sonic:
-            activate_sonic_routers(
-                self._build_runtime(),
-                {name: r.daemons for name, r in self.sonic_routers.items()},
-            )
-        else:
-            self._wait_for_gnmi()
-        self._run_setup()
 
     def _gnmi_ready(self, mgmt_ipv4: str) -> bool:
         result = subprocess.run(

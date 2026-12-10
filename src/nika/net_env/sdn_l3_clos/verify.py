@@ -19,10 +19,10 @@ from nika.net_env.sdn_l3_clos.topology_model import (
     gateway_ip,
 )
 from nika.net_env.verify import (
+    sparse_cross_rack_http,
     build_lab_verify_result,
     exec_or_empty,
     host_has_ipv4,
-    http_ok,
     link_up,
     nodes_deployed,
     ping_ok,
@@ -131,16 +131,6 @@ def _sparse_cross_rack_ping(runtime: LabRuntime, model: ClosFabricModel) -> bool
     if src.leaf_id == dst.leaf_id and len(webs) > 1:
         dst = webs[1]
     return ping_ok(runtime, src.name, dst.ip)
-
-
-def _sparse_cross_rack_http(runtime: LabRuntime, model: ClosFabricModel) -> bool:
-    clients = model.client_endpoints()
-    webs = model.web_endpoints()
-    if not clients or not webs:
-        return False
-    src = clients[0]
-    dst = next((w for w in webs if w.leaf_id != src.leaf_id), webs[0])
-    return http_ok(runtime, src.name, f"http://{dst.ip}/")
 
 
 def _collect(runtime, model, *, full):
@@ -265,7 +255,7 @@ def verify_sdn_l3_clos_lab(
         ),
         "same_rack_ping": _same_rack_ping(runtime, model),
         "cross_rack_ping": _sparse_cross_rack_ping(runtime, model),
-        "cross_rack_http": _sparse_cross_rack_http(runtime, model),
+        "cross_rack_http": sparse_cross_rack_http(runtime, model),
     }
     runtime = runtime.merged(
         collect_verify_commands(

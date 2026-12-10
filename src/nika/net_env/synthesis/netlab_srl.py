@@ -15,6 +15,53 @@ from nika.net_env.synthesis.parameters import RoutingParameters
 from nika.net_env.synthesis.srl_updates import srl_config_document
 
 
+def _ospf_interfaces(document, node):
+    """Bind the committed SR Linux OSPFv2 instance to its routed interfaces."""
+    (instance,) = document["srl_nokia-network-instance:network-instance"]
+    processes = instance["protocols"].get("srl_nokia-ospf:ospf", {}).get("instance", ())
+    enabled = [p for p in processes if p["admin-state"] == "enable"]
+    if not enabled:
+        return {}
+    (process,) = enabled
+    if process["version"] != "ospf-v2" or set(process) - {
+        "name",
+        "admin-state",
+        "version",
+        "router-id",
+        "area",
+    }:
+        raise ValueError("Unsupported SR Linux OSPF instance in FRR projection")
+    node["module"].append("ospf")
+    node["ospf.router_id"] = str(IPv4Address(process["router-id"]))
+    attachments = {}
+    for area in process["area"]:
+        if set(area) != {"area-id", "interface"}:
+            raise ValueError("Unsupported SR Linux OSPF area attributes")
+        for port in area["interface"]:
+            name = port["interface-name"]
+            if (
+                not name.endswith(".0")
+                or name in attachments
+                or set(port) - {"interface-name", "interface-type", "passive", "metric"}
+            ):
+                raise ValueError(f"Unsupported SR Linux OSPF interface: {name}")
+            attrs = {
+                "area": str(IPv4Address(area["area-id"])),
+                "passive": port.get("passive", False),
+            }
+            if "interface-type" in port:
+                attrs["network_type"] = port["interface-type"]
+            if "metric" in port:
+                attrs["cost"] = port["metric"]
+            if name == "system0.0":
+                if set(port) != {"interface-name"}:
+                    raise ValueError("Unsupported SR Linux OSPF loopback attributes")
+                attrs = {"area": attrs["area"]}
+            attachments[name] = attrs
+    node["loopback"]["ospf"] = attachments.pop("system0.0", False)
+    return attachments
+
+
 def srl_topology(
     env, parameters=None, *, as_frr=False
 ) -> tuple[dict, set[tuple[str, str, int]]]:
@@ -276,6 +323,10 @@ def srl_topology(
         "links": links,
     }
     if as_frr:
+        ospf = {}
+        for name, raw in env.routing_documents.items():
+            document = srl_config_document(raw) if isinstance(raw, str) else raw
+            ospf[name] = _ospf_interfaces(document, nodes[name])
         topology["defaults.device"] = "frr"
         for node in nodes.values():
             node.pop("box")
@@ -283,8 +334,14 @@ def srl_topology(
             node["loopback"].pop("ipv6", None)
         for link in links:
             for endpoint in link["interfaces"]:
+                node = endpoint["node"]
+                if "ospf" in nodes[node]["module"]:
+                    endpoint["ospf"] = ospf[node].pop(endpoint["ifname"] + ".0", False)
+                    link["role"] = "internal"
                 endpoint["ifname"] = frr_interface(endpoint["ifname"])
                 endpoint.pop("ipv6", None)
+        if any(ospf.values()):
+            raise ValueError("OSPF refers to an unknown SR Linux interface")
     return topology, expected
 
 

@@ -1,7 +1,7 @@
 """SONiC-VS image, interface naming and boot sequence on Containerlab.
 
-NIKA runs the official ``docker-sonic-vs`` image from the SONiC build
-pipeline. Containerlab's ``sonic-vs`` kind reserves container ``eth0`` for
+NIKA runs the SONiC virtual switch from a pinned container image.
+Containerlab's ``sonic-vs`` kind reserves container ``eth0`` for
 management and starts supervisord after the lab's links exist. The virtual
 switch SAI maps container data interface ``eth{k}`` to SONiC port
 ``Ethernet{4(k-1)}`` through the lane map NIKA writes for each node.
@@ -161,3 +161,24 @@ def activate_sonic_routers(
     ]
     if errors:
         raise RuntimeError("SONiC activation failed:\n" + "\n".join(errors))
+
+
+def align_saved_configs(runtime, routers: Iterable[str], timestamp: float) -> None:
+    """Save current CONFIG_DB on each router and align saved-file metadata."""
+    from nika.runtime.shared.config_files import rewrite_saved_config_files
+    from nika.utils.parallel import bounded_parallel_map
+
+    def save(node):
+        output = runtime.exec(
+            node,
+            "sonic-cfggen -d --print-data > /etc/sonic/config_db.json && echo config_db_saved",
+            timeout=60,
+        )
+        if "config_db_saved" not in output.splitlines():
+            raise RuntimeError(f"Cannot save SONiC CONFIG_DB on {node}: {output}")
+
+    routers = list(routers)
+    bounded_parallel_map(save, routers)
+    rewrite_saved_config_files(
+        runtime.exec, routers, "/etc/sonic", "config_db.json", timestamp
+    )
