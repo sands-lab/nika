@@ -13,6 +13,7 @@ from nika.net_env.utils.kathara.docker_files.docker_images import (
     nika_image,
 )
 from nika.runtime.base import RuntimeCapabilityError
+from nika.runtime.kathara.vde_proxy import KatharaVdeFaultProxy
 from nika.runtime.shared.containers import docker_client
 
 TC_BPF_IMAGE = nika_image("tc-bpf")
@@ -24,14 +25,7 @@ _PRIO = 10
 
 
 class SwitchEgressClassifier:
-    """Attach the failure's TC classifier without exposing build state to agents.
-
-    On Kathara the classifier sits on the device's own interface, in the node's
-    network namespace. On Containerlab it sits on the host-side wire end that
-    carries what the device sends out of that interface (see
-    ``nika.runtime.containerlab.wires``), outside every node, so it works the
-    same whatever datapath the router runs.
-    """
+    """Attach the egress classifier on the controller-owned end facing the peer."""
 
     SOURCE = ""
 
@@ -51,10 +45,15 @@ class SwitchEgressClassifier:
             # Wire ends already carry a clsact qdisc for their redirect.
             self._load(dev, seed, network_mode="host", qdisc=False)
             return
-        node_container = self.runtime.get_container(node)
-        self._load(
-            intf, seed, network_mode=f"container:{node_container.id}", qdisc=True
-        )
+        proxy = KatharaVdeFaultProxy(self.runtime)
+        state = proxy.insert(node, intf)
+        try:
+            self._load(
+                "eth1", seed, network_mode=f"container:{state.proxy_id}", qdisc=True
+            )
+        except Exception:
+            proxy.remove(state)
+            raise
 
     def _load(self, dev: str, seed: int, *, network_mode: str, qdisc: bool) -> None:
         source = Path(__file__).with_name(self.SOURCE)
@@ -107,7 +106,19 @@ class SwitchEgressClassifier:
                 wire.egress_dev(node, intf),
                 "egress",
             )
-        return self.runtime.exec(node, f"tc -j filter show dev {intf} egress")
+        state = KatharaVdeFaultProxy(self.runtime).discover(node, intf)
+        if state is None:
+            return "[]"
+        result = (
+            docker_client()
+            .containers.get(state.proxy_id)
+            .exec_run(["tc", "-j", "filter", "show", "dev", "eth1", "egress"])
+        )
+        if result.exit_code:
+            raise RuntimeCapabilityError(
+                f"Cannot inspect VDE classifier at {node}:{intf}"
+            )
+        return result.output.decode()
 
     def attached(self, node: str, intf: str) -> bool:
         output = self._filters(node, intf)
@@ -133,10 +144,10 @@ class SwitchEgressClassifier:
             if "bpf" in wire.egress_filters(dev):
                 wire.delete_egress_filter(dev, _PRIO)
             return
-        self.runtime.exec(
-            node,
-            f"tc filter del dev {intf} egress prio {_PRIO} 2>/dev/null || true",
-        )
+        proxy = KatharaVdeFaultProxy(self.runtime)
+        state = proxy.discover(node, intf)
+        if state:
+            proxy.remove(state)
 
 
 class SwitchNamespaceBitflip(SwitchEgressClassifier):

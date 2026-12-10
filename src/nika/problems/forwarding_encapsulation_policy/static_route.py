@@ -15,10 +15,12 @@ from nika.problems.support.inject_resolve import resolve_victim_host_ip
 from nika.problems.support.recovery import route_lines
 from nika.problems.support.router_ops import native_fault_ops
 
+from nika.problems.compat import PUBLISHED_RELEASES
 from nika.problems.rca import node_resource
 from nika.problems.support.oracle import (
     srl_cli,
     Check,
+    router_cli,
     OraclePlaybook,
     OracleStep,
     contains,
@@ -92,6 +94,7 @@ class StaticBlackHole(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "unreachable"
     root_cause_name: str = "host_static_blackhole"
+    CONFUSABLE_WITH = ("host_incorrect_gateway", "rib_fib_inconsistency")
     description = "A static blackhole route drops traffic to a prefix locally."
     TAGS: str = ["bgp"]
     native_router_operations = frozenset(
@@ -111,7 +114,7 @@ class StaticBlackHole(ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        return access_router_victim(ctx, prefer_site_edge=True)
+        return access_router_victim(ctx)
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
@@ -124,6 +127,7 @@ class StaticBlackHole(ProblemBase):
         )
 
     def __init__(self, scenario_name: str | None, **kwargs):
+        self.environment_release = kwargs.get("environment_release")
         super().__init__(scenario_name, **kwargs)
         self.logger = system_logger
 
@@ -131,7 +135,7 @@ class StaticBlackHole(ProblemBase):
         return [node_resource(params.host_name)]
 
     def _endpoint_hosts(self) -> list[str]:
-        """Return client/PC/web endpoints, including Containerlab lab-spec fallback."""
+        """Return declared endpoints, including Containerlab lab-spec fallback."""
         names: list[str] = []
         seen: set[str] = set()
 
@@ -144,6 +148,9 @@ class StaticBlackHole(ProblemBase):
             _add(host)
         for host in list((self.net_env.servers or {}).get("web") or []):
             _add(host)
+        for host, identity in self.net_env.machine_identities.items():
+            if identity.reachability_target:
+                _add(host)
 
         spec = None
         if hasattr(self.net_env, "get_lab_spec"):
@@ -175,25 +182,41 @@ class StaticBlackHole(ProblemBase):
         toward that prefix is dropped. Local attached subnets often stay
         on-link and never hit a blackhole installed for them.
         """
+        learned = []
         ops = native_fault_ops(self, params.host_name, "remote_bgp_prefixes")
         if ops is not None:
             learned = ops.remote_bgp_prefixes()
-            if learned:
-                return learned[0]
         elif self.lab_backend == "kathara":
             bgp_routes = self.runtime.exec(
                 params.host_name, "ip -4 route show proto bgp 2>/dev/null || true"
             )
-            remote_cidr = _first_bgp_prefix(bgp_routes)
-            if remote_cidr is not None:
-                return remote_cidr
+            learned = [
+                prefix
+                for line in bgp_routes.splitlines()
+                if (prefix := _first_bgp_prefix(line))
+            ]
+        if learned and self.environment_release in PUBLISHED_RELEASES:
+            return learned[0]
         connected = set(self.runtime.get_connected_devices(params.host_name) or [])
-        for host in self._endpoint_hosts():
-            if host in connected or host == params.host_name:
-                continue
-            cidr = self._dataplane_cidr(host)
-            if cidr:
-                return cidr
+        destinations = [
+            cidr
+            for host in self._endpoint_hosts()
+            if host not in connected and host != params.host_name
+            if (cidr := self._dataplane_cidr(host))
+        ]
+        for prefix in sorted(
+            learned,
+            key=lambda value: (-ipaddress.ip_network(value).prefixlen, value),
+        ):
+            if any(
+                ipaddress.ip_network(prefix).overlaps(ipaddress.ip_network(cidr))
+                for cidr in destinations
+            ):
+                return prefix
+        if destinations:
+            return destinations[0]
+        if learned:
+            return learned[0]
         return str(
             ipaddress.ip_network(
                 resolve_victim_host_ip(self.runtime, params.host_name), strict=False
@@ -394,6 +417,29 @@ class StaticBlackHole(ProblemBase):
             f"A locally configured static blackhole route on {host} overrides "
             "the learned route to a remote prefix and silently drops that traffic."
         )
+        from nika.problems.support.router_ops import native_router_profile
+
+        profile = native_router_profile(self.net_env, host)
+        if profile in {"sonic", "routeros", "iosxr"}:
+            return OraclePlaybook(
+                finding=finding,
+                steps=[
+                    router_cli(
+                        self.net_env,
+                        host,
+                        "Read selected discard routes and their static configuration.",
+                        contains(
+                            r"blackhole|Null0|discard",
+                            "a locally configured discard route is installed",
+                        ),
+                        frr=vtysh("show ip route"),
+                        sonic_command="vtysh -c 'show ip route'",
+                        iosxr_command="show route ipv4 unicast",
+                        routeros_command="/ip route print detail where blackhole",
+                        evidence=True,
+                    )
+                ],
+            )
         if srl_cli(self.net_env, host):
             return OraclePlaybook(
                 finding=finding,
@@ -430,11 +476,9 @@ class StaticBlackHole(ProblemBase):
 
         def rib_lookup(outputs) -> dict:
             prefixes = _blackhole_prefixes(outputs.get("blackholes", ""))
-            command = (
-                vtysh(*(f"show ip route vrf all {p}" for p in prefixes)) + " | head -60"
-                if prefixes
-                else "echo NO_BLACKHOLE_ROUTE"
-            )
+            if not prefixes:
+                raise ValueError("No blackhole prefix was observed")
+            command = vtysh(*(f"show ip route vrf all {p}" for p in prefixes))
             return {"host_name": host, "command": command, "timeout": 20}
 
         return OraclePlaybook(

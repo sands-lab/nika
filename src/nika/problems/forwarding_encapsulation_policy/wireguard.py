@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from ipaddress import ip_network
@@ -28,6 +29,7 @@ from nika.problems.support.oracle import (
     OracleStep,
     all_of,
     contains,
+    compare,
     lacks,
     router_cli,
     routeros,
@@ -107,18 +109,14 @@ def _never_handshaked(output: str) -> bool:
 _WG_KEY = r"[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]="
 
 
-def _compare_peer_key(
-    spoke_iface: str, hub_key_slot: str, *, native: bool = False
-) -> Any:
+def _routeros_peer_key_args(spoke_iface: str, hub_key_slot: str) -> Any:
     """Compare the spoke's configured peer key with the Hub's own public key."""
 
     def args(outputs: dict[str, str]) -> dict[str, Any]:
         match = re.search(rf"^({_WG_KEY})\r?$", outputs.get(hub_key_slot) or "", re.M)
         if match is None:
-            command = (
-                ':put "HUB_KEY_UNAVAILABLE"' if native else "echo HUB_KEY_UNAVAILABLE"
-            )
-        elif native:
+            command = ':put "HUB_KEY_UNAVAILABLE"'
+        else:
             hub_key = match.group(1)
             command = (
                 f":local peer [/interface wireguard peers get [find interface={spoke_iface}] public-key]; "
@@ -131,39 +129,21 @@ def _compare_peer_key(
                 ':put ("handshake-unavailable=" . '
                 f"(([:len [:tostr $age]] = 0) || ($age = 0s) || ($age > {_SETTLE_SEC}s)))"
             )
-        else:
-            hub_key = match.group(1)
-            command = (
-                f"peer=$(wg show {spoke_iface} peers); "
-                f'echo "configured peer key: $peer"; '
-                f'echo "hub interface key: {hub_key}"; '
-                f'[ "$peer" = "{hub_key}" ] && echo PEER_KEY_MATCHES_HUB '
-                "|| echo PEER_KEY_MISMATCH; "
-                f"wg show {spoke_iface} endpoints; "
-                f"wg show {spoke_iface} latest-handshakes"
-            )
-        return {"command": command, **({} if native else {"timeout": 15})}
+        return {"command": command}
 
     return args
 
 
-def _initiations_unanswered(spoke_wan: str, hub_wan: str, hub_port: int) -> Any:
-    """Spoke initiations reach the Hub and neither side answers the other."""
-    spoke, hub = re.escape(spoke_wan), re.escape(hub_wan)
-    return all_of(
-        contains(
-            rf"In +IP {spoke}\.\d+ > {hub}\.{hub_port}: UDP, length 148",
-            "handshake initiations from the spoke arrive at the Hub",
-        ),
-        lacks(
-            rf"Out +IP {hub}\.{hub_port} > {spoke}\.\d+: UDP, length 92",
-            "the Hub sends no handshake response",
-        ),
-        lacks(
-            rf"In +IP {spoke}\.\d+ > {hub}\.{hub_port}: UDP, length 92",
-            "the spoke answers no Hub initiation",
-        ),
-    )
+def _initiations_unanswered(hub_port: int) -> Check:
+    """The capture contains an initiation from the spoke and no response."""
+
+    def check(output: str) -> bool:
+        packets = json.loads(output)["data"]["packets"]
+        return any(
+            p["dst_port"] == str(hub_port) and p["length"] == "156" for p in packets
+        ) and not any(p["length"] == "100" for p in packets)
+
+    return Check("handshake initiations arrive at the Hub and go unanswered", check)
 
 
 def _hq_peer_targets(net_env: Any, scenario: str) -> list[tuple[str, str]]:
@@ -458,46 +438,68 @@ class WireGuardPeerKeyMisconfiguration(ProblemBase):
                     save_as=slot,
                 )
             )
-            compare = _compare_peer_key(tunnel.spoke_iface, slot, native=native)
-            steps.append(
-                OracleStep(
-                    f"Compare the peer key on {edge}:{tunnel.spoke_iface} with "
-                    "the Hub key and check its endpoint and handshake.",
-                    "routeros_exec" if native else "exec_shell",
-                    lambda out, compare=compare: {
-                        ("router_name" if native else "host_name"): edge,
-                        **compare(out),
-                    },
-                    all_of(
-                        contains(
-                            rf"^configured peer key: {_WG_KEY}\r?$",
-                            "a peer key is configured",
-                        ),
-                        contains(
-                            r"^PEER_KEY_MISMATCH\r?$", "the peer key is not the Hub's"
-                        ),
-                        contains(
-                            (
-                                rf"endpoint-address={re.escape(tunnel.hub_wan_ip)}\s+endpoint-port={tunnel.listen_port_hub}\b"
-                                if native
-                                else rf"\s{re.escape(hub_end)}\s*$"
+            if native:
+                build_args = _routeros_peer_key_args(tunnel.spoke_iface, slot)
+                steps.append(
+                    OracleStep(
+                        f"Compare the peer key on {edge}:{tunnel.spoke_iface} with "
+                        "the Hub key and check its endpoint and handshake.",
+                        "routeros_exec",
+                        lambda out, build_args=build_args: {
+                            "router_name": edge,
+                            **build_args(out),
+                        },
+                        all_of(
+                            contains(
+                                rf"^configured peer key: {_WG_KEY}\r?$",
+                                "a peer key is configured",
                             ),
-                            f"the peer endpoint is the Hub's {hub_end}",
-                        ),
-                        (
+                            contains(
+                                r"^PEER_KEY_MISMATCH\r?$",
+                                "the peer key is not the Hub's",
+                            ),
+                            contains(
+                                rf"endpoint-address={re.escape(tunnel.hub_wan_ip)}\s+endpoint-port={tunnel.listen_port_hub}\b",
+                                f"the peer endpoint is the Hub's {hub_end}",
+                            ),
                             contains(
                                 r"^handshake-unavailable=true\s*$",
                                 "the peer has no successful handshake since the key rollout",
-                            )
-                            if native
-                            else Check(
-                                "no handshake has ever completed", _never_handshaked
-                            )
+                            ),
                         ),
-                    ),
-                    evidence=True,
+                        evidence=True,
+                    )
                 )
-            )
+            else:
+
+                def key_mismatch(output, outputs, key_slot=slot):
+                    match = re.search(
+                        rf"^({_WG_KEY})\r?$", outputs.get(key_slot, ""), re.M
+                    )
+                    peers = re.findall(rf"^({_WG_KEY})\r?$", output, re.M)
+                    return bool(match) and len(peers) == 1 and peers[0] != match[1]
+
+                steps.append(
+                    shell(
+                        edge,
+                        f"wg show {tunnel.spoke_iface} peers; "
+                        f"wg show {tunnel.spoke_iface} endpoints; "
+                        f"wg show {tunnel.spoke_iface} latest-handshakes",
+                        f"Compare the peer key and handshake on {edge}:{tunnel.spoke_iface}.",
+                        compare(
+                            "the configured peer key differs from the Hub key and has never completed a handshake",
+                            lambda output, outputs, mismatch=key_mismatch, endpoint=hub_end: (
+                                mismatch(output, outputs)
+                                and _never_handshaked(output)
+                                and any(
+                                    line.endswith(endpoint)
+                                    for line in output.splitlines()
+                                )
+                            ),
+                        ),
+                        evidence=True,
+                    )
+                )
             if native:
                 steps.append(
                     routeros(
@@ -512,24 +514,54 @@ class WireGuardPeerKeyMisconfiguration(ProblemBase):
                     )
                 )
                 continue
+            spoke_wan, hub_wan = tunnel.spoke_wan_ip, tunnel.hub_wan_ip
+            hub_port = tunnel.listen_port_hub
             udp = (
-                f"udp and host {tunnel.spoke_wan_ip} and port "
-                f"{tunnel.listen_port_hub} and (udp[4:2] = 156 or udp[4:2] = 100)"
+                "udp and (udp[4:2] = 156 or udp[4:2] = 100) and "
+                f"((src host {spoke_wan} and dst host {hub_wan} and dst port {hub_port}) or "
+                f"(src host {hub_wan} and dst host {spoke_wan} and src port {hub_port}))"
             )
-            steps.append(
-                shell(
-                    hub_edge,
-                    f"timeout 15 tcpdump -lni any '{udp}' 2>&1 | head -12",
-                    f"Watch handshake packets for {edge}:{tunnel.spoke_iface} on "
-                    f"{hub_edge}: initiations must arrive and go unanswered.",
-                    _initiations_unanswered(
-                        tunnel.spoke_wan_ip, tunnel.hub_wan_ip, tunnel.listen_port_hub
+            capture_slot = f"capture_{tunnel.spoke_iface}"
+
+            def capture_id(outputs, key=capture_slot):
+                return {"capture_id": json.loads(outputs[key])["capture_id"]}
+
+            steps.extend(
+                [
+                    OracleStep(
+                        f"Capture handshake traffic on {hub_edge}.",
+                        "packet_capture_start",
+                        {
+                            "device": hub_edge,
+                            "interface": "any",
+                            "capture_filter": udp,
+                            "max_duration_sec": 15,
+                            "max_packets": 50,
+                        },
+                        save_as=capture_slot,
                     ),
-                    evidence=True,
-                    timeout=30,
-                    attempts=2,
-                    interval_sec=1,
-                )
+                    shell(
+                        edge,
+                        f"ping -I {tunnel.spoke_iface} -c 8 -W 1 {tunnel.hub_tunnel_ip}",
+                        f"Probe the Hub over {edge}:{tunnel.spoke_iface} to trigger a handshake.",
+                    ),
+                    OracleStep(
+                        "Stop recording handshake traffic.",
+                        "packet_capture_stop",
+                        capture_id,
+                    ),
+                    OracleStep(
+                        f"Inspect the handshakes at {hub_edge}.",
+                        "packet_capture_inspect",
+                        lambda outputs, capture_id=capture_id: {
+                            **capture_id(outputs),
+                            "view": "protocol",
+                            "protocol": "udp",
+                        },
+                        _initiations_unanswered(hub_port),
+                        evidence=True,
+                    ),
+                ]
             )
         ifaces = ", ".join(t.spoke_iface for t in tunnels)
         return OraclePlaybook(

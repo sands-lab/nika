@@ -1,4 +1,5 @@
 import re
+import time
 
 from pydantic import BaseModel, Field
 
@@ -16,6 +17,7 @@ from nika.problems.support.oracle import (
     OraclePlaybook,
     contains,
     router_cli,
+    srl_cli,
     vtysh,
 )
 from nika.problems.support.router_ops import native_fault_ops, native_router_profile
@@ -293,6 +295,7 @@ class IsisMetricStyleMismatch(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name = "isis_metric_style_mismatch"
+    CONFUSABLE_WITH = ("isis_circuit_level_mismatch",)
     description = "IS-IS metric style is inconsistent with neighboring routers."
     effect_protocol = "isis"
     TAGS = ["isis"]
@@ -579,6 +582,7 @@ class IsisAuthenticationMismatch(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name = "isis_authentication_mismatch"
+    CONFUSABLE_WITH = ("isis_circuit_level_mismatch",)
     description = "IS-IS hello authentication is inconsistent with neighboring routers."
     effect_protocol = "isis"
     TAGS = ["isis"]
@@ -692,6 +696,82 @@ class IsisAuthenticationMismatch(ProblemBase):
             and all(mode == "md5" for mode in modes.values()),
             details={"host": params.host_name, "hello_authentication": modes},
         )
+
+    def capture_hello_routing(self, params: IsisAuthenticationMismatchParams):
+        from nika.validation.symptom.routing_probes import (
+            _isis_neighbors,
+            _isis_routes,
+            _native_profile,
+        )
+
+        host = params.host_name
+        self._audit_isis_hello_local = None
+        neighbors = _isis_neighbors(
+            self.runtime,
+            host,
+            profile="nokia_srlinux"
+            if srl_cli(self.net_env, host)
+            else _native_profile(self, host),
+        )
+        routes = _isis_routes(self, host)
+        if neighbors is None or routes is None:
+            return False, {"error": "local_isis_query_failed", "host": host}
+        baseline = {
+            "neighbors": [
+                [row["system"], row["intf"]]
+                for row in neighbors
+                if row["state"].lower() == "up"
+            ],
+            "routes": sorted(routes),
+        }
+        self._audit_isis_hello_local = baseline
+        return bool(baseline["neighbors"] and baseline["routes"]), baseline
+
+    def hello_routing_lost(self, params: IsisAuthenticationMismatchParams):
+        """Require local routing loss; unauthenticated peers can retain their view."""
+        from nika.validation.symptom.routing_probes import (
+            _IGP_WAIT_SEC,
+            _POLL_SEC,
+            _isis_neighbors,
+            _isis_routes,
+            _native_profile,
+        )
+
+        host = params.host_name
+        baseline = getattr(self, "_audit_isis_hello_local", None) or {}
+        if not baseline.get("neighbors") or not baseline.get("routes"):
+            return False, {"error": "no_local_isis_baseline", "host": host}
+        held_since = None
+        details = {"host": host, "local_routing_before": baseline}
+
+        def lost():
+            nonlocal held_since
+            neighbors = _isis_neighbors(
+                self.runtime,
+                host,
+                profile="nokia_srlinux"
+                if srl_cli(self.net_env, host)
+                else _native_profile(self, host),
+            )
+            routes = _isis_routes(self, host)
+            if neighbors is None or routes is None:
+                held_since = None
+                details["error"] = "local_isis_query_failed"
+                return False
+            details.pop("error", None)
+            up = [row for row in neighbors if row["state"].lower() == "up"]
+            remaining = sorted(set(baseline["routes"]) & routes)
+            details.update(local_adjacencies_up=up, remaining_local_routes=remaining)
+            if up or remaining:
+                held_since = None
+                return False
+            now = time.monotonic()
+            if held_since is None:
+                held_since = now
+            return now - held_since >= 10
+
+        verified = wait_until(lost, _IGP_WAIT_SEC + 10, interval_s=_POLL_SEC)
+        return verified, build_verify_result(self.root_cause_name, verified, details)
 
     def recover_fault(self, params: IsisAuthenticationMismatchParams) -> dict:
         baseline = getattr(self, "_healthy_routing", None)

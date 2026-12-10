@@ -96,7 +96,7 @@ def compile_forwarding_slice(program: Path, output: Path):
         (k["target"], k["match_type"])
         for k in tables[0]["key"]
         if k["match_type"] != "selector"
-    ] != [(["ipv4", "dstAddr"], "lpm")]:
+    ] not in ([(["ipv4", "dstAddr"], "lpm")], [(["ipv4", "dstAddr"], "ternary")]):
         raise ValueError(
             "P4 forwarding table needs the supported IPv4 destination LPM key"
         )

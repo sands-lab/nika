@@ -350,9 +350,10 @@ class SenderResourceContention(ProblemBase):
                 if "hq_srv" in web_pool
                 else (web0 if web0 in web_pool else (first(web_pool) or host0))
             )
-            params["client_host"] = (
-                "br1_corp_pc" if "br1_corp_pc" in host_pool else host0
-            )
+            # The HQ file server serves the clients with active bulk transfers.
+            params["client_host"] = ctx.rng.choice(
+                net_env.business_workload().targets(BULK_DOWNLOAD)
+            )[0]
             params["dst_ip"] = "10.0.20.2"
             params["small_url"] = "http://10.0.20.2/small.bin"
             params["large_url"] = "http://10.0.20.2/large.bin"
@@ -364,7 +365,9 @@ class SenderResourceContention(ProblemBase):
                 if "web_server_0" in web_pool
                 else (web0 if web0 in web_pool else (first(web_pool) or host0))
             )
-            params["client_host"] = "pc_1_1_1_1" if "pc_1_1_1_1" in host_pool else host0
+            params["client_host"] = ctx.rng.choice(
+                net_env.business_workload().targets(BULK_DOWNLOAD)
+            )[0]
             params["dst_ip"] = "10.200.0.3"
             # web_server_0 already runs the scenario web service on :80.
             params["small_url"] = "http://10.200.0.3:8080/small.bin"
@@ -387,15 +390,14 @@ class SenderResourceContention(ProblemBase):
             clients = (
                 list(getattr(model, "client_endpoints", lambda: [])()) if model else []
             )
-            web = webs[0] if webs else None
+            web = ctx.rng.choice(webs) if webs else None
             if web is None:
                 params["host_name"] = (
                     web0 if web0 in web_pool else (first(web_pool) or host0)
                 )
             else:
-                client = next(
-                    (c for c in clients if c.leaf_id != web.leaf_id),
-                    clients[0] if clients else None,
+                client = ctx.rng.choice(
+                    [c for c in clients if c.leaf_id != web.leaf_id]
                 )
                 params["host_name"] = web.name
                 if client is not None:
@@ -819,6 +821,9 @@ class ReceiverResourceContentionParams(BaseModel):
 
 
 class ReceiverResourceContention(ProblemBase):
+    # SONiC VS slowed the stream without establishing receive-window pressure.
+    # Keep the current admission contract scoped to its validated backend.
+    supported_backends = ("kathara",)
     failure_domain = FailureDomain.ENDPOINT_APPLICATION
     symptom_probe = "custom"
     symptom_class = "degradation"

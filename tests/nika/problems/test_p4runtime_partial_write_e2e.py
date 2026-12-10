@@ -47,9 +47,9 @@ class P4RuntimePartialWriteE2ETest(IntegrationTestCase):
         assert params["host_name"].startswith("leaf_")
         if scenario == "p4_dc_gateway":
             model = build_gateway_fabric_model(topo_size)  # type: ignore[arg-type]
-            assert params["host_name"] == model.backend_pool[0].attached_switch
+            assert params["host_name"] in model.leaves
         else:
-            assert params["host_name"] == "leaf_1"
+            assert params["host_name"] in build_clos_fabric_model(topo_size).leaves
 
         session_id = None
         try:

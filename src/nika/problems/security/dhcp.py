@@ -470,6 +470,8 @@ class DHCPSpoofedSubnet(ProblemBase):
     def benchmark_inject_params(cls, ctx):
         params = dhcp_server_client(ctx)
         if ctx.scenario == "campus_lan":
+            # The configured subnet belongs to this client LAN.
+            params["host_name_2"] = "pc_1_1_1_1"
             params["subnet"] = "10.1.1.0"
         return params
 

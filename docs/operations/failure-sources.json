@@ -404,11 +404,22 @@
         "title": "iproute2, tc-netem(8)",
         "url": "https://man7.org/linux/man-pages/man8/tc-netem.8.html",
         "locator": "OPTIONS, delay",
-        "excerpt": "delay",
+        "excerpt": "Delays the packets before sending.",
         "supports": "reference_implementation",
-        "correspondence": "NIKA installs a netem egress delay on the resolver interface, delaying DNS replies and any other packets leaving that interface. The manual defines the same delay operation; the injector does not select only DNS packets.",
-        "limitation": "The source documents delay injection. It does not demonstrate a DNS DoS attack or establish NIKA application-latency thresholds.",
-        "accessed": "2026-11-10"
+        "correspondence": "Releases 0.1.0 and pinned 0.2.0 install a netem egress delay on the resolver interface. DNS replies and other packets leaving that interface receive the delay.",
+        "limitation": "The manual describes interface delay. The current BIND injector delays recursive lookups inside the resolver.",
+        "accessed": "2026-12-09"
+      },
+      {
+        "source_type": "vendor_documentation",
+        "title": "BIND 9 Administrator Reference Manual",
+        "url": "https://bind9.readthedocs.io/en/v9.18.44/reference.html#namedconf-statement-forward",
+        "locator": "forward",
+        "excerpt": "Allows or disallows fallback to recursion if forwarding has failed",
+        "supports": "mechanism",
+        "correspondence": "The manual's `forward` statement controls whether a resolver falls back to recursion when forwarding fails. NIKA forwards recursive queries for the served zone to an unavailable upstream, so recursive lookups wait before the local authoritative view answers.",
+        "limitation": "The manual documents forwarding and fallback to recursion; it does not specify NIKA's retry interval or lookup-time threshold.",
+        "accessed": "2026-12-07"
       }
     ]
   },

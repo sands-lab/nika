@@ -6,10 +6,10 @@ import json
 
 import pytest
 
-from nika.agents.oracle.agent import FaultVerdict, OracleAgent, StepResult
+from nika.agents.oracle.agent import FaultVerdict, OracleAgent, StepResult, _observed
 from nika.problems.base import ProblemBase
 from nika.problems.registry import list_avail_problem_instances
-from nika.problems.support.oracle import healthy_playbook
+from nika.problems.support.oracle import healthy_playbook, lacks
 
 CAUSE = {"resource_id": "node/r1", "fault_type": "routing_service_down"}
 CONTEXT = {"resources": [{"id": "node/r1", "kind": "node"}]}
@@ -63,7 +63,7 @@ def test_healthy_control_reports_healthy_only_when_confirmed() -> None:
 
 @pytest.mark.unit
 def test_healthy_check_reads_pingmesh_summary() -> None:
-    check = healthy_playbook().steps[0].expect
+    check = healthy_playbook(release="0.2.0").steps[0].expect
 
     def snapshot(anomalies: int, pairs: int = 6) -> str:
         return json.dumps(
@@ -74,6 +74,11 @@ def test_healthy_check_reads_pingmesh_summary() -> None:
     assert not check(snapshot(2))
     assert not check(snapshot(0, pairs=0))
     assert not check("tool_error: timeout")
+
+
+@pytest.mark.unit
+def test_gateway_denial_cannot_confirm_an_absence_check() -> None:
+    assert not _observed(lacks("Full"), "Access denied: shell_role_not_allowed")
 
 
 @pytest.mark.contract
@@ -183,6 +188,46 @@ def test_sonic_peer_oracle_uses_frr_shell():
     assert step.args["command"] == "vtysh -c 'show bgp summary'"
 
 
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    ("scenario", "server", "name"),
+    [
+        ("dc_clos", "web_1", "web-1.fabric"),
+        ("campus_lan", "dns_server", "web0.local"),
+    ],
+)
+def test_dns_latency_oracle_requires_a_successful_slow_local_answer(
+    scenario, server, name
+):
+    from nika.agents.oracle.plan import fault_plan
+
+    playbook = fault_plan(
+        "dns_lookup_latency",
+        scenario,
+        {"backend": "kathara", "topo_size": "s"},
+        {"host_name": server},
+    ).playbook
+    step = next(step for step in playbook.steps if "@127.0.0.1" in step.args["command"])
+    assert name in step.args["command"]
+    assert step.evidence
+    answer = f"{name}. 3600 IN A 192.0.2.1\n"
+
+    def lookups(*times):
+        return "".join(
+            f";; ->>HEADER<<- status: NOERROR\n{answer};; Query time: {ms} msec\n"
+            for ms in times
+        )
+
+    assert step.expect(lookups(1, 1000, 1000))
+    assert not step.expect(lookups(1, 1, 1000))
+    assert not step.expect(lookups(1000, 1000))
+    assert not step.expect(";; Query time: 1000 msec")
+    authority = next(s for s in playbook.steps if "+norecurse" in s.args["command"])
+    assert authority.evidence
+    assert authority.expect(answer + ";; Query time: 1 msec")
+    assert not authority.expect(answer + ";; Query time: 1000 msec")
+
+
 @pytest.mark.unit
 def test_oracle_reports_unavailable_archived_playbook(monkeypatch):
     from types import SimpleNamespace
@@ -198,7 +243,7 @@ def test_oracle_reports_unavailable_archived_playbook(monkeypatch):
     agent.session_id = "20261207-120000-a-abcdef"
     agent.scenario_name = "archived_scenario"
     agent.session = SimpleNamespace(
-        session_id="archived-trial",
+        session_id="host-trial",
         problem_names=[name],
         benchmark_version="archived",
         backend="kathara",

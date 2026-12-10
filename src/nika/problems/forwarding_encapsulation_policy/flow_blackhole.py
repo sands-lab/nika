@@ -4,12 +4,11 @@ import json
 import re
 import shlex
 
-from nika.problems.rca import node_resource
-from nika.problems.rca.inventory import iter_link_termination_points, parse_endpoint
 from nika.problems.forwarding_encapsulation_policy.switch_internal_corruption import (
     DeviceForwardingPacketCorruption,
     SwitchInternalPacketCorruptionParams,
-    _tcp_probe_pair,
+    tcp_probe_pairs,
+    server_facing_port,
 )
 from nika.problems.forwarding_encapsulation_policy.switch_internal_corruption_bpf import (
     SwitchEgressClassifier,
@@ -18,9 +17,6 @@ from nika.problems.support.oracle import (
     Check,
     OraclePlaybook,
     OracleStep,
-    all_of,
-    contains,
-    lacks,
     router_cli,
     shell,
     vtysh,
@@ -30,63 +26,6 @@ from nika.runtime.spec import NodeRole
 
 class SwitchFlowBlackhole(SwitchEgressClassifier):
     SOURCE = "flow_blackhole.bpf.c"
-
-
-def server_facing_port(ctx) -> tuple[str, str] | None:
-    """The forwarding device and port that face a web server.
-
-    Every flow to the server leaves through this port, whichever ECMP path it
-    took before, so the fault reaches the business traffic on any host.
-    """
-    devices = set(ctx.routers) | set(ctx.switches)
-    # Search the whole web role, not only the RNG `web0` draw. On larger
-    # enterprise_branch sizes some web-role PCs sit behind a switch.
-    servers = [
-        *(ctx.servers.get("web") or []),
-        *(ctx.roles.get("web") or []),
-        ctx.web0,
-    ]
-    for server in dict.fromkeys(s for s in servers if s):
-        for _key, tps in iter_link_termination_points(ctx.net_env):
-            ends = [parse_endpoint(str(tp)) for tp in tps]
-            if len(ends) != 2 or server not in {node for node, _ in ends}:
-                continue
-            node, intf = next(end for end in ends if end[0] != server)
-            if node in devices:
-                return node, intf
-    return None
-
-
-def _flow_probe_target(net_env, device: str, intf: str) -> tuple[str, str, int]:
-    """Choose a declared TCP service across the affected egress port."""
-    try:
-        client, server, _ = _tcp_probe_pair(net_env, device, intf)
-        return client, server, 80
-    except ValueError:
-        # Workload-owned services need not appear in the web inventory.
-        peers = {
-            node
-            for _, tps in iter_link_termination_points(net_env)
-            if f"{device}:{intf}" in tps
-            for tp in tps
-            if (node := parse_endpoint(str(tp))[0]) != device
-        }
-        hosts = {
-            n
-            for n, identity in net_env.machine_identities.items()
-            if identity.role == NodeRole.HOST
-        }
-        for process in net_env.business_workload().processes:
-            if (
-                process.app not in {"file_server", "web_service"}
-                or "--port" not in process.args
-            ):
-                continue
-            clients = hosts - peers if process.node in peers else hosts & peers
-            if clients:
-                port = int(process.args[process.args.index("--port") + 1])
-                return min(clients), process.node, port
-        raise ValueError(f"No declared TCP service crosses {device}:{intf}.") from None
 
 
 class DeviceFlowBlackhole(DeviceForwardingPacketCorruption):
@@ -110,7 +49,7 @@ class DeviceFlowBlackhole(DeviceForwardingPacketCorruption):
     )
     Params = SwitchInternalPacketCorruptionParams
     INJECTOR = SwitchFlowBlackhole
-    # TC egress classifier on the container interface, outside the router OS.
+    # The controller attaches the classifier outside the router OS.
     native_router_operations = frozenset()
 
     @classmethod
@@ -123,14 +62,16 @@ class DeviceFlowBlackhole(DeviceForwardingPacketCorruption):
             return False
         return super().runs_on_device_profile(device_profile)
 
-    def root_cause_resources(self, params):
-        return [node_resource(params.forwarding_device)]
+    root_cause_resources = DeviceForwardingPacketCorruption.root_cause_resources
 
     def oracle_playbook(
         self, params: SwitchInternalPacketCorruptionParams
     ) -> OraclePlaybook:
         device, intf = params.forwarding_device, params.intf_name
-        client, web, port = _flow_probe_target(self.net_env, device, intf)
+        pair = next(tcp_probe_pairs(self.net_env, device, intf), None)
+        if pair is None:
+            raise ValueError(f"No declared TCP service crosses {device}:{intf}")
+        client, web, port, _ = pair
 
         def probe_args(outputs):
             match = re.search(r"\binet ([0-9.]+)/", outputs["flow_server"])
@@ -194,19 +135,6 @@ print(json.dumps(results))
                 evidence=True,
                 attempts=3,
             ),
-            shell(
-                device,
-                f"tc qdisc show dev {intf}; tc -s filter show dev {intf} egress",
-                "Inspect the forwarding container's egress classifier and link impairment configuration.",
-                all_of(
-                    contains(
-                        r"\bbpf\b.*direct-action",
-                        "An egress BPF classifier handles the affected flows.",
-                    ),
-                    lacks(r"\bnetem\b", "No netem impairment explains packet loss."),
-                ),
-                evidence=True,
-            ),
         ]
         if self.net_env.machine_identities[device].role == NodeRole.ROUTER:
             steps.append(
@@ -216,11 +144,12 @@ print(json.dumps(results))
                     "Inspect the forwarding device's routing state through its native CLI.",
                     frr=vtysh("show ip route", "show bgp summary"),
                     iosxr_command="show route ipv4 unicast",
+                    srl_command="show network-instance default route-table ipv4-unicast summary",
                     routeros_command="/ip route print detail",
                 )
             )
         return OraclePlaybook(
-            finding=f"{device}:{intf} carries an egress BPF classifier and consistently loses selected TCP handshakes, while other flows and ICMP use the same path successfully.",
+            finding=f"{device}:{intf} consistently loses selected TCP handshakes, while other flows and ICMP use the same path successfully.",
             steps=steps,
         )
 

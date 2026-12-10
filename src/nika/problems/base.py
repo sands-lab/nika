@@ -174,6 +174,8 @@ class ProblemBase:
         """Workload target of ``inject`` for ``SYMPTOM_WORKLOAD``."""
         return None
 
+    CONFUSABLE_WITH: tuple[str, ...] = ()
+
     @classmethod
     def is_compatible(
         cls,
@@ -409,7 +411,8 @@ class ProblemBase:
     def init_runtime(self, scenario_name: str | None, **kwargs: Any) -> None:
         """Resolve and attach the network environment and runtime once."""
         self.net_env, self.runtime = init_problem(scenario_name, **kwargs)
-        self.check_runtime_compatible(operation="init")
+        if self.runtime is not None:
+            self.check_runtime_compatible(operation="init")
 
     def parse_params(
         self, params: BaseModel | dict[str, Any] | None = None, **overrides: Any
@@ -454,7 +457,9 @@ class ProblemBase:
 
     @property
     def lab_backend(self) -> str:
-        return self.runtime.backend
+        return (
+            self.runtime.backend if self.runtime is not None else self.net_env.backend
+        )
 
     def root_cause_resources(self, params: Any = None) -> list[FaultResource]:
         """Return the mutated catalog resources for this injected fault.

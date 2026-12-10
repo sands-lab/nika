@@ -22,7 +22,8 @@ from nika.problems.support.oracle import (
     contains,
     iface_down,
     iface_state,
-    lacks,
+    interface_read,
+    interface_state,
     shell,
 )
 from nika.problems.rca.inventory import (
@@ -33,6 +34,8 @@ from nika.problems.rca.inventory import (
     parse_endpoint,
     resolve_default_intf,
 )
+from nika.problems.support.tbf import tbf_shape
+from nika.problems.support.recovery import checked_exec
 from nika.problems.support.polling import wait_until
 from nika.problems.support.router_ops import native_fault_ops
 from nika.problems.support.benchmark_targets import (
@@ -433,17 +436,23 @@ class LinkFailure(ProblemBase):
     def oracle_playbook(self, params: LinkFailureParams) -> OraclePlaybook:
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
         host = params.host_name
-        steps = [
-            shell(
-                host,
-                "ip -br link; ip route",
-                f"List interface states and routes on {host}, an endpoint of the unreachable paths.",
-            ),
-            iface_down(host, intf),
-        ]
+
+        def carrier(node, interface, *, evidence):
+            if _role(self.net_env, node) in {"router", "switch"}:
+                return interface_state(
+                    self.net_env,
+                    node,
+                    interface,
+                    f"Check carrier on {node}:{interface}.",
+                    contains(r'"operstate":\s*"down"', "the link is down"),
+                    evidence=evidence,
+                )
+            return iface_down(node, interface, evidence=evidence)
+
+        steps = [carrier(host, intf, evidence=True)]
         peer = self._peer_endpoint(host, intf)
         if peer is not None:
-            steps.append(iface_down(*peer, evidence=False))
+            steps.append(carrier(*peer, evidence=False))
         return OraclePlaybook(
             finding=f"The link on {host}:{intf} has no carrier, so every path across it is cut.",
             steps=steps,
@@ -654,9 +663,10 @@ class LinkFlap(ProblemBase):
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
         host = params.host_name
         steps = [
-            shell(
+            interface_read(
+                self.net_env,
                 host,
-                f"ip -br link show dev {intf}; ip -s link show dev {intf} | head -8",
+                intf,
                 f"Inspect {host}:{intf}, the attachment on the lossy paths.",
             )
         ]
@@ -682,12 +692,14 @@ class LinkFlap(ProblemBase):
             )
         else:
             steps.append(
-                iface_state(
+                interface_state(
+                    self.net_env,
                     host,
                     intf,
-                    contains(r"<[^>]*LOWER_UP", f"{host}:{intf} has carrier"),
-                    f"Confirm {host}:{intf} itself is up, so the outages are not a "
-                    "persistently down port.",
+                    f"Check that {host}:{intf} has carrier between outages.",
+                    contains(
+                        r'LOWER_UP|"operstate":\s*"up"', f"{host}:{intf} has carrier"
+                    ),
                 )
             )
         src = params.symptom_host or params.observer_device
@@ -1048,11 +1060,12 @@ class LinkCapacityBottleneck(ProblemBase):
         host = params.host_name
         peer = _link_peer(self.net_env, host, intf)
         steps = [
-            shell(
+            interface_state(
+                self.net_env,
                 host,
-                f"ip -br link show dev {intf}; ip -s link show dev {intf} | head -8",
+                intf,
                 f"Inspect {host}:{intf}, the attachment of the slow transfers.",
-                contains(r"<[^>]*LOWER_UP", f"{host}:{intf} has carrier"),
+                contains(r'LOWER_UP|"operstate":\s*"up"', f"{host}:{intf} has carrier"),
             )
         ]
         direction = f"leaving {host}:{intf}"
@@ -1105,6 +1118,20 @@ class LinkCapacityBottleneck(ProblemBase):
             )
         elif ends is not None:
             src, (dst, dst_intf) = ends
+            if {_role(self.net_env, src), _role(self.net_env, dst)} & {
+                "router",
+                "switch",
+            }:
+                if params.symptom_host and params.peer_host:
+                    src, dst = params.symptom_host, params.peer_host
+                elif across is not None:
+                    src, dst = across
+                else:
+                    raise ValueError(
+                        f"link_capacity_bottleneck on {host}:{intf}: no end hosts "
+                        "can measure throughput and queueing across the link"
+                    )
+                dst_intf = kernel_data_interface(self.net_env, dst)
             steps += [
                 addr_step(dst, dst_intf, "cap_peer"),
                 shell(
@@ -1246,6 +1273,7 @@ class LinkDetach(ProblemBase):
         self._detach_holder: str | None = None
         self._saved_addrs: list[str] = []
         self._saved_routes: list[str] = []
+        self._saved_tbf = None
 
     def root_cause_resources(self, params: LinkDetachParams):
         return [interface_on(self.net_env, params.host_name, params.intf_name)]
@@ -1311,6 +1339,10 @@ class LinkDetach(ProblemBase):
         host = params.host_name
         native_fault_ops(self, host, "reattach_interface")
         self._save_l3_state(host, intf)
+        # Moving a device across namespaces discards its root queue.
+        self._saved_tbf = tbf_shape(
+            self.runtime.exec(host, f"tc -j -r qdisc show dev {intf}")
+        )
         node = self.runtime.get_container(host)
         holder = node.client.containers.run(
             nika_image("base"),
@@ -1400,11 +1432,10 @@ class LinkDetach(ProblemBase):
             ),
             shell(
                 host,
-                f"ip link show dev {intf} 2>&1; ls /sys/class/net",
+                f"ip link show dev {intf}",
                 f"Look up {host}:{intf} in the node's interface list.",
-                all_of(
-                    contains(r"does not exist", f"{intf} is unknown to {host}"),
-                    lacks(rf"^{re.escape(intf)}$", f"{intf} is absent from sysfs"),
+                contains(
+                    r"does not exist", f"{intf} is absent from {host}'s interfaces"
                 ),
                 evidence=True,
             ),
@@ -1442,6 +1473,15 @@ class LinkDetach(ProblemBase):
                 holder.remove(force=True)
                 self._detach_holder = None
         self.runtime.exec(host, f"ip link set dev {intf} up 2>/dev/null || true")
+        if self._saved_tbf:
+            shape = self._saved_tbf
+            checked_exec(
+                self.runtime,
+                host,
+                f"tc qdisc replace dev {intf} root tbf "
+                f"rate {shape['rate_bps']}bit burst {shape['burst_bytes']}b limit {shape['limit_bytes']}b",
+            )
+            self._saved_tbf = None
         self._restore_l3_state(host, intf)
         restore_endpoint_network(self.runtime, self.net_env, host)
         self._detach_pid = None

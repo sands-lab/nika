@@ -41,17 +41,20 @@ def fault_plan(
     inject: dict[str, Any],
     *,
     release: str | None = None,
+    offline: bool = False,
 ) -> FaultPlan:
     """Instantiate *problem_name* on *scenario* and build its playbook."""
     from nika.problems.registry import get_problem_instance
 
     if problem_name == HEALTHY_PROBLEM:
-        return FaultPlan(HEALTHY_PROBLEM, healthy_playbook(), [])
+        return FaultPlan(HEALTHY_PROBLEM, healthy_playbook(release=release), [])
     problem = get_problem_instance(
-        [problem_name], scenario, release=release, **scenario_params
+        [problem_name], scenario, release=release, offline=offline, **scenario_params
     )
     params = problem.resolve_params(dict(inject))
-    playbook = problem.oracle_playbook(params)
+    from nika.problems.support.oracle_access import device_playbook
+
+    playbook = device_playbook(problem.oracle_playbook(params), problem.net_env)
     if playbook.anomaly and not any(step.evidence for step in playbook.steps):
         raise ValueError(
             f"{problem_name} playbook has no evidence step for this target"
@@ -70,10 +73,12 @@ def row_plans(row: dict[str, Any], *, release: str | None = None) -> list[FaultP
     scenario = str(row["scenario"])
     params = {k: row[k] for k in _DEPLOY_KEYS if row.get(k) not in (None, "")}
     if row.get("problem") == HEALTHY_PROBLEM:
-        return [fault_plan(HEALTHY_PROBLEM, scenario, params, {})]
+        return [fault_plan(HEALTHY_PROBLEM, scenario, params, {}, release=release)]
     injects = nested_inject_map(row)
     return [
-        fault_plan(name, scenario, params, injects.get(name, {}), release=release)
+        fault_plan(
+            name, scenario, params, injects.get(name, {}), release=release, offline=True
+        )
         for name in row_problems(row)
     ]
 

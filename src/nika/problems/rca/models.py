@@ -107,6 +107,8 @@ class RootCause(BaseModel):
     resource: FaultResource | None = None
     resource_id: str | None = None
     fault_type: str = Field(min_length=1)
+    # Groups the equivalent endpoints of one occurrence of an ``any`` fault.
+    group_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _sync_resource(self) -> RootCause:

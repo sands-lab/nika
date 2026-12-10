@@ -18,10 +18,10 @@ from nika.problems.base import (
     build_verify_result,
 )
 from nika.problems.rca import node_resource
+from nika.problems.support.benchmark_targets import p4_client_ingresses
 from nika.problems.support.benchmark_targets import (
     bmv2_leaves,
     choice,
-    prefer_prefixed_node,
 )
 from nika.problems.forwarding_encapsulation_policy.p4runtime_helpers import (
     capture_entity,
@@ -29,7 +29,6 @@ from nika.problems.forwarding_encapsulation_policy.p4runtime_helpers import (
     restore_switch,
     restore_entities,
     ecmp_target as _ecmp_target,
-    gateway_backend_leaf,
     load_blackhole_pipeline,
     remove_staged_pipeline,
     load_intent,
@@ -169,14 +168,13 @@ def switch_state(switch: str, purpose: str, *checks: Check) -> OracleStep:
 
 
 def bmv2_running(switch: str) -> OracleStep:
-    return shell(
-        switch,
-        "pgrep -af '[s]imple_switch' | grep -v -e '<defunct>' -e '^[0-9]* \\[' "
-        "|| echo NO_PROCESS",
+    return OracleStep(
         f"Check that the BMv2 dataplane on {switch} is running.",
-        all_of(
-            contains(r"simple_switch", "a simple_switch process is running"),
-            lacks(r"^NO_PROCESS$"),
+        "device_read",
+        {"host_name": switch, "commands": ["pgrep -a simple_switch"]},
+        contains(
+            r"^\d+ .*simple_switch(?![^\n]*<defunct>)",
+            "a simple_switch process is running",
         ),
     )
 
@@ -362,8 +360,8 @@ class P4ActionSelectorMemberMisconfig(ProblemBase):
                 ),
                 bmv2_ports(
                     switch,
-                    lacks(
-                        rf"(^|\s){_BAD_PORT}@",
+                    expect=lacks(
+                        rf'"port":\s*{_BAD_PORT}\b',
                         f"no interface is bound to BMv2 port {_BAD_PORT}",
                     ),
                 ),
@@ -502,6 +500,7 @@ class P4EcmpGroupMemberMissing(ProblemBase):
 
 class P4RuntimePipelineMismatchParams(BaseModel):
     host_name: str = Field(description="Target BMv2 switch name.")
+    observer_device: str | None = None
 
 
 class P4RuntimePipelineMismatch(ProblemBase):
@@ -515,19 +514,16 @@ class P4RuntimePipelineMismatch(ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        if ctx.scenario == "p4_dc_fabric":
-            observer = ctx.net_env.model.client_endpoints()[0]
-            return {"host_name": f"leaf_{observer.leaf_id}"}
-        if ctx.scenario == "p4_dc_gateway":
-            return {
-                "host_name": prefer_prefixed_node(
-                    ctx.bmv2,
-                    prefix="gateway_",
-                    preferred="gateway_1",
-                    fallback="gateway_1",
-                )
-            }
-        return {"host_name": choice(ctx.rng, bmv2_leaves(ctx.bmv2), "leaf_1")}
+        if ctx.scenario in {"p4_dc_fabric", "p4_dc_gateway"}:
+            return ctx.rng.choice(p4_client_ingresses(ctx))
+        return {"host_name": choice(ctx.rng, ctx.bmv2, ctx.host0)}
+
+    @classmethod
+    def benchmark_inject_options(cls, ctx, base):
+        if base.get("observer_device"):
+            # Each probe enters through the switch whose pipeline fails.
+            return p4_client_ingresses(ctx)
+        return super().benchmark_inject_options(ctx, base)
 
     def root_cause_resources(self, params: P4RuntimePipelineMismatchParams):
         return [node_resource(params.host_name)]
@@ -623,7 +619,7 @@ def partial_write_routes(intent: dict, switch: str) -> dict:
     """Pick the two routes whose selector groups the partial batch exchanges.
 
     One multi-path route (the faulted ECMP target) and the switch's first
-    locally attached host route. Also returns a second local host to send
+    locally attached HTTP service route. Also returns a second local host to send
     from and an endpoint behind an untouched multi-path route as control.
     """
     state = intent["switches"][switch]
@@ -641,7 +637,11 @@ def partial_write_routes(intent: dict, switch: str) -> dict:
     ]
     if len(local) < 2:
         raise RuntimeError(f"{switch} has fewer than two local host routes")
-    (host_prefix, host_group, host), (_, _, sender) = local[:2]
+    services = {
+        e["name"] for e in intent["endpoints"] if e["role"] in {"web", "http_service"}
+    }
+    host_prefix, host_group, host = next(row for row in local if row[2] in services)
+    sender = next(name for _, _, name in local if name != host)
 
     def covered(prefix: str) -> str:
         net = ipaddress.ip_network(prefix)
@@ -719,14 +719,9 @@ class P4RuntimePartialWrite(ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        if ctx.scenario == "p4_dc_gateway":
-            return {"host_name": gateway_backend_leaf(ctx.net_env.model)}
-        if ctx.scenario == "p4_dc_fabric":
-            return {
-                "host_name": prefer_prefixed_node(
-                    ctx.bmv2, prefix="leaf_", preferred="leaf_1", fallback="leaf_1"
-                )
-            }
+        # Fabric leaves have the local host routes and remote ECMP groups exchanged by the batch.
+        if ctx.scenario in {"p4_dc_gateway", "p4_dc_fabric"}:
+            return {"host_name": ctx.rng.choice(bmv2_leaves(ctx.bmv2))}
         return {"host_name": choice(ctx.rng, ctx.bmv2, ctx.host0)}
 
     def __init__(self, scenario_name: str | None, **kwargs):

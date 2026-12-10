@@ -183,7 +183,8 @@ def _egress_device(runtime: LabRuntime, host: str, ip: str) -> str | None:
 
     A route through a tunnel (WireGuard, GRE, IPIP, VXLAN) leaves through the
     interface that reaches the tunnel's remote endpoint, so the lookup follows
-    the endpoint to the underlay.
+    the endpoint to the underlay. A route that resolves to a VRF master is
+    looked up again in that VRF to find the member port.
     """
     device = None
     for _hop in range(3):
@@ -193,6 +194,16 @@ def _egress_device(runtime: LabRuntime, host: str, ip: str) -> str | None:
             return device
         device = match.group(1)
         link = exec_or_empty(runtime, host, f"ip -d link show dev {device}")
+        if re.search(r"^\s+vrf table\b", link, re.M):
+            # A VRF master stands for its member port: resolve it in the VRF table.
+            member = re.search(
+                r"\bdev (\S+)",
+                exec_or_empty(runtime, host, f"ip -4 route get {ip} vrf {device}"),
+            )
+            if member is None:
+                return device
+            device = member.group(1)
+            link = exec_or_empty(runtime, host, f"ip -d link show dev {device}")
         if re.search(r"^\s+wireguard\b", link, re.M):
             endpoints = exec_or_empty(runtime, host, f"wg show {device} endpoints")
             remote = re.search(r"\s(\d+\.\d+\.\d+\.\d+):\d+", endpoints)
@@ -299,14 +310,16 @@ def _crossing_ends(problem: Any, params: Any) -> dict[str, Any]:
     """End hosts whose traffic leaves the forwarding device through ``intf_name``.
 
     The scenario path is kept when the device routes its destination out of
-    that port, when the device is a switch without its own routes, or when its
+    that port and a traceroute from the scenario's sender passes the device
+    (ECMP upstream can steer a sender around it), when the device is a switch
+    without its own routes, or when its
     Linux routing table does not route the destination out of any of its
     topology ports (SR Linux routes outside the container's kernel). Kernel
     names are compared after ``kernel_data_interface`` mapping, so SONiC
     ``Ethernet<n>`` matches topology ``eth<k>``. On a router whose port the
     scenario path does not use, the receiver is an end host the device routes
     out of that port, and the sender is an end host whose traceroute to it
-    passes the device.
+    passes the device, trying the scenario path's endpoints first.
     """
     from nika.problems.rca.inventory import interfaces_for_node, kernel_data_interface
 
@@ -325,14 +338,25 @@ def _crossing_ends(problem: Any, params: Any) -> dict[str, Any]:
     def egresses(ip: str) -> bool:
         return _egress_device(runtime, device, ip) == inject_dev
 
-    if "error" not in ends:
-        dev = _egress_device(runtime, device, ends["dst"])
-        if dev == inject_dev or dev not in kernel_ports:
-            return ends
     addresses = lab_addresses(runtime)
     device_ips = {
         str(ipaddress.ip_interface(address).ip) for _i, address in addresses[device]
     }
+
+    def crosses(sender: str, ip: str) -> bool:
+        trace = exec_or_empty(
+            runtime, sender, f"traceroute -n -q 1 -w 1 -m 8 {ip}", timeout=20
+        )
+        return bool(device_ips & set(re.findall(r"\b\d+\.\d+\.\d+\.\d+\b", trace)))
+
+    scenario_route = None
+    if "error" not in ends:
+        scenario_route = _egress_device(runtime, device, ends["dst"])
+        if scenario_route not in kernel_ports:
+            return ends
+        # With ECMP upstream, a sender may reach the destination around this device.
+        if scenario_route == inject_dev and crosses(ends["src"], ends["dst"]):
+            return ends
     hosts = [
         node
         for node in addresses
@@ -343,15 +367,18 @@ def _crossing_ends(problem: Any, params: Any) -> dict[str, Any]:
     receivers = [
         (node, str(ipaddress.ip_interface(addresses[node][0][1]).ip)) for node in hosts
     ]
-    receivers = [(node, ip) for node, ip in receivers if egresses(ip)][:3]
-    senders = list(dict.fromkeys([ends.get("src"), *hosts]))
+    receivers = [(node, ip) for node, ip in receivers if egresses(ip)]
+    # Prefer the reverse of the scenario path: the scenario's own sender is
+    # known to reach its destination, and its destination reaches it back.
+    receivers.sort(key=lambda item: item[0] != ends.get("src"))
+    receivers = receivers[:3]
+    senders = list(dict.fromkeys([ends.get("dst_host"), ends.get("src"), *hosts]))
     for receiver, ip in receivers:
         for sender in [s for s in senders if s and s != receiver][:12]:
-            trace = exec_or_empty(
-                runtime, sender, f"traceroute -n -q 1 -w 1 -m 8 {ip}", timeout=20
-            )
-            if device_ips & set(re.findall(r"\b\d+\.\d+\.\d+\.\d+\b", trace)):
+            if crosses(sender, ip):
                 return {"src": sender, "dst": ip, "dst_host": receiver}
+    if scenario_route == inject_dev:
+        return ends
     return {**ends, "error": "no_end_host_path_leaves_the_device_port"}
 
 

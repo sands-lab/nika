@@ -1,7 +1,8 @@
 """Silent, flow-dependent corruption in a forwarding device."""
 
 import re
-from collections import defaultdict
+from collections import defaultdict, deque
+from collections.abc import Iterator
 
 from pydantic import BaseModel, Field
 
@@ -9,6 +10,8 @@ from nika.problems.base import FailureDomain, ProblemBase, build_verify_result
 from nika.problems.rca import node_resource
 from nika.problems.rca.inventory import (
     interfaces_for_node,
+    link_containing_endpoint,
+    net_env_backend,
     kernel_data_interface,
     iter_link_termination_points,
     parse_endpoint,
@@ -16,20 +19,17 @@ from nika.problems.rca.inventory import (
 from nika.problems.support.oracle import (
     OraclePlaybook,
     OracleStep,
-    all_of,
     contains,
-    lacks,
     shell,
 )
 from nika.problems.support.benchmark_targets import (
     choice,
     device_interfaces,
-    first,
-    prefer_named,
     resolve_link_flap_params,
 )
 from nika.runtime.base import RuntimeCapabilityError
 from nika.runtime.spec import NodeRole
+from nika.problems.support.router_ops import unsupported_native_targets
 from nika.traffic.workload import BULK_TRANSIT
 from nika.problems.forwarding_encapsulation_policy.switch_internal_corruption_bpf import (
     SwitchNamespaceBitflip,
@@ -43,9 +43,15 @@ class SwitchInternalPacketCorruptionParams(BaseModel):
     forwarding_device: str = Field(description="Target forwarding device.")
     intf_name: str = Field(description="Forwarding device egress interface.")
     seed: int = Field(default=42, ge=0, le=2**31 - 1)
+    probe_dst_ip: str | None = Field(
+        default=None, description="Destination IP of the symptom probe path."
+    )
+    observer_device: str | None = Field(
+        default=None, description="Probe source host for the symptom path."
+    )
 
 
-def _spine_egress_toward_leaf(net_env, leaf_router: str) -> tuple[str, str] | None:
+def _spine_egress_toward_leaf(net_env, leaf_router: str, rng) -> tuple[str, str] | None:
     """Return spine egress intf toward a leaf router."""
     matches: list[tuple[str, str]] = []
     for _key, tps in iter_link_termination_points(net_env):
@@ -62,7 +68,7 @@ def _spine_egress_toward_leaf(net_env, leaf_router: str) -> tuple[str, str] | No
                 matches.append((other_host, other_intf))
     if not matches:
         return None
-    return sorted(matches)[0]
+    return rng.choice(sorted(matches))
 
 
 def _leaf_router_for_web(net_env, web_host: str) -> tuple[str, str] | None:
@@ -80,11 +86,10 @@ def _leaf_router_for_web(net_env, web_host: str) -> tuple[str, str] | None:
     return None
 
 
-def _workload_transit_egress(net_env) -> tuple[str, str] | None:
+def _workload_transit_egress(net_env, rng) -> tuple[str, str] | None:
     """Forwarding-device egress that the scenario's bulk business traffic crosses.
 
-    Prefers a device with no end host attached (a spine or core), so the
-    affected flows cross the fabric between two edge devices.
+    Each eligible device gets one draw regardless of its port count.
     """
     workload = net_env.business_workload()
     if workload is None:
@@ -97,13 +102,8 @@ def _workload_transit_egress(net_env) -> tuple[str, str] | None:
     )
     if not hops:
         return None
-    hosts = set(net_env.hosts or [])
-    edge = set()
-    for _key, tps in iter_link_termination_points(net_env):
-        nodes = {parse_endpoint(str(ep))[0] for ep in tps}
-        if nodes & hosts:
-            edge |= nodes
-    return next((hop for hop in hops if hop[0] not in edge), hops[0])
+    device = rng.choice(sorted({node for node, _ in hops}))
+    return rng.choice([hop for hop in hops if hop[0] == device])
 
 
 def _probe_path_corruption_target(ctx) -> dict[str, str]:
@@ -121,8 +121,8 @@ def _probe_path_corruption_target(ctx) -> dict[str, str]:
         net_env,
         rng,
         "kathara",
-        host_pool=[],
-        host0="",
+        host_pool=ctx.host_pool,
+        host0=ctx.host0,
     )
     params: dict[str, str] = {"seed": str(ctx.seed)}
     if flap.get("probe_dst_ip"):
@@ -133,64 +133,86 @@ def _probe_path_corruption_target(ctx) -> dict[str, str]:
     if scenario == "sdn_l3_clos":
         model = getattr(net_env, "model", None)
         if model is not None and getattr(model, "client_endpoints", None):
-            observer = model.client_endpoints()[0]
             victim = next(
-                web for web in model.web_endpoints() if web.leaf_id != observer.leaf_id
+                (
+                    web
+                    for web in model.web_endpoints()
+                    if web.ip == flap.get("probe_dst_ip")
+                ),
+                None,
             )
-            web_leaf = f"leaf_{victim.leaf_id}"
-            port = model.port_to_peer(web_leaf, victim.name)
-            params.update(
-                forwarding_device=web_leaf,
-                intf_name=port.name if port is not None else "eth0",
-                probe_dst_ip=victim.ip,
-                observer_device=observer.name,
-            )
-            return params
-
-    if scenario == "dc_clos":
-        web_hosts = list(ctx.servers.get("web") or [])
-        web = prefer_named(web_hosts, "web_1", first(web_hosts) or ctx.web0)
-        leaf_match = _leaf_router_for_web(net_env, web) if web else None
-        if leaf_match is not None:
-            leaf_router, _leaf_intf = leaf_match
-            spine_match = _spine_egress_toward_leaf(net_env, leaf_router)
-            if spine_match is not None:
-                spine, spine_intf = spine_match
+            if victim is not None:
+                web_leaf = f"leaf_{victim.leaf_id}"
+                port = model.port_to_peer(web_leaf, victim.name)
                 params.update(
-                    forwarding_device=spine,
-                    intf_name=spine_intf,
+                    forwarding_device=web_leaf,
+                    intf_name=port.name if port is not None else "eth0",
                 )
                 return params
 
+    if scenario == "dc_clos":
+        web_hosts = list(ctx.servers.get("web") or [])
+        web = rng.choice(web_hosts) if web_hosts else None
+        leaf_match = _leaf_router_for_web(net_env, web) if web else None
+        if leaf_match is not None:
+            leaf_router, _leaf_intf = leaf_match
+            spine_match = _spine_egress_toward_leaf(net_env, leaf_router, rng)
+            if spine_match is not None:
+                spine, spine_intf = spine_match
+                endpoint = next(
+                    (e for e in net_env.model.web_endpoints() if e.name == web), None
+                )
+                observers = [
+                    c
+                    for c in net_env.model.client_endpoints()
+                    if endpoint is not None and c.leaf_id != endpoint.leaf_id
+                ]
+                if observers:
+                    observer = rng.choice(observers)
+                    params.update(
+                        observer_device=observer.name,
+                        probe_dst_ip=endpoint.ip,
+                        forwarding_device=spine,
+                        intf_name=spine_intf,
+                    )
+                    return params
+
     if scenario == "campus_lan":
-        core_candidates = [n for n in routers if "router_core" in n] or list(routers)
-        target = (
-            "router_core_2"
-            if "router_core_2" in core_candidates
-            else choice(rng, core_candidates, core_candidates[0])
-        )
-        ifaces = device_interfaces(net_env).get(target) or ["eth0"]
-        params.update(
-            forwarding_device=target,
-            intf_name=ifaces[-1] if ifaces else "eth0",
-        )
-        return params
+        # Replies from the web service cross the access switch port facing the PC.
+        host = ctx.host0
+        for _, tps in iter_link_termination_points(net_env):
+            ends = [parse_endpoint(str(tp)) for tp in tps]
+            if any(node == host for node, _ in ends):
+                access_ports = [
+                    (node, intf) for node, intf in ends if node in forwarding
+                ]
+                if access_ports:
+                    node, intf = rng.choice(access_ports)
+                    params.update(
+                        forwarding_device=node, intf_name=intf, observer_device=host
+                    )
+                    return params
 
     if scenario == "enterprise_branch":
-        edge = (
-            "hq_edge"
-            if "hq_edge" in routers
-            else choice(rng, list(routers), routers[0])
-        )
-        ifaces = device_interfaces(net_env).get(edge) or []
-        corp_ifaces = sorted(i for i in ifaces if not i.startswith("wg_"))
-        params.update(
-            forwarding_device=edge,
-            intf_name=corp_ifaces[-1] if corp_ifaces else "eth0",
-        )
-        return params
+        # File downloads cross the CORP LAN port on their destination edge.
+        sites = [site for site in net_env.spec.sites.values() if not site.is_hub]
+        if sites:
+            site = rng.choice(sites)
+            corp = next(
+                ((i, lan) for i, lan in enumerate(site.lans) if lan.role == "corp"),
+                None,
+            )
+            if corp is not None:
+                port, lan = corp
+                if lan.host_names:
+                    params.update(
+                        forwarding_device=f"{site.name}_edge",
+                        intf_name=f"eth{port}",
+                        observer_device=rng.choice(lan.host_names),
+                    )
+                    return params
 
-    transit = _workload_transit_egress(net_env)
+    transit = _workload_transit_egress(net_env, rng)
     if transit is not None:
         params.update(forwarding_device=transit[0], intf_name=transit[1])
         return params
@@ -204,42 +226,84 @@ def _probe_path_corruption_target(ctx) -> dict[str, str]:
     return params
 
 
-def _tcp_probe_pair(net_env, device: str, intf: str) -> tuple[str, str, bool]:
-    """(client, web server, upload) whose TCP payload leaves ``device:intf``.
+def server_facing_port(ctx) -> tuple[str, str] | None:
+    """The forwarding device and port that face a web server.
 
-    Nodes reachable from the interface's peer without crossing ``device`` sit
-    downstream of the egress. A downstream web server receives client uploads
-    through it; otherwise a downstream client downloads through it.
+    Every flow to the server leaves through this port, whichever ECMP path it
+    took before, so the fault reaches the business traffic on any host.
     """
-    adjacency: dict[str, set[str]] = defaultdict(set)
-    downstream: set[str] = set()
-    for _key, tps in iter_link_termination_points(net_env):
-        endpoints = [str(ep) for ep in tps]
-        nodes = [parse_endpoint(ep)[0] for ep in endpoints]
-        if f"{device}:{intf}" in endpoints:
-            downstream.update(n for n in nodes if n != device)
+    devices = set(ctx.routers) | set(ctx.switches)
+    servers = set(ctx.servers.get("web") or [])
+    if not servers:
+        # In enterprise labs the workload declares the HQ bulk file service.
+        workload = ctx.net_env.business_workload()
+        servers = (
+            {p.node for p in workload.processes if p.app == "file_server"}
+            if workload
+            else set()
+        )
+    ports = {}
+    for _key, tps in iter_link_termination_points(ctx.net_env):
+        ends = [parse_endpoint(str(tp)) for tp in tps]
+        if any(node in servers for node, _ in ends):
+            for node, intf in ends:
+                if node in devices:
+                    ports.setdefault(node, []).append(intf)
+    if not ports:
+        return None
+    node = ctx.rng.choice(sorted(ports))
+    return node, ctx.rng.choice(sorted(set(ports[node])))
+
+
+def tcp_probe_pairs(
+    net_env, device: str, intf: str
+) -> Iterator[tuple[str, str, int, bool]]:
+    """Select a TCP service and client with a shortest path through the egress."""
+    adjacent: dict[str, set[str]] = defaultdict(set)
+    peer = None
+    for _, tps in iter_link_termination_points(net_env):
+        nodes = {parse_endpoint(tp)[0] for tp in tps}
         for node in nodes:
-            adjacency[node].update(n for n in nodes if n != node)
-    queue = list(downstream)
-    while queue:
-        for nxt in adjacency[queue.pop()] - downstream - {device}:
-            downstream.add(nxt)
-            queue.append(nxt)
-    webs = sorted((getattr(net_env, "servers", None) or {}).get("web") or [])
+            adjacent[node].update(nodes - {node})
+        if len(tps) == 2 and f"{device}:{intf}" in tps:
+            (peer,) = nodes - {device}
+
+    def distances(start):
+        hops = {start: 0}
+        queue = deque([start])
+        while queue:
+            node = queue.popleft()
+            for neighbor in adjacent[node] - hops.keys():
+                hops[neighbor] = hops[node] + 1
+                queue.append(neighbor)
+        return hops
+
+    if peer is None:
+        return
+    near, far = distances(device), distances(peer)
+    services = [(web, 80) for web in (net_env.servers or {}).get("web", [])]
+    if not services and (workload := net_env.business_workload()):
+        services = [
+            (proc.node, int(proc.args[proc.args.index("--port") + 1]))
+            for proc in workload.processes
+            if proc.app in {"file_server", "web_service"} and "--port" in proc.args
+        ]
     clients = sorted(
-        name
-        for name, identity in net_env.machine_identities.items()
+        node
+        for node, identity in net_env.machine_identities.items()
         if identity.role == NodeRole.HOST
     )
-    for web in webs:
-        client = next((c for c in clients if c not in downstream), None)
-        if web in downstream and client:
-            return client, web, True
-    web = next((w for w in webs if w not in downstream), None)
-    client = next((c for c in clients if c in downstream), None)
-    if web and client:
-        return client, web, False
-    raise ValueError(f"no client/web pair crosses {device}:{intf}")
+    for web, port in services:
+        span = distances(web)
+        if web not in near or web not in far:
+            continue
+        for client in clients:
+            if client not in span or client not in near:
+                continue
+            if near[client] + 1 + far[web] == span[client]:
+                yield client, web, port, True
+            if near[web] + 1 + far[client] == span[client]:
+                yield client, web, port, False
 
 
 def _server_ip(outputs) -> str:
@@ -247,19 +311,19 @@ def _server_ip(outputs) -> str:
     return match.group(1) if match else "0.0.0.0"
 
 
-def _tcp_transfers(client: str, upload: bool, flows: int = 24) -> OracleStep:
+def _tcp_transfers(client: str, port: int, upload: bool, flows: int = 24) -> OracleStep:
     """Many short TCP transfers, each on a fresh five-tuple."""
     transfer = (
         "head -c 65536 /dev/zero | curl -s -o /dev/null -m 3 --data-binary @- "
-        "http://{ip}/"
+        "http://{ip}:{port}/"
         if upload
-        else "curl -s -o /dev/null -m 3 -r 0-131071 http://{ip}/large.bin"
+        else "curl -s -o /dev/null -m 3 -r 0-131071 http://{ip}:{port}/large.bin"
     )
 
     def args(outputs):
         command = (
             f"ok=0; failed=0; for i in $(seq {flows}); do "
-            f"if {transfer.format(ip=_server_ip(outputs))}; "
+            f"if {transfer.format(ip=_server_ip(outputs), port=port)}; "
             "then ok=$((ok+1)); else failed=$((failed+1)); fi; done; "
             "echo ok=$ok failed=$failed"
         )
@@ -268,16 +332,17 @@ def _tcp_transfers(client: str, upload: bool, flows: int = 24) -> OracleStep:
     direction = "upload to" if upload else "download from"
     return OracleStep(
         f"Run {flows} short TCP transfers from {client} that {direction} the web "
-        "server; a corrupted flow stalls until it times out.",
+        "server and record how many complete.",
         "exec_shell",
         args,
-        contains(r"failed=[1-9]", "some transfers stall"),
+        contains(r"ok=[1-9]", "at least one transfer completes"),
     )
 
 
 class DeviceForwardingPacketCorruption(ProblemBase):
     """Inject a payload bitflip after a fabric node forwards a TCP packet."""
 
+    root_cause_resource_match = "any"
     failure_domain = FailureDomain.FORWARDING_ENCAPSULATION_POLICY
     symptom_probe = "custom"
     symptom_class = "gray"
@@ -312,7 +377,22 @@ class DeviceForwardingPacketCorruption(ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        return _probe_path_corruption_target(ctx)
+        params = _probe_path_corruption_target(ctx)
+        node, intf = params["forwarding_device"], params["intf_name"]
+        if unsupported_native_targets(cls, ctx.net_env, [node]):
+            return params
+        endpoints = cls._link_nodes(ctx.net_env, node, intf)
+        if not cls._can_attach(ctx.net_env, endpoints) or unsupported_native_targets(
+            cls, ctx.net_env, endpoints
+        ):
+            port = server_facing_port(ctx)
+            if port:
+                return {
+                    "seed": params["seed"],
+                    "forwarding_device": port[0],
+                    "intf_name": port[1],
+                }
+        return params
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
@@ -329,8 +409,32 @@ class DeviceForwardingPacketCorruption(ProblemBase):
                 f"forwarding interface {target_intf!r} is not on {target!r}"
             )
 
+        if not cls._can_attach(net_env, cls._link_nodes(net_env, target, target_intf)):
+            raise ValueError(
+                f"No attachable point-to-point link at {target}:{target_intf}"
+            )
+
+    @staticmethod
+    def _link_nodes(net_env, node, intf):
+        link = link_containing_endpoint(net_env, node, intf)
+        return [parse_endpoint(tp)[0] for tp in link.name.split("--")]
+
+    @staticmethod
+    def _can_attach(net_env, nodes):
+        from nika.runtime.kathara.vde_proxy import proxy_can_attach
+
+        return len(nodes) == 2 and (
+            net_env_backend(net_env) != "kathara" or proxy_can_attach(net_env, nodes)
+        )
+
     def root_cause_resources(self, params: SwitchInternalPacketCorruptionParams):
-        return [node_resource(params.forwarding_device)]
+        forwarding = set(self.net_env.routers or []) | set(self.net_env.switches or [])
+        nodes = self._link_nodes(
+            self.net_env, params.forwarding_device, params.intf_name
+        )
+        return [node_resource(n) for n in nodes if n in forwarding] or [
+            node_resource(params.forwarding_device)
+        ]
 
     def _classifier(self) -> SwitchEgressClassifier:
         return self.INJECTOR(self.runtime, self.lab_backend)
@@ -346,6 +450,13 @@ class DeviceForwardingPacketCorruption(ProblemBase):
         if identity is None or identity.role not in {NodeRole.ROUTER, NodeRole.SWITCH}:
             raise RuntimeCapabilityError(
                 f"{self.root_cause_name} requires a router or switch target"
+            )
+        if not self._can_attach(
+            self.net_env,
+            self._link_nodes(self.net_env, params.forwarding_device, params.intf_name),
+        ):
+            raise RuntimeCapabilityError(
+                f"No attachable point-to-point link at {params.forwarding_device}:{params.intf_name}"
             )
         self._classifier().attach(
             params.forwarding_device, params.intf_name, params.seed
@@ -367,7 +478,17 @@ class DeviceForwardingPacketCorruption(ProblemBase):
         self, params: SwitchInternalPacketCorruptionParams
     ) -> OraclePlaybook:
         device, intf = params.forwarding_device, params.intf_name
-        client, web, upload = _tcp_probe_pair(self.net_env, device, intf)
+        pairs = list(tcp_probe_pairs(self.net_env, device, intf))
+        if not pairs:
+            raise ValueError(f"No declared TCP service crosses {device}:{intf}")
+        client, web, port, upload = pairs[0]
+        # ECMP can send all tuples from one host pair through the same spine.
+        # Vary source addresses while measuring one receiver's checksum counter.
+        clients = (
+            [c for c, w, p, up in pairs if (w, p, up) == (web, port, upload)]
+            if upload
+            else [client]
+        )
         receiver = web if upload else client
 
         def checksum_delta(outputs):
@@ -383,8 +504,6 @@ class DeviceForwardingPacketCorruption(ProblemBase):
                 "'/^TcpInCsumErrors / {print \"TcpInCsumErrorsDelta\", $2-before}'",
             }
 
-        # Containerlab applies corruption on the host wire, outside node tools.
-        host_wires = self.lab_backend == "containerlab"
         return OraclePlaybook(
             finding=(
                 f"TCP payloads crossing {device}:{intf} are corrupted, so "
@@ -404,7 +523,7 @@ class DeviceForwardingPacketCorruption(ProblemBase):
                     f"Record the TCP checksum error counter on receiver {receiver}.",
                     save_as="corrupt_before",
                 ),
-                _tcp_transfers(client, upload),
+                *(_tcp_transfers(c, port, upload) for c in clients),
                 OracleStep(
                     f"Measure new TCP checksum errors on receiver {receiver}.",
                     "exec_shell",
@@ -414,21 +533,6 @@ class DeviceForwardingPacketCorruption(ProblemBase):
                         "the transfers produce new TCP checksum errors",
                     ),
                     evidence=True,
-                ),
-                shell(
-                    device,
-                    f"tc qdisc show dev {intf}; tc filter show dev {intf} egress",
-                    f"Inspect the egress datapath of {device}:{intf}.",
-                    lacks(r"netem", "no netem impairment on the link")
-                    if host_wires
-                    else all_of(
-                        lacks(r"netem", "no netem impairment on the link"),
-                        contains(
-                            r"\bbpf\b.*direct-action",
-                            "an eBPF classifier rewrites egress packets",
-                        ),
-                    ),
-                    evidence=not host_wires,
                 ),
             ],
         )

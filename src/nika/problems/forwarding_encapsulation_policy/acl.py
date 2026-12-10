@@ -8,6 +8,7 @@ import re
 from pydantic import BaseModel, Field
 
 from nika.net_env.net_env_pool import get_probe_path
+from nika.net_env.utils.routeros.parse import routeros_filter_rules
 from nika.net_env.verify import frr_bgp_has_established_session
 from nika.problems.rca import node_resource
 from nika.problems.base import (
@@ -17,8 +18,6 @@ from nika.problems.base import (
 )
 from nika.problems.support.benchmark_targets import (
     arp_l2_endpoint_host,
-    first,
-    prefer_named,
 )
 from nika.problems.support.compatible_columns import NON_K8S_HOST_COLUMNS
 from nika.problems.support.dns import dns_client_steps
@@ -33,14 +32,17 @@ from nika.problems.support.oracle import (
     all_of,
     contains,
     http_probe,
+    iosxr,
     lacks,
     ping_works,
     process_running,
+    routeros,
     shell,
+    srl,
     vtysh,
 )
 from nika.problems.support.polling import wait_until
-from nika.problems.support.router_ops import native_fault_ops
+from nika.problems.support.router_ops import native_fault_ops, native_router_profile
 from nika.runtime.base import RuntimeCapabilityError
 
 
@@ -133,8 +135,16 @@ def _verify_nft_drop(
 _GW = "gw=$(ip -4 route show default | awk '{print $3; exit}')"
 
 
-def _nft_drops(node: str, expect: Check, purpose: str) -> OracleStep:
+def _nft_drops(node: str, expect: Check, purpose: str, *, sonic=False) -> OracleStep:
     """Evidence: the node's packet filter rules (nftables and iptables)."""
+    if sonic:
+        return OracleStep(
+            purpose,
+            "device_read",
+            {"host_name": node, "commands": ["iptables -S"]},
+            expect,
+            evidence=True,
+        )
     return shell(node, FILTER_DUMP, purpose, expect, evidence=True)
 
 
@@ -226,30 +236,20 @@ def _srl_bgp_all_down(output: str) -> bool:
 
 
 def _srl_cpm_drop_179(output: str) -> bool:
-    """An SRL CPM IPv4 filter entry matches TCP port 179 and drops it."""
+    return _srl_cpm_drop(output, r"match transport \S+ value 179")
+
+
+def _srl_cpm_drop(output: str, match: str) -> bool:
+    """An SR Linux CPM IPv4 filter entry drops the matching protocol."""
     entries: dict[str, set[str]] = {}
     for seq, rest in re.findall(
         r"acl-filter cpm type ipv4 entry (\d+) (.+)$", output, re.MULTILINE
     ):
         entries.setdefault(seq, set()).add(rest.strip())
     return any(
-        any(re.search(r"match transport \S+ value 179$", r) for r in rules)
-        and "action drop" in rules
+        any(re.fullmatch(match, rule) for rule in rules) and "action drop" in rules
         for rules in entries.values()
     )
-
-
-def _host_acl_target(ctx) -> str:
-    """Probe-source host whose own ICMP / HTTP traffic the ACL drops."""
-    if ctx.scenario == "enterprise_branch":
-        return prefer_named(
-            ctx.host_pool, "br1_corp_pc", first(ctx.host_pool) or ctx.host0
-        )
-    if ctx.scenario == "k8s_lab":
-        return prefer_named(ctx.host_pool, "client", ctx.host0)
-    if ctx.scenario in {"p4_dc_fabric", "sdn_l3_clos"}:
-        return prefer_named(ctx.host_pool, "client_1_1", ctx.host0)
-    return ctx.host0
 
 
 # ==================================================================
@@ -429,11 +429,17 @@ class BGPAclBlock(_AclRecovery, ProblemBase):
                     interval_sec=10,
                     timeout=20,
                 ),
-                shell(
-                    host,
-                    "ss -tn state all '( sport = :179 or dport = :179 )' | head -20",
-                    f"Look at BGP TCP connections on {host}.",
-                    lacks(r"^ESTAB", "no BGP TCP connection is established"),
+                *(
+                    []
+                    if native_router_profile(self.net_env, host) == "sonic"
+                    else [
+                        shell(
+                            host,
+                            "ss -tn state all '( sport = :179 or dport = :179 )' | head -20",
+                            f"Look at BGP TCP connections on {host}.",
+                            lacks(r"^ESTAB", "no BGP TCP connection is established"),
+                        )
+                    ]
                 ),
                 _nft_drops(
                     host,
@@ -462,6 +468,7 @@ class BGPAclBlock(_AclRecovery, ProblemBase):
                         ),
                     ),
                     f"Inspect the packet filter on {host} for rules on BGP's TCP port 179.",
+                    sonic=native_router_profile(self.net_env, host) == "sonic",
                 ),
             ],
         )
@@ -516,15 +523,13 @@ def _xr_ospf_no_adjacencies(output: str) -> bool:
     return bool(counts) and all(int(count) == 0 for count in counts)
 
 
-def _routeros_ospf_drop(output: str) -> bool:
-    from nika.net_env.utils.routeros.parse import routeros_terse_rows
-
-    return any(
-        row.get("chain") == "input"
-        and row.get("protocol") in {"ospf", "89"}
-        and row.get("action") == "drop"
-        for row in routeros_terse_rows(output)
-    )
+def _routeros_ospf_drop_applied(output: str) -> bool:
+    chains = {
+        rule.get("chain")
+        for rule in routeros_filter_rules(output)
+        if rule.get("protocol") in {"ospf", "89"} and rule.get("action") == "drop"
+    }
+    return {"input", "output"} <= chains
 
 
 class OSPFAclBlock(_AclRecovery, ProblemBase):
@@ -642,16 +647,101 @@ class OSPFAclBlock(_AclRecovery, ProblemBase):
 
     def oracle_playbook(self, params: OSPFAclBlockParams) -> OraclePlaybook:
         host = params.host_name
-        return OraclePlaybook(
-            finding=(
-                f"An ACL on {host} drops OSPF (IP protocol 89), so its OSPF "
-                "adjacencies time out and routes through it are withdrawn."
-            ),
-            steps=[
+        finding = (
+            f"An ACL on {host} drops OSPF (IP protocol 89), so its OSPF "
+            "adjacencies time out and routes through it are withdrawn."
+        )
+        profile = native_router_profile(self.net_env, host)
+        neighbor_purpose = f"Check OSPF adjacencies on {host}."
+        filter_purpose = f"Inspect the active packet filter on {host} for OSPF drops."
+        if profile == "iosxr":
+            steps = [
+                iosxr(
+                    host,
+                    "show ospf interface",
+                    neighbor_purpose,
+                    Check(
+                        "OSPF interfaces report zero adjacent neighbors",
+                        _xr_ospf_no_adjacencies,
+                    ),
+                    evidence=True,
+                    attempts=8,
+                    interval_sec=10,
+                ),
+                iosxr(
+                    host,
+                    "show running-config",
+                    filter_purpose,
+                    Check(
+                        "an ingress ACL drops OSPF on every OSPF data interface",
+                        _xr_ospf_drop_applied,
+                    ),
+                    evidence=True,
+                ),
+            ]
+        elif profile == "routeros":
+            steps = [
+                routeros(
+                    host,
+                    "/routing/ospf/neighbor/print count-only where state=full",
+                    neighbor_purpose,
+                    contains(r"^0\s*$", "no OSPF neighbor is Full"),
+                    evidence=True,
+                    attempts=8,
+                    interval_sec=10,
+                ),
+                routeros(
+                    host,
+                    "/routing/ospf/interface/print terse",
+                    f"Confirm OSPF is still enabled on {host}'s interfaces.",
+                    contains(r"\barea=", "OSPF runs on the interfaces"),
+                    evidence=True,
+                ),
+                routeros(
+                    host,
+                    "/ip/firewall/filter/print terse",
+                    filter_purpose,
+                    Check(
+                        "input and output rules drop OSPF", _routeros_ospf_drop_applied
+                    ),
+                    evidence=True,
+                ),
+            ]
+        elif srl_cli(self.net_env, host):
+            steps = [
+                srl(
+                    host,
+                    "info flat from state network-instance default protocols ospf instance * area * interface *",
+                    neighbor_purpose,
+                    all_of(
+                        contains(
+                            r"\barea \S+ interface \S+", "OSPF reports interface state"
+                        ),
+                        lacks(r"adjacency-state full\b", "no OSPF neighbor is Full"),
+                    ),
+                    evidence=True,
+                    attempts=8,
+                    interval_sec=10,
+                ),
+                srl(
+                    host,
+                    "info flat from running acl acl-filter cpm type ipv4",
+                    filter_purpose,
+                    Check(
+                        "a CPM filter entry drops OSPF",
+                        lambda output: _srl_cpm_drop(
+                            output, r"match ipv4 protocol (?:ospf|89)"
+                        ),
+                    ),
+                    evidence=True,
+                ),
+            ]
+        else:
+            steps = [
                 shell(
                     host,
                     vtysh("show ip ospf neighbor"),
-                    f"Check OSPF adjacencies on {host}.",
+                    neighbor_purpose,
                     all_of(
                         contains(r"Neighbor ID", "OSPF answers"),
                         lacks(r"\bFull/", "no OSPF neighbor is Full"),
@@ -677,10 +767,11 @@ class OSPFAclBlock(_AclRecovery, ProblemBase):
                         ),
                         iptables_rule(r"-p (ospf|89)\b", "a rule drops OSPF"),
                     ),
-                    f"Inspect the packet filter on {host} for rules on OSPF.",
+                    filter_purpose,
+                    sonic=profile == "sonic",
                 ),
-            ],
-        )
+            ]
+        return OraclePlaybook(finding=finding, steps=steps)
 
 
 # ==================================================================
@@ -706,7 +797,9 @@ class ARPAclBlock(_AclRecovery, ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        return {"host_name": arp_l2_endpoint_host(ctx.roles, fallback=ctx.host0)}
+        return {
+            "host_name": arp_l2_endpoint_host(ctx.roles, ctx.rng, fallback=ctx.host0)
+        }
 
     def root_cause_resources(self, params: ARPAclBlockParams):
         return [node_resource(params.host_name)]
@@ -789,7 +882,7 @@ class IcmpAclBlock(_AclRecovery, ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        return {"host_name": _host_acl_target(ctx)}
+        return {"host_name": ctx.host0}
 
     def root_cause_resources(self, params: IcmpAclBlockParams):
         return [node_resource(params.host_name)]
@@ -861,7 +954,7 @@ class HttpAclBlock(_AclRecovery, ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        return {"host_name": _host_acl_target(ctx)}
+        return {"host_name": ctx.host0}
 
     def root_cause_resources(self, params: HttpAclBlockParams):
         return [node_resource(params.host_name)]

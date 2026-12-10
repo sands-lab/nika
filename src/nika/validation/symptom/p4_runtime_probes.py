@@ -11,7 +11,6 @@ from nika.net_env.verify import http_ok, ping_stats
 from nika.traffic.profiles import endpoint_names
 from nika.traffic.workload import paused_workload
 from nika.problems.base import build_verify_result
-from nika.net_env.net_env_pool import get_probe_path
 from nika.problems.forwarding_encapsulation_policy.p4_runtime import (
     _BAD_PORT,
     partial_write_routes,
@@ -377,13 +376,9 @@ def _crossed_reading_quiet(problem: Any, params: Any) -> dict[str, Any]:
     pair = getattr(problem, "_pair", None) or partial_write_routes(
         load_intent(runtime), params.host_name
     )
-    path = get_probe_path(
-        problem.scenario_name or "",
-        topo_size=problem.net_env.model.topo_size,
-        net_env=problem.net_env,
-    )
-    if path is None or not path.http_url:
-        return {**pair, "error": "no_probe_path"}
+    # The HTTP check crosses the selected leaf's exchanged local route.
+    http_src = pair["control"]
+    http_url = f"http://{pair['host_ip']}/"
     started = runtime.exec(
         pair["host"],
         f"rm -f {_CROSS_LOG}; nohup timeout 120 tcpdump -Q in -lni any "
@@ -394,10 +389,7 @@ def _crossed_reading_quiet(problem: Any, params: Any) -> dict[str, Any]:
     try:
         if started.strip() != "capturing":
             return {**pair, "error": f"capture did not start: {started[:300]}"}
-        http = [
-            http_ok(runtime, path.src_host, path.http_url)
-            for _ in range(_CROSS_HTTP_TRIES)
-        ]
+        http = [http_ok(runtime, http_src, http_url) for _ in range(_CROSS_HTTP_TRIES)]
         victim = ping_stats(
             runtime, pair["sender"], pair["victim_ip"], count=_CROSS_PINGS
         )
@@ -417,8 +409,8 @@ def _crossed_reading_quiet(problem: Any, params: Any) -> dict[str, Any]:
         return {**pair, "error": f"capture unreadable: {captured[:300]}"}
     return {
         **pair,
-        "http_src": path.src_host,
-        "http_url": path.http_url,
+        "http_src": http_src,
+        "http_url": http_url,
         "http_ok": sum(http),
         "http_tries": len(http),
         "victim_loss_percent": victim.loss_percent,

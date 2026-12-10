@@ -240,17 +240,15 @@ class HostMissingIP(ProblemBase):
         host = dict(params_by_problem["host_missing_ip"])
         if link.get("host_name") == host.get("host_name"):
             web_hosts = list((getattr(net_env, "servers", None) or {}).get("web") or [])
-            if web_hosts:
-                host["host_name"] = web_hosts[0]
-                ifaces = device_interfaces(net_env).get(web_hosts[0]) or ["eth0"]
-                host["intf_name"] = ifaces[0]
-            else:
-                hosts = list(net_env.hosts or [])
-                alt = next((h for h in hosts if h != link.get("host_name")), None)
-                if alt is not None:
-                    host["host_name"] = alt
-                    ifaces = device_interfaces(net_env).get(alt) or ["eth0"]
-                    host["intf_name"] = ifaces[0]
+            candidates = [h for h in web_hosts if h != link["host_name"]] or [
+                h for h in net_env.hosts or [] if h != link["host_name"]
+            ]
+            if candidates:
+                alt = ctx.rng.choice(candidates)
+                host["host_name"] = alt
+                host["intf_name"] = ctx.rng.choice(
+                    device_interfaces(net_env).get(alt) or ["eth0"]
+                )
         params_by_problem["host_missing_ip"] = host
         return params_by_problem
 
@@ -714,17 +712,11 @@ class HostIncorrectGateway(ProblemBase):
         net_env = ctx.net_env
         dns = dict(params_by_problem["dns_record_error"])
         gw = dict(params_by_problem["host_incorrect_gateway"])
-        if ctx.scenario == "campus_lan":
-            dns["host_name"] = "dns_server"
-            gw["host_name"] = "pc_1_1_1_1"
-        elif dns.get("host_name") == gw.get("host_name"):
-            hosts = list(net_env.hosts or [])
-            corp = [h for h in hosts if h.endswith("_corp_pc")]
-            alt = next((h for h in corp if h != dns.get("host_name")), None)
-            if alt is None:
-                alt = next((h for h in hosts if h != dns.get("host_name")), None)
-            if alt is not None:
-                gw["host_name"] = alt
+        if dns.get("host_name") == gw.get("host_name"):
+            hosts = net_env.target_roles().get("hosts") or net_env.hosts or []
+            candidates = [h for h in hosts if h != dns.get("host_name")]
+            if candidates:
+                gw["host_name"] = ctx.rng.choice(candidates)
         params_by_problem["dns_record_error"] = dns
         params_by_problem["host_incorrect_gateway"] = gw
         return params_by_problem

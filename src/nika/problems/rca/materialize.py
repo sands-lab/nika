@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from nika.problems.compat import is_task_release
 from nika.problems.rca.models import (
     ProblemGroundTruth,
     RootCause,
@@ -27,16 +28,32 @@ def build_ground_truth(
     return problem.get_ground_truth()
 
 
+def group_occurrence(
+    fault: Any, causes: list[RootCause], index: int
+) -> list[RootCause]:
+    """Tag the endpoints of one ``any`` fault occurrence with a shared ``group_id``.
+
+    Scoring pairs untagged ``any`` endpoints by position, which mis-pairs two
+    occurrences of the same fault. Other faults are returned unchanged.
+    """
+    if getattr(fault, "root_cause_resource_match", None) != "any":
+        return list(causes)
+    return [
+        cause.model_copy(update={"group_id": f"{cause.fault_type}#{index}"})
+        for cause in causes
+    ]
+
+
 def build_multi_ground_truth(
     sub_faults: list[Any],
     *,
     failure_domain: str,
 ) -> ProblemGroundTruth:
     root_causes: list[RootCause] = []
-    for fault in sub_faults:
+    for index, fault in enumerate(sub_faults):
         params = getattr(fault, "_resolved_params", None)
         piece = build_ground_truth(fault, params, getattr(fault, "net_env", None))
-        root_causes.extend(piece.root_causes)
+        root_causes.extend(group_occurrence(fault, piece.root_causes, index))
     return ProblemGroundTruth(
         is_anomaly=True,
         root_causes=root_causes,
@@ -97,7 +114,11 @@ def ground_truth_for_case(
     from nika.problems.rca.inventory import load_offline_net_env
     from nika.problems.registry import get_problem_class
 
-    cls = get_problem_class(problem, scenario, release)
+    cls = (
+        get_problem_class(problem)
+        if is_task_release(release)
+        else get_problem_class(problem, scenario, release)
+    )
     if cls is None:
         raise UnresolvedRootCauseError(f"Unknown failure {problem!r}.")
     env = (

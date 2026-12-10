@@ -1,9 +1,13 @@
-import json
 import re
 from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
+from nika.net_env.p4_dc_fabric.topology_model import (
+    ENDPOINT_PORT_RATE,
+    ENDPOINT_PORT_BURST,
+    ENDPOINT_QUEUE_LIMIT,
+)
 from nika.problems.base import (
     FailureDomain,
     build_verify_result,
@@ -16,7 +20,9 @@ from nika.problems.rca.inventory import (
     resolve_default_intf,
 )
 from nika.problems.rca.models import UnresolvedRootCauseError
+from nika.problems.support.tbf import tbf_shape
 from nika.problems.support.oracle import Check, OraclePlaybook, ping, shell
+from nika.problems.support.p4_oracle import bmv2_ports
 from nika.traffic.workload import FAN_IN_BURSTS
 from nika.utils.logger import system_logger
 
@@ -52,7 +58,7 @@ _KERNEL_PROFILE = PortProfile("40mbit", "16kb")
 # short burst much faster than that. A 20 Mbit/s port is therefore never the
 # bottleneck for a single flow; its 16 KB queue lasts 5.7 ms, less than four
 # workers' converging 24-datagram answers need.
-_BMV2_PROFILE = PortProfile("20mbit", "16kb")
+_BMV2_PROFILE = PortProfile(ENDPOINT_PORT_RATE, "16kb")
 
 _TC_SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)([kmg]?)b?$", re.IGNORECASE)
 _TC_RATE_RE = re.compile(r"^(\d+(?:\.\d+)?)([kmg]?)bit$", re.IGNORECASE)
@@ -74,31 +80,6 @@ def tc_rate_bps(value: str) -> float | None:
         return None
     scale = {"": 1, "k": 1e3, "m": 1e6, "g": 1e9}[match.group(2).lower()]
     return float(match.group(1)) * scale
-
-
-def tbf_shape(tc_json: str) -> dict | None:
-    """Rate (bit/s), bucket and queue limit (bytes) of the root TBF in ``tc -j``.
-
-    ``tc`` reports a TBF queue as a latency; the byte limit it was configured
-    with is ``rate * latency + burst``.
-    """
-    try:
-        qdiscs = json.loads(tc_json)
-    except (TypeError, ValueError):
-        return None
-    for qdisc in qdiscs if isinstance(qdiscs, list) else []:
-        if qdisc.get("kind") != "tbf" or not qdisc.get("root"):
-            continue
-        options = qdisc.get("options") or {}
-        rate, burst = options.get("rate"), options.get("burst")
-        if not isinstance(rate, int) or not isinstance(burst, int):
-            return None
-        limit = options.get("limit")
-        lat = options.get("lat")
-        if not isinstance(limit, int) and isinstance(lat, int | float):
-            limit = round(rate * lat / 1e6 + burst)
-        return {"rate_bps": rate * 8, "burst_bytes": burst, "limit_bytes": limit}
-    return None
 
 
 _TC_TEXT_RATE_RE = re.compile(r"qdisc tbf .*?\brate ([0-9.]+)([KMG]?)bit")
@@ -154,7 +135,7 @@ class IncastTrafficNetworkLimitationParams(BaseModel):
         ),
     )
     port_burst: str = Field(
-        default="2kb",
+        default=ENDPOINT_PORT_BURST,
         description="Token-bucket depth of the emulated port (about one frame).",
     )
     probe_dst_ip: str | None = Field(
@@ -275,7 +256,7 @@ class IncastTrafficNetworkLimitation(ProblemBase):
     def port_shape(self, device: str, intf: str) -> tuple[dict | None, str]:
         """Root TBF rate and queue limit on ``device:intf``, plus the tc text."""
         shape = tbf_shape(
-            self.runtime.exec(device, f"tc -j qdisc show dev {intf}", timeout=10)
+            self.runtime.exec(device, f"tc -j -r qdisc show dev {intf}", timeout=10)
         )
         return shape, self.runtime.tc_show_intf(device, intf).strip()
 
@@ -322,13 +303,9 @@ class IncastTrafficNetworkLimitation(ProblemBase):
                     count=5,
                 )
             )
+
         steps += [
-            shell(
-                device,
-                f"ip -s link show dev {intf} | head -8",
-                f"Read the egress counters of {device}:{intf}, the last hop "
-                f"toward {receiver}.",
-            ),
+            bmv2_ports(device, intf),
             shell(
                 device,
                 f"tc -s qdisc show dev {intf}",
@@ -355,15 +332,23 @@ class IncastTrafficNetworkLimitation(ProblemBase):
         )
 
     def recover_fault(self, params: IncastTrafficNetworkLimitationParams) -> dict:
-        """Remove the shallow egress queue."""
+        """Restore the endpoint port model installed at startup."""
         device, intf = self._egress_port(params)
-        try:
-            self.runtime.tc_clear_intf(device, intf)
-        except Exception:  # noqa: BLE001
-            pass
+        self.runtime.tc_set_tbf(
+            device,
+            intf,
+            rate=ENDPOINT_PORT_RATE,
+            burst=ENDPOINT_PORT_BURST,
+            limit=ENDPOINT_QUEUE_LIMIT,
+        )
         shape, tc_output = self.port_shape(device, intf)
         return build_verify_result(
             fault_type=self.root_cause_name,
-            verified=shape is None,
+            verified=bool(
+                shape
+                and shape["rate_bps"] == tc_rate_bps(ENDPOINT_PORT_RATE)
+                and shape["limit_bytes"] == tc_size_bytes(ENDPOINT_QUEUE_LIMIT)
+                and shape["burst_bytes"] == tc_size_bytes(ENDPOINT_PORT_BURST)
+            ),
             details={"egress": f"{device}:{intf}", "tc_output": tc_output},
         )

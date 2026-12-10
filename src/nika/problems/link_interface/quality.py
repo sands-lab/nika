@@ -1,6 +1,7 @@
 """Link quality failure implementations."""
 
 import re
+from dataclasses import replace
 
 from pydantic import BaseModel, Field
 
@@ -19,13 +20,14 @@ from nika.problems.support.benchmark_targets import (
     isp_link_target,
     resolve_link_corruption_params,
 )
-from nika.problems.link_interface.link import _probe_ends
+from nika.problems.link_interface.link import _probe_ends, _role
 from nika.problems.support.oracle import (
     addr_step,
     toward,
     Check,
     OraclePlaybook,
     OracleStep,
+    compare,
     contains,
     shell,
 )
@@ -63,10 +65,10 @@ def _integrity_errors(output: str) -> int | None:
     return total if seen else None
 
 
-def _errors_grew(output: str) -> bool:
-    before = re.search(r"BEFORE=(\d+)", output)
+def _errors_grew(output: str, outputs) -> bool:
+    before = _integrity_errors(outputs.get("corrupt_snmp", ""))
     after = _integrity_errors(output)
-    return before is not None and after is not None and after > int(before.group(1))
+    return before is not None and after is not None and after > before
 
 
 def _partial_loss(output: str) -> bool:
@@ -188,22 +190,21 @@ class LinkPacketCorruption(ProblemBase):
             )
         src, (far, far_intf) = ends
 
-        def recount(out):
-            before = _integrity_errors(out.get("corrupt_snmp", ""))
-            return {
-                "host_name": far,
-                "command": f"echo BEFORE={'unreadable' if before is None else before}; "
-                f"{_SNMP_CMD}",
-                "timeout": 15,
-            }
+        counters = (
+            OracleStep(
+                f"Read the IP and transport checksum error counters on {far}.",
+                "device_protocol_counters",
+                {"host_name": far},
+            )
+            if _role(self.net_env, far) == "router"
+            else shell(far, _SNMP_CMD, f"Read checksum error counters on {far}.")
+        )
 
         steps += [
             addr_step(far, far_intf, "corrupt_peer"),
-            shell(
-                far,
-                _SNMP_CMD,
-                f"Record the IP and transport checksum error counters on {far}.",
-                Check(
+            replace(
+                counters,
+                expect=Check(
                     "the counters are readable",
                     lambda out: _integrity_errors(out) is not None,
                 ),
@@ -217,11 +218,10 @@ class LinkPacketCorruption(ProblemBase):
                 Check("some but not all probes are lost", _partial_loss),
                 evidence=True,
             ),
-            OracleStep(
-                f"Read {far}'s checksum error counters again after the probes.",
-                "exec_shell",
-                recount,
-                Check(
+            replace(
+                counters,
+                purpose=f"Read {far}'s checksum error counters again after the probes.",
+                expect=compare(
                     f"{far} counted new IP header or checksum errors on frames "
                     "it received",
                     _errors_grew,

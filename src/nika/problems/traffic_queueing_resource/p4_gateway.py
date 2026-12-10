@@ -119,7 +119,8 @@ class P4EcnThresholdMisconfiguration(ProblemBase):
             steps=[
                 bmv2_ports(
                     switch,
-                    contains(rf"(^|\s){port}@{intf}\b", f"port {port} is {intf}"),
+                    intf,
+                    expect=contains(rf'"port":\s*{port}\b', f"port {port} is {intf}"),
                 ),
                 table_read(
                     switch,

@@ -120,11 +120,10 @@ def _probe_switch(net_env) -> str:
 def _switch_channel(
     switch: str, purpose: str, expect, *, evidence: bool = False
 ) -> OracleStep:
-    """The switch's controller target, session state, and recent rconn log."""
+    """The switch's controller target and session state."""
     return shell(
         switch,
-        "ovs-vsctl --columns=target,is_connected list controller; "
-        "grep -E 'rconn' /var/log/openvswitch/ovs-vswitchd.log | tail -4",
+        "ovs-vsctl --columns=target,is_connected list controller",
         purpose,
         expect,
         evidence=evidence,
@@ -1031,7 +1030,7 @@ class SwitchDatapathIdConflict(ProblemBase):
                 ),
                 _switch_channel(
                     switch,
-                    "Inspect the affected switch's controller connection and reconnect log.",
+                    "Inspect the affected switch's controller connection.",
                     None,
                 ),
             ],

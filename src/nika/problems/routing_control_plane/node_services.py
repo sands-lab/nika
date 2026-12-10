@@ -9,8 +9,9 @@ from nika.problems.base import (
 from nika.problems.routing_control_plane.ospf import linked_routers
 from nika.problems.support.oracle import (
     OraclePlaybook,
+    OracleStep,
+    Check,
     contains,
-    process_absent,
     router_cli,
     shell,
     vtysh,
@@ -90,15 +91,25 @@ class RoutingServiceDown(ProblemBase):
     def oracle_playbook(self, params: RoutingServiceDownParams) -> OraclePlaybook:
         host = params.host_name
         steps = [
-            shell(
-                host,
-                "ip -br link; ip route | head -40",
-                f"List {host}'s interfaces and the routes it still has.",
-            ),
-            process_absent(
-                host,
-                "zebra|bgpd|ospfd|ospf6d|isisd|staticd|watchfrr",
+            OracleStep(
                 f"Check whether FRR's daemons run on {host}.",
+                "device_read",
+                {
+                    "host_name": host,
+                    "commands": [
+                        "pgrep -a 'zebra|bgpd|ospfd|ospf6d|isisd|staticd|watchfrr'"
+                    ],
+                },
+                Check(
+                    "no routing daemon is running",
+                    lambda output: (
+                        not any(
+                            line and not line.endswith("<defunct>")
+                            for line in output.strip().splitlines()
+                        )
+                    ),
+                ),
+                evidence=True,
             ),
             shell(
                 host,
@@ -111,7 +122,16 @@ class RoutingServiceDown(ProblemBase):
                 evidence=True,
             ),
         ]
-        for _intf, peer, _peer_intf in linked_routers(self.net_env, host)[:1]:
+        for _intf, peer, _peer_intf in linked_routers(self.net_env, host):
+            identity = self.net_env.machine_identities[peer]
+            if not set(identity.capabilities) & {
+                "frr",
+                "sonic",
+                "iosxr",
+                "routeros",
+                "nokia_srlinux",
+            }:
+                continue
             steps.append(
                 router_cli(
                     self.net_env,
@@ -130,6 +150,7 @@ class RoutingServiceDown(ProblemBase):
                     ),
                 )
             )
+            break
         return OraclePlaybook(
             finding=(
                 f"The routing service on {host} is stopped, so it holds "

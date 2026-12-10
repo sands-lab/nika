@@ -140,7 +140,7 @@ class IcmpFragNeededFilterMisconfiguration(ProblemBase):
     @classmethod
     def benchmark_inject_params(cls, ctx):
         if ctx.scenario == "p4_dc_gateway":
-            return {"host_name": "gateway_1"}
+            return {"host_name": ctx.rng.choice(ctx.net_env.model.gateways)}
         # Linux / FRR path: drop Frag Needed on an intermediate router.
         mtu_target = resolve_path_mtu_target(
             ctx.scenario, ctx.net_env, ctx.rng, list(ctx.router_pool), ctx.backend
@@ -374,7 +374,9 @@ class IcmpFragNeededFilterMisconfiguration(ProblemBase):
         else:
             step = shell(
                 host,
-                FILTER_DUMP,
+                "iptables -S"
+                if native_router_profile(self.net_env, host) == "sonic"
+                else FILTER_DUMP,
                 f"Inspect the packet filter on {host} for ICMP rules.",
                 any_of(
                     contains(r"frag-needed.*drop", "a filter drops ICMP frag-needed"),
@@ -705,7 +707,7 @@ class IntInsufficientMtuHeadroom(ProblemBase):
             )
 
         def link_mtu_above(output: str) -> bool:
-            m = re.search(r"\bmtu (\d+)", output)
+            m = re.search(r'"mtu":\s*(\d+)', output)
             return bool(m) and int(m.group(1)) > params.int_mtu
 
         return OraclePlaybook(
@@ -717,7 +719,8 @@ class IntInsufficientMtuHeadroom(ProblemBase):
             steps=[
                 bmv2_ports(
                     switch,
-                    contains(rf"(^|\s){port}@{intf}\b", f"port {port} is {intf}"),
+                    intf,
+                    expect=contains(rf'"port":\s*{port}\b', f"port {port} is {intf}"),
                 ),
                 table_read(
                     switch,
@@ -727,11 +730,12 @@ class IntInsufficientMtuHeadroom(ProblemBase):
                     lowered,
                     f"Read the per-port INT MTU on {switch}.",
                 ),
-                shell(
+                bmv2_ports(
                     switch,
-                    f"ip link show dev {intf} | head -1",
-                    f"Read the link MTU of {switch}:{intf}.",
-                    Check(f"the link MTU exceeds {params.int_mtu}", link_mtu_above),
+                    intf,
+                    expect=Check(
+                        f"the link MTU exceeds {params.int_mtu}", link_mtu_above
+                    ),
                     evidence=True,
                 ),
             ],

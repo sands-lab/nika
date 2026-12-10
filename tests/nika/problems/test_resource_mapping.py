@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from nika.evaluator.scoring import score_rca
 from nika.problems.rca.materialize import (
     build_ground_truth,
     build_multi_ground_truth,
@@ -29,6 +30,7 @@ from nika.problems.rca.inventory import (
     catalog_resources,
     kernel_data_interface,
     link_containing_endpoint,
+    load_offline_net_env,
     resolve_default_intf,
     select_host_interface,
 )
@@ -49,13 +51,14 @@ class _Env:
         return self._spec
 
 
-def _resources(problem: str, params: dict, env: _Env):
+def _resources(problem: str, params: dict, env: _Env, *, release=None):
     return (
         ground_truth_for_case(
             problem=problem,
             params=params,
             scenario="simple_bgp",
             net_env=env,
+            release=release,
         )
         .root_causes[0]
         .resource
@@ -121,14 +124,48 @@ class ResourceMappingTest:
         assert resource.id.startswith("link/")
         assert "pc1:eth0" in resource.name
 
-    def test_device_forwarding_corruption_is_a_node(self) -> None:
-        env = _Env(("spine_router_0_0:eth1", "leaf_router_0_0:eth0"))
-        resource = _resources(
-            "device_forwarding_packet_corruption",
-            {"forwarding_device": "spine_router_0_0", "intf_name": "eth1", "seed": 7},
-            env,
+    @pytest.mark.parametrize(
+        "fault", ["device_flow_blackhole", "device_forwarding_packet_corruption"]
+    )
+    def test_either_device_at_the_affected_link_scores_full_credit(self, fault):
+        from nika.evaluator.scoring import score_rca
+
+        env = _Env(("spine:eth1", "leaf:eth0"))
+        env.routers, env.switches = ["spine", "leaf"], []
+        truth = ground_truth_for_case(
+            problem=fault,
+            params={"forwarding_device": "spine", "intf_name": "eth1"},
+            scenario="dc_clos",
+            net_env=env,
+        ).model_dump()
+        assert {rc["resource_id"] for rc in truth["root_causes"]} == {
+            "node/spine",
+            "node/leaf",
+        }
+        for resource, expected in [
+            ("node/spine", 1),
+            ("node/leaf", 1),
+            ("node/web", 0),
+        ]:
+            submission = {
+                "root_causes": [{"resource_id": resource, "fault_type": fault}]
+            }
+            scores = score_rca(submission, truth)
+            assert scores["rca_f1"] == scores["localization_accuracy"] == expected
+
+    @pytest.mark.parametrize(
+        "fault", ["device_flow_blackhole", "device_forwarding_packet_corruption"]
+    )
+    def test_host_facing_port_credits_only_the_switch(self, fault):
+        env = _Env(("leaf_2:eth1", "web_2:eth0"))
+        env.routers, env.switches = [], ["leaf_2"]
+        truth = ground_truth_for_case(
+            problem=fault,
+            params={"forwarding_device": "leaf_2", "intf_name": "eth1"},
+            scenario="sdn_l3_clos",
+            net_env=env,
         )
-        assert resource.id == "node/spine_router_0_0"
+        assert [rc.resource_id for rc in truth.root_causes] == ["node/leaf_2"]
 
     def test_dhcp_client_is_not_a_root_cause(self) -> None:
         env = _Env(("pc1:eth0", "dhcp:eth0"))
@@ -224,14 +261,18 @@ class ResourceMappingTest:
         )
         assert resource.id == "node/n1"
 
-    def test_web_dos_is_victim_node(self) -> None:
+    @pytest.mark.parametrize(
+        ("release", "owner"), [("0.1.0", "web1"), ("0.2.0", "web1"), ("0.3.0", "pc1")]
+    )
+    def test_web_dos_attribution_by_release(self, release, owner) -> None:
         env = _Env(("web:eth0", "atk:eth0"))
         resource = _resources(
             "web_dos_attack",
             {"host_name": "web1", "attacker_device": "pc1"},
             env,
+            release=release,
         )
-        assert resource.id == "node/web1"
+        assert resource.id == f"node/{owner}"
 
     def test_build_ground_truth_one_object(self) -> None:
         env = _Env(("pc1:eth0", "r1:eth0"))
@@ -294,6 +335,80 @@ class OfflineCaseTruthTest:
             scenario="simple_bgp",
         )
         assert gt.root_causes[0].resource.id == "link/pc1:eth0--router1:eth1"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("fault", "params", "expected"),
+    [
+        (
+            "bgp_max_prefix_exceeded",
+            {"receiver_name": "atlam5", "peer_name": "atlang"},
+            ("node/atlam5", "node/atlang"),
+        ),
+        (
+            "flow_rule_loop",
+            {"host_name": "leaf1", "host_name_2": "spine1"},
+            ("node/leaf1", "node/spine1"),
+        ),
+        (
+            "ospf_duplicate_router_id",
+            {"host_name": "atlam5"},
+            ("node/atlam5", "node/chinng"),
+        ),
+        *(
+            (
+                fault,
+                {"host_name": "atlam5", "intf_name": "eth0"},
+                ("interface/atlam5/eth0", "interface/atlang/eth0"),
+            )
+            for fault in ("ospf_hello_interval_mismatch", "ospf_network_type_mismatch")
+        ),
+    ],
+)
+def test_symmetric_fault_scores_either_declared_endpoint(fault, params, expected):
+    cls = get_problem_class(fault)
+    assert cls.root_cause_resource_match == "any"
+    env = (
+        load_offline_net_env(
+            "isp_abilene", "s", igp="ospf", bgp_mode="none", backend="kathara"
+        )
+        if fault.startswith("ospf_")
+        else _Env(())
+    )
+    truth = build_ground_truth(cls(None), params, env).model_dump(mode="json")
+    endpoints = truth["root_causes"]
+    assert tuple(item["resource_id"] for item in endpoints) == expected
+    for endpoint in endpoints:
+        scores = score_rca({"root_causes": [endpoint]}, truth)
+        for metric in ("rca", "localization", "fault_type"):
+            assert scores[f"{metric}_f1"] == 1.0
+
+    scores = score_rca({"root_causes": endpoints}, truth)
+    for metric in ("rca", "localization", "fault_type"):
+        assert scores[f"{metric}_precision"] == 0.5
+        assert scores[f"{metric}_recall"] == 1.0
+        assert scores[f"{metric}_f1"] == 0.6667
+
+
+@pytest.mark.unit
+def test_same_ospf_fault_on_two_links_retains_both_occurrences():
+    env = _Env(("r1:eth0", "r2:eth0"))
+    env._spec.links.extend(_Spec(("r2:eth1", "r3:eth0")).links)
+    env.routers = ["r1", "r2", "r3"]
+    cls = get_problem_class("ospf_hello_interval_mismatch")
+    faults = [cls(None), cls(None)]
+    for fault, intf in zip(faults, ("eth0", "eth1"), strict=True):
+        fault.net_env = env
+        fault.parse_params({"host_name": "r2", "intf_name": intf})
+
+    truth = build_multi_ground_truth(faults, failure_domain="multiple_faults")
+    serialized = truth.model_dump(mode="json")
+    left, left_peer, right, _ = serialized["root_causes"]
+    scores = score_rca({"root_causes": [left, left_peer]}, serialized)
+    assert scores["rca_recall"] == scores["localization_recall"] == 0.5
+    scores = score_rca({"root_causes": [left_peer, right]}, serialized)
+    assert scores["rca_f1"] == scores["localization_f1"] == 1.0
 
 
 @pytest.mark.contract

@@ -11,12 +11,11 @@ from nika.problems.support.benchmark_targets import (
 from nika.problems.support.p4_oracle import (
     bmv2_ports,
     summary_regex,
-    int_path_rows,
-    int_path_summary,
+    p4rt_json,
 )
 from nika.problems.support.oracle import (
     p4rt,
-    Check,
+    OracleStep,
     OraclePlaybook,
     all_of,
     contains,
@@ -146,16 +145,17 @@ class SilentEgressPacketLoss(ProblemBase):
             for src in sources
         ]
 
-        def gray_loss_on_port(output: str) -> bool:
-            rows = [r for r in int_path_rows(output) if r[0] == device_id]
-            here = [r for r in rows if r[1] == port]
-            ok, lost = sum(r[3] for r in here), sum(r[4] for r in here)
+        def gray_loss_on_port(data: dict) -> bool:
+            rows = data["destinations"]
+            here = [r for r in rows if r["egress_port"] == port]
+            ok = sum(r["delivered"] for r in here)
+            lost = sum(r["lost"] for r in here)
             rate = lost / max(1, ok + lost)
-            other_ok = sum(r[3] for r in rows if r[1] != port)
-            other_lost = sum(r[4] for r in rows if r[1] != port)
+            other_ok = sum(r["delivered"] for r in rows if r["egress_port"] != port)
+            other_lost = sum(r["lost"] for r in rows if r["egress_port"] != port)
             return (
                 lost >= 3
-                and len({r[2] for r in here if r[4]}) >= 2
+                and len({r["dst"] for r in here if r["lost"]}) >= 2
                 and rate <= 0.2
                 and other_ok > 0
                 and other_lost < rate * (other_ok + other_lost) / 2
@@ -169,18 +169,14 @@ class SilentEgressPacketLoss(ProblemBase):
                 "destinations end at that egress port."
             ),
             steps=[
-                shell(
-                    switch,
-                    f"ip -s link show dev {intf}",
-                    f"Check the state and error counters of {switch}:{intf}.",
-                    all_of(
-                        contains(r"state UP", "the link is up"),
-                        contains(r"<[^>]*LOWER_UP", "carrier is present"),
-                    ),
-                ),
                 bmv2_ports(
                     switch,
-                    contains(rf"(^|\s){port}@{intf}\b", f"port {port} is {intf}"),
+                    intf,
+                    expect=all_of(
+                        contains(rf'"port":\s*{port}\b', f"port {port} is {intf}"),
+                        contains(r'"operstate":\s*"UP"', "the link is up"),
+                        contains(r'"LOWER_UP"', "carrier is present"),
+                    ),
                 ),
                 p4rt(
                     f"read --switch {switch}",
@@ -195,17 +191,20 @@ class SilentEgressPacketLoss(ProblemBase):
                     ),
                 ),
                 *traffic,
-                int_path_summary(
-                    device_id,
-                    180,
-                    Check(
-                        f"a few percent of INT traces to several destinations end "
-                        f"at switch_id {device_id} port {port}, at over twice the "
-                        "loss rate of the switch's other ports",
+                OracleStep(
+                    f"Count delivered and lost INT traces per egress port (switch_id {device_id} is {switch}).",
+                    "int_query_telemetry",
+                    {
+                        "start_time": "-180",
+                        "view": "delivery",
+                        "egress_switch": switch,
+                        "limit": 1000,
+                    },
+                    p4rt_json(
+                        f"INT traces to several destinations end at port {port} at over twice the loss rate of other ports",
                         gray_loss_on_port,
                     ),
-                    f"Count delivered and lost INT traces per egress port (switch_id "
-                    f"{device_id} is {switch}).",
+                    evidence=True,
                     attempts=4,
                     interval_sec=30,
                 ),

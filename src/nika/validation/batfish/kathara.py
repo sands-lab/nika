@@ -223,16 +223,9 @@ def build_kathara_snapshot(
             if name in design_analyzed
             else machine.fs.readtext("etc/frr/frr.conf")
         )
-        if getattr(env, "rpki", False):
-            node_plan = next(n for n in env.bgp_plan.nodes if n.device_name == name)
-            if node_plan.rpki_cache:
-                from nika.validation.batfish.rpki import project_frr_rpki
+        from nika.validation.batfish.rpki import project_router_rpki
 
-                rtr = env.bgp_plan.inventory["rpki_rtr"]
-                slurm = json.loads(
-                    env.lab.machines[rtr["machine"]].fs.readtext("tmp/slurm.json")
-                )
-                config = project_frr_rpki(config, slurm, cache=node_plan.rpki_cache)
+        config = project_router_rpki(env, name, config)
         if routing_model == "linux-static":
             if configs is not None:
                 raise ValueError(

@@ -128,6 +128,12 @@ def p4runtime_network(model, candidate):
                     ForwardingAction(peer=port.peer, destination_mac=member["dst_mac"])
                 )
             network = IPv4Network(entry["prefix"], strict=False)
+            # The P4Runtime writer implements LPM on ternary tables with the
+            # prefix netmask and prefix length plus one as the rule priority.
+            if str(entry.get("mask", network.netmask)) != str(network.netmask) or str(
+                entry.get("value", network.network_address)
+            ) != str(network.network_address):
+                raise ValueError("P4 ternary entry is outside the prefix model")
             rows.append(
                 ForwardingRule(
                     prefix=str(network),

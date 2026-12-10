@@ -21,9 +21,9 @@ from nika.problems.support.frr import (
 from nika.problems.support.oracle import (
     Check,
     OraclePlaybook,
-    OracleStep,
     all_of,
     contains,
+    compare,
     shell,
     srl,
     srl_cli,
@@ -108,23 +108,15 @@ def _bgp_paths(output: str) -> list[tuple[str, bool]]:
     return paths
 
 
-def _hijacker_ids(output: str) -> set[str]:
-    m = re.search(r"^hijacker=(\S*)$", output, re.M)
-    return set(m.group(1).split(",")) if m else set()
-
-
-def _best_from_hijacker(output: str) -> bool:
-    """The best path originates at the hijacker (``hijacker=`` line: its AS
-    and addresses)."""
-    ids = _hijacker_ids(output)
-    return any(best and origin in ids for origin, best in _bgp_paths(output))
+def _router_addresses(output: str) -> set[str]:
+    return set(re.findall(r"^\s*inet (\d+\.\d+\.\d+\.\d+)/", output, re.M))
 
 
 def _other_origin_seen(output: str) -> bool:
     """Besides its own, the hijacker holds a path from another origin (the
-    owner): not its local AS and not one of its ``addr`` lines."""
+    owner)."""
     asn = re.search(r"local AS number (\d+)", output)
-    own = {"0.0.0.0", *re.findall(r"^addr ([^/\s]+)", output, re.M)}
+    own = {"0.0.0.0", *_router_addresses(output)}
     if asn:
         own.add(f"AS{asn.group(1)}")
     return any(origin not in own for origin, _ in _bgp_paths(output))
@@ -190,7 +182,7 @@ class BGPHijacking(ProblemBase):
         targets = _scenario_targets(ctx.net_env)
         if targets:
             return _target_params(ctx.rng.choice(targets))
-        return access_router_victim(ctx, prefer_site_edge=False)
+        return access_router_victim(ctx)
 
     @classmethod
     def benchmark_inject_options(cls, ctx, base):
@@ -315,11 +307,11 @@ class BGPHijacking(ProblemBase):
         steps.append(
             shell(
                 hijacker,
-                vtysh(f"show bgp ipv4 unicast {prefix}")
-                + "; "
-                + vtysh("show bgp summary")
-                + " | grep -m1 'local AS number'"
-                "; ip -o -4 addr show | awk '{print \"addr \" $4}'",
+                vtysh(
+                    f"show bgp ipv4 unicast {prefix}",
+                    "show bgp summary",
+                    "show interface",
+                ),
                 f"Check whether {hijacker} originates {prefix} into BGP.",
                 all_of(
                     contains(
@@ -339,9 +331,9 @@ class BGPHijacking(ProblemBase):
         observer = params.symptom_host
         if observer and observer != hijacker:
 
-            def observer_view(outputs) -> dict:
+            def best_from_hijacker(output, outputs) -> bool:
                 text = outputs.get("hijacker", "")
-                ids = re.findall(r"^addr ([^/\s]+)", text, re.M)
+                ids = _router_addresses(text)
                 asn = re.search(r"local AS number (\d+)", text)
                 # The AS identifies the hijacker only when the owner sits in
                 # another AS; otherwise match its addresses alone.
@@ -349,21 +341,20 @@ class BGPHijacking(ProblemBase):
                 if asn and not (
                     f"AS{asn.group(1)}" in owner_origins or asn.group(1) in owner_asns
                 ):
-                    ids.append(f"AS{asn.group(1)}")
-                command = f"echo hijacker={','.join(ids)}; " + vtysh(
-                    f"show bgp ipv4 unicast {prefix}"
+                    ids.add(f"AS{asn.group(1)}")
+                return any(
+                    best and origin in ids for origin, best in _bgp_paths(output)
                 )
-                return {"host_name": observer, "command": command, "timeout": 15}
 
-            check = Check(
+            check = compare(
                 f"{observer}'s best path for {prefix} originates at {hijacker}",
-                _best_from_hijacker,
+                best_from_hijacker,
             )
             steps.append(
-                OracleStep(
+                shell(
+                    observer,
+                    vtysh(f"show bgp ipv4 unicast {prefix}"),
                     f"Check which origin {observer} prefers for {prefix}.",
-                    "exec_shell",
-                    observer_view,
                     check,
                     evidence=True,
                 )

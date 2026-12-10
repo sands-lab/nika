@@ -44,3 +44,19 @@ def test_frr_bare_ipv4_address_family_is_normalized():
         "router bgp 65001\n address-family ipv4\n  neighbor 10.0.0.2 route-map IN in\n"
     )
     assert " address-family ipv4 unicast\n" in normalize_frr_for_batfish(config)
+
+
+def test_iosxr_projection_requires_both_external_policy_bindings():
+    config = (
+        "router bgp 65001\n neighbor 10.0.0.2\n  remote-as 65002\n"
+        "  address-family ipv4 unicast\n   route-policy IMPORT in\n"
+        "   route-policy EXPORT out\n  !\n !\n!\n"
+        "router bgp 65001\n no bgp unsafe-ebgp-policy\n!\n"
+    )
+    projected = iosxr_batfish_config(config)
+    assert "route-policy EXPORT out" in projected
+    assert "no bgp unsafe-ebgp-policy" not in projected
+    with pytest.raises(
+        ValueError, match="explicit external import and export policies"
+    ):
+        iosxr_batfish_config(config.replace("   route-policy IMPORT in\n", ""))

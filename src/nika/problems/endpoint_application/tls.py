@@ -7,16 +7,19 @@ import re
 import shlex
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 from pydantic import BaseModel, Field, model_validator
 
 from nika.config import pkg_path
 from nika.net_env.campus_lan.verify import web_server_dns_name
 from nika.problems.base import FailureDomain, ProblemBase, build_verify_result
+from nika.problems.endpoint_application.tls_pki import reissue_certificate
 from nika.problems.rca import node_resource
-from nika.problems.support.benchmark_targets import prefer_named
 from nika.problems.support.oracle import (
     Check,
     OraclePlaybook,
@@ -26,13 +29,6 @@ from nika.problems.support.oracle import (
 )
 from nika.problems.support.recovery import FileSnapshot, checked_exec
 from nika.utils.logger import system_logger
-
-# The campus server certificate re-issued by the campus CA with only its serial
-# and notAfter (2026-11-01T00:00:00Z) changed: same key, subject, names, and
-# extensions. Static so every run serves the same certificate; no clock skew or
-# certificate generation on the node.
-_EXPIRED_CERT = "net_env/campus_lan/campus-repository-expired.crt"
-EXPIRED_NOT_AFTER_EPOCH = 1793491200  # 2026-11-01T00:00:00Z
 
 # 2 KiB object that every campus web server's application serves through nginx
 # on ports 80 and 443 (web.conf ``location /``), so probes stay cheap on every
@@ -264,26 +260,31 @@ class TlsCertificateExpired(ProblemBase):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        pcs = [h for h in ctx.host_pool if h.startswith("pc_")] or list(ctx.host_pool)
-        webs = list(ctx.servers.get("web") or [])
-        host = prefer_named(webs, "web_server_0", "web_server_0")
-        others = [w for w in webs if w != host]
-        return {
-            "host_name": host,
-            "client_host": prefer_named(pcs, "pc_1_1_1_1", ctx.host0),
-            "control_host": prefer_named(others, "web_server_1", "web_server_1"),
-        }
+        # The campus CA signs the named web servers; a distinct one serves as control.
+        host, control = ctx.rng.sample(list(ctx.servers["web"]), 2)
+        return {"host_name": host, "client_host": ctx.host0, "control_host": control}
 
     def __init__(self, scenario_name: str | None = None, **kwargs):
         super().__init__(scenario_name, **kwargs)
         self._cert_snapshot: FileSnapshot | None = None
+        self._injected_cert: str | None = None
 
     def root_cause_resources(self, params: TlsCertificateExpiredParams):
         return [node_resource(params.host_name)]
 
     @staticmethod
-    def _expired_cert() -> str:
-        return pkg_path(_EXPIRED_CERT).read_text()
+    def _expired_cert(source: x509.Certificate, now: datetime) -> str:
+        ca = x509.load_pem_x509_certificate(
+            pkg_path("net_env/campus_lan/campus-ca.crt").read_bytes()
+        )
+        ca_key = serialization.load_pem_private_key(
+            pkg_path("net_env/campus_lan/campus-ca.key").read_bytes(), password=None
+        )
+        end = now - timedelta(days=1)
+        cert = reissue_certificate(
+            source, ca, ca_key, not_before=end - timedelta(days=30), not_after=end
+        )
+        return cert.public_bytes(serialization.Encoding.PEM).decode()
 
     def _nginx_running(self, host: str) -> bool:
         out = self.runtime.exec(
@@ -361,15 +362,21 @@ class TlsCertificateExpired(ProblemBase):
             raise RuntimeError(f"nginx is not running on {host}")
         # Restore state stays in this instance; no copies are left on the node.
         # A repeated injection keeps the original instead of the expired certificate.
-        cert = self._expired_cert()
-        if self._cert_snapshot is None:
+        now = datetime.fromtimestamp(
+            int(self.runtime.exec(host, "date -u +%s", timeout=10).strip()), tz=UTC
+        )
+        cert_snapshot = self._cert_snapshot
+        if cert_snapshot is None:
             cert_snapshot = FileSnapshot.capture(self.runtime, host, params.cert_path)
-            # Another instance injected already; its original is not on the node.
-            if cert_snapshot.content == cert:
-                raise RuntimeError(
-                    f"{params.cert_path} on {host} already holds the expired certificate"
-                )
-            self._cert_snapshot = cert_snapshot
+        if cert_snapshot.content is None:
+            raise RuntimeError(f"Certificate {params.cert_path} is missing on {host}")
+        source = x509.load_pem_x509_certificate(cert_snapshot.content.encode())
+        if source.not_valid_after_utc <= now:
+            raise RuntimeError(
+                f"{params.cert_path} on {host} already holds an expired certificate"
+            )
+        cert = self._expired_cert(source, now)
+        self._cert_snapshot = cert_snapshot
         try:
             # Checked, read-back write; the key stays as it is.
             FileSnapshot(params.cert_path, cert).restore(self.runtime, host)
@@ -381,7 +388,9 @@ class TlsCertificateExpired(ProblemBase):
                 )
         except Exception:
             self._roll_back(host)
+            self._injected_cert = None
             raise
+        self._injected_cert = cert
         system_logger.info(
             "Injected tls_certificate_expired on %s (%s)", host, params.cert_path
         )
@@ -393,9 +402,9 @@ class TlsCertificateExpired(ProblemBase):
         nothing in the server's logs.
         """
         host = params.host_name
-        cert_installed = FileSnapshot(params.cert_path, self._expired_cert()).matches(
-            self.runtime, host
-        )
+        cert_installed = self._injected_cert is not None and FileSnapshot(
+            params.cert_path, self._injected_cert
+        ).matches(self.runtime, host)
         state = self._load_state(params)
         verified = bool(cert_installed and state["loaded"])
         return build_verify_result(

@@ -9,6 +9,11 @@ import time
 
 from pydantic import BaseModel, Field
 
+from nika.net_env.utils.routeros.common import routeros_port
+from nika.net_env.utils.routeros.parse import (
+    routeros_connection_address_match,
+    routeros_terse_rows,
+)
 from nika.problems.base import FailureDomain, ProblemBase, build_verify_result
 from nika.problems.rca import node_resource
 from nika.problems.support.oracle import (
@@ -17,17 +22,16 @@ from nika.problems.support.oracle import (
     OracleStep,
     all_of,
     contains,
+    router_cli,
     shell,
 )
 from nika.problems.support.polling import wait_until
 from nika.problems.support.recovery import FileSnapshot, IPv4Snapshot, checked_exec
-from nika.problems.support.router_ops import native_fault_ops
+from nika.problems.support.router_ops import native_fault_ops, native_router_profile
 from nika.traffic.workload import NAT_SESSIONS, VIP_KEEPALIVE_SESSIONS
 
 # Gateway L4 agent files, as an operator finds them on the gateway.
-_LB_STATUS = "/var/lib/lb-agent/status.json"
 _LB_CONFIG = "/etc/lb-agent/config.json"
-_LB_LOG = "/tmp/lb-agent.log"
 
 
 def _json_field(output: str, key: str) -> float | None:
@@ -84,31 +88,30 @@ def _lb_agent_steps(
     gateway: str, peer: str | None, *, status_check: Check, config_check: Check
 ) -> list[OracleStep]:
     steps = [
-        shell(
-            gateway,
-            f"cat {_LB_STATUS}; echo",
-            f"Read the L4 connection learner's live status on {gateway}.",
-            status_check,
+        OracleStep(
+            f"Read the L4 connection learner's configuration and live status on {gateway}.",
+            "lb_get_state",
+            {"gateway": gateway, "limit": 1},
+            all_of(
+                status_check,
+                Check(
+                    config_check.description,
+                    lambda output: config_check(
+                        json.dumps(json.loads(output)["configuration"])
+                    ),
+                ),
+            ),
             evidence=True,
         ),
     ]
     if peer:
         steps.append(
-            shell(
-                peer,
-                f"cat {_LB_STATUS}; echo",
+            OracleStep(
                 f"Compare with the learner on {peer}, a healthy gateway.",
+                "lb_get_state",
+                {"gateway": peer, "limit": 1},
             )
         )
-    steps.append(
-        shell(
-            gateway,
-            f"cat {_LB_CONFIG}",
-            f"Read the learner configuration on {gateway}.",
-            config_check,
-            evidence=True,
-        )
-    )
     return steps
 
 
@@ -151,7 +154,10 @@ class LbConnectionStateExhaustion(ProblemBase):
         if ctx.scenario != "p4_dc_gateway":
             return {"host_name": ctx.host0}
         # Below the keep-alive sessions one client site holds open at once.
-        return {"host_name": "gateway_1", "max_connections": "4"}
+        return {
+            "host_name": ctx.rng.choice(ctx.net_env.model.gateways),
+            "max_connections": "4",
+        }
 
     def root_cause_resources(self, params: LbConnectionStateExhaustionParams):
         return [node_resource(params.host_name)]
@@ -173,12 +179,10 @@ class LbConnectionStateExhaustion(ProblemBase):
             ),
         )
         steps += [
-            shell(
-                gateway,
-                f"grep -E 'lb_conn_table full|backend reset|pool update' {_LB_LOG} "
-                "| tail -15",
-                f"Read the learner log on {gateway}: new connections are not learned "
-                "because lb_conn_table is full.",
+            OracleStep(
+                f"Check whether new connections failed to enter lb_conn_table on {gateway}.",
+                "lb_get_state",
+                {"gateway": gateway},
                 contains(r"lb_conn_table full", "the log reports lb_conn_table full"),
                 evidence=True,
                 attempts=6,
@@ -292,7 +296,7 @@ class LbPendingConnectionUpdateRace(ProblemBase):
         if ctx.scenario != "p4_dc_gateway":
             return {"host_name": ctx.host0}
         return {
-            "host_name": "gateway_1",
+            "host_name": ctx.rng.choice(ctx.net_env.model.gateways),
             "learning_delay_ms": "8000",
             "seed": str(ctx.seed),
         }
@@ -328,16 +332,15 @@ class LbPendingConnectionUpdateRace(ProblemBase):
             ),
         )
         steps.append(
-            shell(
-                gateway,
-                f"grep -E 'pool update|backend reset|lb_conn_table full' {_LB_LOG} "
-                "| tail -15",
-                f"Read the learner log on {gateway}: pool updates run while "
-                "connections are still pending.",
+            OracleStep(
+                f"Check whether pool updates ran with pending connections on {gateway}.",
+                "lb_get_state",
+                {"gateway": gateway},
                 contains(
                     r"WARNING pool update with \d+ connection\(s\) not yet in lb_conn_table",
                     "a pool update ran with connections not yet learned",
                 ),
+                evidence=True,
                 attempts=8,
                 interval_sec=15,
             )
@@ -447,10 +450,23 @@ class SnatPortPoolExhaustion(ProblemBase):
     def benchmark_inject_params(cls, ctx):
         if ctx.scenario != "enterprise_branch":
             return {"host_name": ctx.host0}
+        from nika.net_env.enterprise_branch.addressing import (
+            edge_name_for,
+            nat_public_ip,
+        )
+
+        site, guest = ctx.rng.choice(
+            [
+                (site, lan)
+                for site in ctx.net_env.spec.sites.values()
+                for lan in site.lans
+                if lan.role == "guest"
+            ]
+        )
         return {
-            "host_name": "br1_edge",
-            "source_prefix": "10.1.40.0/24",
-            "public_ip": "198.18.1.10",
+            "host_name": edge_name_for(site.name),
+            "source_prefix": guest.prefix,
+            "public_ip": nat_public_ip(site.site_id),
             "port_start": "40000",
             "port_end": "40063",
         }
@@ -462,16 +478,67 @@ class SnatPortPoolExhaustion(ProblemBase):
         edge, public = params.host_name, params.public_ip
         first, last = params.port_start, params.port_end
         size = last - first + 1
-        ports_in_use = (
-            f"conntrack -L -p tcp --reply-dst {public} 2>/dev/null "
-            f"| grep -oE 'dst={re.escape(public)} sport=[0-9]+ dport=[0-9]+' "
-            f"| sed 's/.*dport=//' | awk '$1>={first} && $1<={last}' | sort -u "
-            "| wc -l | sed 's/^/ports_in_use /'"
-        )
+        on_routeros = native_router_profile(self.net_env, edge) == "routeros"
 
         def pool_full(output: str) -> bool:
-            match = re.search(r"^ports_in_use (\d+)$", output, re.M)
-            return bool(match) and int(match.group(1)) >= 0.9 * size
+            if on_routeros:
+                ports = {
+                    int(match[1])
+                    for row in routeros_terse_rows(output)
+                    if (
+                        match := re.fullmatch(
+                            rf"{re.escape(public)}:(\d+)",
+                            ":".join(
+                                filter(
+                                    None,
+                                    (
+                                        row.get("reply-dst-address"),
+                                        row.get("reply-dst-port"),
+                                    ),
+                                )
+                            ),
+                        )
+                    )
+                    and first <= int(match[1]) <= last
+                }
+            elif match := re.search(
+                rf"^REPLY_DST_PORTS {re.escape(public)} \[([0-9,-]*)\]$", output, re.M
+            ):
+                ports = set()
+                for interval in match[1].split(","):
+                    low, _, high = interval.partition("-")
+                    if low:
+                        ports.update(
+                            range(max(first, int(low)), min(last, int(high or low)) + 1)
+                        )
+            else:
+                ports = {
+                    int(port)
+                    for port in re.findall(
+                        rf"dst={re.escape(public)} sport=\d+ dport=(\d+)", output
+                    )
+                    if first <= int(port) <= last
+                }
+            return len(ports) >= 0.9 * size
+
+        rule = (
+            Check(
+                f"{params.source_prefix} translates to the configured port pool",
+                lambda output: any(
+                    row.get("src-address") == params.source_prefix
+                    and row.get("action") == "src-nat"
+                    and row.get("to-addresses") == public
+                    and row.get("to-ports") == f"{first}-{last}"
+                    for row in routeros_terse_rows(output)
+                ),
+            )
+            if on_routeros
+            else contains(
+                rf"ip saddr {re.escape(params.source_prefix)} .*snat to "
+                rf"{re.escape(public)}:{first}-{last}\b",
+                f"{params.source_prefix} is translated to {public}:{first}-{last}",
+            )
+        )
 
         return OraclePlaybook(
             finding=(
@@ -481,25 +548,26 @@ class SnatPortPoolExhaustion(ProblemBase):
                 "translated."
             ),
             steps=[
-                shell(
+                router_cli(
+                    self.net_env,
                     edge,
-                    "nft -a list chain ip nat POSTROUTING 2>&1 | head -40",
                     f"Read the source NAT rules on {edge}.",
-                    contains(
-                        rf"ip saddr {re.escape(params.source_prefix)} .*snat to "
-                        rf"{re.escape(public)}:{first}-{last}\b",
-                        f"{params.source_prefix} is translated to {public}:{first}-{last}",
-                    ),
+                    rule,
+                    frr="nft -a list chain ip nat POSTROUTING",
+                    routeros_command="/ip/firewall/nat/print terse where chain=srcnat",
                     evidence=True,
                 ),
-                shell(
+                router_cli(
+                    self.net_env,
                     edge,
-                    f"echo pool_size {size}; {ports_in_use}; "
-                    "conntrack -C 2>/dev/null | sed 's/^/conntrack_entries /'",
                     f"Count the translated source ports in use on {public}.",
                     Check(
-                        f"at least 90% of the {size} pool ports are mapped",
-                        pool_full,
+                        f"at least 90% of the {size} pool ports are mapped", pool_full
+                    ),
+                    frr=f"conntrack -L -p tcp --reply-dst {public}",
+                    routeros_command=(
+                        "/ip/firewall/connection/print terse where protocol=tcp and "
+                        f"({routeros_connection_address_match('reply-dst-address', public)})"
                     ),
                     evidence=True,
                     attempts=3,
@@ -676,6 +744,7 @@ class NatMappingRemovedWithoutDrain(ProblemBase):
     def benchmark_inject_params(cls, ctx):
         if ctx.scenario != "enterprise_branch":
             return {"host_name": ctx.host0}
+        # Only br1 owns two routed public aliases for the address transition.
         return {
             "host_name": "br1_edge",
             "source_prefix": "10.1.40.0/24",
@@ -694,6 +763,24 @@ class NatMappingRemovedWithoutDrain(ProblemBase):
         old, new = params.nat_ip_a, params.nat_ip_b
         prefix = params.source_prefix
         server = _public_service_node(self.net_env)
+        on_routeros = native_router_profile(self.net_env, edge) == "routeros"
+        wan_port = routeros_port(self.net_env, edge, wan) if on_routeros else wan
+        rule = (
+            Check(
+                f"{prefix} now translates to {new}",
+                lambda output: any(
+                    row.get("src-address") == prefix
+                    and row.get("action") == "src-nat"
+                    and row.get("to-addresses") == new
+                    for row in routeros_terse_rows(output)
+                ),
+            )
+            if on_routeros
+            else contains(
+                rf"ip saddr {re.escape(prefix)} .*snat to {re.escape(new)}\b",
+                f"{prefix} now translates to {new}",
+            )
+        )
         return OraclePlaybook(
             finding=(
                 f"{edge} renumbered {prefix}'s source NAT from {old} to {new} and "
@@ -701,9 +788,9 @@ class NatMappingRemovedWithoutDrain(ProblemBase):
                 f"translated to {old} lost their mappings."
             ),
             steps=[
-                shell(
+                router_cli(
+                    self.net_env,
                     edge,
-                    f"ip -4 -br addr show dev {wan}",
                     f"Read the WAN addresses on {edge}:{wan}.",
                     Check(
                         f"{new} is configured and {old} is gone",
@@ -712,42 +799,40 @@ class NatMappingRemovedWithoutDrain(ProblemBase):
                             and not re.search(rf"\b{re.escape(old)}/", o)
                         ),
                     ),
+                    frr=f"ip -4 -br addr show dev {wan}",
+                    routeros_command=f"/ip/address/print terse where interface={wan_port}",
                     evidence=True,
                 ),
-                shell(
+                router_cli(
+                    self.net_env,
                     edge,
-                    "nft -a list chain ip nat POSTROUTING 2>&1 | head -40",
                     f"Read the source NAT rules on {edge}.",
-                    contains(
-                        rf"ip saddr {re.escape(prefix)} .*snat to {re.escape(new)}\b",
-                        f"{prefix} now translates to {new}",
-                    ),
+                    rule,
+                    frr="nft -a list chain ip nat POSTROUTING",
+                    routeros_command="/ip/firewall/nat/print terse where chain=srcnat",
                     evidence=True,
                 ),
-                shell(
-                    edge,
-                    # conntrack reports its count on stderr, so a missing tool
-                    # or a rejected filter cannot read as "0 mappings".
-                    f"echo mappings_on_old $(conntrack -L -p tcp -s {prefix} "
-                    f"--reply-dst {old} 2>&1 >/dev/null); "
-                    f"echo mappings_on_new $(conntrack -L -p tcp -s {prefix} "
-                    f"--reply-dst {new} 2>&1 >/dev/null)",
-                    f"Inspect {prefix}'s NAT mappings: they moved to {new} and none "
-                    f"remain on {old}.",
-                    all_of(
+                *[
+                    router_cli(
+                        self.net_env,
+                        edge,
+                        f"Count TCP mappings translated to {address}.",
                         contains(
-                            r"^mappings_on_old conntrack \S+ \(conntrack-tools\): "
-                            r"0 flow entries have been shown\.$",
-                            f"conntrack lists no mapping on {old}",
+                            rf"^(?:conntrack \S+ \(conntrack-tools\): )?{count}(?: flow entries have been shown\.)?$",
+                            description,
                         ),
-                        contains(
-                            r"^mappings_on_new conntrack \S+ \(conntrack-tools\): "
-                            r"[1-9]\d* flow entries have been shown\.$",
-                            f"conntrack lists the prefix's mappings on {new}",
+                        frr=f"conntrack -L -p tcp -s {prefix} --reply-dst {address}",
+                        routeros_command=(
+                            "/ip/firewall/connection/print count-only where protocol=tcp and "
+                            f"({routeros_connection_address_match('reply-dst-address', address)})"
                         ),
-                    ),
-                    evidence=True,
-                ),
+                        evidence=True,
+                    )
+                    for address, count, description in (
+                        (old, "0", f"no mapping remains on {old}"),
+                        (new, r"[1-9]\d*", f"TCP mappings use {new}"),
+                    )
+                ],
                 *(
                     [
                         shell(
