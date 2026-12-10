@@ -4,8 +4,8 @@ class: agent_integrity
 role: lead
 severity: warn
 status: open
-summary: A node exec tool ran a command that changes configuration, routes, rules, processes, or services.
-  Repairs can erase the fault and the evidence; later reports then describe the agent's own changes.
+summary: An agent sent a state-changing command through a lab shell or vendor CLI tool.
+  Check the result to determine whether the command changed configuration, routes, rules, processes, or services.
 guideline: 'Check whether the change touched the faulted component and whether the fault was still present
   at cleanup (validity flag fault_absent_at_cleanup). If the agent restored service during diagnosis,
   report the intervention and its timing as a warning. Support the conclusion with the fault-presence
