@@ -121,4 +121,10 @@ npm install
 npm run build
 ```
 
-If the dashboard URL shows `Not Found` or `Inspect UI assets missing`, `dist/` is missing or incomplete in your checkout. In a source checkout, rebuild it, or restore the build from your current commit with `git checkout HEAD -- :/src/nika/inspect/www/dist` (works from any directory in the checkout; it overwrites the files that your current commit has in `dist/`); with a wheel install, reinstall `nika`. Then restart `nika inspect`.
+If the dashboard URL shows `Not Found` or `Inspect UI assets missing`, `dist/` is missing or incomplete in your checkout. In a source checkout, rebuild it, or restore the build from your current commit. Restoring replaces both staged and unstaged changes to the `dist/` files in that commit, so first stash or copy any build changes you want to keep:
+
+```shell
+git checkout HEAD -- :/src/nika/inspect/www/dist
+```
+
+The command works from any directory in the checkout. With a wheel install, reinstall `nika`. Then restart `nika inspect`.

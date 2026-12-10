@@ -1,15 +1,6 @@
 # Testing guide
 
-This guide is for contributors who need to choose and run the smallest relevant NIKA test suite. The test layout mirrors the product packages:
-
-Source: [`tests/`](../../tests/) contains the suites, and [`tests/support/`](../../tests/support/) contains shared integration helpers.
-
-- `tests/agent/` → `src/agent/`
-- `tests/nika/` → `src/nika/`
-- `tests/benchmark/` → `nika benchmark` (YAML cases + `src/nika/workflows/benchmark/`)
-- `tests/leaderboard/` → `nika leaderboard` (submit packs/validates + release→submit E2E)
-- `tests/ci/` → GitHub Actions CI jobs and their planner
-- `tests/support/` → shared helpers
+This guide is for contributors who need to choose and run the smallest relevant NIKA test suite. [Layout](#layout) maps each suite under [`tests/`](../../tests/) to the code it tests. To run CI tests on your machine or replay a failed CI check, see [Run CI tests locally](#run-ci-tests-locally) and [Rerun a CI failure check](#rerun-a-ci-failure-check).
 
 ## Layout
 
@@ -173,13 +164,13 @@ For example, a change only under `docs/` selects no test jobs, and a change to d
 
 Changed failure modules, changed failure tasks under `benchmark/working/` (pull requests only), shared failure code, and some environment changes request failure checks; [`tests/ci/plan.py`](../../tests/ci/plan.py) holds the full mapping, and the preview shows what your change requests. Most environment changes select light startups or mock-agent pipelines; some rules request a representative failure check instead, such as `link_flap` on `isp_abilene` for changes to ISP environment or topology source code, or on `k8s_lab` for shared Kubernetes code. The run summary shows what your change selected; test other affected environments locally. 0.1.0 compatibility failures request no checks.
 
-To see what CI exercised for a changed task, find the failure jobs whose `NIKA_CI_FAILURE_CASE` value in the log has the task's failure ID as `problem`, and check each of them as described below. If there is none, CI did not check that failure; the run summary below says why. Open each job's "Inject, verify, check symptom, recover" step: a successful job can still contain a skipped test, so only a test that pytest reports as passed establishes coverage. If no matching test passed, rerun the check or run the task as written. A task with several failures gets one requested check per failure, and none of them uses the task's `inject` mapping.
+To see what CI exercised for a changed task, find the failure jobs whose `NIKA_CI_FAILURE_CASE` value in the log has the task's failure ID as `problem`, and check each of them as described below. If there is none, CI did not check that failure, and the run summary may not say why; run the task as written. Open each job's "Inject, verify, check symptom, recover" step: a successful job can still contain a skipped test, so only a test that pytest reports as passed establishes coverage. If no matching test passed, replay a matching check as in [Rerun a CI failure check](#rerun-a-ci-failure-check) or run the task as written. A task with several failures gets one requested check per failure, and none of them uses the task's `inject` mapping.
 
 If the test passed, the check injected the task's own failure settings only if all of these hold:
 
-* `scenario` is the task's environment, and `topo_size` and any `-s` option in `env_run_args` match the topology size the task deploys, which is the environment's default when the task sets none; an environment without size options can log an empty `topo_size`.
+* `scenario` is the task's environment, and the check deploys the task's topology: any `-s` option in `env_run_args` equals the task's topology size, or the environment's default when the task sets none. An environment with a fixed topology, such as `min3clos`, takes no `-s` option, and its logged `topo_size` does not change the deployment.
 * `env_run_args` holds `nika env run` options, such as `-s` for the topology size, `--backend`, `--device-profile`, or `--igp`; `uv run nika env run --help` lists them. Each option it sets equals the task's value, and each option it omits uses the environment's default in the task too.
-* The check's final injection parameters equal the task's `inject` mapping. CI starts from `inject_params`, or generates parameters from `inject_seed` when that field is absent, and then applies `param_overrides`. The log does not record the result. Generated parameters depend on the code, so print them in a worktree at the CI run's commit, created as in [Rerun a CI failure check](#rerun-a-ci-failure-check), with the `NIKA_CI_FAILURE_CASE` value saved to `case.json`:
+* The check's final injection parameters equal the task's `inject` mapping, or for a task with several failures, its `inject.<problem>` entry. CI starts from `inject_params`, or generates parameters from `inject_seed` when that field is absent, and then applies `param_overrides`. The log does not record the result. Generated parameters depend on the code, so print them in a worktree at the CI run's commit, created as in [Rerun a CI failure check](#rerun-a-ci-failure-check), with the `NIKA_CI_FAILURE_CASE` value saved to `case.json`:
 
   ```shell
   uv run python -c "import json; from tests.ci.failure_cases import case_from_dict; from tests.support.failure_e2e import _resolve_params; print(_resolve_params(case_from_dict(json.load(open('case.json')))))"
