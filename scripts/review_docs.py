@@ -2,8 +2,8 @@
 
 The review runs with Codex CLI. When a reviewer's quota or credits run out, the
 same review moves to Claude Code and then to Antigravity CLI; any other failure
-stops the review. Each reviewer gets the same prompt and the same adopted review
-lessons from agent memory.
+stops the review. Each reviewer gets the same prompt; review lessons come from the
+runner user's own CLI configuration, not from this repository.
 
 ``review_docs.py report <report.json>`` instead validates a hosted Letta review
 and publishes it like a fallback review. ``review_docs.py letta-quota
@@ -482,6 +482,8 @@ def reviewer_environment() -> dict:
     return environment
 
 
+# Read-only tools of the memory server that a runner user's own CLI instructions
+# may point reviewers to. Allowing them has no effect where no such server exists.
 MEMORY_TOOLS = ("memory_list", "memory_read", "memory_search")
 # Fallback order. Each reviewer uses its own subscription login and quota, with a
 # mid-tier everyday model at medium effort.
@@ -633,11 +635,9 @@ an earlier finding unless the change made the text wrong. Text unchanged since
 that review keeps its earlier severity, so a new concern about it is optional.
 """
     prompt = f"""Review the human-facing documentation introduced by git diff {base}...{commit}.
-Read .agents/skills/nika-docs/SKILL.md and GLOSSARY.md. Recall the fallback
-reviewer's adopted guidance with agent-memory's memory_list in namespace
-nika.docs-review, then memory_read the listed entries in that namespace.
-Apply each lesson within its stated scope. When memory is unavailable, use the
-documentation skill and mention the missing memory in the summary.
+Read .agents/skills/nika-docs/SKILL.md and GLOSSARY.md. If your own instructions
+provide adopted documentation review lessons, read them and apply each one within
+its stated scope.
 Selected surviving files: {json.dumps(files)}
 Read the changes with exactly these shell commands, one per call:
 {chr(10).join(git_commands)}

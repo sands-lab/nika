@@ -117,7 +117,7 @@ Documentation review and submission review use separate GitHub Actions runner re
 | `nika-audit` | `sands-lab/nika` | `nika-audit` |
 | `leaderboard-audit` | `sands-lab/nika-leaderboard` | `nika-audit` |
 
-The documentation fallback needs Python 3.10 or later and at least one reviewer CLI logged in with a subscription for the runner user. It tries Codex CLI, then Claude Code (`claude`), then Antigravity CLI (`agy`), and moves to the next only when the current one reports exhausted quota or credits. Run `codex --no-daemon exec --help` to check Codex support and update Codex if it rejects the option. Before registering a Linux documentation runner, install the [Codex sandbox prerequisites](https://developers.openai.com/codex/concepts/sandboxing#prerequisites), including `bubblewrap`. Each reviewer reads the adopted review lessons through the `agent-memory` MCP server, so register that server for every installed CLI (`agy mcp add` for Antigravity).
+The documentation fallback needs Python 3.10 or later and at least one reviewer CLI logged in with a subscription for the runner user. It tries Codex CLI, then Claude Code (`claude`), then Antigravity CLI (`agy`), and moves to the next when the current one is not installed or reports exhausted quota or credits. Any other reviewer failure fails the review. If you install Codex, run `codex --no-daemon exec --help` to check its support and update Codex if it rejects the option, and on Linux install the [Codex sandbox prerequisites](https://developers.openai.com/codex/concepts/sandboxing#prerequisites), including `bubblewrap`.
 
 Configure each runner in `~/.local/share/nika/github-runners/<instance>` using GitHub's runner registration instructions. Audit registrations use `--no-default-labels --labels nika-audit` so ordinary self-hosted jobs cannot select them. Keep registration credentials outside the repository. Install Git, Python 3, `uv`, and GitHub CLI for the runner user. Audit runners also need Codex CLI; run `codex login status` to check model access, and authenticate GitHub CLI for audit proposal publication. The documentation runner needs the reviewer CLIs described above. Both audit registrations need the auditor's dependencies; the workflow installs its selected NIKA checkout. Model access and repository secrets remain separate from runner registration.
 
@@ -147,9 +147,9 @@ Configure the caller repository's `HF_TOKEN` secret for restricted trajectories.
 
 ### Read the documentation check on a PR
 
-Branch protection requires the GitHub Actions check `Check if docs passed` on `dev` and `main`. For a ready-for-review PR into either branch that changes a surviving `README.md` or a file under `docs/`, the check requires a passing report on the selected revision. Read the blocking and optional findings in the PR comment. Hosted Letta reviews first. A valid FAIL blocks the PR. If the hosted job hands off without a valid report, the self-hosted fallback reviews the same revision, and the PR comment names the reviewer that produced the report. With no surviving documentation changes, the check passes after `Select docs` resolves the test merge.
+Branch protection requires the GitHub Actions check `Check if docs passed` on `dev` and `main`. For a ready-for-review PR into either branch that changes a surviving `README.md` or a file under `docs/`, the check requires a passing report on the selected revision. Read the blocking and optional findings in the PR comment. Hosted Letta reviews first. A FAIL in the published report blocks the PR. If the hosted job hands off without a valid report, the self-hosted fallback reviews the same revision, and the PR comment names the reviewer that produced the report. With no surviving documentation changes, the check passes after `Select docs` resolves the test merge.
 
-Each review starts from the PR's previous review comment, so findings stay stable across reruns and pushes. An earlier blocking finding stays blocking until you change the text it points to. A new concern about text that has not changed since the previous review is reported as optional, so blocking findings only appear on text you changed.
+The self-hosted fallback reviewer receives the PR's previous review comment and the changes since that review. For either reviewer's report, the workflow then adjusts severities: in files both reviews covered, a blocking finding on text unchanged since the previous review is reported as optional, unless the previous review blocked the same place. Findings on changed text keep their severity. A new review can still drop an earlier blocking finding that it judges resolved. If the previously reviewed commit is no longer available, the review runs without this adjustment.
 
 Open the `Check if docs passed` job summary for the report used by that run. If fallback commit verification fails before the report reaches the check, read the fallback job summary for the findings. When the fallback reviewed the PR, the run’s `docs-review-<PR number>` artifact records the reviewed test merge in `reviewed_commit` and the reviewer in `reviewer`.
 
@@ -166,7 +166,7 @@ gh pr edit <number> --add-label run-docs-review
 
 #### Review documentation before pushing
 
-From the repository root, run the same reviewer as the CI fallback on your committed branch. Use Git 2.38 or later with your commit identity configured, Python 3.10 or later, and at least one of the [reviewer CLIs listed under runner setup](#maintain-self-hosted-review-runners), logged in. Linux also needs the [sandbox prerequisites listed under runner setup](#maintain-self-hosted-review-runners).
+From the repository root, run the same reviewer as the CI fallback on your committed branch. Use Git 2.38 or later with your commit identity configured, Python 3.10 or later, and at least one of the [reviewer CLIs listed under runner setup](#maintain-self-hosted-review-runners), logged in. To use Codex on Linux, also install the [Codex sandbox prerequisites listed under runner setup](#maintain-self-hosted-review-runners).
 
 Fetch the PR's target branch from the receiving repository. For example, to review against this repository’s `dev` branch:
 
@@ -174,7 +174,7 @@ Fetch the PR's target branch from the receiving repository. For example, to revi
 git fetch https://github.com/sands-lab/nika.git dev && python3 scripts/review_docs.py local FETCH_HEAD
 ```
 
-For other targets, substitute the receiving repository and branch in the fetch command. The reviewer computes a test merge from committed HEAD and the fetched base and reviews it in a temporary checkout. Local and CI fallback reviews use the [NIKA documentation skill](../../.agents/skills/nika-docs/SKILL.md) and the review lessons available in agent memory. Like the PR check, a local review starts from the branch's previous local report.
+For other targets, substitute the receiving repository and branch in the fetch command. The reviewer computes a test merge from committed HEAD and the fetched base and reviews it in a temporary checkout. Local and CI fallback reviews use the [NIKA documentation skill](../../.agents/skills/nika-docs/SKILL.md). Like the PR check, a local review starts from the branch's previous local report when one exists.
 
 * **PASS or FAIL:** Read the JSON report at the printed path. A FAIL exits with a nonzero status. Fix blocking findings before rerunning.
 * **A reviewer exited before producing a report:** Read the `.codex.log`, `.claude.log`, or `.agy.log` file beside the printed report path, correct the reported problem, and rerun the command.
