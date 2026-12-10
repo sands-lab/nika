@@ -201,6 +201,12 @@ def _rtbh_import_route_map(
     ]
 
 
+# FRR installs single-hop eBGP routes only through a connected next hop, so
+# without this the RTBH discard next hop stays inactive instead of resolving
+# recursively to the Null0 static route.
+RTBH_NEXT_HOP_RESOLUTION = " bgp disable-ebgp-connected-route-check"
+
+
 def _rtbh_discard_static(discard_next_hop: str | None) -> list[str]:
     if not discard_next_hop:
         return []
@@ -339,6 +345,8 @@ def _render_ebgp(node: BgpNodePlan, plan: BgpPlan) -> str:
             # Explicit policies required (do not disable ebgp-requires-policy).
         ]
     )
+    if node.rtbh_import_policy and discard_nh:
+        lines.append(RTBH_NEXT_HOP_RESOLUTION)
     for sess in sorted(node.sessions, key=lambda s: (s.remote_ip, s.remote_device)):
         lines.append(f" neighbor {sess.remote_ip} remote-as {sess.remote_asn}")
         if sess.update_source:

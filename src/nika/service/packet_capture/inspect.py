@@ -67,7 +67,9 @@ def _host_tshark(
 
 def tshark_version(runtime: LabRuntime, device: str) -> str | None:
     if has_tshark(runtime, device):
-        output = runtime.exec(device, "tshark -v 2>&1 | head -n 1 || true", timeout=5)
+        output = runtime.exec(
+            device, "tshark -v 2>/dev/null | head -n 1 || true", timeout=5
+        )
     else:
         output = _host_tshark(["-v"], timeout=30)
     return output.strip().splitlines()[0] if output.strip() else None
@@ -213,15 +215,12 @@ def _inspect_summary(
     remote_path: str,
     display_filter: str | None,
 ) -> dict[str, Any]:
-    args = ["-r", remote_path, "-q", "-z", "io,phs"]
-    if display_filter:
-        args.extend(["-Y", display_filter])
+    tap_filter = f",{display_filter}" if display_filter else ""
+    args = ["-r", remote_path, "-q", "-z", f"io,phs{tap_filter}"]
     phs_output = _run_tshark(runtime, device, remote_path, args)
     protocols = _parse_io_phs(phs_output)
 
-    conv_args = ["-r", remote_path, "-q", "-z", "conv,ip"]
-    if display_filter:
-        conv_args.extend(["-Y", display_filter])
+    conv_args = ["-n", "-r", remote_path, "-q", "-z", f"conv,ip{tap_filter}"]
     conv_output = _run_tshark(runtime, device, remote_path, conv_args)
     conversations = _parse_conversations(conv_output)
 
@@ -237,9 +236,7 @@ def _inspect_summary(
     if times:
         time_range = {"start_epoch": min(times), "end_epoch": max(times)}
 
-    endpoint_args = ["-r", remote_path, "-q", "-z", "endpoints,ip"]
-    if display_filter:
-        endpoint_args.extend(["-Y", display_filter])
+    endpoint_args = ["-r", remote_path, "-q", "-z", f"endpoints,ip{tap_filter}"]
     endpoint_output = _run_tshark(runtime, device, remote_path, endpoint_args)
     endpoints = _parse_endpoints(endpoint_output)
 
@@ -288,27 +285,29 @@ def _parse_endpoints(output: str) -> list[dict[str, Any]]:
     return rows[:50]
 
 
+_BYTE_UNITS = {"bytes": 1, "kB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000**4}
+
+
 def _parse_conversations(output: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    byte_count = rf"([\d.]+)(?:\s+({'|'.join(_BYTE_UNITS)}))?"
+    row = re.compile(
+        r"^\s*(\d+\.\d+\.\d+\.\d+)\s+<->\s+(\d+\.\d+\.\d+\.\d+)"
+        rf"\s+\d+\s+{byte_count}\s+\d+\s+{byte_count}\s+(\d+)\s+{byte_count}"
+        r"\s+[\d.]+\s+[\d.]+\s*$"
+    )
     for line in output.splitlines():
-        parts = line.split()
-        if len(parts) < 7:
+        match = row.match(line)
+        if not match:
             continue
-        if parts[0].count(".") != 3 or parts[2].count(".") != 3:
-            continue
-        try:
-            rows.append(
-                {
-                    "address_a": parts[0],
-                    "port_a": parts[1],
-                    "address_b": parts[2],
-                    "port_b": parts[3],
-                    "frames": int(parts[4]),
-                    "bytes": int(parts[5]),
-                }
-            )
-        except ValueError:
-            continue
+        rows.append(
+            {
+                "address_a": match[1],
+                "address_b": match[2],
+                "frames": int(match[7]),
+                "bytes": int(float(match[8]) * _BYTE_UNITS.get(match[9], 1)),
+            }
+        )
     return rows[:50]
 
 

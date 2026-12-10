@@ -184,10 +184,13 @@ def test_abilene_ebgp_rtbh_profile() -> None:
     assert "community-list standard BH-SIGNAL permit 65003:666" in frag
     assert "match community BH-SIGNAL" in frag
     assert "set ip next-hop 192.0.2.1" in frag
+    assert "ip route 192.0.2.1/32 Null0" in frag
+    assert " bgp disable-ebgp-connected-route-check" in frag
     leaker_node = next(n for n in plan.nodes if n.device_name == leaker)
     assert leaker_node.ebgp_outbound_route_maps
     leak_frag = render_bgp_frr_fragment(leaker_node, plan)
     assert "route-map BGP-OUT-TO-65003 permit 10" in leak_frag
+    assert "disable-ebgp-connected-route-check" not in leak_frag
     assert "set local-preference 200" in frag
 
 

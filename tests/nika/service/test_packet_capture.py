@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +22,7 @@ from nika.mcp.registry import (
 )
 from nika.service.packet_capture import inspect
 from nika.service.packet_capture.artifact import read_meta, remote_meta_path
+from nika.service.packet_capture.capture_backend import start_capture
 from nika.service.packet_capture.limits import (
     HARD_INSPECT_PAGE_SIZE,
     HARD_MAX_DURATION_SEC,
@@ -27,6 +31,7 @@ from nika.service.packet_capture.limits import (
     clamp_start_limits,
 )
 from nika.service.packet_capture.manager import CaptureManager
+from nika.service.packet_capture.models import CaptureLimits
 from nika.service.packet_capture.protocol_fields import extract_protocol_fields
 from nika.service.containerlab.srl_api import srl_linux_intf
 from tests.support.integration_base import SharedSessionTestCase
@@ -302,6 +307,119 @@ class TestInspectCapture:
         host.assert_not_called()
         assert "tshark -r /tmp/x" in runtime.exec.call_args.args[1]
 
+    def test_tshark_version_ignores_stderr_warning(self, tmp_path: Path) -> None:
+        tshark = tmp_path / "tshark"
+        tshark.write_text(
+            "#!/bin/sh\n"
+            'echo \'Running as user "root" and group "root".\' >&2\n'
+            "echo 'TShark (Wireshark) 4.0.17'\n"
+        )
+        tshark.chmod(0o755)
+        runtime = SimpleNamespace(exec=_local_shell(tmp_path))
+        assert inspect.tshark_version(runtime, "node") == "TShark (Wireshark) 4.0.17"
+
+    def test_summary_filters_each_statistics_tap(self) -> None:
+        with (
+            patch.object(inspect, "_run_tshark", return_value="") as run,
+            patch.object(inspect, "tshark_version", return_value=None),
+        ):
+            inspect._inspect_summary(None, "node", "/tmp/a.pcap", "tcp.port == 443")
+        taps = [
+            args[args.index("-z") + 1]
+            for args in (c.args[3] for c in run.call_args_list)
+            if "-z" in args
+        ]
+        assert taps == [
+            "io,phs,tcp.port == 443",
+            "conv,ip,tcp.port == 443",
+            "endpoints,ip,tcp.port == 443",
+        ]
+
+    @pytest.mark.parametrize(
+        ("row", "frames", "size"),
+        [
+            ("1 814 bytes 1 1214 bytes 2 2028 bytes 0.0 1.0", 2, 2028),
+            ("1 814 1 1214 2 2028 0.0 1.0", 2, 2028),
+            ("10 12 kB 20 30 kB 30 42 kB 0.0 1.0", 30, 42000),
+            ("10 12 kB 20 30 kB 30 0.00000002 TB 0.0 1.0", 30, 20000),
+        ],
+    )
+    def test_ip_conversations_read_totals_and_units(self, row, frames, size) -> None:
+        output = f"IPv4 Conversations\n10.0.0.1 <-> 10.0.0.2 {row}"
+        assert inspect._parse_conversations(output) == [
+            {
+                "address_a": "10.0.0.1",
+                "address_b": "10.0.0.2",
+                "frames": frames,
+                "bytes": size,
+            }
+        ]
+
+
+def _local_shell(bin_dir: Path):
+    """Run node commands in a local shell with fake binaries first on PATH."""
+
+    def execute(node, command, *, timeout=10):
+        return subprocess.check_output(
+            command,
+            shell=True,
+            text=True,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+            env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        )
+
+    return execute
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mode", ["fail", "stall", "ready"])
+def test_capture_start_waits_for_writer(mode: str, tmp_path: Path, monkeypatch) -> None:
+    dumpcap = tmp_path / "dumpcap"
+    dumpcap.write_text(
+        "#!/bin/sh\n"
+        'while [ "$#" -gt 0 ]; do if [ "$1" = -w ]; then shift; out=$1; fi; shift; done\n'
+        + {
+            "fail": "echo 'invalid capture filter' >&2; exit 1\n",
+            "stall": "exec sleep 30\n",
+            "ready": 'printf "pcap-header" > "$out"; exec sleep 30\n',
+        }[mode]
+    )
+    dumpcap.chmod(0o755)
+    remote, pid = str(tmp_path / "capture.pcapng"), str(tmp_path / "capture.pid")
+    monkeypatch.setattr(
+        "nika.service.packet_capture.capture_backend.remote_paths",
+        lambda _: (remote, pid),
+    )
+    shell = _local_shell(tmp_path)
+    log = f"/tmp/capture-{tmp_path.name}.log"
+
+    def execute(node, command, *, timeout=10):
+        return shell(
+            node, command.replace(log, str(tmp_path / "capture.log")), timeout=timeout
+        )
+
+    def start():
+        return start_capture(
+            SimpleNamespace(exec=execute),
+            capture_id=tmp_path.name,
+            device="node",
+            interface="lo",
+            capture_filter=None,
+            limits=CaptureLimits(max_duration_sec=30, max_packets=10),
+        )
+
+    try:
+        if mode == "ready":
+            assert start().remote_path == remote
+        else:
+            with pytest.raises(RuntimeError, match="Failed to start capture"):
+                start()
+            assert not Path(remote).exists() and not Path(pid).exists()
+    finally:
+        if Path(pid).exists():
+            execute("node", f'kill $(cat "{pid}") 2>/dev/null || true')
+
 
 # --- registry / gateway -----------------------------------------------------
 
@@ -363,6 +481,8 @@ class FakeRuntime:
                 if (node, path) in self.files or path.endswith(".pcapng")
                 else "no"
             )
+        if "then echo ready; break" in command:
+            return "ready"
         if "wc -c <" in command:
             return "11"
         if "tcpdump -r" in command and "wc -l" in command:
@@ -444,6 +564,17 @@ class TestCaptureLifecycle:
             remote_meta_path(capture_id),
         ) in runtime.files
         assert not (tmp_path / "packet_captures").exists()
+
+    def test_stop_without_tshark_still_stops(self) -> None:
+        runtime = FakeRuntime()
+        manager = CaptureManager(runtime=runtime)
+        capture_id = manager.start(device="router1", interface="eth0")["capture_id"]
+        with patch.object(
+            inspect, "tshark_version", side_effect=RuntimeError("no tshark image")
+        ):
+            stopped = manager.stop(capture_id)
+        assert stopped["artifact"]["tshark_version"] is None
+        assert read_meta(runtime, capture_id)["status"] == "stopped"
 
     def test_inspect_requires_stopped_capture(self) -> None:
         runtime = FakeRuntime()
@@ -597,6 +728,18 @@ class PacketCaptureLiveE2ETest(SharedSessionTestCase):
 
         summary = manager.inspect(capture_id, view="summary")
         assert "protocols" in summary["data"]
+        assert stopped["artifact"]["tshark_version"].startswith("TShark"), stopped
+        conversations = summary["data"]["conversations"]
+        assert any(
+            self.PING_TARGET in (row["address_a"], row["address_b"])
+            and row["frames"] >= 2
+            and row["bytes"] > 0
+            for row in conversations
+        ), conversations
+        filtered = manager.inspect(
+            capture_id, view="summary", display_filter="ip.addr == 192.0.2.99"
+        )
+        assert filtered["data"]["conversations"] == [], filtered
 
         assert not (session_dir / "packet_captures").exists()
 

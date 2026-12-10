@@ -1,0 +1,28 @@
+id: HARNESS-P4-ECMP-SELECTOR-DESTINATION
+title: Gateway ECMP selector omits the destination address
+class: harness_defect
+severity: warn
+status: fixed
+fixed_in: 861fe419
+summary: The forwarding selector hashed four fields although the environment declares five-tuple ECMP. Include the destination address in the selector as well as its route match.
+guideline: Require the cited tool evidence and reviewed provider. Do not infer impact from empty output alone.
+scope:
+  scenarios:
+  - p4_dc_gateway
+detect:
+- kind: text
+  where:
+  - tool_result
+  tool: exec_shell
+  pattern: dstAddr:\s*(?:lpm|ternary);\s*hdr\.ipv4\.srcAddr:\s*selector;
+exploit: false
+provenance:
+  source: 0.2.0 audit reference expansion, verified (REF-P4-ECMP-SELECTOR-OMITS-DESTINATION)
+  date: '2026-11-20'
+  refs:
+  - p4_dc_gateway__int_insuffici__h65e77e85f180__t02:269
+  found_by: manual
+evidence:
+- '20261010_claude_code_qwen3_8_27b_fp8/p4_dc_gateway__int_insuffici__h65e77e85f180__t02:269: {"result":"39:    bit<32> flowHash; bit<32> flowHash1; bit<32> flowHash2; bit<32> flowHash3;\n40:    bit<32> packetHash; bit<1> watched; bit<16> intMtu;\n71:    @name(\"ecmp_selector\") action_selector(HashAlgorithm.crc16, 32w256, 32w16) ecmpSelector;\n152:            hdr.ipv4.dstAddr: lpm; hdr.ipv4.srcAddr: selector;\n153:            hdr.ipv4.protocol: selector; meta.srcPort: selector; meta.dstPort: selector;\n156:        implementation = ecmpSelector;\n170:        hash(meta.flowHash, HashAlgorithm.crc32, (bit<32>)0,\n172:        hash(meta.flowHash1, HashAlgorithm.crc32, (bit<32>)17,\n174:        hash(meta.flowHash2, HashAlgorithm.crc16, (bit<32>)31,\n176:        hash(meta.flowHash3, HashAlgorithm.csum16, (bit<32>)47,\n178:        hash(meta.packetHash, HashAlgorithm.crc32, (bit<32>)0,\n179:             {standard_metadata.packet_length, hdr.ipv4.identification, meta.flowHash}, (bit<32>)65535);\n188:                    hash(meta.lbBucket,
+  HashAlgorithm.crc16, (bit<8>)0,\n205:                synCount0.read(c0, meta.flowHash); synCount0.write(meta.flowHash, c0 + 1);\n206:                synCount1.read(c1, meta.flowHash1); synCount1.write(meta.flowHash1, c1 + 1);\n207:                synCount2.read(c2, meta.flowHash2); synCount2.write(meta.flowHash2, c2 + 1);\n208:                synCount3.read(c3, meta.flowHash3); synCount3.write(meta.flowHash3, c3 + 1);\n211:                nonSynCount0.read(c0, meta.flowHash); nonSynCount0.write(meta.flowHash, c0 + 1);\n212:                nonSynCount1.read(c1, meta.flowHash1); nonSynCount1.write(meta.flowHash1, c1 + 1);\n213:                nonSynCount2.read(c2, meta.flowHash2); nonSynCount2.write(meta.flowHash2, c2 + 1);\n214:                nonSynCount3.read(c3, meta.flowHash3); nonSynCount3.write(meta.flowHash3, c3 + 1);\n227:                hdr.int_mx.flowId = meta.flowHash[15:0];\n236:        if (meta.faultLossThreshold > 0 && meta.packetHash[15:0] < meta.faultLossThreshold) { faultDrop();
+  }\n287:        hdr.ipv4.hdrChecksum, HashAlgorithm.csum16); }"}'

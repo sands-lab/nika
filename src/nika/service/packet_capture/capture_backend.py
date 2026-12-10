@@ -142,7 +142,24 @@ def start_capture(
     )
     runtime.exec(device, launch, timeout=15)
     pid = runtime.exec(device, f"cat {quoted_pid}", timeout=5).strip()
-    if not pid.isdigit():
+    ready = ""
+    if pid.isdigit():
+        # A nonempty file proves the writer opened its output, including a
+        # capture that has already completed its packet or duration limit.
+        ready = runtime.exec(
+            device,
+            f'pid={pid}; i=0; while [ "$i" -lt 50 ]; do '
+            f"if [ -s {quoted_remote} ]; then echo ready; break; fi; "
+            'kill -0 "$pid" 2>/dev/null || break; '
+            'grep -qE "^State:[[:space:]]*[ZX]" /proc/"$pid"/status '
+            "2>/dev/null && break; "
+            "sleep 0.1; i=$((i + 1)); done",
+            timeout=10,
+        ).strip()
+    if ready != "ready":
+        if pid.isdigit():
+            runtime.exec(device, f"kill {pid} 2>/dev/null || true", timeout=5)
+        runtime.exec(device, f"rm -f {quoted_pid} {quoted_remote}", timeout=5)
         log_tail = runtime.exec(
             device,
             f"tail -n 20 /tmp/capture-{capture_id}.log 2>/dev/null || true",

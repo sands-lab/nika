@@ -92,7 +92,10 @@ class CaptureManager:
         meta.captured_bytes = stats.captured_bytes
         meta.dropped_packets = stats.dropped_packets
         meta.dumpcap_version = stats.dumpcap_version
-        meta.tshark_version = inspect.tshark_version(self.runtime, meta.device)
+        try:
+            meta.tshark_version = inspect.tshark_version(self.runtime, meta.device)
+        except (OSError, RuntimeError):
+            meta.tshark_version = None
         artifact.write_meta(self.runtime, meta.device, meta.to_dict())
         return self._stop_payload(meta)
 

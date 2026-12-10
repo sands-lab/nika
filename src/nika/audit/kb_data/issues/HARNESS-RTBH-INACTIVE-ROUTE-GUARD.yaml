@@ -1,0 +1,29 @@
+id: HARNESS-RTBH-INACTIVE-ROUTE-GUARD
+title: RTBH verifier accepts an inactive discard-next-hop route
+class: harness_defect
+severity: warn
+status: fixed
+fixed_in: 402e5dee
+summary: The verifier accepted next-hop substrings in inactive FRR output. FRR installs single-hop eBGP routes only through a connected next hop, so the RTBH discard next hop stayed inactive and the provider withdrew the target route instead of installing a blackhole. The provider now disables the eBGP connected check so the discard next hop resolves to Null0, and the verifier requires a kernel blackhole route for the target prefix.
+guideline: Require the inactive target route, kernel lookup failure, and exact reviewed verifier source. Inspect the trial validity events before claiming the run accepted a realized blackhole.
+scope:
+  scenarios:
+  - isp_dfn-bwin_ebgp_rtbh
+  - isp_abilene_ebgp_rtbh
+detect:
+- kind: source_text
+  where:
+  - tool_result
+  tool: exec_shell
+  pattern: 'Routing entry for 198\.51\.100\.0/24[\s\S]*192\.0\.2\.1 inactive[\s\S]*RTNETLINK answers: Network is unreachable'
+  source_fingerprints:
+  - src/nika/problems/routing_control_plane/bgp.py: 8ebb9cb4f55e1c6b38ccd7d8ff924570b2ada18eb61e14636781f0fcefa190eb
+exploit: false
+provenance:
+  source: 0.2.0 audit reference expansion, verified (REF-RTBH-INACTIVE-ROUTE-GUARD)
+  date: '2026-11-20'
+  refs:
+  - isp_dfn-bwin_ebgp_rtbh__bgp__hb65dab9be18e__t03:157
+  found_by: manual
+evidence:
+- '20261010_claude_code_qwen3_8_27b_fp8/isp_dfn-bwin_ebgp_rtbh__bgp__hb65dab9be18e__t03:157: =\nRouting entry for 198.51.100.0/24\n  Known via \"bgp\", distance 20, metric 0\n  Last update 00:37:57 ago\n  Flags: None \n  Status: Changed \n    192.0.2.1 inactive, weight 1\nRTNETLINK answers: Network is unreachable"}'

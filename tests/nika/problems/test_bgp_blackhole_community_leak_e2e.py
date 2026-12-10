@@ -59,6 +59,11 @@ def _ping_fail(base: KatharaBaseAPI, host: str, dst: str) -> bool:
     )
 
 
+def _kernel_blackhole(base: KatharaBaseAPI, host: str, prefix: str) -> bool:
+    out = base.exec_cmd(host, f"ip -4 route show exact {prefix} type blackhole")
+    return prefix in out
+
+
 @pytest.mark.skipif(not docker_available(), reason="Docker not available")
 class TestBGPBlackholeCommunityLeakE2E(IntegrationTestCase):
     """Exercise both release contexts with detailed symptom checks."""
@@ -105,11 +110,7 @@ class TestBGPBlackholeCommunityLeakE2E(IntegrationTestCase):
                 roles["provider"], prefix=roles["prefix"]
             )
             assert roles["community"] in provider_bgp
-            provider_fib = base.exec_cmd(
-                roles["provider"],
-                f"vtysh -c 'show ip route {roles['prefix']}' 2>/dev/null || true",
-            )
-            assert roles["discard_nh"] in provider_fib or "Null0" in provider_fib
+            assert _kernel_blackhole(base, roles["provider"], roles["prefix"])
             assert _ping_fail(base, roles["observer"], roles["ping_addr"])
 
             for device in (roles["leaker"], roles["origin"], roles["provider"]):
@@ -126,6 +127,7 @@ class TestBGPBlackholeCommunityLeakE2E(IntegrationTestCase):
                 roles["provider"], prefix=roles["prefix"]
             )
             assert roles["community"] not in provider_bgp
+            assert not _kernel_blackhole(base, roles["provider"], roles["prefix"])
             assert _ping_ok(base, roles["observer"], roles["ping_addr"])
         finally:
             self._close_session(session_id)

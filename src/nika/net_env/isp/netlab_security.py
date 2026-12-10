@@ -6,6 +6,7 @@ import re
 
 from nika.net_env.isp.bgp.frr import (
     EXPORT_DENY_PREFIX_LIST,
+    RTBH_NEXT_HOP_RESOLUTION,
     _leak_prefix_list,
     _leaker_outbound_route_maps,
     _rpki_reject_route_map,
@@ -130,6 +131,7 @@ def apply_netlab_security_overlay(
             if not maps:
                 raise ValueError(f"RTBH provider has no actual import policy on {name}")
             lines.extend(_rtbh_discard_static(discard))
+            lines.extend([f"router bgp {node_plan.asn}", RTBH_NEXT_HOP_RESOLUTION, "!"])
             for policy in maps:
                 _require_map(config, policy, name)
                 lines.extend(

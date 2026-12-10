@@ -24,7 +24,7 @@ from nika.problems.support.oracle import (
     all_of,
     contains,
     lacks,
-    ping_fails,
+    ping,
     router_cli,
     srl,
     shell,
@@ -1813,22 +1813,24 @@ class BGPBlackholeCommunityLeak(ProblemBase):
     def _rtbh_forwarding_active(
         self, provider: str, target_prefix: str, discard_nh: str
     ) -> bool:
-        fib = self.runtime.exec(
+        output = self.runtime.exec(
             provider,
-            f"vtysh -c 'show ip route {target_prefix}' 2>/dev/null || true",
+            f"ip -j -4 route show exact {shlex.quote(target_prefix)} 2>/dev/null || true",
         )
-        bgp = self.runtime.exec(
-            provider,
-            f"vtysh -c 'show bgp ipv4 unicast {target_prefix}' 2>/dev/null || true",
+        try:
+            routes = json.loads(output)
+        except (ValueError, TypeError):
+            return False
+        if not isinstance(routes, list):
+            return False
+        # An inactive RIB next hop is not forwarding state. FRR installs a
+        # resolved Null0 route as a kernel blackhole for the target prefix.
+        return any(
+            isinstance(route, dict)
+            and route.get("dst") == target_prefix
+            and route.get("type") == "blackhole"
+            for route in routes
         )
-        network = target_prefix.split("/")[0]
-        if discard_nh and discard_nh in fib:
-            return True
-        if "Null0" in fib and network in fib:
-            return True
-        if discard_nh and discard_nh in bgp:
-            return True
-        return "blackhole" in fib.lower() and network in fib
 
     def verify_fault(self, params: BGPBlackholeCommunityLeakParams) -> dict:
         if self.lab_backend != "kathara":
@@ -1899,15 +1901,24 @@ class BGPBlackholeCommunityLeak(ProblemBase):
                 "discards traffic to that prefix."
             ),
             steps=[
-                ping_fails(
-                    observer, dst, f"Confirm {observer} cannot reach {dst} in {prefix}."
+                ping(
+                    observer,
+                    dst,
+                    f"Confirm {observer} cannot reach {dst} in {prefix}.",
+                    # A router refuses locally sourced packets toward its own
+                    # blackhole route with EINVAL.
+                    contains(
+                        r"100% packet loss|unreachable|0 received|Invalid argument",
+                        "every probe is lost",
+                    ),
                 ),
                 shell(
                     provider,
                     vtysh(f"show bgp ipv4 unicast {prefix}"),
                     f"Inspect the BGP paths for {prefix} on {provider}.",
                     contains(
-                        rf"from {re.escape(leaker_ip)} [^\n]*\n[^\n]*\bbest\b"
+                        rf"from (?:\S+\()?{re.escape(leaker_ip)}\)? [^\n]*\n"
+                        rf"[^\n]*\bbest\b"
                         rf"[^\n]*\n\s+Community:[^\n]*\b{re.escape(community)}\b",
                         f"the best path is learned from {leaker} ({leaker_ip}) "
                         f"and carries community {community}",
@@ -1919,7 +1930,7 @@ class BGPBlackholeCommunityLeak(ProblemBase):
                     f"{vtysh(f'show ip route {prefix}')}; ip route get {dst} 2>&1",
                     f"Check how {provider} forwards {prefix}.",
                     contains(
-                        r"blackhole|unreachable|Null0|inactive",
+                        r"\bblackhole\b",
                         "traffic to the prefix is discarded",
                     ),
                 ),
