@@ -206,6 +206,8 @@ Choose a runner user and a runner root on the host's local disk that the user ow
 
 Configure each runner in `<root>/github-runners/<instance>` using GitHub's runner registration instructions. Audit registrations use `--no-default-labels --labels nika-audit` so ordinary self-hosted jobs cannot select them. Keep registration credentials outside the repository. Install Git, Python 3, `uv`, and GitHub CLI for the runner user. Audit runners also need Codex CLI; run `codex login status` to check model access, and authenticate GitHub CLI for audit proposal publication. The documentation runner needs the reviewer CLIs described above. Both audit registrations need the auditor's dependencies; the workflow installs its selected NIKA checkout. Model access and repository secrets remain separate from runner registration.
 
+If a reviewer CLI is installed outside `<root>/home/.local/bin`, `/usr/local/bin`, `/usr/bin`, and `/bin`, set a complete `PATH` line in `<root>/github-runner.env`, such as `PATH=/opt/codex/bin:/srv/nika/home/.local/bin:/usr/local/bin:/usr/bin:/bin` with your runner root; it replaces the template's `PATH`. To change it later, restart each instance after its current job finishes.
+
 Install the shared [systemd service template](../../config/systemd/nika-github-runner@.service) for all instances. It runs as a system service, so the runners start at boot without a login session:
 
 ```shell
@@ -219,7 +221,7 @@ sudo systemctl enable --now nika-github-runner@docs-review.service \
   nika-github-runner@nika-audit.service nika-github-runner@leaderboard-audit.service
 ```
 
-If a reviewer CLI is installed outside `<root>/home/.local/bin`, `/usr/local/bin`, `/usr/bin`, and `/bin`, set a complete `PATH` line in `<root>/github-runner.env`, such as `PATH=/opt/codex/bin:/srv/nika/home/.local/bin:/usr/local/bin:/usr/bin:/bin` with your runner root; it replaces the template's `PATH`. Restart an instance after its current job finishes to apply the change. Inspect an instance with `systemctl status nika-github-runner@<instance>` and `journalctl -u nika-github-runner@<instance>`. Before moving a registration, wait for its current job to finish and stop its service. Verify the replacement with a real workflow before removing the old registration and service. A repository-scoped runner accepts jobs only from its registered repository, including jobs in a reusable workflow called by that repository.
+Inspect an instance with `systemctl status nika-github-runner@<instance>` and `journalctl -u nika-github-runner@<instance>`. Before moving a registration, wait for its current job to finish and stop its service. Verify the replacement with a real workflow before removing the old registration and service. A repository-scoped runner accepts jobs only from its registered repository, including jobs in a reusable workflow called by that repository.
 
 ### Run leaderboard submission audits
 

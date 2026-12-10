@@ -52,9 +52,17 @@ Check that no other route on the host, such as one from a VPN or the host networ
 
 ## Runtime images
 
-The installer ends by running `uv run nika images prepare`. It builds the local `nika/*` images that current environments and failures use, pulls the upstream images that non-vendor scenarios deploy or build on (`kathara/*`, `rancher/k3s`, Nokia SR Linux, and others) by their pinned digests, downloads the pinned SONiC virtual switch build, and caches the `k8s_lab` and `llmd_lab` workload archives and Helm charts under `.nika_cache/`. Benchmarks of current releases then start without image builds or registry pulls. Images that only [release 0.1.0](../compat/release-0.1.0.md) environments use are built when you first deploy one of its environments or run `uv run nika benchmark releases --all`; to prepare a host for later offline use, run that command while the host can reach the container registries and package repositories, and confirm that the 0.1.0 line reports `OK`. Vendor router images still need `--with-vendor-images` (see [Prepare vendor images](#prepare-vendor-images)).
+The installer ends by running `uv run nika images prepare`. It builds the local `nika/*` images that current environments and failures use, pulls the upstream images that non-vendor scenarios deploy or build on (`kathara/*`, `rancher/k3s`, Nokia SR Linux, and others) by their pinned digests, downloads the pinned SONiC virtual switch build, and caches the `k8s_lab` and `llmd_lab` workload archives and Helm charts under `.nika_cache/`. Environments then start without image builds or registry pulls. Vendor router images still need `--with-vendor-images` (see [Prepare vendor images](#prepare-vendor-images)).
 
-On a fresh 8-vCPU host, the whole first install takes about 20 minutes and uses about 16 GB of disk: 11 GB of Docker images, 4 GB of Docker build cache, and 1 GB under `.nika_cache/`. Pass `--skip-images` to skip this step; labs then build or pull what they need on first deploy.
+A release that pins its own benchmark engine, such as the current release, builds that engine on first use, and the images that only [release 0.1.0](../compat/release-0.1.0.md) environments use are built when one of them first deploys. To prepare both before the host loses registry access, run this while it can reach the container registries and package repositories, and check that each release line reports `OK`:
+
+```shell
+uv run nika benchmark releases --all
+```
+
+This prepares release images and engines only; an agent still needs access to its model endpoint and sandbox.
+
+On a fresh 8-vCPU host, the whole first install takes about 20 minutes and uses about 16 GB of disk: 11 GB of Docker images, 4 GB of Docker build cache, and 1 GB under `.nika_cache/`. Pass `--skip-images` to the installer to skip runtime image preparation; labs then build or pull what they need on first deploy.
 
 List the images the step ensures:
 
