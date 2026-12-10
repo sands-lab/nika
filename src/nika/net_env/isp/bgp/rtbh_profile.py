@@ -7,7 +7,7 @@ through ``compile_bgp_plan(..., rtbh=True)``.
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import defaultdict
 from dataclasses import replace
 from ipaddress import IPv4Network
 from typing import Any
@@ -15,6 +15,7 @@ from typing import Any
 from nika.net_env.isp.bgp.config import EBGP_BASE_ASN
 from nika.net_env.isp.bgp.errors import BgpConfigError
 from nika.net_env.isp.bgp.plan import (
+    as_reachable,
     BgpNodePlan,
     BgpOriginatedPrefix,
     BgpPlan,
@@ -224,7 +225,7 @@ def _assert_diagnosable(
             f"RTBH profile leaker AS {leaker_asn} has no eBGP edge outward.",
             topology=topology_name,
         )
-    reachable = _as_reachable(as_adj, leaker_asn)
+    reachable = as_reachable(as_adj, leaker_asn)
     for asn in (provider_asn, origin_asn):
         if asn not in reachable:
             raise BgpConfigError(
@@ -232,18 +233,6 @@ def _assert_diagnosable(
                 f"to AS {asn}.",
                 topology=topology_name,
             )
-
-
-def _as_reachable(as_adj: dict[int, set[int]], source: int) -> set[int]:
-    seen = {source}
-    queue: deque[int] = deque([source])
-    while queue:
-        current = queue.popleft()
-        for neighbor in as_adj.get(current, ()):
-            if neighbor not in seen:
-                seen.add(neighbor)
-                queue.append(neighbor)
-    return seen
 
 
 def _profile_inventory(

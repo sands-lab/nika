@@ -6,14 +6,16 @@ relays to a hub port. To impair a point-to-point link without touching
 either node, a small helper container (outside the lab inventory) takes over
 the hub's two ports and bridges them through its own TAPs, where ``tc``
 applies the fault (see :mod:`nika.runtime.kathara.vde_splice`). The lab
-interfaces are never re-created: ifindex, MAC, counters, qdiscs and carrier
-stay as they were, and no protocol session or dataplane restarts. Recovery
+interfaces are never re-created: ifindex, MAC, counters and qdiscs stay as
+they were, and no protocol session or dataplane restarts. A link flap only
+toggles the carrier of both lab interfaces. Recovery
 hands the ports back to the hub and removes the helper.
 """
 
 from __future__ import annotations
 
 import hashlib
+import secrets
 import shlex
 import time
 from dataclasses import dataclass
@@ -38,6 +40,7 @@ _SPLICE_SOURCE = (
     )
 )
 _READY = "/run/splice.ready"
+_CANCEL = "/run/splice.cancel"
 _LOG = "/run/splice.log"
 _PID = "/run/splice.pid"
 _READY_TIMEOUT_SEC = 20.0
@@ -97,8 +100,10 @@ class KatharaVdeFaultProxy:
         container = self.runtime.get_container(endpoint.node)
         node_pid = isolated_container_pid(container)
         key = self._key(node, intf)
+        creation_token = secrets.token_hex(16)
         labels = {
             "nika.fault_proxy": key,
+            "nika.creation_token": creation_token,
             "nika.lab_name": self.runtime.lab_name,
             "nika.endpoint_node": endpoint.node,
             "nika.endpoint_intf": endpoint.intf,
@@ -119,17 +124,27 @@ class KatharaVdeFaultProxy:
                 labels=labels,
                 name=name,
             )
-        except Exception:
+        except BaseException:
             # ``containers.run`` can create the helper and then fail to start
-            # it, so look it up by its unique name as well.
-            self._remove_container(name)
+            # it. A name collision alone does not establish ownership.
+            try:
+                created = self._client.containers.get(name)
+                if (created.labels or {}).get("nika.creation_token") == creation_token:
+                    created.remove(force=True)
+            except docker.errors.NotFound:
+                pass
             raise
         state = VdeFaultProxyState(key, endpoint, peer, proxy.id)
         try:
             self._start_splice(proxy, hub, node_pid, endpoint.intf)
             return state
-        except Exception:
-            self.remove(state, suppress_errors=True)
+        except BaseException as error:
+            try:
+                self.remove(state)
+            except Exception as cleanup_error:
+                error.add_note(
+                    f"Proxy helper {state.proxy_id} could not be cleaned: {cleanup_error}"
+                )
             raise
 
     def set_netem_corrupt(self, state: VdeFaultProxyState, percentage: int) -> None:
@@ -251,24 +266,21 @@ class KatharaVdeFaultProxy:
     def start_link_flap(
         self, state: VdeFaultProxyState, down_time: int, up_time: int
     ) -> None:
-        """Flap a proxy port while keeping the controller implementation hidden."""
+        """Take the carrier of both lab interfaces down and up in turn."""
         self.stop_link_flap(state)
         pid_path = self._flap_pid_path(state)
-        script = f"""PID_FILE={shlex.quote(pid_path)}
-cleanup() {{
-    ip link set dev eth1 up >/dev/null 2>&1 || true
-    rm -f "$PID_FILE"
-}}
-trap cleanup EXIT
-trap 'exit 0' INT TERM
-{shlex.join(process_command("record", pid_path))} $$ || exit 1
-while true; do
-    ip link set dev eth1 down
-    sleep {down_time}
-    ip link set dev eth1 up
-    sleep {up_time}
-done
-"""
+        args = shlex.join(
+            [
+                "python3",
+                "-c",
+                _SPLICE_SOURCE,
+                "flap",
+                _READY,
+                str(down_time),
+                str(up_time),
+            ]
+        )
+        script = f"{shlex.join(process_command('record', pid_path))} $$ && exec {args}"
         proxy = self._client.containers.get(state.proxy_id)
         result = proxy.exec_run(
             [
@@ -298,23 +310,25 @@ done
             raise RuntimeCapabilityError(
                 "could not stop verified controller-side flap worker"
             )
-        proxy.exec_run(["ip", "link", "set", "dev", "eth1", "up"])
+        # A worker killed mid-cycle cannot restore the carrier itself.
+        if proxy.exec_run(["test", "-s", _READY]).exit_code == 0:
+            result = proxy.exec_run(
+                ["python3", "-c", _SPLICE_SOURCE, "carrier-on", _READY]
+            )
+            if result.exit_code:
+                raise RuntimeCapabilityError(
+                    "could not restore the link carrier: "
+                    f"{result.output.decode(errors='ignore').strip()}"
+                )
 
-    def remove(
-        self, state: VdeFaultProxyState, *, suppress_errors: bool = False
-    ) -> None:
+    def remove(self, state: VdeFaultProxyState) -> None:
         try:
             proxy = self._client.containers.get(state.proxy_id)
         except docker.errors.NotFound:
             return
-        try:
-            self.stop_link_flap(state)
-            self._stop_splice(proxy)
-        except Exception:
-            if not suppress_errors:
-                raise
-        finally:
-            self._remove_container(state.proxy_id)
+        self.stop_link_flap(state)
+        self._stop_splice(proxy)
+        self._remove_container(state.proxy_id)
 
     def discover(self, node: str, intf: str) -> VdeFaultProxyState | None:
         key = self._key(node, intf)
@@ -355,7 +369,9 @@ done
             [
                 "/bin/sh",
                 "-c",
-                f"{shlex.join(process_command('record', _PID))} $$ && exec python3 -c {args} >{_LOG} 2>&1",
+                f"{shlex.join(process_command('record', _PID))} $$ && "
+                f"test ! -e {shlex.quote(_CANCEL)} && "
+                f"exec python3 -c {args} >{_LOG} 2>&1",
             ],
             detach=True,
         )
@@ -383,8 +399,11 @@ import re
 import subprocess
 import time
 path = {_READY!r}
+Path({_CANCEL!r}).touch()
 if not Path(path).is_file():
-    raise SystemExit(0)
+    stop_owned(read_identity({_PID!r}))
+    if not Path(path).is_file():
+        raise SystemExit(0)
 record = read_identity(path)
 if not isinstance(record, dict):
     raise RuntimeError("Refusing unverified VDE relay and hub identities")

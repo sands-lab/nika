@@ -32,3 +32,15 @@ def test_large_labs_get_a_separate_mgmt_22() -> None:
     assert str(network[1]) not in addresses
     with pytest.raises(ValueError):
         mgmt_ipv4_network("isp_huge", 1022)
+
+
+def test_similar_lab_names_cannot_claim_another_bridge(monkeypatch):
+    from nika.net_env.utils.containerlab import mgmt_subnet
+
+    used = {}
+    monkeypatch.setattr(mgmt_subnet, "_docker_subnets", lambda: used)
+    original = mgmt_ipv4_network("x1", 300)
+    used[str(original)] = "br-x10"
+    assert mgmt_ipv4_network("x1", 300) != original
+    used[str(original)] = "br-x1"
+    assert mgmt_ipv4_network("x1", 300) == original

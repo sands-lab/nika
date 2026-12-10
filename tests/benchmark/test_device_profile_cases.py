@@ -139,6 +139,11 @@ def test_generation_expands_native_profiles_only_at_size_s() -> None:
         ("dc_clos", "s", "routeros"),
         ("dc_clos", "m", None),
         ("dc_clos", "l", None),
+        *(
+            ("dc_clos", size, profile)
+            for size in ("s", "m", "l")
+            for profile in ("sonic",)
+        ),
     }
 
 
@@ -281,7 +286,7 @@ def test_predicate_has_a_device_profile_dimension() -> None:
     assert not max_prefix.is_compatible("isp_abilene/ebgp", "nokia_srlinux")
     assert not max_prefix.is_compatible("isp_abilene/ebgp", backend="containerlab")
     assert max_prefix.is_compatible("isp_abilene/ebgp", backend="kathara")
-    assert not link_down.is_compatible("dc_clos", "sonic")
+    assert link_down.is_compatible("dc_clos", "sonic")
     # SONiC routers run FRR even where the scenario's default routers do not.
     assert routing_down.is_compatible("min3clos", "sonic")
     assert not routing_down.is_compatible("min3clos")

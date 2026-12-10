@@ -274,6 +274,14 @@ class Isp(IspRendered, NetworkEnvBase):
         self.deployment_configs: dict[str, str] = {}
         for node in self.plan.nodes:
             machine = self.lab.new_machine(node.device_name, **machine_opts)
+            if self.plan.igp == "ospf":
+                # ospfd can join AllSPFRouters and AllDRouters per active port.
+                # Set the namespace limit before Docker starts the router.
+                memberships = 2 * sum(not iface.passive for iface in node.interfaces)
+                if memberships > 20:
+                    machine.add_meta(
+                        "sysctl", f"net.ipv4.igmp_max_memberships={memberships}"
+                    )
             capabilities = ["linux", "frr", self.plan.igp]
             if self.bgp_plan is not None:
                 capabilities.append("bgp")

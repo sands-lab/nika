@@ -14,10 +14,10 @@ from nika.net_env.p4_dc_fabric.topology_model import (
     gateway_ip,
 )
 from nika.net_env.verify import (
+    sparse_cross_rack_http,
     build_lab_verify_result,
     exec_or_empty,
     host_has_ipv4,
-    http_ok,
     link_up,
     nodes_deployed,
     ping_ok,
@@ -114,16 +114,6 @@ def _multi_rack_ping(runtime: LabRuntime, model: ClosFabricModel) -> bool:
     src = clients[0]
     pairs = [w for w in webs if w.leaf_id != src.leaf_id][:3]
     return all(ping_ok(runtime, src.name, w.ip) for w in pairs)
-
-
-def _sparse_cross_rack_http(runtime: LabRuntime, model: ClosFabricModel) -> bool:
-    clients = model.client_endpoints()
-    webs = model.web_endpoints()
-    if not clients or not webs:
-        return False
-    src = clients[0]
-    dst = next((w for w in webs if w.leaf_id != src.leaf_id), webs[0])
-    return http_ok(runtime, src.name, f"http://{dst.ip}/")
 
 
 def _counter_packets(value: object) -> int:
@@ -289,7 +279,7 @@ def verify_p4_dc_fabric_lab(
         "same_rack_ping": _same_rack_ping(runtime, model),
         "cross_rack_ping": _sparse_cross_rack_ping(runtime, model),
         "multi_rack_ping": _multi_rack_ping(runtime, model),
-        "cross_rack_http": _sparse_cross_rack_http(runtime, model),
+        "cross_rack_http": sparse_cross_rack_http(runtime, model),
         "ecmp_multi_path": ecmp_ok,
     }
     runtime = runtime.merged(
