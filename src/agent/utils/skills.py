@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from agent.runtime.contract import SKILLS_DIRNAME, TEST_SKILL_NAME
 from agent.runtime.task import current_task, workspace_dir
 from agent.utils.template import (
     SKILLS_PROMPT_SUFFIX,
@@ -11,12 +12,9 @@ from agent.utils.template import (
 )
 
 
-TEST_SKILL_NAME = "skill-loading-check"
-
-# Default package: src/agent/skills/
+# Default package: src/agent/skills/. With skills enabled, the host copies it
+# to <workspace>/SKILLS_DIRNAME.
 DEFAULT_SKILLS_ROOT = Path(__file__).resolve().parent.parent / "skills"
-# The host copies that package to <workspace>/skills.
-SKILLS_DIRNAME = "skills"
 
 CLAUDE_SETTING_SOURCES = ["project"]
 

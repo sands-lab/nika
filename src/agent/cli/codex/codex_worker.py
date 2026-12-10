@@ -36,6 +36,7 @@ from agent.llm.endpoints import (
     openai_base_url,
 )
 from agent.protocols import PHASES
+from agent.runtime.contract import REASONING_EFFORT_LEVELS
 from agent.utils.loggers import (
     MessageLogger,
     PendingToolCallTracker,
@@ -45,7 +46,6 @@ from agent.utils.mcp_client import mcp_read_timeout_seconds, session_mcp_config
 from agent.utils.skills import prepare_codex_workspace
 from agent.cli.worker_common import ResponseFlushMixin, drain_stderr
 
-REASONING_EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh")
 DEFAULT_STALL_TIMEOUT_S = 300
 RECONNECT_STALL_TIMEOUT_S = 120
 

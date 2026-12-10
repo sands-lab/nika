@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 
 from nika.agents.sandbox.locks import host_file_lock
-from agent.llm.endpoints import ENV_CLAUDE_CODE_OAUTH_TOKEN
+from agent.runtime.contract import ENV_CLAUDE_CODE_OAUTH_TOKEN
 
 CODEX_LOGIN_HOME = Path.home() / ".local" / "state" / "nika" / "codex"
 # Where Codex sends model calls for ChatGPT logins.

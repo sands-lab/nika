@@ -576,7 +576,7 @@ def benchmark_run(
     With no explicit mode or configured release, batch mode runs the generated
     benchmark candidate catalog.
     """
-    from agent.cli.codex.codex_worker import REASONING_EFFORT_LEVELS
+    from agent.runtime.contract import REASONING_EFFORT_LEVELS
     from nika.workflows.benchmark.run import (
         default_benchmark_yaml_path,
         run_benchmark_from_release,

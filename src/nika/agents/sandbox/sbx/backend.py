@@ -96,7 +96,7 @@ class SbxBackend(SandboxBackend):
         llm_provider: str | None,
         call_log: ModelCallLog | None = None,
     ) -> dict[str, str]:
-        from agent.cli.model_budget import ENV_HOST_MODEL_BUDGET
+        from agent.runtime.contract import ENV_HOST_MODEL_BUDGET
 
         if not llm_provider:
             raise RuntimeError("Set agent.provider for sandboxed agents.")

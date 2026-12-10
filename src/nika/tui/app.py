@@ -650,7 +650,7 @@ class NikaTui:
                 "LLM provider", [(a, a) for a in SUPPORTED_LLM_PROVIDERS], c
             )
         if name == "reasoning_effort":
-            from agent.cli.codex.codex_worker import REASONING_EFFORT_LEVELS
+            from agent.runtime.contract import REASONING_EFFORT_LEVELS
 
             return lambda f, p, c: self.pick(
                 "Reasoning effort", [(a, a) for a in REASONING_EFFORT_LEVELS], c

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import typer
 
-from agent.cli.codex.codex_worker import REASONING_EFFORT_LEVELS
+from agent.runtime.contract import REASONING_EFFORT_LEVELS
 from nika.agents.registry import BUILTIN_AGENTS, AgentSpec
 from nika.run_config.loader import (
     ENV_RUN_CONFIG,
