@@ -117,7 +117,9 @@ Documentation review and submission review use separate GitHub Actions runner re
 | `nika-audit` | `sands-lab/nika` | `nika-audit` |
 | `leaderboard-audit` | `sands-lab/nika-leaderboard` | `nika-audit` |
 
-Configure each runner in `~/.local/share/nika/github-runners/<instance>` using GitHub's runner registration instructions. Audit registrations use `--no-default-labels --labels nika-audit` so ordinary self-hosted jobs cannot select them. Keep registration credentials outside the repository. Install Git, Python 3, `uv`, GitHub CLI, and Codex CLI for the runner user. Authenticate GitHub CLI for audit proposal publication and run `codex login status` to check model access. Both audit registrations need the auditor's dependencies; the workflow installs its selected NIKA checkout. Model access and repository secrets remain separate from runner registration.
+The documentation fallback needs Python 3.10 or later and at least one reviewer CLI logged in with a subscription for the runner user. It tries Codex CLI, then Claude Code (`claude`), then Antigravity CLI (`agy`), and moves to the next only when the current one reports exhausted quota or credits. Run `codex --no-daemon exec --help` to check Codex support and update Codex if it rejects the option. Before registering a Linux documentation runner, install the [Codex sandbox prerequisites](https://developers.openai.com/codex/concepts/sandboxing#prerequisites), including `bubblewrap`. Each reviewer reads the adopted review lessons through the `agent-memory` MCP server, so register that server for every installed CLI (`agy mcp add` for Antigravity).
+
+Configure each runner in `~/.local/share/nika/github-runners/<instance>` using GitHub's runner registration instructions. Audit registrations use `--no-default-labels --labels nika-audit` so ordinary self-hosted jobs cannot select them. Keep registration credentials outside the repository. Install Git, Python 3, `uv`, and GitHub CLI for the runner user. Audit runners also need Codex CLI; run `codex login status` to check model access, and authenticate GitHub CLI for audit proposal publication. The documentation runner needs the reviewer CLIs described above. Both audit registrations need the auditor's dependencies; the workflow installs its selected NIKA checkout. Model access and repository secrets remain separate from runner registration.
 
 Use the shared [systemd user service](../../config/systemd/nika-github-runner@.service) for all instances:
 
@@ -143,29 +145,41 @@ To diagnose a failed review, inspect `review/scan-calls.jsonl` in its evidence a
 
 Configure the caller repository's `HF_TOKEN` secret for restricted trajectories. The leaderboard caller uses `pull_request_target` so fork scores can be read as data while PR-supplied tests run separately without audit credentials. Only the trusted NIKA checkout is executed. Runner authentication and service setup are described in [Maintain self-hosted review runners](#maintain-self-hosted-review-runners).
 
-### Use the documentation review fallback
+### Read the documentation check on a PR
 
-The required `Letta Docs Review` check passes only when a reviewer approves the PR's documentation changes. Hosted Letta reviews by default. If Letta finishes without a review report, for example because its model quota or credits ran out or Letta Code failed to start, the same workflow run hands the review to a self-hosted fallback reviewer. A Letta FAIL verdict does not trigger the fallback. Either reviewer's verdict and findings, grouped by file and marked blocking or optional, appear in one PR comment that later runs update, and in the reviewer job's summary.
+Branch protection requires the GitHub Actions check `Check if docs passed` on `dev` and `main`. For a ready-for-review PR into either branch that changes a surviving `README.md` or a file under `docs/`, the check requires a passing report on the selected revision. Read the blocking and optional findings in the PR comment. Hosted Letta reviews first. A valid FAIL blocks the PR. If the hosted job hands off without a valid report, the self-hosted fallback reviews the same revision, and the PR comment names the reviewer that produced the report. With no surviving documentation changes, the check passes after `Select docs` resolves the test merge.
 
-A fork PR's docs are reviewed only after a maintainer reads its changes and adds the `run-docs-review` label; until then the check fails and says so. Fork reviews use the default branch's copy of the workflow and need the repository's Actions settings to allow `pull_request_target`, so changes to the workflow reach fork PRs once they are on `main`. The review then covers the commit that was labeled. A new push removes the label, so the maintainer reads the new commits and adds it again:
+Each review starts from the PR's previous review comment, so findings stay stable across reruns and pushes. An earlier blocking finding stays blocking until you change the text it points to. A new concern about text that has not changed since the previous review is reported as optional, so blocking findings only appear on text you changed.
+
+Open the `Check if docs passed` job summary for the report used by that run. If fallback commit verification fails before the report reaches the check, read the fallback job summary for the findings. When the fallback reviewed the PR, the run’s `docs-review-<PR number>` artifact records the reviewed test merge in `reviewed_commit` and the reviewer in `reviewer`.
+
+For a fork PR with documentation changes, the check fails and both reviewers are skipped until a maintainer reads the changes and applies the approval label. After a push or reopen, read the current changes and approve the new head. For a retry, use the workflow run that started when the maintainer added the label to that head. To start a fresh approval run when the label is still present, remove it and add it again. Fork reviews use the default branch's workflow and require the repository's Actions settings to allow `pull_request_target`.
 
 ```shell
 gh pr edit <number> --add-label run-docs-review
 ```
 
-Keep a GitHub Actions self-hosted runner with the `nika-docs-fallback` label online on a machine with Git, Python 3, and Codex CLI available. Run `codex login` as the runner user and confirm `codex login status` succeeds. On Linux, install `bubblewrap` and complete the [Codex sandbox prerequisites](https://developers.openai.com/codex/concepts/sandboxing#prerequisites). The fallback review uses that user's configured model and login, which must have available quota.
+* **No run or no target:** If `Select docs` failed, follow the recovery instruction in its log. For a same-repository PR with no run, resolve any conflicts shown in the merge box. Changing the target branch alone does not trigger a review. Push a new commit to trigger a run on the new target, including for forks without documentation changes. For a fork with documentation changes, a maintainer can instead renew approval for the current head.
+* **Failed check:** Read the failed job’s log, even if the report passed. If a reviewer's error is unclear, ask the runner maintainer to inspect the transcript at the path in the log.
+* **Queued fallback:** Ask the maintainer to confirm that a runner labeled `nika-docs-fallback` is online and available.
+* **Outdated review:** Use the new run after a push. If only the test merge changed, a maintainer can choose **Re-run all jobs** to refresh the review. A rerun reports its result on the commit of the original run, so if the PR head has moved, push a new commit to a same-repository PR or renew approval for the current fork head to start a run on it.
 
-To skip Letta and use the fallback for every run of a PR, add the label:
+#### Review documentation before pushing
+
+From the repository root, run the same reviewer as the CI fallback on your committed branch. Use Git 2.38 or later with your commit identity configured, Python 3.10 or later, and at least one of the [reviewer CLIs listed under runner setup](#maintain-self-hosted-review-runners), logged in. Linux also needs the [sandbox prerequisites listed under runner setup](#maintain-self-hosted-review-runners).
+
+Fetch the PR's target branch from the receiving repository. For example, to review against this repository’s `dev` branch:
 
 ```shell
-gh pr edit <number> --add-label docs-review-fallback
+git fetch https://github.com/sands-lab/nika.git dev && python3 scripts/review_docs.py local FETCH_HEAD
 ```
 
-Remove the label to return to hosted Letta.
+For other targets, substitute the receiving repository and branch in the fetch command. The reviewer computes a test merge from committed HEAD and the fetched base and reviews it in a temporary checkout. Local and CI fallback reviews use the [NIKA documentation skill](../../.agents/skills/nika-docs/SKILL.md) and the review lessons available in agent memory. Like the PR check, a local review starts from the branch's previous local report.
 
-The fallback runs Codex in read-only mode with the [NIKA documentation skill](../../.agents/skills/nika-docs/SKILL.md) on the PR's test merge and verifies commands and links against the checkout. A downloadable JSON artifact holds its report; Codex's transcript stays on the runner. Either reviewer's report is not published when it contains a credential, and the check then fails. A blocking finding or a failed review keeps the check failing.
-
-If the head, base, or test merge changes during review, the check fails. Use Actions **Re-run all jobs** to review the PR's current test merge. Moving the review to another machine does not add quota to its configured model account.
+* **PASS or FAIL:** Read the JSON report at the printed path. A FAIL exits with a nonzero status. Fix blocking findings before rerunning.
+* **A reviewer exited before producing a report:** Read the `.codex.log`, `.claude.log`, or `.agy.log` file beside the printed report path, correct the reported problem, and rerun the command.
+* **Merge conflict:** Integrate the fetched base into your own branch, resolve and commit the conflicts, and retry.
+* **No changed documentation:** The command exits successfully without running a reviewer.
 
 ## Verify benchmark engines
 
