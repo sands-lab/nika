@@ -78,8 +78,12 @@ class HostMeta:
 
 
 class CampusLanDhcp(NetworkEnvBase):
+    ARCHIVE_JOBS = True
     LAB_NAME = "campus_lan"
     TOPO_LEVEL = "hard"
+
+    def archive_job_hosts(self) -> list[str]:
+        return sorted(self.hosts or [])
 
     def __init__(self, topo_size: Literal["s", "m", "l"] = "s", **kwargs):
         super().__init__(**kwargs)
@@ -276,7 +280,7 @@ class CampusLanDhcp(NetworkEnvBase):
             )
             self.declare_machine(
                 backend_name,
-                role=NodeRole.INFRASTRUCTURE,
+                role=NodeRole.SERVER,
                 capabilities=("linux", "http"),
             )
             backend_meta = HostMeta(
@@ -648,22 +652,10 @@ class CampusLanDhcp(NetworkEnvBase):
         for access_key, host_metas in access_hosts.items():
             for host_meta in host_metas:
                 host_meta.machine.create_file_from_path(
-                    str(pkg_path("net_env/utils/kathara/archive_job.py")),
-                    "/usr/local/bin/archive-job.py",
-                )
-                host_meta.machine.create_file_from_string(
-                    '{"workers": 1}\n', "/etc/archive-job.json"
-                )
-                host_meta.machine.create_file_from_path(
                     os.path.join(cur_path, "campus-ca.crt"),
                     "/usr/local/share/ca-certificates/campus-ca.crt",
                 )
-                host_meta.cmd_list.extend(
-                    [
-                        "update-ca-certificates",
-                        "python3 /usr/local/bin/archive-job.py prepare",
-                    ]
-                )
+                host_meta.cmd_list.append("update-ca-certificates")
                 # startup file
                 host_meta.cmd_list.append(
                     "printf 'timeout 1;\nretry 1;\n' >> /etc/dhcp/dhclient.conf"
