@@ -22,13 +22,12 @@ from pathlib import Path
 AMD64 = "ubuntu-24.04"
 ARM64 = "ubuntu-24.04-arm"
 
-# nika/* images the image job builds on a full run. POX serves only the 0.1.0 SDN
-# labs, so it builds when 0.1.0 compatibility code changes.
+# nika/* images the image job builds on a full run. The compat images serve only
+# the restored 0.1.0 labs, so they build when 0.1.0 compatibility code changes.
 FULL_IMAGES = (
     "nika/base",
     "nika/frr",
     "nika/nginx",
-    "nika/wireguard",
     "nika/onos",
     "nika/fabric-controller",
     "nika/tc-bpf",
@@ -36,7 +35,7 @@ FULL_IMAGES = (
     "nika/vde-switch",
     "nika/routinator",
 )
-COMPAT_IMAGES = ("nika/pox",)
+COMPAT_IMAGES = ("nika/pox", "nika/wireguard")
 
 # Kathara scenarios with a light startup job. dc_clos starts in the Kathara
 # pipeline job and min3clos in the Containerlab pipeline job, so neither has one.
@@ -172,18 +171,18 @@ def _classify_path(plan: Plan, path: str) -> None:  # noqa: C901 - one rule tabl
         plan.engine.add("kathara")
         return
 
-    # 0.1.0 compatibility: restored labs, failures, and their POX image.
-    if (
-        p.startswith(
-            (
-                "src/nika/net_env/compat/",
-                "src/nika/problems/compat/",
-                "benchmark/releases/0.1.0/",
-                "tests/compat/",
-            )
+    # 0.1.0 compatibility: restored labs, failures, and their images.
+    if p.startswith(
+        (
+            "src/nika/net_env/compat/",
+            "src/nika/problems/compat/",
+            "benchmark/releases/0.1.0/",
+            "tests/compat/",
         )
-        or p == f"{_DOCKERFILE_DIR}Dockerfile.pox"
-    ):
+    ) or p in {
+        f"{_DOCKERFILE_DIR}Dockerfile.{image.removeprefix('nika/')}"
+        for image in COMPAT_IMAGES
+    }:
         plan.unit = plan.published_engine = True
         plan.images.update(COMPAT_IMAGES)
         plan.arm64 = plan.arm64 or "Dockerfile" in name

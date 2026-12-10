@@ -202,13 +202,17 @@ def _finish_in_firecracker(build_dir: Path, kernel_version: str, key: str) -> No
             "config/nika.yaml; sed -i 's/gateway_port: *0/gateway_port: 8800/' "
             "config/nika.yaml; chown ubuntu:ubuntu config/nika.yaml",
         )
-        images = _runtime_images()
+        from nika.net_env.utils.kathara.docker_files.docker_images import (
+            NIKA_IMAGE_DOCKERFILES,
+            dockerfile_parents,
+        )
+
+        # The guest has no network, so it also needs the local builds that
+        # only restored 0.1.0 labs deploy; _ensure_host_images built them all.
+        images = sorted(set(_runtime_images()) | set(NIKA_IMAGE_DOCKERFILES))
         local = [ref for ref in images if "@sha256:" not in ref]
         # NIKA rebuilds a local image whose build hash (which covers its
         # parents' image IDs) does not match, so its parents must be present.
-        from nika.net_env.utils.kathara.docker_files.docker_images import (
-            dockerfile_parents,
-        )
 
         parents = {
             p for ref in local for p in dockerfile_parents(ref) if "@sha256:" in p

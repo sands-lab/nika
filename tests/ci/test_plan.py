@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.ci.plan import ARM64, FULL_IMAGES, classify, outputs, resolve
+from tests.ci.plan import ARM64, COMPAT_IMAGES, FULL_IMAGES, classify, outputs, resolve
 
 pytestmark = pytest.mark.unit
 
@@ -42,7 +42,7 @@ def test_docs_run_nothing() -> None:
     assert out["pipeline_kathara"] == "false"
 
 
-def test_push_runs_everything_on_both_arches_without_pox() -> None:
+def test_push_runs_everything_on_both_arches_without_compat_images() -> None:
     plan = classify([], event="push")
     out = outputs(plan)
     assert json.loads(out["os"]) == ["ubuntu-24.04", ARM64]
@@ -51,9 +51,9 @@ def test_push_runs_everything_on_both_arches_without_pox() -> None:
     assert {f.get("scenario") for f in plan.failures} == {None, "min3clos"}
 
 
-def test_push_with_compat_change_also_builds_pox() -> None:
+def test_push_with_compat_change_also_builds_compat_images() -> None:
     out = _jobs("src/nika/net_env/compat/v010/sdn_clos/lab.py", event="push")
-    assert "nika/pox" in _images(out)
+    assert set(COMPAT_IMAGES) <= _images(out)
 
 
 def test_failure_module_selects_only_that_module() -> None:
@@ -70,9 +70,9 @@ def test_scenario_change_starts_that_scenario() -> None:
     assert classify(["src/nika/net_env/dc_clos/lab.py"]).pipelines == {"kathara"}
 
 
-def test_compat_change_builds_pox_only() -> None:
+def test_compat_change_builds_compat_images_only() -> None:
     plan = classify(["src/nika/net_env/compat/v010/sdn_clos/lab.py"])
-    assert plan.images == {"nika/pox"}
+    assert plan.images == set(COMPAT_IMAGES)
     assert plan.published_engine
 
 
