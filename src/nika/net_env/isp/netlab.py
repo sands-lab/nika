@@ -349,7 +349,9 @@ def generate_netlab_configs(
     # includes the design changes of a negative control.
     rendered_model = configs.model
     if bgp and render != "routeros":
-        configs = _bind_ibgp_policies(configs, rendered_model, bgp.mode)
+        configs = _bind_ibgp_policies(
+            configs, rendered_model, bgp.mode, customer=bool(bgp.customer_site)
+        )
     if render == "frr" and bgp:
         # netlab requires unique virtual interface identities. NIKA already owns
         # one dummy interface with multiple origin addresses; bind those emitted
@@ -492,7 +494,7 @@ def _routeros_policy_fragments(configs, transformed, plan, bgp):
     return result
 
 
-def _bind_ibgp_policies(configs, transformed, mode):
+def _bind_ibgp_policies(configs, transformed, mode, *, customer=False):
     """Attach upstream-generated admission policies to actual iBGP neighbors.
 
     netlab 26.10 bgp.policy binds external peers only. NIKA's fixed sketch applies
@@ -553,7 +555,9 @@ def _bind_ibgp_policies(configs, transformed, mode):
                         f" neighbor {peer}",
                         "  address-family ipv4 unicast",
                         "   route-policy BGP-IN in",
-                        "   route-policy BGP-OUT out",
+                        "   route-policy BGP-IN out"
+                        if customer
+                        else "   route-policy BGP-OUT out",
                         "  !",
                         " !",
                     ]
@@ -561,4 +565,14 @@ def _bind_ibgp_policies(configs, transformed, mode):
         else:
             raise ValueError("Unsupported iBGP policy-binding device")
         result[name] += "\n" + "\n".join(lines) + "\n!\n"
+    for name, node in transformed["nodes"].items():
+        if node["device"] == "iosxr" and any(
+            neighbor["type"] == "ebgp"
+            for neighbor in node.get("bgp", {}).get("neighbors", ())
+        ):
+            # Require explicit policies on external sessions after netlab's
+            # initially permissive global BGP setting.
+            result[name] += (
+                f"\nrouter bgp {node['bgp']['as']}\n no bgp unsafe-ebgp-policy\n!\n"
+            )
     return result

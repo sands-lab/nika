@@ -20,6 +20,8 @@ from nika.runtime.base import LabRuntime
 from nika.traffic.profiles import POD_APPS_DIR
 from nika.traffic.workload import WorkloadProcess
 
+KUBECONFIG_REMOTE_PATH = "/etc/rancher/k3s/k3s.yaml"
+
 NAMESPACE = "backup"
 APPS_CONFIGMAP = "backup-apps"
 APPS_DIR = POD_APPS_DIR
@@ -174,4 +176,24 @@ class K8sTrafficPods:
             "controller",
             [p for p in workload.processes if p.node in pod_nodes],
             self.TRAFFIC_POD_IMAGE,
+        )
+
+    def post_deploy(self):
+        self.sync_client_hosts()
+        port = self.metadata.get("k8s_controller_port")
+        if port is None:
+            return
+        from nika.net_env.utils.kathara.kubeconfig_export import (
+            write_host_kubeconfig,
+        )
+
+        if self.runtime_workdir is None:
+            self._prepare_runtime_files()
+        write_host_kubeconfig(
+            instance=self.instance,
+            controller_machine=self.lab.machines["controller"],
+            remote_kubeconfig_path=KUBECONFIG_REMOTE_PATH,
+            runtime_workdir=self.runtime_workdir,
+            port=int(port),
+            metadata=self.metadata,
         )

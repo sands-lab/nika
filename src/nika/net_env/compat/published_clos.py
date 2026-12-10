@@ -10,8 +10,8 @@ from Kathara.manager.Kathara import Kathara, Machine
 from Kathara.model.Lab import Lab
 
 from nika.net_env.utils.download_object import download_object_commands
-from nika.config import pkg_path
 from nika.net_env.base import NetworkEnvBase, ProbePath
+from nika.net_env.clos.frr_lab import ClosFrrLabMixin
 from nika.net_env.native_routers import NativeRouterEnv
 from nika.net_env.synthesis.design import RoutingDesign
 from nika.runtime.spec import NodeRole
@@ -109,7 +109,8 @@ class HostMeta:
         self.ip_address = None
 
 
-class DCClos(NativeRouterEnv, NetworkEnvBase):
+class DCClos(ClosFrrLabMixin, NativeRouterEnv, NetworkEnvBase):
+    FRR_TEMPLATE = FRR_BASE_TEMPLATE
     ROUTING_PARAMETER_KINDS = frozenset({"bgp_exports"})
     LAB_NAME = "dc_clos"
     # Deploys the netlab configurations stored under rendered/.
@@ -338,31 +339,6 @@ class DCClos(NativeRouterEnv, NetworkEnvBase):
         from nika.net_env.verify import FRR_BGP_PEERS
 
         return FRR_BGP_PEERS
-
-    def _write_frr_router(self, router_meta: RouterMeta, *, network: str) -> None:
-        router_meta.machine.create_file_from_path(
-            str(pkg_path("net_env/utils/kathara/bgp/daemons")), "/etc/frr/daemons"
-        )
-        router_meta.machine.create_file_from_path(
-            str(pkg_path("net_env/utils/kathara/bgp/vtysh.conf")),
-            "/etc/frr/vtysh.conf",
-        )
-        router_meta.design.router_id = router_meta.router_id
-        router_meta.frr_config = FRR_BASE_TEMPLATE.format(
-            hostname=router_meta.name,
-            AS_number=router_meta.AS_number,
-            router_id=router_meta.router_id,
-            network=network,
-            neighbor_add_configs=" ".join(router_meta.frr_neighbor_configs),
-        )
-        router_meta.machine.create_file_from_string(
-            router_meta.frr_config, "/etc/frr/frr.conf"
-        )
-        router_meta.cmd_list.append("service frr start")
-        self.lab.create_file_from_list(
-            router_meta.cmd_list,
-            f"{router_meta.machine.name}.startup",
-        )
 
     def business_workload(self):
         from nika.net_env.dc_clos.workload import build_workload
@@ -617,21 +593,6 @@ class DCClos(NativeRouterEnv, NetworkEnvBase):
             http_name_url="http://web0.pod0/",
             control_plane_host="leaf_router_0_0",
             peer_host="webserver0_pod0",
-        )
-
-    def startup_verify_lab(self) -> dict:
-        if self.native_routers:
-            # Native routers may defer route selection after sessions
-            # establish, so readiness also requires the services.
-            return self.verify_lab()
-        from nika.net_env.dc_clos.verify import verify_dc_clos_lab_startup
-
-        return verify_dc_clos_lab_startup(
-            self._build_runtime(),
-            scenario_name=self.LAB_NAME,
-            nodes=tuple(self.lab.machines),
-            bgp_neighbors=self.bgp_neighbors,
-            client_addresses=self.client_addresses,
         )
 
     def verify_lab(self) -> dict:

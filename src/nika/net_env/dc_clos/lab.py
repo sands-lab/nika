@@ -10,12 +10,14 @@ from Kathara.model.Lab import Lab
 from nika.net_env.clos.requirements import communication_contract
 from nika.net_env.dc_clos.design import router_asns, routing_links
 from nika.net_env.utils.download_object import download_object_commands
-from nika.config import pkg_path
+from nika.net_env.utils.static_http import static_http_commands
 from nika.net_env.base import NetworkEnvBase, ProbePath
+from nika.net_env.clos.frr_lab import ClosFrrLabMixin
 from nika.net_env.native_routers import NativeRouterEnv
 from nika.net_env.synthesis.design import RoutingDesign
 from nika.runtime.spec import NodeRole
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
+from nika.net_env.utils.kathara.frr_origin import ENSURE_BGP_ORIGIN_IFACE_CMD
 
 from nika.net_env.clos.design import (
     build_clos_fabric_model,
@@ -66,7 +68,9 @@ class RouterMeta:
         self.design.debug = ["bgp keepalives", "bgp updates in", "bgp updates out"]
 
 
-class DCClos(NativeRouterEnv, NetworkEnvBase):
+class DCClos(ClosFrrLabMixin, NativeRouterEnv, NetworkEnvBase):
+    FRR_TEMPLATE = FRR_BASE_TEMPLATE
+    ARCHIVE_JOBS = True
     ROUTING_PARAMETER_KINDS = frozenset({"bgp_exports"})
     L2_CAPABILITIES = frozenset({"arp-broadcast", "mac-learning"})
     STORES_RENDERED_CONFIGS = True
@@ -165,7 +169,7 @@ class DCClos(NativeRouterEnv, NetworkEnvBase):
                         "dd if=/dev/zero of=/var/www/small.bin bs=1024 count=16 status=none",
                         "dd if=/dev/zero of=/var/www/large.bin bs=1M count=2 status=none",
                         *download_object_commands("/var/www"),
-                        "cd /var/www && nohup python3 -m http.server 80 >/dev/null 2>&1 &",
+                        *static_http_commands(machine, docroot="/var/www"),
                     ]
                 self.lab.create_file_from_list(commands, f"{endpoint.name}.startup")
             meta.design.add_interface(
@@ -214,6 +218,19 @@ class DCClos(NativeRouterEnv, NetworkEnvBase):
         self.load_machines()
         self.desc = "Leaf-spine Clos with eBGP, one web service and client endpoints per rack. The first web endpoint also provides authoritative DNS for the fabric zone."
         self.apply_device_profile(device_profile)
+        # Only routers that remain FRR need the Linux BGP origin interface.
+        for name in self.bgp_neighbors:
+            if name not in self.native_routers:
+                path = f"{name}.startup"
+                startup = self.lab.fs.readtext(path)
+                self.lab.fs.writetext(
+                    path,
+                    startup.replace(
+                        "service frr start",
+                        f"{ENSURE_BGP_ORIGIN_IFACE_CMD}\nservice frr start",
+                        1,
+                    ),
+                )
         if rendered and routing_parameters is None:
             from nika.net_env.synthesis.rendered import use_rendered_configs
 
@@ -296,31 +313,6 @@ class DCClos(NativeRouterEnv, NetworkEnvBase):
             for router in self.bgp_neighbors
         }
 
-    def _write_frr_router(self, router_meta: RouterMeta, *, network: str) -> None:
-        router_meta.machine.create_file_from_path(
-            str(pkg_path("net_env/utils/kathara/bgp/daemons")), "/etc/frr/daemons"
-        )
-        router_meta.machine.create_file_from_path(
-            str(pkg_path("net_env/utils/kathara/bgp/vtysh.conf")),
-            "/etc/frr/vtysh.conf",
-        )
-        router_meta.design.router_id = router_meta.router_id
-        router_meta.frr_config = FRR_BASE_TEMPLATE.format(
-            hostname=router_meta.name,
-            AS_number=router_meta.AS_number,
-            router_id=router_meta.router_id,
-            network=network,
-            neighbor_add_configs=" ".join(router_meta.frr_neighbor_configs),
-        )
-        router_meta.machine.create_file_from_string(
-            router_meta.frr_config, "/etc/frr/frr.conf"
-        )
-        router_meta.cmd_list.append("service frr start")
-        self.lab.create_file_from_list(
-            router_meta.cmd_list,
-            f"{router_meta.machine.name}.startup",
-        )
-
     def business_workload(self):
         from nika.net_env.dc_clos.workload import build_workload
 
@@ -329,21 +321,6 @@ class DCClos(NativeRouterEnv, NetworkEnvBase):
             [f"http://{name}/" for name in self.dns_records],
             self.frr_routers(),
             self.router_rate_limit_kbps(),
-        )
-
-    def startup_verify_lab(self) -> dict:
-        if self.native_routers:
-            # Native routers may defer route selection after sessions
-            # establish, so readiness also requires the services.
-            return self.verify_lab()
-        from nika.net_env.dc_clos.verify import verify_dc_clos_lab_startup
-
-        return verify_dc_clos_lab_startup(
-            self._build_runtime(),
-            scenario_name=self.LAB_NAME,
-            nodes=tuple(self.lab.machines),
-            bgp_neighbors=self.bgp_neighbors,
-            client_addresses=self.client_addresses,
         )
 
     def verify_lab(self) -> dict:
