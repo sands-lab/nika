@@ -246,7 +246,7 @@ class EngineClient:
 
     def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None:
         # The agent sandbox runs on the frontend's host, outside the engine.
-        _cleanup_sandbox(handle.session_id)
+        _cleanup_sandbox(handle)
         self._await(
             "stop_trial",
             {"handle": handle.model_dump(mode="json"), "status": status},
@@ -254,13 +254,21 @@ class EngineClient:
         )
 
 
-def _cleanup_sandbox(session_id: str) -> None:
-    """Remove the trial's agent sandbox if a hard-killed agent left it behind."""
+def _cleanup_sandbox(handle: TrialHandle) -> None:
+    """Remove the trial's agent sandbox if a hard-killed agent left it behind.
+
+    The frontend records the sandbox in the trial's ``run.json``.
+    """
+    import json
+
+    from nika.utils.session_artifacts import RUN_FILENAME
     from nika.workflows.session.close import cleanup_session_sandbox
-    from nika.utils.session_store import SessionStore
 
     try:
-        row = SessionStore().get_session(session_id)
-    except FileNotFoundError:
+        record = json.loads(
+            (handle.trial_path / RUN_FILENAME).read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
         return
-    cleanup_session_sandbox(row, session_id=session_id)
+    if isinstance(record, dict):
+        cleanup_session_sandbox(record, session_id=handle.session_id)

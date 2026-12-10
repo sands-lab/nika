@@ -52,6 +52,8 @@ from tests.benchmark.trial_helpers import (
 )
 from tests.support.prerequisites import docker_available
 
+AGENT_SESSION_ID = "20260101-120000-a-c0ffee"
+
 HEALTHY_ROW = {
     "scenario": "dc_clos",
     "problem": HEALTHY_PROBLEM,
@@ -952,18 +954,13 @@ class TestAgentFailedFinalization:
             patch("nika.workflows.benchmark.run.start_agent"),
             patch("nika.benchmark_engine.engine.close_session"),
             patch(
-                "nika.workflows.benchmark.run._stamp_release_meta",
-            ),
-            patch(
-                "nika.workflows.benchmark.run._stamp_trial_meta",
-            ),
-            patch(
                 "nika.workflows.benchmark.run.Session.load_running_session",
                 side_effect=lambda *a, **k: type(
                     "S",
                     (),
                     {
                         "update_session": lambda self, key, value: None,
+                        "resolve_agent_session_id": lambda self: AGENT_SESSION_ID,
                         "task_description": "Diagnose the network.",
                     },
                 )(),

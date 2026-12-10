@@ -27,7 +27,7 @@ engine:
     version: 1
 ```
 
-This is the engine reference in release 0.2.0's manifest, a commit on the `release/0.2.0` branch. Despite its field name, `engine.tag` accepts a Git tag or commit. The frontend builds that reference from a clean `git archive`, so uncommitted changes do not enter the image. `nika engine build <ref>` builds it ahead of a run. Without a local image whose commit label matches the reference, the first release run builds the image itself.
+This is the engine container pin in release 0.2.0's development manifest, a commit on the `release/0.2.0` branch. Despite its field name, `engine.tag` accepts a Git tag or commit. The frontend builds that reference from a clean `git archive`, so uncommitted changes do not enter the image. `nika engine build <ref>` builds it ahead of a run. Without a local image whose commit label matches the reference, the first release run builds the image itself. The current frontend runs only engines that return their own trial facts; [Trial records](#trial-records) describes this requirement and the 0.2.0 pin it excludes.
 
 A release's engine lives on its maintenance branch, `release/<version>`. The branch starts at the commit the release first pinned and receives only the engine changes it needs to serve the current lifecycle API, so everything that defines the release stays as published. Commits on a release branch are never rewritten, so every pinned commit stays buildable. `engine.tag` names such a commit until the release is tagged; a release tag does not move once it exists.
 
@@ -56,7 +56,7 @@ Published releases do not change. Corrections follow the [versioning policy](../
 | --- | --- | --- |
 | `describe` | Optional release version | API versions, release identity, engine commit, task-file hashes, host Docker and kernel versions, and `presence_checks` when the engine records fault presence itself |
 | `list_tasks` | Release version and split | The split file's hash and, in file order, each task's ID, environment, topology size, resource class, failure names, and progress label |
-| `start_trial` | `TrialRequest`: task ID with release version and split, or a task row; session ID and result paths | `TrialHandle` identifying the session, trial directory, and resources |
+| `start_trial` | `TrialRequest`: task ID with release version and split, or a task row; session ID and result paths | `TrialHandle` identifying the session, trial directory, and resources, with the agent session ID, the task's fingerprint, and the deployed environment |
 | `begin` | Trial handle | Agent task description after deployment and timeline preparation succeed; `scheduled` indicates that the frontend must release the timeline |
 | `schedule_operation` | Trial handle and `start`, `agent-ready`, or `status` | `start` starts the engine-owned timeline. `agent-ready` returns once the agent may start and starts the engine's fault-presence checks. `status` reports progress |
 | `agent_endpoints` | Trial handle and gateway request | MCP gateway URLs, session and phase tokens, and MCP server selection |
@@ -64,13 +64,62 @@ Published releases do not change. Corrections follow the [versioning policy](../
 | `score` | Trial handle and infrastructure evidence flag | `Scores`: score status, the release's scoring ID, its score metrics, and why grading failed. Metrics hold computed values for a scored trial, zeros for `no_submission`, and nulls for `grading_error` and `infra_error` |
 | `stop_trial` | Trial handle and final session status | Records fault presence before cleanup, under the conditions in [Fault presence](#fault-presence), drains the timeline and recovers its mutations, and closes the environment |
 
-For a release run, the frontend builds its trial grid from `list_tasks`: each task ID times the release's trial count. Before it lists the tasks, the engine checks that it can serve all of them: their environments, failures, MCP servers, and the Dev/Test split rules. It resolves `--task-id` against that list, admits trials by the resource class the engine reports, and starts each trial by task ID. The engine reads the task from its own split file, derives the failures, injection parameters, and expected root causes from it, and refuses an unknown task ID before deploying. The engine also records the task's fingerprint, `benchmark_fingerprint`, in the trial's `run.json`. Runs without a release, such as ad-hoc task matrices and single tasks, send the full task row to the in-process engine; an engine container refuses task rows. Published task IDs never change: [`test_release_tasks.py`](../../tests/benchmark/test_release_tasks.py) pins the task IDs, resource classes, and deployed tasks of every published release.
+For a release run, the frontend builds its trial grid from `list_tasks`: each task ID times the release's trial count. Before it lists the tasks, the engine checks that it can serve all of them: their environments, failures, MCP servers, and the Dev/Test split rules. It resolves `--task-id` against that list, admits trials by the resource class the engine reports, and starts each trial by task ID. The engine reads the task from its own split file, derives the failures, injection parameters, and expected root causes from it, and refuses an unknown task ID before deploying. The engine returns the task's fingerprint, `benchmark_fingerprint`, in the trial handle, and the frontend records it in the trial's `run.json`. Runs without a release, such as ad-hoc task matrices and single tasks, send the full task row to the in-process engine; an engine container refuses task rows. Published task IDs never change: [`test_release_tasks.py`](../../tests/benchmark/test_release_tasks.py) pins the task IDs, resource classes, and deployed tasks of every published release.
 
 The engine and frontend share trial directories: the engine writes `ground_truth.json` as it prepares or executes the timeline, and it records the validated answer, `submission.json`, there. `score` grades the trial from those two files and the frontend's infrastructure evidence flag alone, and returns the scores in its reply. The `Scores` fields are fixed in engine API version 1; metric names and values belong to the release, so a release can add or remove a metric without a new API version. The current protocol does not transfer all results as HTTP response data.
 
 For engines returning `scheduled: true`, the frontend opens the gateway, sends `start`, and sends `agent-ready` before it launches the agent's diagnosis. It observes completion and revisions through `schedule_operation`; the engine performs failure injection, traffic changes, and recovery on the lab controller. Engines that omit this field keep their existing immediate-start behavior. Explicit scheduled tasks require an engine that supports this operation.
 
-The frontend records `ready: true` in the trial's `run.json` after `begin` returns. Failure handling and resume use that field to determine whether the agent received a valid task. The frontend asks the engine to score completed trials, including on resume when metrics are missing. It does not grade the answer itself. It sends an infrastructure failure it observed, or one recorded as the trial's `agent_error`, as the evidence flag. It then adds token, step, and tool-call counts and validity flags from the trial's traces, writes `eval_metrics.json`, and records `score_status` and `eval_metrics` in the trial's `run.json`.
+The frontend records `ready: true` in the trial's `run.json` after `begin` returns, together with the task description from the reply. Failure handling and resume use that field to determine whether the agent received a valid task. The frontend asks the engine to score completed trials, including on resume when metrics are missing. It does not grade the answer itself. It sends an infrastructure failure it observed, or one recorded as the trial's `agent_error`, as the evidence flag. It then adds token, step, and tool-call counts and validity flags from the trial's traces, writes `eval_metrics.json`, and records `score_status` and `eval_metrics` in the trial's `run.json`.
+
+### Trial records
+
+The frontend alone writes a trial's `run.json`. The engine keeps its own record of the trial in its session document, which `nika session ps`, `nika exec`, and `nika session close` read, and its facts reach the frontend only through its replies. [Results schema](#d-results-schema) lists the writer of every other trial file.
+
+A release's pinned engine must support this split. An engine built before it, including `543fcae713ea`, the 0.2.0 pin shown in [section A](#a-release-manifest), returns no `agent_session_id` from `start_trial`. The frontend omits unset optional `TrialHandle` fields from its requests, so such an engine still accepts `begin` and `stop_trial`, but the trial fails before the agent starts because the frontend has no agent session ID to give it. Such an engine also writes the trial's `run.json` itself and overwrites fields the frontend recorded, such as `ready` and `task_description`.
+
+A release that pins such an engine needs an engine with this split on its release branch and a new `engine.tag` before current frontends run it. `543fcae713ea` is also the official 0.2.0 reference in [`official_release.py`](../../src/nika/workflows/benchmark/official_release.py). That checkout's own manifest has no `engine` block, so it runs 0.2.0 with its engine in process: check out `543fcae713ea` and run `uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-run`. The current frontend cannot use the same commit as a pinned engine container. Maintainers re-pin a development manifest; a tagged release does not change, and a correction to it is a new version. `nika session close` from the current frontend still tears down trials that such an engine created, because its stop request carries only fields that engine knows. The example below is illustrative and shows a trial that an engine with this split deployed.
+
+The frontend copies these typed reply fields into `run.json` under the key names older records use:
+
+| `run.json` key | Source |
+| --- | --- |
+| `session_id`, `agent_session_id`, `session_dir`, `benchmark_fingerprint` | `TrialHandle` |
+| `scenario_name`, `scenario_topo_size`, `problem_names` | `TaskInfo`, or the task row of a run without a release |
+| `task_description` | `AgentTask` |
+| `score_status`, `eval_metrics` | `Scores` for the status and the scoring metrics; the frontend adds trace counts and validity flags to `eval_metrics` |
+
+The `engine` block holds the release identity and engine commit from `describe`, the lifecycle API version the frontend used, and the `environment` map from the `start_trial` reply:
+
+```json
+{
+  "session_id": "…",
+  "ready": true,
+  "engine": {
+    "release_id": "nika-bench",
+    "release_version": "<version>",
+    "engine_commit": "…",
+    "api_version": 1,
+    "environment": {"lab_name": "…", "backend": "kathara", "scenario_params": {}, "metadata": {}}
+  }
+}
+```
+
+When `start_trial` fails for a batch trial, the frontend records the failure in the trial's `run.json`, and its `engine` block holds only `"environment": {}`, because there is no engine reply to copy.
+
+`environment` describes the network the engine deployed for the trial: its lab name, emulator backend, deployment parameters, generated topology and working folders, device inventory and telemetry under `metadata`, resource monitoring, and the files of the environment's deployment checks. These rules apply to it:
+
+* It describes only the network as built, never the failure or other ground truth.
+* An engine adds or removes keys without a protocol or API version change. It never changes the meaning of an existing key; it uses a new key name instead.
+* The frontend stores the value as received and never edits it.
+* Frontends read it for display in `nika inspect`, audits, and reports. A missing key shows as unknown. A reader that needs per-release interpretation checks `engine.release_version`.
+* When the engine's session document is missing, `nika session close` finds the trial folder through the session index, or at `<results root>/<session ID>` for a session outside a benchmark run, reads the deployment metadata from the trial's `run.json`, and uses the environment's deployment fields, such as the backend, lab name, topology file, and working folder, to tear the network down. An engine that wants this fallback returns those fields.
+* Retry, failed-trial triage, scoring, validity flags, and leaderboard acceptance never read it. If a decision needs an engine fact, that fact becomes a typed reply field through a protocol change.
+* Leaderboard packaging publishes `lab_name`, `backend`, `scenario_params`, and `metadata`, and drops every other top-level key. Within `metadata` it keeps only `topology_counts`, `machine_identities`, and `telemetry`. Within `scenario_params` it drops the host paths `topology_file` and `runtime_workdir` and keeps the other keys, after the package's general redaction. A new top-level or `metadata` key is therefore not published until it is added to the allowlist, but a new `scenario_params` key is.
+
+An engine that sends no `environment` produces `"environment": {}`, and its trials still count. Older trial records keep these keys at the top level, and readers fall back to them.
+
+Hands-on sessions started with `nika env run` keep a single record that the session writes to both its session document and its `run.json`.
 
 ### Fault presence
 
@@ -133,11 +182,13 @@ A `failed` state includes an error and an outcome class: `agent_failed`, `endpoi
 
 The frontend starts one engine container for the run and closes it when the run ends. The service also watches the frontend process. It binds to host loopback and requires the run token on lifecycle requests. Each trial's MCP gateway has its own session token; the frontend keeps the phase token from the agent.
 
-The container shares the host's Docker daemon, network and process namespaces, and NIKA state directories. It mounts the Docker socket, network namespace directory, results, runtime state, cache, Containerlab working directory, and Kathará settings. It uses the frontend user's UID, GID, and username, so host CLI commands can find the engine's sessions. Environments run as sibling containers on the host.
+The container shares the host's Docker daemon, network and process namespaces, and NIKA state directories. It mounts the Docker socket, network namespace directory, results, runtime state, cache, Containerlab working directory, and, when it exists, the frontend's Kathará settings file. It uses the frontend user's UID, GID, and username, so host CLI commands can find the engine's sessions. Environments run as sibling containers on the host.
 
 The engine container runs with `--privileged` and passwordless `sudo`, which give its code root-equivalent access to the host. Run engine images and Git references you trust. Agent isolation uses the separate [agent sandbox](../operations/agent-sandbox.md).
 
-Use `nika session ps`, `nika exec`, and `nika session close` to inspect and close sessions. Cleanup of a pinned trial restarts its recorded engine image when needed, so the engine that deployed the environment also tears it down. Session metadata and trial artifacts remain part of the shared frontend/engine interface.
+Use `nika session ps`, `nika exec`, and `nika session close` to inspect and close sessions. Cleanup of a pinned trial restarts its recorded engine image when needed, so the engine that deployed the environment also tears it down. The engine's session documents and the trial artifacts it writes remain shared through the mounted folders; [Trial records](#trial-records) lists which side writes each file.
+
+An engine container's first request for a trial can be `stop_trial`, for example when the frontend cleans up a trial from an earlier run. It must serve several trials concurrently.
 
 | Execution mode | In-process engine | Release with a pinned engine |
 | --- | --- | --- |
@@ -153,7 +204,9 @@ The agent interface consists of the task description, MCP tools and their schema
 
 During diagnosis, agents use the permitted network tools. During submission, the gateway allows only the task server, whose `submit` tool validates and records `{is_anomaly, root_causes}`. The frontend controls the phase transition and freezes the diagnosis report. In unstructured mode, the frontend's report mapper produces the answer from that report and the frozen catalogs.
 
-The gateway limits tool result text to 10,000 characters, with truncation notes and elision markers added outside the limit. See [Tool output limit](../agents/mcp-servers.md#tool-output-limit) for the retained text and list-item rules.
+The tool output limit belongs to the release, because its engine serves the gateway. The current engine limits tool result text to 10,000 characters, with truncation notes and elision markers added outside the limit. See [Tool output limit](../agents/mcp-servers.md#tool-output-limit) for the retained text and list-item rules.
+
+For the submission, the engine gives the agent the catalog of fault types and resources it may name. See [Submit a diagnosis](../benchmarks/root-cause-evaluation.md#submit-a-diagnosis) for the schema and accepted values.
 
 The frontend may hold task details and ground truth, for example to show progress or to package results. It must keep them from the agent: the agent gets an opaque session ID, and nothing the frontend passes to the agent names the task or its failures.
 
@@ -175,7 +228,7 @@ flowchart LR
     GW -- "uses the trial session ID" --> Lab
 ```
 
-Before a trial opens its gateway or launches an agent, the engine must store a fresh `agent_session_id` in the shared [`SessionStore`](../../src/nika/utils/session_store.py) record keyed by `session_id` (writing it only to `run.json` does not satisfy the contract). After trimming whitespace from both values, `agent_session_id` must be nonblank and differ from `session_id`. If that check fails, the frontend refuses to launch the agent and the current engine refuses to open the MCP gateway. The frontend reads `agent_session_id` from that record for the sandbox name, the agent's workspace path, and the MCP `X-Session-Id` header.
+Before a trial opens its gateway or launches an agent, the engine must store a fresh `agent_session_id` in its [`SessionStore`](../../src/nika/utils/session_store.py) record keyed by `session_id`, where its gateway looks it up, and return it in `TrialHandle.agent_session_id`. After trimming whitespace from both values, `agent_session_id` must be nonblank and differ from `session_id`. If that check fails, the frontend refuses to launch the agent and the current engine refuses to open the MCP gateway. The frontend records the returned ID in the trial's `run.json` and uses it for the sandbox name, the agent's workspace path, and the MCP `X-Session-Id` header.
 
 Engines that manage their own session setup should generate the ID with [`make_agent_session_id()`](../../src/nika/utils/agent_session_id.py); any custom generator must produce a fresh, opaque, path-safe ID that is also a valid HTTP header value. Use the same character set as `make_agent_session_id()` for custom IDs because the phase transition uses the ID as an unescaped URL path segment. Standard session setup ([`Session.init_session()`](../../src/nika/utils/session.py)) and Firecracker restore ([`remote_rebind_session()`](../../src/nika/remote/workflows.py)) already write a fresh ID to the shared record.
 
@@ -188,7 +241,7 @@ The results schema distinguishes the frontend that ran the agent from the engine
 | File | Writer | Contents |
 | --- | --- | --- |
 | Run-directory `run.json` | Frontend | Configuration, budgets, schema version, provenance |
-| Trial-directory `run.json` | Frontend and engine through shared session state | Trial identity, readiness, outcome, and score status |
+| Trial-directory `run.json` | Frontend | Trial identity, readiness, outcome, score status, and the engine's record (see [Trial records](#trial-records)) |
 | `nika.jsonl` | Frontend, engine, and environment event collection | Lifecycle, timeline, and fault-presence events |
 | `messages.jsonl`, `model_calls.jsonl` | Frontend | Agent messages, model calls |
 | `tool_calls.jsonl` | Engine gateway | Recorded MCP calls |
@@ -201,17 +254,17 @@ On resume, the frontend records changed provenance in `provenance_history`; it r
 
 ### Lifecycle stages
 
-To measure how long a trial spends on environment setup, injection, the agent, teardown, and scoring, read the `stage_start` and `stage_end` rows of the trial's `nika.jsonl`. The frontend writes these rows around its calls to the engine, so they cover every engine, including pinned release engines. The engine's own events in the same file add finer detail. Each stage times the frontend operation in the table below, not the whole trial. Worker startup, the frontend's bookkeeping between stages, and, with Firecracker execution, releasing the VM copy after `teardown` fall outside every stage, so the stage durations can add up to less than the trial's elapsed time.
+To measure how long a trial spends on environment setup, injection, the agent, teardown, and scoring, read the `stage_start` and `stage_end` rows of the trial's `nika.jsonl`. The frontend writes these rows around its calls to the engine, so they cover every engine it can run, including pinned release engines. A run made with a frontend from before these rows, such as the official 0.2.0 checkout in [Trial records](#trial-records), has no stage rows. The engine's own events in the same file add finer detail. Each stage times the frontend operation in the table below, not the whole trial. Worker startup, the frontend's bookkeeping between stages, and, with Firecracker execution, releasing the VM copy after `teardown` fall outside every stage, so the stage durations can add up to less than the trial's elapsed time.
 
 | Stage | What it covers |
 | --- | --- |
 | `setup` | `start_trial`: deploying the environment. With Firecracker execution, restoring the trial's VM from its lab image or [case image](../operations/firecracker.md#case-images-optional), plus any image build the trial still has to do; the batch runner builds missing required images before trials start, outside every stage |
-| `prepare` | `begin`: the engine prepares the task. The current engine only prepares the fault timeline here. An engine that injects at startup, such as the release 0.2.0 engine, injects and verifies the fault here; the `duration_ms` of its `failure_injected` and `failure_verified` events in `nika.jsonl` times each step; a multi-fault injection repeats one shared duration on every `failure_injected` row, so count it once |
-| `agent` | The agent run. With the current engine it also covers the fault timeline: an ordinary trial's fault is injected and verified inside this stage, and a Firecracker case-image trial's already injected fault is checked again here |
-| `teardown` | `stop_trial`: closing the trial, its agent gateway, and its environment |
+| `prepare` | `begin`: the engine prepares the task. The current engine only prepares the fault timeline here. An engine that injects at startup, such as a release 0.2.0 engine with the [trial-record split](#trial-records), injects and verifies the fault here; the `duration_ms` of its `failure_injected` and `failure_verified` events in `nika.jsonl` times each successful injection and verification step, including in a run without stage rows; a multi-fault injection repeats one shared duration on every `failure_injected` row, so count it once |
+| `agent` | The agent run, including opening and closing its agent gateway. With the current engine it also covers the fault timeline: an ordinary trial's fault is injected and verified inside this stage, and a Firecracker case-image trial's already injected fault is checked again here |
+| `teardown` | `stop_trial`: closing the trial's environment and any trial resources still open |
 | `grade` | `score`: the engine scores the submission, and the frontend writes `eval_metrics.json` |
 
-A healthy task has no fault to inject, so neither stage includes injection, and a case-image trial's fault was injected when its image was built. Stage durations cannot isolate injection. For a fault injected during the trial on the current engine, use the trial's `schedule-events.jsonl` ([timing, isolation, and artifacts](../benchmarks/scheduling.md#timing-isolation-and-artifacts)): among the records with the same `event_index` and `occurrence_index` and `operation: start`, the `elapsed` of `applied` minus that of `executing` is the time in seconds from the start of the scheduled operation, which includes the scheduler's own preparation before the fault, to its `applied` record. A later `verified` record marks the presence check. The earlier `dispatched` record also counts queueing. A case-image trial records `restored` instead of `applied`, because its injection happened when the image was built. That build-time injection, including its verification, is `inject_sec` (seconds) in `cases/<key>/case.json` under the Firecracker root, while the image is kept; `<key>` is `data.case` of the trial's `lab_image_restore` row in `nika.jsonl`.
+A healthy task has no fault to inject, so neither stage includes injection, and a case-image trial's fault was injected when its image was built. Stage durations cannot isolate injection. For a fault injected during the trial on the current engine, use the trial's `schedule-events.jsonl` ([timing, isolation, and artifacts](../benchmarks/scheduling.md#timing-isolation-and-artifacts)): among the records with the same `event_index` and `occurrence_index` and `operation: start`, the `elapsed` of `applied` minus that of `executing` is the time in seconds from the start of the scheduled operation, which includes the scheduler's own preparation before the fault, to its `applied` record. A later `verified` record marks the presence check. A packaged leaderboard trajectory omits `schedule-events.jsonl`; its `nika.jsonl` has the same fields under `data` on `schedule_event` rows. The earlier `dispatched` record also counts queueing. A case-image trial records `restored` instead of `applied`, because its injection happened when the image was built. That build-time injection, including its verification, is `inject_sec` (seconds) in `cases/<key>/case.json` under the Firecracker root on the host that built the image, while the image is kept; `<key>` is `data.case` of the trial's `lab_image_restore` row in `nika.jsonl`.
 
 Both rows keep the usual `nika.jsonl` fields (`timestamp`, `level`, `event`, `message`) and put the stage fields in `data`:
 
@@ -246,4 +299,10 @@ Backward-compatible additions retain the interface version. The frontend ignores
 
 ## Verify an integration
 
-Run the [engine container E2E tests](testing.md#verify-benchmark-engines) to exercise the normal release workflow. They check successful oracle diagnosis, ground truth, failure presence after injection, during the trial, and before cleanup, tool calls, provenance, and removal of owned runtime resources. The manual release verification workflow also compares pinned-engine scores with the in-process engine. Keep changes to task data, injection, tool behavior, and scoring separate from frontend execution changes so reviewers can assess their effect on benchmark reproducibility.
+Run the [engine container E2E tests](testing.md#verify-benchmark-engines) to exercise the normal release workflow. This runs them on an engine built from the current commit:
+
+```shell
+uv run pytest tests/benchmark/test_engine_container_e2e.py -q -ra
+```
+
+Running them against a release manifest's pinned engine (`NIKA_CI_ENGINE_PINNED=1`, or the manual release verification workflow) requires a pin with the [trial-record split](#trial-records); the current 0.2.0 pin fails before the agent starts. The tests check successful oracle diagnosis, ground truth, failure presence after injection, during the trial, and before cleanup, tool calls, provenance, and removal of owned runtime resources. The manual release verification workflow also compares pinned-engine scores with the in-process engine. Keep changes to task data, injection, tool behavior, and scoring separate from frontend execution changes so reviewers can assess their effect on benchmark reproducibility.

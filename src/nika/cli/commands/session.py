@@ -264,6 +264,11 @@ def session_close(
                 pass  # close_session reports the unknown session.
         if session_id is None or not stop_recorded_trial(session_id, trial_dir):
             close_session(session_id=session_id)
+            if trial_dir:
+                # A benchmark trial's run.json is the frontend's to finish.
+                from nika.workflows.benchmark.trial_record import stamp_trial_status
+
+                stamp_trial_status(trial_dir, "finished")
     except (FileNotFoundError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 
