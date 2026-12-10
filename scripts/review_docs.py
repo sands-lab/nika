@@ -251,6 +251,25 @@ def old_line(line: int, hunks: list[tuple[int, int, int, int]]) -> int:
     return line + offset
 
 
+def fetch_commit(commit: str, checkout: Path) -> bool:
+    """Make a commit available in the checkout, fetching it if needed."""
+
+    def present() -> bool:
+        return not subprocess.run(
+            ["git", "cat-file", "-e", f"{commit}^{{commit}}"],
+            cwd=checkout,
+            capture_output=True,
+        ).returncode
+
+    if not present():
+        subprocess.run(
+            ["git", "fetch", "--quiet", "--no-tags", "origin", commit],
+            cwd=checkout,
+            capture_output=True,
+        )
+    return present()
+
+
 def apply_baseline(
     report: dict, files: list[str], commit: str, previous: dict, checkout: Path
 ) -> dict:
@@ -269,9 +288,7 @@ def apply_baseline(
             ["git", *args], cwd=checkout, capture_output=True, text=True
         )
 
-    if git("cat-file", "-e", f"{before}^{{commit}}").returncode:
-        git("fetch", "--quiet", "--no-tags", "origin", before)
-    if git("cat-file", "-e", f"{before}^{{commit}}").returncode:
+    if not fetch_commit(before, checkout):
         print(
             f"The previously reviewed commit {before} is unavailable; reviewing without it."
         )
@@ -617,6 +634,11 @@ def main() -> None:
     ]
     previous = previous_review()
     earlier = ""
+    # The reviewer compares against the previous review only when its commit is
+    # available; the severity adjustment then also applies.
+    if previous and not fetch_commit(previous["reviewed_commit"], Path(".")):
+        print("The previously reviewed commit is unavailable; reviewing without it.")
+        previous = None
     if previous:
         before = previous["reviewed_commit"]
         since = [
