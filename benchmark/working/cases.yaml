@@ -257,6 +257,10 @@ cases:
   root_causes:
   - resource:
       kind: node
+      node: leaf_1
+    fault_type: device_forwarding_packet_corruption
+  - resource:
+      kind: node
       node: spine_1
     fault_type: device_forwarding_packet_corruption
 - scenario: campus_lan
@@ -1871,6 +1875,10 @@ cases:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
+  - resource:
+      kind: node
+      node: leaf2
+    fault_type: device_forwarding_packet_corruption
   - resource:
       kind: node
       node: spine

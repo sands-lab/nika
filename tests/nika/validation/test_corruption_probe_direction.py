@@ -36,3 +36,14 @@ def test_plain_route_keeps_its_interface():
         }
     )
     assert _egress_device(runtime, "leaf", "10.0.2.11") == "eth1"
+
+
+def test_route_through_vrf_leaves_by_its_member_port():
+    runtime = _Runtime(
+        {
+            "ip -4 route get 10.0.20.2": "10.0.20.2 dev corp",
+            "ip -d link show dev corp": "4: corp: <UP>\n    vrf table 100",
+            "ip -4 route get 10.0.20.2 vrf corp": "10.0.20.2 dev eth2 table 100",
+        }
+    )
+    assert _egress_device(runtime, "edge", "10.0.20.2") == "eth2"

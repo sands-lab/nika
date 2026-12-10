@@ -121,14 +121,75 @@ class ResourceMappingTest:
         assert resource.id.startswith("link/")
         assert "pc1:eth0" in resource.name
 
-    def test_device_forwarding_corruption_is_a_node(self) -> None:
-        env = _Env(("spine_router_0_0:eth1", "leaf_router_0_0:eth0"))
-        resource = _resources(
-            "device_forwarding_packet_corruption",
-            {"forwarding_device": "spine_router_0_0", "intf_name": "eth1", "seed": 7},
-            env,
+    @pytest.mark.parametrize(
+        "fault", ["device_flow_blackhole", "device_forwarding_packet_corruption"]
+    )
+    @pytest.mark.parametrize(
+        ("endpoints", "routers", "switches", "params", "credited", "victim"),
+        [
+            (
+                ("spine:eth1", "leaf:eth0"),
+                ["spine", "leaf"],
+                [],
+                {"forwarding_device": "spine", "intf_name": "eth1"},
+                {"node/spine", "node/leaf"},
+                "node/web",
+            ),
+            (
+                ("access_sw:eth3", "router_core:eth1"),
+                ["router_core"],
+                ["access_sw"],
+                {"forwarding_device": "access_sw", "intf_name": "eth3"},
+                {"node/access_sw", "node/router_core"},
+                "node/client2",
+            ),
+            (
+                ("leaf_2:eth1", "web_2:eth0"),
+                [],
+                ["leaf_2"],
+                {"forwarding_device": "leaf_2", "intf_name": "eth1"},
+                {"node/leaf_2"},
+                "node/web_2",
+            ),
+        ],
+    )
+    def test_forwarding_fault_credits_only_forwarding_devices(
+        self, fault, endpoints, routers, switches, params, credited, victim
+    ):
+        from nika.evaluator.scoring import score_rca_v2
+
+        env = _Env(endpoints)
+        env.routers, env.switches = routers, switches
+        truth = ground_truth_for_case(
+            problem=fault, params=params, scenario="dc_clos", net_env=env
+        ).model_dump()
+        assert {rc["resource_id"] for rc in truth["root_causes"]} == credited
+        for resource, expected in [
+            *((device, 1) for device in sorted(credited)),
+            (victim, 0),
+        ]:
+            submission = {
+                "root_causes": [{"resource_id": resource, "fault_type": fault}]
+            }
+            scores = score_rca_v2(submission, truth)
+            assert scores["rca_f1"] == scores["localization_accuracy"] == expected
+
+    @pytest.mark.parametrize("release", ["0.1.0", "0.2.0"])
+    def test_published_forwarding_corruption_credits_the_target(self, release):
+        env = _Env(("spine:eth1", "leaf:eth0"))
+        env.routers, env.switches = ["spine", "leaf"], []
+        truth = ground_truth_for_case(
+            problem="device_forwarding_packet_corruption",
+            params={"forwarding_device": "spine", "intf_name": "eth1"},
+            scenario="dc_clos",
+            net_env=env,
+            release=release,
         )
-        assert resource.id == "node/spine_router_0_0"
+        assert [rc.resource_id for rc in truth.root_causes] == ["node/spine"]
+        cls = get_problem_class(
+            "device_forwarding_packet_corruption", "dc_clos", release
+        )
+        assert cls.root_cause_resource_match == "all"
 
     def test_dhcp_client_is_not_a_root_cause(self) -> None:
         env = _Env(("pc1:eth0", "dhcp:eth0"))

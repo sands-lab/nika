@@ -8,6 +8,7 @@ import pytest
 
 from nika.workflows.benchmark.inject_resolve import resolve_inject_params
 from nika.problems.rca.inventory import resolve_default_intf
+from nika.problems.link_interface.link import _link_peer
 from nika.problems.registry import get_problem_class, list_avail_problem_names
 from nika.runtime.kathara.runtime import KatharaRuntime
 from nika.runtime.kathara.vde_proxy import KatharaVdeFaultProxy
@@ -128,31 +129,28 @@ class TestLinkPacketCorruptionE2E(IntegrationTestCase):
             baseline_ok, baseline = evaluate_custom_baseline(PROBLEM, problem, parsed)
             assert baseline_ok is True, baseline
 
+            resolved_intf = resolve_default_intf(
+                parsed.intf_name, problem.net_env, parsed.host_name
+            )
+            host_qdisc = _qdisc(runtime, parsed.host_name, resolved_intf)
+            peer = _link_peer(problem.net_env, parsed.host_name, resolved_intf)
+            peer_qdisc = _qdisc(runtime, *peer) if peer else None
+
             try:
                 problem.inject_fault(parsed)
                 verify = problem.verify_fault(parsed)
                 assert verify["verified"] is True, verify
                 assert verify["details"]["artifact"]["verified"] is True
                 assert verify["details"]["symptom"]["verified"] is True
-                resolved_intf = resolve_default_intf(
-                    parsed.intf_name, problem.net_env, parsed.host_name
-                )
-                host_qdisc = _qdisc(runtime, parsed.host_name, resolved_intf)
-                assert "netem" not in host_qdisc and "tbf" not in host_qdisc, host_qdisc
+                assert _qdisc(runtime, parsed.host_name, resolved_intf) == host_qdisc
 
                 if isinstance(runtime, KatharaRuntime):
                     controller = KatharaVdeFaultProxy(runtime)
                     proxy = controller.discover(parsed.host_name, resolved_intf)
                     assert proxy is not None
                     assert controller.netem_corrupt_configured(proxy)
-                    peer = (
-                        (proxy.peer.node, proxy.peer.intf)
-                        if proxy.endpoint.node == parsed.host_name
-                        and proxy.endpoint.intf == resolved_intf
-                        else (proxy.endpoint.node, proxy.endpoint.intf)
-                    )
-                    peer_qdisc = _qdisc(runtime, peer[0], peer[1])
-                    assert "netem" not in peer_qdisc and "tbf" not in peer_qdisc
+                    assert peer == (proxy.peer.node, proxy.peer.intf)
+                    assert _qdisc(runtime, *peer) == peer_qdisc
 
                 ok, symptom = evaluate_symptom(
                     runtime,

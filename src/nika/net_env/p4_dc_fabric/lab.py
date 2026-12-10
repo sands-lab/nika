@@ -13,6 +13,9 @@ from nika.net_env.clos.requirements import communication_contract
 from nika.net_env.base import NetworkEnvBase, ProbePath
 from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER, MANAGER_DIR
 from nika.net_env.p4_dc_fabric.topology_model import (
+    ENDPOINT_PORT_RATE,
+    ENDPOINT_PORT_BURST,
+    ENDPOINT_QUEUE_LIMIT,
     BASE_IMAGE,
     FABRIC_CONTROLLER_IMAGE,
     FABRIC_MGR_OOB_IP,
@@ -87,6 +90,11 @@ def _switch_startup(
         eth = port.name
         cmds.append(f"ip link set {eth} address {port.mac}")
         cmds.append(f"ip link set {eth} up")
+        if port.role in {"host", "client", "service"}:
+            cmds.append(
+                f"tc qdisc replace dev {eth} root tbf rate {ENDPOINT_PORT_RATE} "
+                f"burst {ENDPOINT_PORT_BURST} limit {ENDPOINT_QUEUE_LIMIT}"
+            )
         port_args.append(f"-i {port.bmv2_port}@{eth}")
     cmds.append(f"ip addr add {oob_ip}/16 dev eth{oob_eth}")
     cmds.append(f"ip link set eth{oob_eth} up")
