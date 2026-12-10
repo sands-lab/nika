@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    # Nightly starts a manual run on dev each day instead of a run per merge.
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -22,7 +23,7 @@ env:
 
 # - The changes job maps changed paths to jobs with tests/ci/plan.py. PRs run
 #   on amd64 only unless they touch images, the installer, or dependencies;
-#   pushes to main and dev and manual runs run every job on amd64 and arm64.
+#   pushes to main and manual runs run every job on amd64 and arm64.
 # - A changed failure module or benchmark case runs a targeted inject, verify,
 #   symptom, and recover case for each affected failure.
 # - ci-ok is the single required check; jobs skipped by the plan count as passing.
