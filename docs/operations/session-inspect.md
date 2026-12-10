@@ -6,20 +6,9 @@ The CLI flag surface lives in the [CLI reference: `nika inspect`](cli-reference.
 
 ![NIKA Inspect timeline of a cli.claude session on dc_clos link_down, with a selected tool call open in the event inspector](../../assets/images/nika-inspect-timeline.png)
 
-## Extra setup (source checkout)
-
-From a git checkout, build the front end once. Wheel installs already include `www/dist`.
-
-1. Install [Node.js](https://nodejs.org/) 18+ (includes `npm`). Confirm with `node -v` and `npm -v`.
-2. Build the UI:
-
-```shell
-cd src/nika/inspect/www
-npm install
-npm run build
-```
-
 ## Run
+
+The repository and the wheel both include the built front end, so no build step is needed.
 
 ```shell
 uv run nika inspect --result-dir results
@@ -112,7 +101,7 @@ The server writes tags to `annotations.json` in the session directory. Edits req
 
 ## Change the UI
 
-Source: [`src/nika/inspect/www`](../../src/nika/inspect/www).
+Source: [`src/nika/inspect/www`](../../src/nika/inspect/www). `nika inspect` serves the build in `src/nika/inspect/www/dist/`, so rebuild it and reload the page to see a UI change, then commit `dist/` to ship it. You need [Node.js](https://nodejs.org/) 18+ with `npm`.
 
 Hot reload:
 
@@ -128,5 +117,8 @@ Production build (writes `dist/`):
 
 ```shell
 cd src/nika/inspect/www
+npm install
 npm run build
 ```
+
+If the browser shows `Not Found` or `Inspect UI assets missing`, `dist/` is missing or incomplete in your checkout. Restore it with `git checkout -- :/src/nika/inspect/www/dist` (works from any directory in the checkout) or rebuild it, then restart `nika inspect`.
