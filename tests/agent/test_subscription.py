@@ -143,10 +143,12 @@ def test_model_proxy_uses_a_subscription_only_without_api_key(
     )
     env = start("cli.claude", "anthropic")
     assert set(env) == {
+        "CLAUDE_CODE_OAUTH_TOKEN",
         "ANTHROPIC_BASE_URL",
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
     }
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == ""
     assert "sk-ant" not in json.dumps(env)
 
 

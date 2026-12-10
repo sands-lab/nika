@@ -36,9 +36,9 @@ Every agent runs the same pipeline:
 
 Unstructured runs record the submission model in the run identity and cannot be packed for the leaderboard.
 
-A completed run writes `messages.jsonl` and `submission.json` under the session result directory. The [root-cause scoring reference](../benchmarks/root-cause-evaluation.md) defines the submission schema.
+A completed run writes `messages.jsonl` under the session result directory, and `submission.json` when a submission is accepted. The [root-cause scoring reference](../benchmarks/root-cause-evaluation.md) defines the submission schema.
 
-> **Failed diagnosis:** an empty report, or one starting with `ERROR:`, fails the run before submission.
+> **Failed diagnosis.** Return a nonblank report, and start it with `ERROR:` only when the diagnosis failed. The default `DiagnosisAgent.run_diagnosis` fails the run before submission for a blank or `ERROR:` report. For proxy budget stops, see [Step limit](#step-limit).
 
 ## Run settings
 
@@ -49,7 +49,7 @@ Configure shared values in `config/nika.yaml` or override them on `nika agent ru
 | `-a`, `--agent` | `agent.type` | `byo.langgraph` |
 | `-p`, `--provider` | `agent.provider` | `openai` |
 | `-m`, `--model` | `agent.model` | None |
-| `-n`, `--max-steps` | `agent.max_steps` | `20`; LLM turns per phase, for every agent (see [Step limit](#step-limit)) |
+| `-n`, `--max-steps` | `agent.max_steps` | `20`. See [Step limit](#step-limit). |
 | (run config only) | `agent.timeout_sec` | `1800`; wall-clock budget for the whole agent run, for every agent |
 | (run config only) | `agent.max_tokens` | `8192`; output-token cap per model response, for every LLM agent except `cli.codex`, `sdk.codex_sdk`, and `community.sade` |
 | `-e`, `--reasoning-effort` | `agent.reasoning_effort` | `medium` for built-in harnesses; see [Reasoning effort](#reasoning-effort) |
@@ -59,11 +59,18 @@ See [Run configuration](../operations/configuration.md) for precedence, defaults
 
 ### Step limit
 
-`max_steps` is the number of LLM requests a phase may make. NIKA's model proxy counts every generation request the sandbox sends, including those of sub-agents that a harness's own turn limit does not see, and the evaluator's `steps` metric counts the same requests from the proxy's record, `model_calls.jsonl` (see [Model proxy and run records](../operations/agent-sandbox.md#model-proxy-and-run-records)).
+A [step](../../GLOSSARY.md#step) is one completed model generation request sent through the sandbox model proxy. For sandboxed agents, diagnosis and structured submission each get a budget of `max_steps`. In a scheduled sandbox run, all diagnosis attempts share one budget until submission begins. Unstructured submission uses the models configured in `agent.submission` on the host, outside this budget. The budget and the recorded steps can differ: some failed requests, such as provider client errors and redirects, use budget without adding a step, so the proxy can stop a phase that shows fewer than `max_steps` steps.
 
-When diagnosis reaches `max_steps`, the proxy refuses the next request and NIKA stops the agent, logs `max_steps_reached`, and freezes the latest assistant text the proxy recorded as the report. The submission phase then runs as usual. If the model wrote no text before the limit, the report is `ERROR: ...` and the run fails.
+The phase can finish normally after the last allowed response. When the proxy refuses another generation request because the budget is spent, NIKA stops the phase.
 
-Harnesses also pass `max_steps` to their own turn limit, so most stop by themselves at the same point and write their report:
+- **Diagnosis.** After a budget stop, submission proceeds only if the proxy recorded nonblank assistant text from a completed reply. For a scheduled run, the diagnosis attempt must also have started after the last scheduled operation finished. Otherwise, the run fails before submission. See [Agent completion and scoring](../benchmarks/scheduling.md#agent-completion-and-scoring).
+- **Structured submission.** NIKA preserves any answer already recorded through `submit`. If no answer was accepted, the run has no submission.
+
+**Diagnosis report recovery.** NIKA prefers the latest nonblank assistant text from a completed reply to a request that offered tools and falls back to the latest nonblank text from any completed diagnosis reply. In a scheduled run, the final attempt can hit the limit before producing a reply and still use text from an earlier attempt. When submission proceeds, NIKA forwards the recovered text even if it starts with `ERROR:`.
+
+See [Troubleshooting proxy step-limit responses](#troubleshooting-proxy-step-limit-responses) for which responses use the budget and how to fix each HTTP error.
+
+The sandboxed harnesses listed below use `max_steps` to set their own turn limits. Differences in turn counting, sub-agent requests, and context compaction can exhaust the proxy budget before the harness reaches its limit. The proxy charges only OpenAI- and Anthropic-style generation requests (`/chat/completions`, `/completions`, `/responses`, `/responses/compact`, and `/messages`). Because rate limits and server errors do not use the budget, a harness needs its own retry limit.
 
 | Agent | Harness limit |
 | --- | --- |
@@ -77,6 +84,49 @@ Harnesses also pass `max_steps` to their own turn limit, so most stop by themsel
 | `sdk.claude_sdk`, `community.sade` | Claude Agent SDK `max_turns` |
 | `sdk.codex_sdk` | NIKA counts `thread/tokenUsage/updated` notifications, one per model response, and interrupts the turn past the limit |
 | `mock`, `oracle` | Not applicable (no LLM; runs in the NIKA process) |
+
+#### Troubleshooting proxy step-limit responses
+
+After a budget stop, find the budget refusal in `model_calls.jsonl` and inspect the earlier generation requests of the same agent run and `phase`; diagnosis and structured submission have separate budgets, and a session that ran the agent more than once has rows from each run. To isolate one run, keep the rows whose timestamps fall between its `agent_start` and its `agent_end` or `agent_error` event in `nika.jsonl`. The Raw tab in [Inspect](../operations/session-inspect.md) previews the file; if the preview is truncated, open the full file in the session result directory. Rate-limited (429) and server-failed (5xx) requests did not spend budget. If earlier generation requests got a redirect or another client error from the provider, those spent budget; fix their cause.
+
+If completed replies spent the budget, run the task again with a larger `max_steps`. The rerun is a separate debugging result: it writes separate results, leaves the original results unchanged, and does not replace the original trial's recorded outcome in the original benchmark run. Check that outcome first: a completed trial classified as `no_submission` contributes zero to the original benchmark mean, while a pending trial (for example `endpoint_failed` or `infra_failed`) can be recovered in the original run (see [When a trial counts](../benchmarks/evaluation-pipeline.md#when-a-trial-counts)). This recovery is separate from the debugging rerun below and works only in batch mode, meaning any `nika benchmark run` without a `SCENARIO` argument (see [Batch run options](../operations/cli-reference.md#batch-run-options)); a single-case `nika benchmark run SCENARIO` does not resume. Resume writes into the original result directory. It repairs a recoverable trial, such as one missing `eval_metrics.json` that has a valid submission, and keeps the original attempt; it reruns a trial it cannot repair and replaces that trial's artifacts. Resuming the whole selection can also clear and rerun other selected trials marked `infra_error` (see [Rerun trials with `infra_error`](../operations/cli-reference.md#rerun-infra-error-trials)). Both rebuilding missing metrics and scoring a replacement use the pinned benchmark engine when the release has one, and the installed NIKA scorer otherwise. To recover only that trial, repeat the original batch command with its original settings, including its `--max-steps` and `--result_dir`, and add `--resume` and `--task-id <task_id>__tNN` in place of other selectors. A one-trial rerun is not a full split for a leaderboard submission. Whether it gets a score depends on its outcome, as for any run; a rerun can still end without an accepted submission or with an unscored failure. Rerun it the same way you started it, with the same environment, failure, traffic, and telemetry options:
+
+- **Benchmark trial.** A release that pins a benchmark engine is scored by that engine; other runs use the installed NIKA's scorer. For a release or ad hoc batch, repeat the original `nika benchmark run` command, keeping the original release and split for a release run or the original configuration for an ad hoc run, select the one trial with `--task-id` set to its trial directory name (`<task_id>__tNN`, see [Task ids](../operations/cli-reference.md#task-ids)) in place of any other selection, and pass a larger `--max-steps` and a new, unused `--result_dir`. The run's printed aggregate can cover the whole configured trial grid, so read the selected trial's score in `<result_dir>/trials/<task_id>__tNN/eval_metrics.json`. For a single-task `nika benchmark run`, which does not accept `--task-id`, repeat the original command and change only `--max-steps` and `--result_dir`.
+- **Single task.** Repeat the original `nika agent run --problem` command with a larger `--max-steps` and a separate `--result_dir`.
+- **Session staged by hand.** This path is scored by the installed NIKA's scorer, which writes `eval_metrics.json` and updates `run.json` in the new session's results directory only:
+  1. Deploy a fresh session with your original `nika env run` options and keep the session ID it prints.
+  2. If the original session had an injected failure, run the original `nika failure inject` command with `--session_id <new_id>`. If you started traffic with `nika traffic run`, repeat that command at the same point in the sequence with its traffic-pattern options, `--session_id <new_id>`, and no `--lab` override.
+  3. Repeat the original `nika agent run` command with its configuration and overrides, with `--session_id` set to `<new_id>` and a larger `--max-steps` value, adding either flag if the original command lacked it.
+  4. Close the session with `nika session close --session_id <new_id>`.
+  5. Run `nika eval metrics --session_id <new_id>`, adding `--result_dir` if the session's results are outside the default results directory.
+
+| Response | Cause | Action |
+| --- | --- | --- |
+| HTTP 400 `The LLM request budget (max_steps) of this phase is used up.` | The phase has no budget left. | Check the earlier responses as described above. |
+| HTTP 429 `Model requests are still in flight. Retry this request.` | Requests still running hold the remaining budget. | The harness should back off and retry within its own retry limit or deadline. A running request that releases its reservation can let a retry through. Stop retrying at once on the budget error above. This response does not stop the phase. |
+| HTTP 400 `The model proxy supports synchronous generation only.` | The proxy refuses batch generation and background Responses requests. | Use synchronous generation, with streaming if needed. |
+| HTTP 4xx (other than 429) from the provider, on a generation request | The provider rejected the request. | Read the provider's error in the response body and fix its cause, such as the request or the credential (see [Authentication](../operations/agent-sandbox.md#authentication)). Each such response uses budget without counting as a step. |
+| HTTP 3xx from the provider, on a generation request | The configured endpoint redirects. | Set the provider's API root that serves generation directly, without the generation route (see [Run configuration](../operations/configuration.md)), then start a new agent run. Each redirect uses budget without counting as a step. |
+| HTTP 502 from the proxy | The proxy could not reach the provider or refresh the subscription login. | Restore network access or renew the login, then retry; to change the provider URL or credential, start a new agent run. |
+
+A successful-status reply that the proxy detects as failed or broken off mid-stream uses no budget. The [proxy budget](../../src/nika/agents/sandbox/model_calls.py) holds the exact charging rules.
+
+#### Evaluator metrics and older runs
+
+Three views report `steps`, and their counts can differ:
+
+- **Inspect** reads `model_calls.jsonl`, and estimates from the transcript only when that log is absent.
+- **`eval_metrics.json`** is written when the session is evaluated, from the proxy log or, without it, from the transcript.
+- **The `nika eval summary` CSV** prefers a readable proxy log and otherwise uses the stored value from `eval_metrics.json`. If that file stores no trace metric and the transcript or proxy log exists, the summary reparses the transcript and host logs, so it can show a count where `eval_metrics.json` has none, or fail on a malformed host log.
+
+ When they disagree or `steps` is empty, check these causes:
+
+- **No proxy log.** Runs from before the model proxy have no `model_calls.jsonl`. For Claude Code, the evaluator then counts distinct main-agent replies and leaves `steps` unavailable for a phase that has Claude assistant or result records but no main-agent reply ID, because Claude Code's `num_turns` also counts tool results. Inspect's estimate uses its own rules, and an earlier NIKA version may have stored a different count.
+- **Older proxy log.** Entries written before the proxy recorded completion status count every HTTP 2xx generation request, so a failed or interrupted reply can count as a step.
+- **Unreadable log.** If `model_calls.jsonl` or `tool_calls.jsonl` cannot be parsed, the evaluator records no step, token, or tool-call metrics, Inspect shows `—` when the proxy log is the unreadable one, and `nika eval summary` can stop with an error. To export the other sessions, select them with repeated `--session_id` options, copying each session ID from Inspect or the session's `run.json` rather than from a trial directory name, pass `--result_dir` when the run is outside the default results directory, and pass `--output` with a new CSV path, so the default summary file is not overwritten. This export uses the stored scores and leaves `eval_metrics.json` and the unreadable log unchanged.
+- **Unreadable ground truth.** The evaluator records `steps` as `null`, while Inspect and the summary CSV can still show a count.
+
+The [evaluator's trace parser](../../src/nika/evaluator/trace_parser.py), [summary export](../../src/nika/evaluator/result_log.py), and [Inspect's transcript estimate](../../src/nika/inspect/adapters.py) hold the exact rules.
 
 ## Providers
 

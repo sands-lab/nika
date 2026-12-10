@@ -41,14 +41,16 @@ from typing import Any
 
 import httpx
 import uvicorn
+from anyio import CancelScope
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
 
 from nika.agents.sandbox.constants import PROXY_TOKEN_PREFIX
-from nika.agents.sandbox.model_calls import ModelCallLog
+from nika.agents.sandbox.model_calls import ModelCallLog, is_generation_request
 from nika.utils.net import pick_free_port
 
 logger = logging.getLogger(__name__)
@@ -253,6 +255,19 @@ def _upstream_headers(
     return headers
 
 
+class _ProxyResponse(StreamingResponse):
+    """Run the exchange finalizer even when streaming raises or disconnects."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        finish, self.background = self.background, None
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if finish is not None:
+                with CancelScope(shield=True):
+                    await finish()
+
+
 def create_model_proxy_app(
     upstream: str,
     *,
@@ -272,139 +287,195 @@ def create_model_proxy_app(
     requests past the phase budget.
     """
     upstream = upstream.rstrip("/")
+    upstream_url = httpx.URL(upstream)
+    request_chat_usage = (
+        upstream_url.scheme == "https"
+        and upstream_url.host == "api.openai.com"
+        and upstream_url.port is None
+    )
     client: httpx.AsyncClient | None = None
 
     async def proxy(request: Request) -> Response:
         nonlocal client
         if not secrets.compare_digest(_presented_token(request), token):
             return JSONResponse({"error": "invalid proxy token"}, status_code=401)
-        if client is None:
-            client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=30.0))
-        key = api_key
-        if callable(key):
-            try:
-                key = await asyncio.to_thread(key)
-            except Exception as exc:  # noqa: BLE001 - reported to the agent
-                logger.warning("Model proxy credential unavailable: %s", exc)
-                return JSONResponse({"error": str(exc)}, status_code=502)
+        phase = call_log.phase if call_log is not None else ""
+        started = time.monotonic()
         body = await request.body()
         path = request.url.path
-        started = time.monotonic()
-        seq, phase, counted, allowed = (
-            call_log.admit(request.method, path)
-            if call_log is not None
-            else (0, "", False, True)
-        )
+        operation = path.rstrip("/")
+        generation = is_generation_request(request.method, path)
+        data = _json_object(body) if request.method == "POST" else None
         wrong_model = (
             call_log is not None
             and call_log.expected_model is not None
-            and counted
-            and (_json_object(body) or {}).get("model") != call_log.expected_model
+            and generation
+            and (data or {}).get("model") != call_log.expected_model
+        )
+        deferred_generation = request.method == "POST" and (
+            operation.endswith("/batches")
+            or (
+                operation.endswith("/responses")
+                and (data or {}).get("background") is True
+            )
         )
         forbidden_endpoint = (
             call_log is not None
             and call_log.expected_model is not None
             and request.method not in {"GET", "HEAD"}
-            and not counted
+            and not generation
             and not (
                 request.method == "POST"
-                and path.rstrip("/").endswith("/messages/count_tokens")
+                and operation.endswith("/messages/count_tokens")
             )
         )
-        if not allowed or wrong_model or forbidden_endpoint:
+        rejected = wrong_model or forbidden_endpoint or deferred_generation
+        seq, refusal = (
+            call_log.admit(phase, generation=generation, reject=rejected)
+            if call_log is not None
+            else (0, 400 if deferred_generation else None)
+        )
+
+        agent_body = body
+        recorded = False
+
+        def record(
+            status: int,
+            response_body: bytes,
+            *,
+            streamed: bool = False,
+            interrupted: bool = False,
+        ) -> None:
+            nonlocal recorded
+            if call_log is not None and not recorded:
+                recorded = True
+                call_log.record(
+                    seq=seq,
+                    phase=phase,
+                    counted=generation,
+                    method=request.method,
+                    path=path,
+                    request=agent_body,
+                    status=status,
+                    response=response_body,
+                    streamed=streamed,
+                    started=started,
+                    admitted=refusal is None,
+                    interrupted=interrupted,
+                )
+
+        if refusal is not None:
             refused = {
                 "type": "error",
                 "error": {
-                    "type": "invalid_request_error",
+                    "type": "rate_limit_error"
+                    if refusal == 429
+                    else "invalid_request_error",
                     "message": (
-                        "The endpoint is outside the fixed-model generation and metadata APIs."
+                        "The agent phase has ended."
+                        if refusal == 409
+                        else "The endpoint is outside the fixed-model generation and metadata APIs."
                         if forbidden_endpoint
+                        else "The model proxy supports synchronous generation only."
+                        if deferred_generation
                         else "The model differs from the fixed run model."
                         if wrong_model
+                        else "Model requests are still in flight. Retry this request."
+                        if refusal == 429
                         else "The LLM request budget (max_steps) of this phase is used up."
                     ),
                 },
             }
-            call_log.record(
-                seq=seq,
-                phase=phase,
-                counted=counted,
-                method=request.method,
-                path=path,
-                request=body,
-                status=400,
-                response=json.dumps(refused).encode(),
-                streamed=False,
-                started=started,
-                admitted=allowed,
-            )
-            return JSONResponse(refused, status_code=400)
-        agent_body = body
+            response = JSONResponse(refused, status_code=refusal)
+            record(refusal, response.body)
+            return response
+
+        def upstream_failure(message: str) -> JSONResponse:
+            failure = JSONResponse({"error": message}, status_code=502)
+            record(502, failure.body)
+            return failure
+
         namespaces: dict[str, str] = {}
-        data = _json_object(body) if request.method == "POST" else None
-        if data is not None and path.endswith("/messages"):
-            folded = fold_system_turns(data)
-            if folded is not data:
-                body = json.dumps(folded).encode()
-        elif data is not None and path.endswith("/responses") and flatten_tools:
-            namespaces = tool_namespaces(data)
-            if namespaces:
-                body = json.dumps(flatten_namespace_tools(data)).encode()
-        upstream_request = client.build_request(
-            request.method,
-            upstream + request.url.path,
-            params=request.query_params,
-            headers=_upstream_headers(request, key, extra_headers or {}),
-            content=body,
-        )
         try:
+            key = api_key
+            if callable(key):
+                try:
+                    key = await asyncio.to_thread(key)
+                except Exception as exc:  # noqa: BLE001 - provider refresh failed
+                    logger.warning(
+                        "Model proxy credential unavailable: %s", type(exc).__name__
+                    )
+                    return upstream_failure("Model proxy credential unavailable.")
+            if data is not None:
+                if operation.endswith("/messages"):
+                    folded = fold_system_turns(data)
+                    if folded is not data:
+                        body = json.dumps(folded).encode()
+                elif operation.endswith("/responses") and flatten_tools:
+                    namespaces = tool_namespaces(data)
+                    if namespaces:
+                        body = json.dumps(flatten_namespace_tools(data)).encode()
+                elif (
+                    request_chat_usage
+                    and operation.endswith("/chat/completions")
+                    and data.get("stream") is True
+                    and (
+                        data.get("stream_options") is None
+                        or isinstance(data["stream_options"], dict)
+                    )
+                ):
+                    options = data.get("stream_options") or {}
+                    body = json.dumps(
+                        {**data, "stream_options": {**options, "include_usage": True}}
+                    ).encode()
+            if client is None:
+                client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=30.0))
+            upstream_request = client.build_request(
+                request.method,
+                upstream + path,
+                params=request.query_params,
+                headers=_upstream_headers(request, key, extra_headers or {}),
+                content=body,
+            )
             response = await client.send(upstream_request, stream=True)
         except httpx.HTTPError as exc:
-            failure = {"error": f"model endpoint unreachable: {exc}"}
-            if call_log is not None:
-                call_log.record(
-                    seq=seq,
-                    phase=phase,
-                    counted=counted,
-                    method=request.method,
-                    path=path,
-                    request=agent_body,
-                    status=502,
-                    response=json.dumps(failure).encode(),
-                    streamed=False,
-                    started=started,
-                )
-            return JSONResponse(failure, status_code=502)
-        stream = response.aiter_raw()
+            return upstream_failure(f"model endpoint unreachable: {exc}")
+        except BaseException:
+            record(502, b"", interrupted=True)
+            raise
+
+        stream = response.aiter_bytes()
         if namespaces:
             # Codex streams Responses calls as server-sent events.
             stream = _restore_stream(stream, namespaces)
         received: list[bytes] = []
 
-        async def tee(chunks):
-            async for chunk in chunks:
-                received.append(chunk)
+        def record_response(*, interrupted: bool) -> None:
+            record(
+                response.status_code,
+                b"".join(received),
+                streamed="text/event-stream"
+                in (response.headers.get("content-type") or "").lower(),
+                interrupted=interrupted,
+            )
+
+        async def tee() -> AsyncIterator[bytes]:
+            async for chunk in stream:
+                if call_log is not None:
+                    received.append(chunk)
                 yield chunk
+            # Settle the reservation before sending the downstream EOF.
+            record_response(interrupted=False)
 
         async def finish() -> None:
-            await response.aclose()
-            if call_log is not None:
-                call_log.record(
-                    seq=seq,
-                    phase=phase,
-                    counted=counted,
-                    method=request.method,
-                    path=path,
-                    request=agent_body,
-                    status=response.status_code,
-                    response=b"".join(received),
-                    streamed="text/event-stream"
-                    in (response.headers.get("content-type") or "").lower(),
-                    started=started,
-                )
+            try:
+                await response.aclose()
+            finally:
+                if call_log is not None and not recorded:
+                    record_response(interrupted=True)
 
-        return StreamingResponse(
-            tee(stream) if call_log is not None else stream,
+        return _ProxyResponse(
+            tee(),
             status_code=response.status_code,
             headers={
                 k: v
@@ -458,6 +529,7 @@ def model_proxy(
             host=bind_host,
             port=port,
             log_level="warning",
+            timeout_graceful_shutdown=4,
         )
     )
     thread = threading.Thread(target=server.run, name="nika-model-proxy", daemon=True)
@@ -570,6 +642,7 @@ def resolve_model_upstream(
         ENV_ANTHROPIC_BASE_URL,
         ENV_OPENAI_API_KEY,
         ENV_OPENAI_BASE_URL,
+        openai_compat_to_anthropic_base_url,
     )
 
     require_agent_credentials(agent_type, provider, env_file=env_file)
@@ -578,7 +651,9 @@ def resolve_model_upstream(
     )
     anthropic = get_agent_spec(agent_type).client_family(provider) == "anthropic"
     if anthropic:
-        upstream = sources.get(ENV_ANTHROPIC_BASE_URL) or _ANTHROPIC_API_URL
+        upstream = openai_compat_to_anthropic_base_url(
+            sources.get(ENV_ANTHROPIC_BASE_URL) or _ANTHROPIC_API_URL
+        )
         api_key = sources.get(ENV_ANTHROPIC_API_KEY) or sources.get(
             ENV_ANTHROPIC_AUTH_TOKEN, ""
         )
@@ -663,6 +738,7 @@ def start_model_proxy(
     elif anthropic:
         env = {
             ENV_ANTHROPIC_BASE_URL: url,
+            ENV_CLAUDE_CODE_OAUTH_TOKEN: "",
             ENV_ANTHROPIC_API_KEY: token,
             ENV_ANTHROPIC_AUTH_TOKEN: token,
         }

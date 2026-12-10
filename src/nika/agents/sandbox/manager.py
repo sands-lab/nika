@@ -448,15 +448,18 @@ class SandboxManager:
             # Agents handle a refused model request differently (retry, crash,
             # or wrap up); stop every one the same way.
             while not finished.is_set():
-                if call_log.exhausted.wait(0.5):
+                if call_log.exhausted.is_set():
                     self._kill_runner_tree(sandbox_name)
                     proc.kill()
                     return
+                finished.wait(0.1)
 
+        budget_watch = None
         if call_log is not None:
-            threading.Thread(
+            budget_watch = threading.Thread(
                 target=_kill_on_budget, name="budget-watch", daemon=True
-            ).start()
+            )
+            budget_watch.start()
 
         timer = (
             threading.Timer(max(timeout_sec, 0.0), _kill_on_timeout)
@@ -477,6 +480,10 @@ class SandboxManager:
             finished.set()
             if timer is not None:
                 timer.cancel()
+                timer.join()
+            # The kill command targets the sandbox's current runner PID.
+            if budget_watch is not None:
+                budget_watch.join()
         if timed_out.is_set():
             from nika.agents.registry import AgentTimeoutError
 

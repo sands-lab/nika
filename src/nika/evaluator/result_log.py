@@ -8,6 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from agent.runtime.contract import MESSAGES_FILENAME
+from nika.agents.sandbox.model_calls import MODEL_CALLS_FILENAME, model_call_metrics
 from nika.config import RESULTS_DIR
 from nika.evaluator.trace_parser import AgentTraceParser
 from nika.problems.registry import get_problem_class
@@ -145,10 +146,17 @@ def build_eval_result_from_session_dir(session_dir: Path) -> EvalResult:
         "tool_calls": metrics_blob.get("tool_calls"),
         "tool_errors": metrics_blob.get("tool_errors"),
     }
+    model_calls = session_dir / MODEL_CALLS_FILENAME
     if not any(v is not None for v in trace_metrics.values()):
         trace_path = session_dir / MESSAGES_FILENAME
-        if trace_path.exists():
+        if trace_path.is_file() or model_calls.is_file():
             trace_metrics = AgentTraceParser(trace_path=str(trace_path)).parse_trace()
+    elif model_calls.is_file():
+        try:
+            trace_metrics.update(model_call_metrics(model_calls))
+        except (OSError, ValueError, TypeError, AttributeError):
+            # An unreadable proxy log leaves the stored evaluation metrics.
+            pass
 
     if judge_response:
         relevance_score = judge_response.scores.relevance.score

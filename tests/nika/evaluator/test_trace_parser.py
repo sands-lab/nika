@@ -5,6 +5,7 @@ import pytest
 import json
 from pathlib import Path
 
+from nika.agents.sandbox.model_calls import ModelCallLog
 from nika.evaluator.trace_parser import AgentTraceParser
 
 pytestmark = pytest.mark.unit
@@ -20,7 +21,7 @@ def _write_trace(tmp_path: Path, entries: list[dict]) -> str:
 
 
 class TraceParserTest:
-    def test_claude_result_uses_num_turns_and_cache_tokens(
+    def test_claude_replies_without_message_ids_leave_steps_unknown(
         self, tmp_path: Path
     ) -> None:
         path = _write_trace(
@@ -69,33 +70,14 @@ class TraceParserTest:
             ],
         )
         metrics = AgentTraceParser(trace_path=path).parse_trace()
-        assert metrics["steps"] == 41
+        assert metrics["steps"] is None
         assert metrics["in_tokens"] == 16262 + 107648
         assert metrics["out_tokens"] == 11272
         assert metrics["tool_calls"] == 2
 
-    def test_claude_result_without_num_turns_counts_one_step(
+    def test_historical_claude_max_turns_result_keeps_usage(
         self, tmp_path: Path
     ) -> None:
-        path = _write_trace(
-            tmp_path,
-            [
-                {
-                    "phase": "diagnosis",
-                    "event": "result",
-                    "claude_event": {
-                        "is_error": False,
-                        "usage": {"input_tokens": 10, "output_tokens": 4},
-                    },
-                }
-            ],
-        )
-        metrics = AgentTraceParser(trace_path=path).parse_trace()
-        assert metrics["steps"] == 1
-        assert metrics["in_tokens"] == 10
-        assert metrics["out_tokens"] == 4
-
-    def test_claude_max_turns_result_still_counts(self, tmp_path: Path) -> None:
         path = _write_trace(
             tmp_path,
             [
@@ -122,9 +104,120 @@ class TraceParserTest:
             ],
         )
         metrics = AgentTraceParser(trace_path=path).parse_trace()
-        assert metrics["steps"] == 4
+        assert metrics["steps"] is None
         assert metrics["in_tokens"] == 30
         assert metrics["out_tokens"] == 6
+
+    def test_issue_398_legacy_claude_counts_distinct_main_agent_replies(
+        self, tmp_path: Path
+    ) -> None:
+        # Issue #398: three replies, one with four parallel tool calls; Claude
+        # Code reports num_turns=7 and the session has no proxy log.
+        def reply(message_id: str, block: dict) -> dict:
+            return {
+                "phase": "diagnosis",
+                "event": "assistant",
+                "claude_event": {
+                    "type": "assistant",
+                    "message": {"id": message_id, "content": [block]},
+                },
+            }
+
+        def tool_use(name: str) -> dict:
+            return {"type": "tool_use", "name": name}
+
+        path = _write_trace(
+            tmp_path,
+            [
+                reply("msg_1", {"type": "text", "text": "Checking."}),
+                reply("msg_1", tool_use("get_reachability")),
+                *(reply("msg_2", tool_use(f"ping_{i}")) for i in range(4)),
+                reply("msg_3", {"type": "text", "text": "Done."}),
+                {
+                    "phase": "diagnosis",
+                    "event": "result",
+                    "claude_event": {
+                        "is_error": False,
+                        "num_turns": 7,
+                        "usage": {"input_tokens": 10, "output_tokens": 4},
+                    },
+                },
+            ],
+        )
+        metrics = AgentTraceParser(trace_path=path).parse_trace()
+        assert metrics["steps"] == 3
+        assert metrics["tool_calls"] == 5
+
+    def test_legacy_claude_excludes_sub_agent_replies(self, tmp_path: Path) -> None:
+        def reply(message_id: str, parent: str | None = None) -> dict:
+            claude_event: dict = {
+                "type": "assistant",
+                "message": {"id": message_id, "content": []},
+            }
+            if parent:
+                claude_event["parent_tool_use_id"] = parent
+            return {
+                "phase": "diagnosis",
+                "event": "assistant",
+                "claude_event": claude_event,
+            }
+
+        path = _write_trace(
+            tmp_path,
+            [
+                reply("msg_main_1"),
+                reply("msg_sub_1", parent="toolu_task"),
+                reply("msg_sub_2", parent="toolu_task"),
+                reply("msg_main_2"),
+            ],
+        )
+        assert AgentTraceParser(trace_path=path).parse_trace()["steps"] == 2
+
+    def test_legacy_claude_result_only_phase_has_unknown_steps(
+        self, tmp_path: Path
+    ) -> None:
+        path = _write_trace(
+            tmp_path,
+            [
+                {
+                    "phase": "diagnosis",
+                    "event": "assistant",
+                    "claude_event": {"message": {"id": "msg_1", "content": []}},
+                },
+                {
+                    "phase": "submission",
+                    "event": "result",
+                    "claude_event": {"is_error": False, "num_turns": 7},
+                },
+            ],
+        )
+        assert AgentTraceParser(trace_path=path).parse_trace()["steps"] == 1
+        all_phases = AgentTraceParser(trace_path=path, phase_filter=None)
+        assert all_phases.parse_trace()["steps"] is None
+        submission = AgentTraceParser(trace_path=path, phase_filter="submission")
+        assert submission.parse_trace()["steps"] is None
+
+    def test_empty_proxy_log_takes_precedence_over_trace(self, tmp_path: Path) -> None:
+        path = _write_trace(
+            tmp_path,
+            [
+                {
+                    "phase": "diagnosis",
+                    "event": "result",
+                    "claude_event": {
+                        "num_turns": 41,
+                        "usage": {"input_tokens": 10, "output_tokens": 4},
+                    },
+                },
+            ],
+        )
+        ModelCallLog(tmp_path / "model_calls.jsonl")
+        metrics = AgentTraceParser(trace_path=path).parse_trace()
+        assert (metrics["steps"], metrics["in_tokens"], metrics["out_tokens"]) == (
+            0,
+            0,
+            0,
+        )
 
     def test_llm_end_still_counts_each_completion(self, tmp_path: Path) -> None:
         path = _write_trace(
