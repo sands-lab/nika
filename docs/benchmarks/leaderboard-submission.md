@@ -23,18 +23,30 @@ Publish the result of an official benchmark release run on the NIKA leaderboard.
 - **Benchmark release**: a published, unchanging set of **tasks**, such as `0.2.0`, split into Dev and Test sets.
 - **Trial**: one scored run of a task. The release defines how many trials each task needs.
 - **Scores package** and **trajectories package**: the two submissions above.
-- **`metadata.yaml`**: the entry's name, authors, model, and agent harness. See [its fields](#metadatayaml).
+- **`metadata.yaml`**: the entry's name, authors, contact email, model, and agent harness. See [its fields](#metadatayaml).
+
+## Submission rules
+
+The network environments run on your machine, next to their ground truth, so validation alone cannot show that a run was fair. By submitting, you accept these rules:
+
+- **Use only what the harness provides.** During a trial, the agent may use only the task description and the tools the harness exposes. It must not read release files, ground truth, failure-injection parameters, or other run artifacts, and no person may help it.
+- **Submit the logs recorded during the run.** The transcripts and NIKA events must be the ones NIKA wrote while the trials ran. Do not edit, filter, or regenerate them. `submit` removes host paths and private keys, and validation rejects recognized credential patterns; check the logs yourself for anything else you cannot publish, and rerun rather than edit. `submit` refuses logs that changed after their trial ended.
+- **Report the whole run.** Submit every trial of one official release run. Do not select the best of several runs or attempts by score. If your system produces several answers per task, set `agent.attempts` and describe in the README how it chooses its final answer without the ground truth.
+- **Disclose the system.** Name the model and harness, list custom tools, skills, and harness optimizations in `metadata.yaml` (`agent.tools`, `agent.skills`, `agent.optimization_methods`), and describe custom prompts and answer selection in the README. If your system has any of these, fill these fields with `nika leaderboard template` and `--submission`, as in "Submit with custom metadata" below; the default command records only the model and harness. A report (`info.report`) and an affiliation (`info.org`) are optional but help readers judge the entry.
+- **Support verification.** Maintainers read trajectories and may ask for what they need to rerun a sample of trials.
+
+Maintainers do not merge an entry that breaks these rules, and they remove a published one with a public note.
 
 ## 🚀 Submit
 
 ```shell
 uv run nika leaderboard submit --result_dir results/my-run \
-  --name "My Agent" --authors "Your Name"
+  --name "My Agent" --authors "Your Name" --email "you@example.com"
 ```
 
 The command:
 
-- generates `metadata.yaml` and a short README from your name, your authors, and the model and agent framework recorded in the run;
+- generates `metadata.yaml` from your name, your authors, your contact email, and the model and agent framework recorded in the run, and a short README without the email;
 - packs and validates both packages, then checks both accounts;
 - opens the GitHub PR (labeled `leaderboard-submit`) and the Hugging Face PR, and prints both URLs.
 
@@ -48,7 +60,7 @@ Maintainers review and merge the PRs; the command never merges them.
 
 ## ✏️ Submit with custom metadata
 
-To add a longer README, code links, tools, or skills, write the metadata yourself and pass `--submission` instead of `--name` and `--authors`:
+To add a longer README, code links, tools, or skills, write the metadata yourself and pass `--submission` instead of `--name`, `--authors`, and `--email`:
 
 ```shell
 nika leaderboard template -o results/my-run/submission
@@ -97,11 +109,12 @@ info:
   site: null
   report: null
   logo: null
-  email: null
+  email: ""           # required; contact for maintainers
   github: null
 agent:
   model: ""           # required
   framework: ""       # required
+  attempts: 1         # answers produced per task before choosing one
   tools: []
   skills: []
   # Harness optimizations (not model fine-tunes). Examples: GEPA, skills, Multi-agent
@@ -110,9 +123,12 @@ agent:
   extra: {}
 ```
 
+- `info.email`: an address where maintainers can reach you about the entry. `submit` encrypts it so that only the NIKA maintainers can read it, and refuses a README or metadata that repeats the address. It does not search trajectories for the address, so keep it out of your agent's prompts and logs.
+- `info.org` and `info.report`: your affiliation and a paper, technical report, or blog post about the system. Both are optional.
 - `info.github`: the agent implementation or library, not the submitter's profile. For NIKA's built-in agents, use `https://github.com/sands-lab/nika`.
-- `info.site` and `info.report`: the project site and any relevant paper or report. If you link the benchmark paper, say so in the README so readers can tell it from an agent report.
+- `info.site`: the project site. If `info.site` or `info.report` links the benchmark paper, say so in the README so readers can tell it from an agent report.
 - `agent.framework`: the public harness name, such as `Claude Code`, `Codex`, `OpenCode`, `DeepSeek Harness`, or `LangGraph`. The run identity keeps the NIKA agent ID, such as `cli.claude`.
+- `agent.attempts`: how many answers your system produces for a task before it chooses the one it submits. Leave it at 1 unless the system samples or retries answers.
 - `agent.tools` and `agent.skills`: what the agent used. Copy enabled MCP server names from the run's `tools.allowed_mcp_servers` when appropriate.
 - `agent.optimization_methods`: short labels for harness optimizations applied around the model, such as `GEPA`, `skills`, or `Multi-agent`. Weight fine-tuning does not belong here.
 - `agent.extra`: the official model repository, the evaluated revision when available, and serving precision or other configuration needed to reproduce the run. Do not guess a revision after the run.
@@ -141,7 +157,7 @@ When a custom endpoint served the model under its Hugging Face ID, as vLLM does 
 
 ```shell
 uv run nika leaderboard submit --result_dir results/my-run \
-  --name "My Agent" --authors "Your Name" \
+  --name "My Agent" --authors "Your Name" --email "you@example.com" \
   --hf-model openai/gpt-oss-120b      # or: --proprietary
 ```
 
@@ -159,8 +175,8 @@ Chart names combine the model, normalized harness name, optimization methods, an
 
 `submit` builds both packages from the result directory. You do not edit them.
 
-- **Scores package (GitHub):** your `metadata.yaml` and README, the entry's run identity, and the metrics and result of every trial. It contains no transcripts.
-- **Trajectories package (Hugging Face):** for every trial, the agent's transcript, the NIKA events, the ground truth, the scores, and the agent's final answer. Packet captures and judge artifacts are never published.
+- **Scores package (GitHub):** your `metadata.yaml` and README, your contact email encrypted for the maintainers, the entry's run identity, the trajectory audit report, and the metrics and result of every trial. It contains no transcripts.
+- **Trajectories package (Hugging Face):** your `metadata.yaml` and README, and, for every trial, the agent's transcript, the NIKA events, the ground truth, the scores, and the agent's final answer when it recorded one. Packet captures and judge artifacts are never published.
 
 Both land under `<release_version>/{YYYYMMDD}_{slug}/`, in `submissions/` on GitHub and in `trajectories/` on Hugging Face. The `{slug}` combines the public harness and model names.
 
@@ -195,7 +211,8 @@ Newly proposed audit rules require maintainer review before adoption. For review
 - No trial ended with a scoring error. Each trial's `score_status` in its `run.json` is `grading_error` when grading failed, or `infra_error` when the environment, LLM API, or MCP failed. Rerun completed `infra_error` trials as described in [Rerun trials with `infra_error`](../operations/cli-reference.md#rerun-infra-error-trials); for `grading_error`, repair the grading inputs and regrade (see [trial `score_status`](root-cause-evaluation.md#trial-score_status)).
 - Each trial's transcript records model or tool activity, and harness flags meet the [per-flag rate limits](#error_run_validity).
 - The trajectories package has the required per-trial files and the same trial set.
-- Package text contains no secrets or absolute paths.
+- `metadata.yaml` has every required field, and the contact email is encrypted for the maintainers rather than shown in plain text.
+- Package text contains no recognized credential patterns or absolute paths. You remain responsible for anything else you publish.
 - Paired per-trial metrics agree, and the deterministic trajectory audit checks recorded tool use, harness consistency, and known shortcuts.
 
 [Root-cause ground truth and scoring](root-cause-evaluation.md#score-a-submission) describes per-trial metrics and aggregation.
@@ -270,7 +287,7 @@ The run was not started with `nika benchmark run --release`, so `run.official` i
 
 ### `ERROR_SECRET_FOUND`
 
-Package text contains a possible credential or an absolute host path. Remove the value from `metadata.yaml`, `README.md`, or the run artifacts it came from, and pack again.
+Package text contains a possible credential or an absolute host path. If it is in `metadata.yaml` or `README.md`, remove it there and pack again. If a recorded log contains it, do not edit the log, which raises [`ERROR_TRACE_EDITED`](#error_trace_edited); fix its source and rerun the affected trials.
 
 ### `ERROR_TRAJECTORY_AUDIT`
 
@@ -290,7 +307,7 @@ A required package file or directory is missing, or the package contains symboli
 
 ### `ERROR_METADATA_INVALID`
 
-`metadata.yaml` has a missing or empty required value, an invalid field type or name, or invalid YAML. Compare it with `nika leaderboard template` and the field named in the error.
+`metadata.yaml` is invalid YAML, has a missing or empty required value, an invalid field type or name, or an invalid contact email. The same code reports a missing encrypted contact email and a package that shows the email in plain text. Compare your `metadata.yaml` with `nika leaderboard template` and the field named in the error, then pack again with `submit` instead of editing package files.
 
 ### `ERROR_IDENTITY_INVALID`
 
@@ -303,6 +320,10 @@ Pack again from the original run directory if a package file fails schema valida
 ### `ERROR_TRAJECTORY_INVALID`
 
 A trajectory trial lacks one of its [published files](#what-gets-published), or a JSON Lines file does not parse. Pack again.
+
+### `ERROR_TRACE_EDITED`
+
+A transcript or NIKA event log changed after its trial ended, or a trial lost the hashes NIKA recorded in its `run.json` while other trials of the run kept theirs. Only regrading may add lines to the NIKA event log; the transcript must not change. Submit the logs NIKA recorded: restore the original files, or rerun each listed trial with your original benchmark command, the same `--result_dir`, and `--no-resume --task-id <trial id>` in place of other task selectors, then pack again.
 
 ### `ERROR_EMPTY_TRACE`
 

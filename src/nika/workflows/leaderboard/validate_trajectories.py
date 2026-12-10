@@ -22,7 +22,7 @@ from nika.workflows.leaderboard.issues import (
     ValidationIssue,
     ValidationReport,
 )
-from nika.workflows.leaderboard.meta_input import MetaInputError, parse_metadata_payload
+from nika.workflows.leaderboard.meta_input import MetaInputError, parse_public_metadata
 from nika.workflows.leaderboard.schema import (
     resolve_repo_path,
     IDENTITY_FILENAME,
@@ -126,7 +126,7 @@ def validate_trajectory_package(
         raw_meta = _load_yaml(metadata_path)
         if not isinstance(raw_meta, dict):
             raise MetaInputError(f"{METADATA_FILENAME} must be a YAML object")
-        parse_metadata_payload(raw_meta)
+        parse_public_metadata(raw_meta)
     except (MetaInputError, ValidationError, yaml.YAMLError) as exc:
         return _failed("ERROR_METADATA_INVALID", f"invalid {METADATA_FILENAME}: {exc}")
 

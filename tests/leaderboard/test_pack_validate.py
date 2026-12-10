@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import pyrage
 import pytest
 import yaml
 
@@ -19,7 +20,12 @@ from nika.workflows.benchmark.release import (
     write_release_manifest,
 )
 from nika.config import REPO_ROOT
+from nika.utils.session_artifacts import seal_traces
 from nika.workflows.benchmark.trials import expand_trials, trial_dir
+from nika.workflows.leaderboard.contact import (
+    CONTACT_FILENAME,
+    contact_problem,
+)
 from nika.workflows.leaderboard.meta_input import (
     MetaInputError,
     load_metadata_file,
@@ -260,7 +266,7 @@ _FULL_METADATA: dict[str, Any] = {
         "site": None,
         "report": None,
         "logo": None,
-        "email": None,
+        "email": "contact@example.com",
         "github": None,
     },
     "agent": {
@@ -376,6 +382,8 @@ def test_cli_submit_generates_metadata_and_validates_offline(
         "Quick Agent",
         "--authors",
         "NIKA Test",
+        "--email",
+        "contact@example.com",
         "--dry-run",
     ]
     runner = CliRunner()
@@ -683,7 +691,11 @@ class TestLeaderboardPackValidate:
             (session / name).write_text(original, encoding="utf-8")
 
         result = submit_leaderboard_package(
-            result_dir, name="Test Agent", authors="NIKA Test", dry_run=True
+            result_dir,
+            name="Test Agent",
+            authors="NIKA Test",
+            email="contact@example.com",
+            dry_run=True,
         )
         for name in ("messages.jsonl", "nika.jsonl"):
             packed = result.trajectories_dir / "trials" / session.name / name
@@ -892,6 +904,7 @@ class TestLeaderboardPackValidate:
         data["info"]["authors"] = "Lab Authors"
         data["info"]["org"] = "Lab"
         data["info"]["site"] = "https://example.com/agent"
+        data["info"]["email"] = "lab@example.com"
         data["agent"]["model"] = "gpt-4.1"
         data["agent"]["framework"] = "autogen"
         data["agent"]["tools"] = ["pingmesh_mcp_server"]
@@ -923,6 +936,56 @@ class TestLeaderboardPackValidate:
             package.trajectories_dir, scores_dir=package.scores_dir
         )
         assert traj_report.ok, traj_report.errors
+
+    def test_contact_email_stays_private(self, mini_release_env, tmp_path: Path):
+        from nika.workflows.leaderboard.validate_trajectories import (
+            validate_trajectory_package,
+        )
+
+        _release, result_dir = mini_release_env
+        staging = write_submission_templates(tmp_path / "submission")
+        data = {**_FULL_METADATA, "info": dict(_FULL_METADATA["info"])}
+
+        def pack(email: str | None, readme: str = "# Agent\n"):
+            data["info"]["email"] = email
+            (staging / METADATA_FILENAME).write_text(yaml.safe_dump(data))
+            (staging / README_FILENAME).write_text(readme)
+            return pack_leaderboard_submission(result_dir, submission_dir=staging)
+
+        for email in (None, "not-an-address"):
+            with pytest.raises((LeaderboardPackError, MetaInputError)):
+                pack(email)
+        with pytest.raises(LeaderboardPackError, match="contact email appears"):
+            pack("lab@example.com", readme="Contact: lab@example.com\n")
+
+        # Only the maintainer key can read the address; no file shows it.
+        package = pack("lab@example.com")
+        for root in (package.scores_dir, package.trajectories_dir):
+            for path in root.rglob("*"):
+                if path.is_file():
+                    assert "lab@example.com" not in path.read_text(encoding="utf-8")
+        assert validate_leaderboard_submission(package.scores_dir).ok
+        contact = package.scores_dir / CONTACT_FILENAME
+        other_key = pyrage.x25519.Identity.generate().to_public()
+        contact.write_bytes(pyrage.encrypt(b"x@example.com", [other_key], armored=True))
+        assert "maintainer key" in str(contact_problem(package.scores_dir))
+        contact.unlink()
+        missing = validate_leaderboard_submission(package.scores_dir)
+        assert "ERROR_METADATA_INVALID" in {i.code for i in missing.issues}
+
+        # Packages created before the encrypted contact existed stay valid.
+        identity_path = package.scores_dir / RESULTS_DIRNAME / IDENTITY_FILENAME
+        identity = yaml.safe_load(identity_path.read_text(encoding="utf-8"))
+        identity["created_at"] = "2026-11-01T00:00:00+00:00"
+        identity_path.write_text(yaml.safe_dump(identity), encoding="utf-8")
+        assert validate_leaderboard_submission(package.scores_dir).ok
+
+        traj_meta_path = package.trajectories_dir / METADATA_FILENAME
+        traj_meta = yaml.safe_load(traj_meta_path.read_text(encoding="utf-8"))
+        traj_meta["info"]["email"] = "lab@example.com"
+        traj_meta_path.write_text(yaml.safe_dump(traj_meta), encoding="utf-8")
+        leaked = validate_trajectory_package(package.trajectories_dir)
+        assert "ERROR_METADATA_INVALID" in {i.code for i in leaked.issues}
 
     def test_write_and_load_submission_templates(self, tmp_path: Path) -> None:
         staging = write_submission_templates(tmp_path / "submission")
@@ -1136,6 +1199,27 @@ class TestLeaderboardPackValidate:
         (trial / "messages.jsonl").write_text(trace)
         with pytest.raises(LeaderboardPackError, match="no agent trajectory"):
             _pack(result_dir)
+
+    def test_pack_rejects_traces_edited_after_the_trial(self, mini_release_env):
+        _release, result_dir = mini_release_env
+        trials = sorted((result_dir / "trials").iterdir())
+        for trial in trials:
+            seal_traces(trial)
+        # Appending to nika.jsonl, as regrading does, keeps the seal valid.
+        with (trials[0] / "nika.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write('{"event": "eval_metrics"}\n')
+        _pack(result_dir)
+        # The transcript must not change at all, and a sealed run keeps every seal.
+        with (trials[0] / "messages.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write("{}\n")
+        run_json = trials[1] / "run.json"
+        run_meta = json.loads(run_json.read_text())
+        del run_meta["trace_seal"]
+        run_json.write_text(json.dumps(run_meta))
+        with pytest.raises(LeaderboardPackError, match="ERROR_TRACE_EDITED") as err:
+            _pack(result_dir)
+        assert f"{trials[0].name}/messages.jsonl" in str(err.value)
+        assert f"{trials[1].name}/run.json trace_seal" in str(err.value)
 
 
 @pytest.mark.parametrize("defect", ["paired_metrics", "regrade", "tool_policy"])

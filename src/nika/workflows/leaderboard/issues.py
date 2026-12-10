@@ -55,9 +55,11 @@ ISSUE_SPECS: dict[str, IssueSpec] = {
     ),
     "ERROR_METADATA_INVALID": IssueSpec(
         "metadata.yaml is invalid",
-        "A required value is empty, a field has an invalid type or name, or the YAML does not parse.",
-        "Compare metadata.yaml with `nika leaderboard template` and fill every "
-        "required field.",
+        "A required value such as info.email is empty or invalid, a field has an "
+        "invalid type or name, the YAML does not parse, or the encrypted contact "
+        "email is missing or a package shows it in plain text.",
+        "Compare your metadata.yaml with `nika leaderboard template`, fill every "
+        "required field, and pack again with `nika leaderboard submit`.",
     ),
     "ERROR_IDENTITY_INVALID": IssueSpec(
         "results/identity.yaml is invalid",
@@ -154,6 +156,13 @@ ISSUE_SPECS: dict[str, IssueSpec] = {
         "A trial lacks a required trajectory file, or a JSON Lines file does not "
         "parse.",
         _REPACK,
+    ),
+    "ERROR_TRACE_EDITED": IssueSpec(
+        "trace files changed after their trial ended",
+        "messages.jsonl or nika.jsonl no longer matches the seal NIKA wrote to "
+        "run.json when the trial ended, or a trial lost its seal.",
+        "Submit the trace files NIKA recorded: restore the originals, or rerun "
+        "those trials, and pack again.",
     ),
     "ERROR_EMPTY_TRACE": IssueSpec(
         "trials have no agent trajectory",

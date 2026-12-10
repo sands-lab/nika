@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from pathlib import Path
@@ -73,6 +75,11 @@ def test_release_submit_packs_validates_and_opens_prs(
             release=release,
         )
         assert load_run_config(result_dir) is not None
+        # The runner seals every trial's traces when the trial ends.
+        run_files = list((result_dir / "trials").glob("*/run.json"))
+        assert run_files
+        for run_file in run_files:
+            assert json.loads(run_file.read_text())["trace_seal"]
 
         staging = write_submission_templates(result_dir / "submission")
         _fill_staging(staging, name="Submit Mock Agent")

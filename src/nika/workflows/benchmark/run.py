@@ -55,6 +55,7 @@ from nika.utils.session_artifacts import (
     RUN_FILENAME,
     last_session_error,
     normalize_session_status,
+    seal_traces,
     update_run_json,
     write_json_atomic,
 )
@@ -1742,7 +1743,15 @@ def _run_trials_batch(
 
     def _run_one(trial: Trial) -> None:
         _begin_progress(trial)
-        _run_trial_with_timeout(trial, progress=progress, **shared)
+        try:
+            _run_trial_with_timeout(trial, progress=progress, **shared)
+        except KeyboardInterrupt:
+            # Interrupted trials stay incomplete and are rerun on resume.
+            raise
+        except BaseException:
+            seal_traces(trial_dir(results_root, trial.case_key, trial.trial_index))
+            raise
+        seal_traces(trial_dir(results_root, trial.case_key, trial.trial_index))
 
     def _abort_in_flight() -> None:
         # --abort-on-error: stop peers through the SIGTERM grace path so they

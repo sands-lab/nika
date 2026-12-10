@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -161,6 +162,68 @@ def update_run_json(
     mutate(run_meta)
     write_json_atomic(run_path, order_run_json(run_meta))
     return True
+
+
+TRACE_SEAL_KEY = "trace_seal"
+TRACE_FILENAMES = ("messages.jsonl", SESSION_EVENTS_FILENAME)
+# Regrading appends events to nika.jsonl after the trial; nothing appends to
+# the agent transcript.
+_APPEND_ONLY_TRACES = frozenset({SESSION_EVENTS_FILENAME})
+
+
+def _read_bytes(path: Path, size: int | None = None) -> bytes:
+    if not path.is_file():
+        return b""
+    with path.open("rb") as handle:
+        return handle.read() if size is None else handle.read(size)
+
+
+def seal_traces(session_dir: str | Path) -> None:
+    """Record each trace file's length and hash in ``run.json`` when a trial ends."""
+    root = Path(session_dir)
+    try:
+        seal = {}
+        for name in TRACE_FILENAMES:
+            data = _read_bytes(root / name)
+            seal[name] = {
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        update_run_json(root, lambda meta: meta.update({TRACE_SEAL_KEY: seal}))
+    except OSError:
+        pass
+
+
+def trace_seal_problems(session_dir: str | Path) -> list[str] | None:
+    """Trace files that changed after the trial; ``None`` when the trial is unsealed.
+
+    ``nika.jsonl`` may grow after the seal; ``messages.jsonl`` must not.
+    """
+    root = Path(session_dir)
+    try:
+        run_meta = json.loads((root / RUN_FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    seal = run_meta.get(TRACE_SEAL_KEY) if isinstance(run_meta, dict) else None
+    if not isinstance(seal, dict):
+        return None
+    problems = []
+    for name in TRACE_FILENAMES:
+        entry = seal.get(name)
+        size = entry.get("bytes") if isinstance(entry, dict) else None
+        try:
+            actual = _read_bytes(root / name)
+        except OSError:
+            actual = None
+        if (
+            not isinstance(size, int)
+            or actual is None
+            or len(actual) < size
+            or (len(actual) > size and name not in _APPEND_ONLY_TRACES)
+            or hashlib.sha256(actual[:size]).hexdigest() != entry.get("sha256")
+        ):
+            problems.append(name)
+    return problems
 
 
 def is_finished_session(run_meta: dict) -> bool:

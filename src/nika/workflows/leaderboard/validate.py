@@ -29,7 +29,8 @@ from nika.workflows.leaderboard.issues import (
     ValidationIssue,
     ValidationReport,
 )
-from nika.workflows.leaderboard.meta_input import MetaInputError, parse_metadata_payload
+from nika.workflows.leaderboard.contact import CONTACT_REQUIRED_SINCE, contact_problem
+from nika.workflows.leaderboard.meta_input import MetaInputError, parse_public_metadata
 from nika.workflows.leaderboard.release_check import (
     coverage_issues,
     load_reference,
@@ -156,7 +157,7 @@ def validate_leaderboard_submission(
         raw_meta = _load_yaml(metadata_path)
         if not isinstance(raw_meta, dict):
             raise MetaInputError(f"{METADATA_FILENAME} must be a YAML object")
-        parse_metadata_payload(raw_meta)
+        parse_public_metadata(raw_meta)
     except (MetaInputError, ValidationError, yaml.YAMLError) as exc:
         return _failed("ERROR_METADATA_INVALID", f"invalid {METADATA_FILENAME}: {exc}")
 
@@ -167,6 +168,11 @@ def validate_leaderboard_submission(
             "ERROR_IDENTITY_INVALID",
             f"invalid {RESULTS_DIRNAME}/{IDENTITY_FILENAME}: {exc}",
         )
+
+    if identity.created_at >= CONTACT_REQUIRED_SINCE and (
+        problem := contact_problem(root)
+    ):
+        return _failed("ERROR_METADATA_INVALID", problem)
 
     try:
         check_schema_version(identity.run.schema_version)

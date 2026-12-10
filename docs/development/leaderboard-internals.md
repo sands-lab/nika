@@ -16,6 +16,7 @@ The packaging and validation modules live in [`src/nika/workflows/leaderboard/`]
 | `issues.py` | Stable finding codes (`ERROR_*`, `WARNING_*`) with cause and fix text. Severity is derived from the prefix. |
 | `trial_results.py` | Builds `TrialResult` records from session directories. Shared by leaderboard packing and offline eval reporting so both derive outcome, fault types, and metrics identically. |
 | `aggregate.py` | Aggregates per-trial metrics into `metrics.json` and `rca_confusion.json`. |
+| `contact.py` | Encrypts the contact email into `contact.age` and checks that a package's copy is addressed to the maintainer key. |
 | `meta_input.py` | `metadata.yaml` / `README.md` templates, loaders, slug derivation (`submission_slug`, `slugify_name`, public harness map). |
 | `hf_model.py` | Resolves and pins the open-weight Hugging Face repo and revision into `agent.extra`. |
 | `schema.py` | Package schemas, `ScoreStatus`, `TRAJECTORY_REQUIRED_FILES`, `TRAJECTORY_OPTIONAL_SUCCESS_FILE`, `TRAJECTORY_FORBIDDEN_NAME_FRAGMENTS`. |
@@ -33,9 +34,9 @@ Run-validity flags live in [`src/nika/evaluator/validity.py`](../../src/nika/eva
 
 ## Submit flow
 
-1. Resolve metadata: `--submission <dir>` (edited `metadata.yaml` + `README.md` from `nika leaderboard template`) or `--name` + `--authors`, which generate both from the run's recorded model and agent framework.
+1. Resolve metadata: `--submission <dir>` (edited `metadata.yaml` + `README.md` from `nika leaderboard template`) or `--name` + `--authors` + `--email`, which generate both from the run's recorded model and agent framework.
 2. Resolve the model record (`hf_model.py`, below). Stops before packing if an open-weight model cannot be identified.
-3. Pack scores into `{result_dir}/{YYYYMMDD}_{slug}/` (or `--out`) and trajectories into the sibling `{YYYYMMDD}_{slug}_trajectories/`.
+3. Pack scores into `{result_dir}/{YYYYMMDD}_{slug}/` (or `--out`) and trajectories into the sibling `{YYYYMMDD}_{slug}_trajectories/`. Packing first checks each trial's `trace_seal` in `run.json`: when a trial ends (but not on Ctrl+C), the benchmark runner records the byte length and sha256 of `messages.jsonl` and `nika.jsonl`. `messages.jsonl` must match exactly; `nika.jsonl` may grow, because regrading appends events. A changed file, or a missing seal in a run where other trials are sealed, raises `ERROR_TRACE_EDITED`. Runs recorded before sealing are not checked, and the packaged copies cannot be rechecked because packing redacts them.
 4. Validate both unless `--skip-validate` (local only; GitHub CI still validates scores).
 5. Check `gh` and Hugging Face authentication. `--dry-run` stops here and needs no authentication.
 6. Open the GitHub PR under `submissions/<release_version>/{YYYYMMDD}_{slug}/` with the `leaderboard-submit` label (the leaderboard repo requires it on submission PRs). Without push access, `github_cli.ensure_fork` creates or reuses a fork. Over HTTPS, git uses the `gh` credentials; over SSH, a working GitHub SSH key is required. With no git author configured, the commit uses the GitHub login.
@@ -90,13 +91,25 @@ Release settings that differ at the recorded producer commit produce `ERROR_BENC
 ```text
 {YYYYMMDD}_{slug}/
   README.md
-  metadata.yaml
+  metadata.yaml            # info.email null
+  contact.age              # contact email, age-encrypted to the maintainer key
+  audit.json               # trajectory audit report written during validation
   results/
     identity.yaml          # release version + split, run identity, trajectories_relpath
     metrics.json           # aggregates, status_counts, validity_counts, n_trials_present/expected
     rca_confusion.json     # multi-label GT→predicted edge counts
     trials/{trial_id}/result.json
 ```
+
+`contact.age` is encrypted to the SSH public key `CONTACT_RECIPIENT` in `contact.py`. Validation checks the ASCII armor, the `age-encryption.org/v1` header, and the `ssh-rsa` recipient tag for that key; it cannot read the address or prove that the payload decrypts. The key holder verifies it by decrypting with [`age`](https://github.com/FiloSottile/age). Install `age`, set `KEY` to the matching private key and `CONTACT` to the checked-out `contact.age`, then run:
+
+```shell
+KEY=~/.ssh/id_rsa  # the private key matching CONTACT_RECIPIENT
+CONTACT=submissions/0.2.0/20261211_example/contact.age
+age -d -i "$KEY" "$CONTACT"
+```
+
+To replace the key, change `CONTACT_RECIPIENT`. Packages encrypted earlier then fail validation with `ERROR_METADATA_INVALID` and stay readable only with the old key.
 
 Traces are never stored on GitHub; `identity.yaml` binds the release version and split and points at the Hugging Face trajectories path.
 
@@ -113,7 +126,7 @@ Per-trial `result.json` adds, besides metrics:
 ```text
 {YYYYMMDD}_{slug}_trajectories/          # local sibling written by submit
   README.md
-  metadata.yaml
+  metadata.yaml                          # info.email null
   identity.yaml                          # scores_package + trajectories_relpath
   trials/{trial_id}/
     run.json                             # session meta, task text, outcome
@@ -148,7 +161,8 @@ The leaderboard repository maintains the model catalog and prices usage after sc
 ### GitHub scores PR
 
 - Official release run; local pack/validate passed.
-- Required metadata filled; README describes the system.
+- Required metadata filled; README describes the system. Decrypt `contact.age` and check that the address is real and belongs to the submitter; validation cannot read it. Packages created before `CONTACT_REQUIRED_SINCE` in `contact.py` have no `contact.age`.
+- The entry follows the [submission rules](../benchmarks/leaderboard-submission.md#submission-rules); several attempts per task are disclosed in the README.
 - Code, project/report links, public harness name, and tools match the run.
 - Open-weight model: `agent.extra.hf_repo` and `hf_revision` match the served model.
 - `model-metadata` check passes (new model → `pending`); CI `validate` green.
