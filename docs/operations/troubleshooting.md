@@ -430,7 +430,7 @@ sudo docker plugin enable kathara/katharanp_vde:amd64
 
 Use the installed name for both commands (for example, the `:arm64` tag on ARM hosts). Restarting the plugin does not close NIKA sessions or remove their containers. Retry closing the affected sessions, then redeploy labs that you need.
 
-To resume a benchmark, use the original run configuration and result directory with `--resume`. NIKA keeps valid completed trials and retries incomplete trials and trials marked `infra_error`. Check the resume summary before continuing.
+To resume a benchmark, use the original run configuration and result directory with `--resume`. NIKA keeps valid completed trials and retries incomplete trials, including `outcome=infra_failed`. It reruns completed trials with `score_status=infra_error` only under the conditions in [Rerun trials with `infra_error`](cli-reference.md#rerun-infra-error-trials). Check the resume summary before continuing.
 
 ### Verify deployment and teardown
 

@@ -190,7 +190,7 @@ Newly proposed audit rules require maintainer review before adoption. For review
 
 - Identity and trial IDs match the official release. When the run's recorded NIKA commit is available, its task definitions and release settings must match too; an unavailable commit produces a warning.
 - Every trial the release defines is present, and the package metrics match the per-trial results. Trials that are not `scored` count as 0 in primary means.
-- No trial ended with a scoring error. Each trial's `score_status` in its `run.json` is `grading_error` when grading failed, or `infra_error` when the environment, LLM API, or MCP failed. Resume the run to retry `infra_error` trials; for `grading_error`, repair the grading inputs and regrade (see [trial `score_status`](root-cause-evaluation.md#trial-score_status)).
+- No trial ended with a scoring error. Each trial's `score_status` in its `run.json` is `grading_error` when grading failed, or `infra_error` when the environment, LLM API, or MCP failed. Rerun completed `infra_error` trials as described in [Rerun trials with `infra_error`](../operations/cli-reference.md#rerun-infra-error-trials); for `grading_error`, repair the grading inputs and regrade (see [trial `score_status`](root-cause-evaluation.md#trial-score_status)).
 - Each trial's transcript records model or tool activity, and harness flags meet the [per-flag rate limits](#error_run_validity).
 - The trajectories package has the required per-trial files and the same trial set.
 - Package text contains no secrets or absolute paths.
@@ -256,7 +256,7 @@ uv run nika eval metrics --result_dir results/my-run
 
 ### `ERROR_INFRA_ERROR`
 
-Some trials still have `score_status=infra_error` after the run's retries. Resume the run until none remain.
+Some completed trials still have `score_status=infra_error` after the run's retries. A plain `--resume` reruns them only while another selected trial is pending; follow [Rerun trials with `infra_error`](../operations/cli-reference.md#rerun-infra-error-trials) to replace them.
 
 ### `ERROR_RUN_VALIDITY`
 

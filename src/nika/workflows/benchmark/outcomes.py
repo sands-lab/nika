@@ -1,32 +1,8 @@
-"""Trial outcome vocabulary and failure classification.
+"""Classify trial failures for scoring, retries, and resume.
 
-Counted outcomes (``success``, ``agent_failed``) are finished slots that
-``--resume`` keeps and that enter leaderboard / eval averages. ``agent_failed``
-scores as 0.0 — the agent ran its budget or returned without a submission.
-
-``endpoint_failed`` is *not* counted: the LLM/API endpoint (or equivalent
-HTTP transport to the model provider) was unreachable, timed out, rate-limited,
-or returned a server error. Resume cleans and retries those slots so a dead
-vLLM/OpenAI URL does not permanently score as model failure.
-
-This is *not* about the network lab under test (Containerlab/Kathara).
-
-``infra_failed`` is also *not* counted: NIKA or the host failed after ground
-truth was written but before the agent demonstrably started (sandbox CLI
-missing, MCP gateway bind/URL failure, session store I/O, worker killed during
-agent setup). The agent never got a turn, so the slot is retried like
-``endpoint_failed``. A failure counts as ``agent_failed`` only when the session
-log shows ``agent_start`` *and* the trajectory holds at least one model/tool
-event (see :func:`agent_demonstrably_started`).
-
-Case wall-clock kills (``--case-timeout``) default to ``agent_failed``, but when
-the session was killed mid-LLM call and most of the budget was spent inside LLM
-calls (including the in-flight request), they classify as ``endpoint_failed``
-so a hung / retrying model endpoint does not permanently score as capability.
-Likewise, an agent CLI that stalls waiting for a model response, exhausts
-its API retries, or is handed an unusable model response (Claude Code ending a
-run on ``stop_reason: tool_use`` with no tool call and no text) is
-``endpoint_failed`` (see :func:`trace_shows_endpoint_failure`).
+Counted outcomes are ``success`` and ``agent_failed``. A failed agent trial
+scores zero. Model endpoint and infrastructure failures leave the trial
+incomplete so retry passes and ``--resume`` can run it again.
 """
 
 from __future__ import annotations
@@ -126,15 +102,48 @@ _ENDPOINT_MESSAGE_RE = re.compile(
 # Statuses agent CLIs retry; exhausting those retries is an endpoint failure.
 _RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504, 529})
 
-_MISSING_SUBMISSION_RE = re.compile(
-    r"without writing required submission",
+_MISSING_SUBMISSION_PREFIX = "Agent completed without writing required submission:"
+_NO_REPORT_RE = re.compile(
+    r"^ERROR: (?:diagnosis|submission) phase (?:produced no output|"
+    r"produced an empty report|reached max_steps\b[^\n]*without an assistant report)"
+)
+# The model rejected the agent's own context: the agent's harness owns the
+# outcome (Claude SDK ``is_error`` result "Prompt is too long", OpenAI
+# ``context_length_exceeded``, vLLM "maximum context length", and similar).
+_CONTEXT_OVERFLOW_RE = re.compile(
+    r"prompt is too long"
+    r"|context[_ ]length[_ ]exceeded"
+    r"|maximum context length"
+    r"|exceeds? (?:the )?(?:model'?s? )?context (?:window|length)"
+    r"|input is too long",
+    re.IGNORECASE,
+)
+# OpenAI-compatible servers (vLLM) report the requested completion budget next
+# to the context limit. A budget that fills the window by itself is an operator
+# ``max_tokens`` misconfiguration, which no agent context could avoid.
+_COMPLETION_BUDGET_RE = re.compile(
+    r"maximum context length is (?P<limit>\d+) tokens\. However, you requested "
+    r"\d+ tokens \(\d+ in the messages, (?P<budget>\d+) in the completion\)"
+    r"|'?max_(?:completion_)?tokens'?(?: or '?max_completion_tokens'?)? is too "
+    r"large: (?P<budget2>\d+)\. This model's maximum context length is "
+    r"(?P<limit2>\d+) tokens",
     re.IGNORECASE,
 )
 _CASE_TIMEOUT_RE = re.compile(
-    r"case exceeded --case-timeout|agent run exceeded agent\.timeout_sec",
+    r"^(?:\[[^\n]+\] )?case exceeded --case-timeout\b"
+    r"|^Agent (?:run|observation) exceeded agent\.timeout_sec\b",
     re.IGNORECASE,
 )
-_WORKER_EXIT_RE = re.compile(r"trial worker exited with code (-?\d+)")
+_WORKER_EXIT_RE = re.compile(r"^(?:\[[^\n]+\] )?trial worker exited with code (-?\d+)")
+_AGENT_CLI_EXIT_RE = re.compile(
+    r"^ERROR: (?:diagnosis|submission) phase exited with code (-?\d+)\."
+)
+_SANDBOX_RUNNER_EXIT_RE = re.compile(
+    r"^Agent runner \((?:diagnosis|submission)\) exited with code (-?\d+):"
+)
+_SANDBOX_FAILURE_RE = re.compile(
+    r"\b(?:MCP gateway|sandbox command stream failed)\b", re.IGNORECASE
+)
 
 
 def _iter_exception_chain(exc: BaseException, *, _seen: set[int] | None = None):
@@ -185,7 +194,7 @@ def _iter_jsonl_events(path: Path):
     if not path.is_file():
         return
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return
     # Split on "\n" only: splitlines() also breaks on U+0085/U+2028 inside strings.
@@ -277,13 +286,36 @@ def is_signal_exit_code(code: int | None) -> bool:
     return code is not None and (code < 0 or 128 < code <= 128 + 64)
 
 
-def _killed_by_signal(exc: BaseException) -> bool:
-    for item in _iter_exception_chain(exc):
-        if isinstance(item, SystemExit) and isinstance(item.code, int):
-            if is_signal_exit_code(item.code):
-                return True
-    match = _WORKER_EXIT_RE.search(_exception_text(exc))
-    return match is not None and is_signal_exit_code(int(match.group(1)))
+def _agent_context_overflow(message: str) -> bool:
+    if not _CONTEXT_OVERFLOW_RE.search(message):
+        return False
+    budget = _COMPLETION_BUDGET_RE.search(message)
+    if budget is None:
+        return True
+    limit = int(budget["limit"] or budget["limit2"])
+    return int(budget["budget"] or budget["budget2"]) < limit
+
+
+def _agent_failure_evidence(message: str) -> bool:
+    if _agent_context_overflow(message):
+        return True
+    runner_exit = _SANDBOX_RUNNER_EXIT_RE.match(message)
+    if runner_exit:
+        code = int(runner_exit[1])
+        if code <= 0 or is_signal_exit_code(code):
+            return False
+        # The sandbox transport can also return a nonzero status on disconnect.
+        # Confirm that the Python runner reported its own exception.
+        _, marker, message = message.partition("\nAgent runner failed: ")
+        if not marker:
+            return False
+        if not _AGENT_CLI_EXIT_RE.match(message):
+            return True
+    cli_exit = _AGENT_CLI_EXIT_RE.match(message)
+    if cli_exit:
+        code = int(cli_exit[1])
+        return code > 0 and not is_signal_exit_code(code)
+    return bool(_NO_REPORT_RE.match(message))
 
 
 def case_timeout_endpoint_dominated(
@@ -436,8 +468,8 @@ def _claude_result_without_tool_call(
 def agent_demonstrably_started(session_dir: str | Path) -> bool:
     """True when the agent got a turn: ``agent_start`` plus agent activity.
 
-    Requires the session ``agent_start`` event in ``nika.jsonl`` and at least
-    one model/tool event in ``messages.jsonl``.
+    Requires ``agent_start`` in ``nika.jsonl`` and at least one event from
+    model, tool, or diagnosis activity in ``messages.jsonl``.
     """
     root = Path(session_dir)
     if not any(
@@ -457,29 +489,13 @@ def classify_trial_failure(
     session_dir: str | Path | None = None,
     until: datetime | None = None,
 ) -> FailureOutcome:
-    """Map a post-inject trial exception to a failure outcome.
+    """Count only failures with evidence that the agent owns the outcome.
 
-    * A benchmark engine error → the outcome the engine reported.
-    * With ``session_dir`` and no evidence that the agent started →
-      ``endpoint_failed`` for endpoint signals, else ``infra_failed``
-      (both retryable).
-    * The trajectory shows the agent CLI gave up on the model endpoint (Codex
-      stall while waiting for a response or endpoint ``turn.failed``, Claude
-      Code API retries exhausted or a phantom ``tool_use`` result)
-      → ``endpoint_failed``, even when the run then ends without a submission.
-    * Missing submission after the agent returned → ``agent_failed`` (capability).
-    * Case or agent (``agent.timeout_sec``) wall-clock budget exceeded →
-      ``agent_failed``, unless ``session_dir``
-      shows the kill happened mid-LLM and LLM calls consumed most of the budget
-      → ``endpoint_failed``.
-    * Worker killed by a signal (negative exit code, or ``SystemExit`` 128+N
-      from the SIGTERM handler) while the trace ends inside an LLM call →
-      ``endpoint_failed``. A kill during a tool call stays ``agent_failed``.
-    * LLM/API endpoint / HTTP transport signals → ``endpoint_failed`` (retryable).
-    * Everything else → ``agent_failed``.
+    A worker's exit code says how the worker stopped. The agent's harness
+    reports the agent process exit separately. The worker's last logged error
+    can help identify an endpoint failure but cannot establish an agent exit.
 
-    ``until`` is the case-kill instant used when attributing an in-flight LLM
-    call; defaults to now when omitted.
+    ``until`` is the time used to attribute an in-flight model call on timeout.
     """
     for item in _iter_exception_chain(exc):
         if isinstance(item, EngineError):
@@ -492,30 +508,42 @@ def classify_trial_failure(
         status_path = Path(session_dir) / "schedule-status.json"
         if status_path.is_file():
             try:
-                if json.loads(status_path.read_text()).get("error"):
-                    return INFRA_FAILED
+                status = json.loads(status_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 return INFRA_FAILED
-    if session_dir is not None and not agent_demonstrably_started(session_dir):
-        return ENDPOINT_FAILED if is_endpoint_exception(exc) else INFRA_FAILED
+            if not isinstance(status, dict) or status.get("error"):
+                return INFRA_FAILED
+    message = str(exc)
     if session_dir is not None and trace_shows_endpoint_failure(session_dir):
         return ENDPOINT_FAILED
-    text = _exception_text(exc)
-    if _MISSING_SUBMISSION_RE.search(text):
+    if _SANDBOX_FAILURE_RE.search(message):
+        return INFRA_FAILED
+
+    worker_exit = _WORKER_EXIT_RE.match(message)
+    exit_code = int(worker_exit[1]) if worker_exit else None
+    if isinstance(exc, SystemExit) and isinstance(exc.code, int):
+        exit_code = exc.code
+    if worker_exit or isinstance(exc, SystemExit):
+        if is_signal_exit_code(exit_code):
+            if session_dir is not None and trace_ends_in_llm_call(session_dir):
+                return ENDPOINT_FAILED
+            return INFRA_FAILED
+        if is_endpoint_exception(exc):
+            return ENDPOINT_FAILED
+        return INFRA_FAILED
+
+    if session_dir is not None and not agent_demonstrably_started(session_dir):
+        return ENDPOINT_FAILED if is_endpoint_exception(exc) else INFRA_FAILED
+    if message.startswith(_MISSING_SUBMISSION_PREFIX):
         return "agent_failed"
-    if _CASE_TIMEOUT_RE.search(text):
+    if _CASE_TIMEOUT_RE.match(message):
         if session_dir is not None and case_timeout_endpoint_dominated(
             session_dir, until=until
         ):
             return ENDPOINT_FAILED
         return "agent_failed"
-    if (
-        session_dir is not None
-        and _killed_by_signal(exc)
-        and trace_ends_in_llm_call(session_dir)
-    ):
-        # An external watchdog killed the worker while a model request hung.
-        return ENDPOINT_FAILED
     if is_endpoint_exception(exc):
         return ENDPOINT_FAILED
-    return "agent_failed"
+    if any(_agent_failure_evidence(str(item)) for item in _iter_exception_chain(exc)):
+        return "agent_failed"
+    return INFRA_FAILED
