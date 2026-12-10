@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -9,14 +10,36 @@ from typing import Any
 
 from func_timeout import FunctionTimedOut, func_timeout
 
+EXEC_TIMEOUT_MARKER = "[TIMEOUT]"
+DEVICE_READ_TIMEOUT_MARKER = "NIKA_DEVICE_READ_TIMEOUT"
+DEVICE_READ_TIMEOUT_MESSAGE = (
+    f"{EXEC_TIMEOUT_MARKER} Device command exceeded its ten-second timeout"
+)
+_EXEC_TIMEOUT_OUTPUT = re.compile(
+    rf"^[ \t]*{re.escape(EXEC_TIMEOUT_MARKER)} Command "
+    r"(?:timed out\b|'[\s\S]*?' on '[^'\n]*' exceeded "
+    r"\d+(?:\.\d+)?(?:e[+-]?\d+)?s\.[ \t\r]*$)",
+    re.MULTILINE,
+)
+
+
+def is_timeout_output(output: str) -> bool:
+    """Recognize a timeout message emitted by the runtime."""
+    return bool(_EXEC_TIMEOUT_OUTPUT.search(output)) or any(
+        line.strip() in {DEVICE_READ_TIMEOUT_MARKER, DEVICE_READ_TIMEOUT_MESSAGE}
+        for line in output.splitlines()
+    )
+
 
 def without_shell_history(cmd: str) -> str:
     """Keep runtime commands out of node shell histories.
 
-    vtysh records every ``-c`` command in ``~/.history_frr``; injection and
-    verification commands left there would point at the faulty router.
+    vtysh records every ``-c`` command in ``~/.history_frr`` and bash or ash
+    write ``~/.bash_history`` or ``~/.ash_history``; injection and verification
+    commands left there would point at the faulty router. The variables only
+    redirect history files and do not restrict which commands run.
     """
-    return f"export VTYSH_HISTFILE=/dev/null; {cmd}"
+    return f"export VTYSH_HISTFILE=/dev/null HISTFILE=/dev/null; {cmd}"
 
 
 _FAILURE_LOGS: list[list[dict[str, Any]]] = []
@@ -59,7 +82,7 @@ def exec_with_timeout(
         return func_timeout(timeout, run)
     except FunctionTimedOut:
         note_exec_failure(node, cmd, f"timeout after {timeout}s")
-        return f"[TIMEOUT] Command '{cmd}' on '{node}' exceeded {timeout}s."
+        return f"{EXEC_TIMEOUT_MARKER} Command '{cmd}' on '{node}' exceeded {timeout}s."
 
 
 def _as_text(value: Any) -> str:
