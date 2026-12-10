@@ -1,0 +1,49 @@
+name: NIKA lab setup
+description: Prepare a GitHub-hosted runner for NIKA lab jobs.
+
+inputs:
+  containerlab:
+    description: Install Containerlab and gnmic with the NIKA installer.
+    default: "false"
+  uv-version:
+    description: uv version; pass the workflow's UV_VERSION.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Enable amd64 binfmt (ONOS foreign stage)
+      if: runner.arch == 'ARM64'
+      shell: bash
+      run: docker run --privileged --rm tonistiigi/binfmt --install amd64
+    - name: Load lab kernel modules
+      shell: bash
+      run: |
+        sudo modprobe wireguard || true
+        # Azure GitHub runners often lack vrf.ko; probe create instead of failing.
+        if sudo modprobe vrf 2>/dev/null || sudo ip link add nika_vrf_probe type vrf table 110 2>/dev/null; then
+          sudo ip link del nika_vrf_probe 2>/dev/null || true
+          echo "NIKA_CI_VRF=1" >> "$GITHUB_ENV"
+        else
+          echo "NIKA_CI_VRF=0" >> "$GITHUB_ENV"
+          echo "Linux VRF unavailable on this runner; enterprise_branch VRF cases will skip."
+        fi
+    - uses: astral-sh/setup-uv@v10.1.0
+      with:
+        version: ${{ inputs.uv-version }}
+        enable-cache: true
+    - uses: actions/setup-python@v6
+      with:
+        python-version-file: .python-version
+    - name: Install Containerlab and gnmic
+      if: inputs.containerlab == 'true'
+      shell: bash
+      run: |
+        if ! sudo modprobe -n vrf; then
+          sudo apt-get update
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+        fi
+        ./scripts/install.sh --skip-images
+    - name: Install NIKA (labs)
+      shell: bash
+      run: uv sync --group labs --group dev
