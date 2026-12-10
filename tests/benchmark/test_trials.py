@@ -11,6 +11,7 @@ from unittest.mock import ANY, patch
 
 import pytest
 
+from nika.utils.lifecycle import open_stages
 from nika.workflows.benchmark.candidate_context import row_to_case
 from nika.workflows.benchmark.healthy import HEALTHY_PROBLEM
 from nika.workflows.benchmark.load_config import normalize_benchmark_row
@@ -105,8 +106,11 @@ def _kill_worker_during_tool(*, trial, result_dir, **_kwargs):
         encoding="utf-8",
     )
     (path / "ground_truth.json").write_text("{}", encoding="utf-8")
+    stage = {"stage": "agent", "span_id": "s1", "trial_id": trial.trial_id}
     (path / "nika.jsonl").write_bytes(
         b'{"event":"agent_start"}\n'
+        + json.dumps({"event": "stage_start", "data": stage}).encode()
+        + b"\n"
         + json.dumps({"level": "ERROR", "message": last_error}).encode()
         + b'\n{"message":"\xe2'
     )
@@ -655,6 +659,11 @@ class TestTrialOrchestration:
         assert meta["score_status"] == "infra_error"
         assert not (path / "submission.json").exists()
         assert not (path / "eval_metrics.json").exists()
+        # The runner ends the stage the killed worker left open.
+        assert open_stages(path) == []
+        lines = (path / "nika.jsonl").read_text(errors="replace").splitlines()
+        ends = [json.loads(line) for line in lines if '"stage_end"' in line]
+        assert [row["data"]["status"] for row in ends] == ["error"]
 
         def finish_trial(retried, **_kwargs):
             assert retried.trial_id == trial.trial_id

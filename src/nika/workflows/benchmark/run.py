@@ -45,6 +45,11 @@ from nika.benchmark_engine.protocol import (
     TrialRequest,
 )
 from nika.benchmark_engine.tasks import release_task_rows
+from nika.utils.lifecycle import (
+    LifecycleTrace,
+    close_open_stages,
+    run_id_of,
+)
 from nika.utils.session import Session
 from nika.utils.session_artifacts import (
     RUN_FILENAME,
@@ -404,6 +409,7 @@ def _abort_incomplete_trials(result_root: Path) -> int:
 
 def _mark_session_aborted(session_dir: Path) -> None:
     """Stamp ``run.json`` as aborted after Ctrl+C cleanup (overrides finished)."""
+    close_open_stages(session_dir, "aborted")
 
     def _abort(run_meta: dict[str, Any]) -> None:
         run_meta["status"] = "aborted"
@@ -630,8 +636,14 @@ def _trial_handle(session_id: str, session_dir: Path) -> TrialHandle:
 
 
 def _close_quietly(
-    session_id: str, session_dir: Path, *, status: str = "finished"
+    session_id: str,
+    session_dir: Path,
+    *,
+    trace: LifecycleTrace,
+    status: str = "finished",
 ) -> None:
+    failure: Exception | None = None
+    trace.start("teardown")
     try:
         benchmark_engine().stop_trial(
             _trial_handle(session_id, session_dir), status=status
@@ -639,7 +651,27 @@ def _close_quietly(
     except FileNotFoundError:
         pass  # Already closed (worker cleanup) or never registered.
     except Exception as cleanup_error:  # noqa: BLE001 - best effort
+        failure = cleanup_error
         print(f"WARNING: could not clean up session {session_id}: {cleanup_error}")
+    trace.end("teardown", failure)
+
+
+def _score(
+    session_id: str,
+    session_dir: Path,
+    *,
+    result_dir: str | None,
+    trace: LifecycleTrace,
+    **kwargs: Any,
+) -> None:
+    """``score_trial`` for the trial, inside a ``grade`` stage."""
+    with trace.stage("grade"):
+        score_trial(
+            benchmark_engine(),
+            _trial_handle(session_id, session_dir),
+            result_dir=result_dir,
+            **kwargs,
+        )
 
 
 def _stamp_closed_outcome(
@@ -673,6 +705,7 @@ def _finalize_failed_trial(
     result_dir: str | None,
     error: BaseException,
     outcome: str,
+    trace: LifecycleTrace,
 ) -> None:
     """Close the lab and stamp a post-inject failure outcome with ``score_status``.
 
@@ -683,7 +716,7 @@ def _finalize_failed_trial(
     counted, cleaned on resume — no eval_metrics placeholders for those.
     """
     status = "finished" if outcome == "agent_failed" else "error"
-    _close_quietly(session_id, session_dir, status=status)
+    _close_quietly(session_id, session_dir, status=status, trace=trace)
     _ensure_messages_file(session_dir)
 
     has_submission = has_valid_submission(session_dir)
@@ -712,10 +745,11 @@ def _finalize_failed_trial(
     # Counted finished slots get metrics; retryable error slots do not.
     if status == "finished":
         try:
-            score_trial(
-                benchmark_engine(),
-                _trial_handle(session_id, session_dir),
+            _score(
+                session_id,
+                session_dir,
                 result_dir=result_dir,
+                trace=trace,
                 infra_evidence=score_status == "infra_error",
             )
         except Exception as eval_error:  # noqa: BLE001 - still record failure
@@ -758,6 +792,7 @@ def _finalize_post_inject_failure(
     session_dir: Path,
     result_dir: str | None,
     error: BaseException,
+    trace: LifecycleTrace,
 ) -> str:
     """Finalize a trial that failed after it became ready for the agent.
 
@@ -771,6 +806,7 @@ def _finalize_post_inject_failure(
             session_dir=session_dir,
             result_dir=result_dir,
             agent_error=str(error),
+            trace=trace,
         )
         return "success"
     outcome = classify_trial_failure(error, session_dir=session_dir)
@@ -780,6 +816,7 @@ def _finalize_post_inject_failure(
         result_dir=result_dir,
         error=error,
         outcome=outcome,
+        trace=trace,
     )
     return outcome
 
@@ -789,8 +826,11 @@ def _finalize_timed_out_trial(
     *,
     result_dir: str | None,
     error: BaseException,
+    trace: LifecycleTrace | None = None,
 ) -> None:
     """Finalize a stopped worker's trial if task setup completed."""
+    if trace is None:
+        trace = _trial_trace(trial, result_dir=result_dir, release_meta=None)
     results_root = resolve_results_root(result_dir)
     session_dir = trial_dir(results_root, trial.case_key, trial.trial_index)
     session_id = (
@@ -799,13 +839,14 @@ def _finalize_timed_out_trial(
     if not trial_ready(session_dir):
         # Killed before ``begin`` returned: nothing to score, but undeploy the
         # lab so it cannot overlap the next (possibly exclusive) trial.
-        _close_quietly(session_id, session_dir, status="error")
+        _close_quietly(session_id, session_dir, status="error", trace=trace)
         return
     outcome = _finalize_post_inject_failure(
         session_id=session_id,
         session_dir=session_dir,
         result_dir=result_dir,
         error=error,
+        trace=trace,
     )
     print(f"[{trial.trial_id}] finalized killed trial as {outcome} under {session_dir}")
 
@@ -815,6 +856,7 @@ def _close_and_eval_success(
     session_id: str,
     session_dir: Path,
     result_dir: str | None,
+    trace: LifecycleTrace,
     agent_error: str | None = None,
 ) -> None:
     """Close, stamp ``outcome=success`` ASAP, then write eval metrics.
@@ -822,17 +864,13 @@ def _close_and_eval_success(
     ``agent_error`` records a failure that happened after the submission.
     """
     # A teardown hiccup must not turn a valid submission into agent_failed.
-    _close_quietly(session_id, session_dir)
+    _close_quietly(session_id, session_dir, trace=trace)
     _ensure_messages_file(session_dir)
     _set_trial_outcome(
         session_dir, outcome="success", agent_error=agent_error, score_status="scored"
     )
     try:
-        score_trial(
-            benchmark_engine(),
-            _trial_handle(session_id, session_dir),
-            result_dir=result_dir,
-        )
+        _score(session_id, session_dir, result_dir=result_dir, trace=trace)
     except Exception as eval_error:  # noqa: BLE001 - outcome already stamped
         # Never write -1 placeholders for a success: --resume scores it again.
         print(
@@ -880,6 +918,7 @@ def run_single_case(
     verbose: bool = False,
     progress: BenchmarkProgress | None = None,
     progress_label: str | None = None,
+    trace: LifecycleTrace | None = None,
 ) -> tuple[str, Path]:
     """Run one benchmark case (env → inject → agent → close + metrics).
 
@@ -956,6 +995,7 @@ def run_single_case(
         verbose=verbose,
         progress=progress,
         progress_label=progress_label,
+        trace=trace,
     )
 
 
@@ -978,11 +1018,14 @@ def _run_engine_trial(
     verbose: bool = False,
     progress: BenchmarkProgress | None = None,
     progress_label: str | None = None,
+    trace: LifecycleTrace | None = None,
 ) -> tuple[str, Path]:
     """Run one trial on the benchmark engine (env → inject → agent → score).
 
     *task_fields* name the task in the ``TrialRequest``. *scheduled* tells
     that the task row has a schedule, which the engine must support.
+    *trace* records the lifecycle stages; a batch trial passes the one whose
+    ``setup`` stage it already opened.
     """
 
     def _phase(name: str) -> None:
@@ -1022,8 +1065,22 @@ def _run_engine_trial(
         session_tag=session_tag,
     )
 
+    if trace is None:
+        trace = LifecycleTrace(
+            trial_id=trial_id,
+            run_id=run_id_of(release_meta),
+            setup_mode="fresh",
+            session_dir=predetermined_dir,
+        )
     _phase("deploy")
-    handle = engine.start_trial(request)
+    trace.start("setup")
+    try:
+        handle = engine.start_trial(request)
+    except BaseException as error:
+        trace.end("setup", error)
+        raise
+    trace.attach(handle.trial_path)
+    trace.end("setup")
     session_id = handle.session_id
     session_dir = handle.trial_path
     ready = False
@@ -1032,14 +1089,17 @@ def _run_engine_trial(
     try:
         _stamp_ready(session_id, False)
         _phase("prepare")
-        task = engine.begin(handle)
-        if scheduled and not task.scheduled:
-            raise EngineError("This benchmark engine does not support scheduled tasks")
-        if task.scheduled:
-            from nika.benchmark_engine.schedule import EngineSessionScheduler
+        with trace.stage("prepare"):
+            task = engine.begin(handle)
+            if scheduled and not task.scheduled:
+                raise EngineError(
+                    "This benchmark engine does not support scheduled tasks"
+                )
+            if task.scheduled:
+                from nika.benchmark_engine.schedule import EngineSessionScheduler
 
-            scheduler = EngineSessionScheduler(engine, handle)
-            scheduler.prepare()
+                scheduler = EngineSessionScheduler(engine, handle)
+                scheduler.prepare()
         # Failed-trial triage reads this: the agent got a valid task.
         _stamp_ready(session_id, True)
         ready = True
@@ -1062,6 +1122,7 @@ def _run_engine_trial(
             scheduler.start()
             scheduler.wait_agent_start()
 
+        trace.start("agent")
         try:
             start_agent(
                 agent_type=agent_type,
@@ -1081,10 +1142,14 @@ def _run_engine_trial(
             )
             if scheduler is not None:
                 scheduler.raise_if_failed()
+        except BaseException as error:
+            trace.end("agent", error)
+            raise
         finally:
             if scheduler is not None:
                 owned_scheduler, scheduler = scheduler, None
                 owned_scheduler.close()
+        trace.end("agent")
         _require_submission(session_dir)
 
         _phase("eval")
@@ -1095,13 +1160,16 @@ def _run_engine_trial(
                 session_id=session_id,
                 session_dir=session_dir,
                 result_dir=result_dir,
+                trace=trace,
             )
         else:
-            try:
-                engine.stop_trial(handle)
-            except FileNotFoundError:
-                pass  # Closed by another process while the agent ran.
-            score_trial(engine, handle, result_dir=result_dir)
+            with trace.stage("teardown"):
+                try:
+                    engine.stop_trial(handle)
+                except FileNotFoundError:
+                    pass  # Closed by another process while the agent ran.
+            with trace.stage("grade"):
+                score_trial(engine, handle, result_dir=result_dir)
             _ensure_messages_file(session_dir)
             try:
                 closed = Session().load_closed_session(
@@ -1122,9 +1190,11 @@ def _run_engine_trial(
                 exc.add_note(f"Schedule cleanup failed: {cleanup_error}")
         # Ctrl+C / SystemExit: undeploy the lab, leave the trial incomplete for
         # --resume, and re-raise. Do not count as agent_failed.
+        trace.end_all(exc)
         if _is_user_interrupt(exc):
             try:
-                engine.stop_trial(handle, status="aborted")
+                with trace.stage("teardown"):
+                    engine.stop_trial(handle, status="aborted")
                 _mark_session_aborted(session_dir)
                 print(f"cleaned up interrupted session {session_id} (lab undeployed)")
             except Exception as cleanup_error:  # noqa: BLE001 - best effort
@@ -1144,6 +1214,7 @@ def _run_engine_trial(
                 session_dir=session_dir,
                 result_dir=result_dir,
                 error=exc,
+                trace=trace,
             )
             vprint(
                 verbose or not trial_id,
@@ -1155,7 +1226,7 @@ def _run_engine_trial(
                 raise
             return session_id, session_dir
 
-        _close_quietly(session_id, session_dir, status="error")
+        _close_quietly(session_id, session_dir, status="error", trace=trace)
         vprint(verbose, f"cleaned up failed session {session_id} (lab undeployed)")
 
         def _mark_error(run_meta: dict[str, Any]) -> None:
@@ -1247,19 +1318,43 @@ def _run_trial(
 ) -> None:
     # Runs in-process or as a spawn worker; silence before FastMCP re-import noise.
     quiet_third_party_logging()
-    with _firecracker_trial_scope(trial, agent_type=agent_type, result_dir=result_dir):
-        _run_trial_case(
-            trial,
-            agent_type=agent_type,
-            llm_provider=llm_provider,
-            model=model,
-            max_steps=max_steps,
-            result_dir=result_dir,
-            session_tag=session_tag,
-            release_meta=release_meta,
-            verbose=verbose,
-            progress=progress,
-        )
+    trace = _trial_trace(trial, result_dir=result_dir, release_meta=release_meta)
+    # Restoring a lab image (Firecracker) is part of the trial's setup.
+    trace.start("setup")
+    try:
+        with _firecracker_trial_scope(
+            trial, agent_type=agent_type, result_dir=result_dir
+        ):
+            _run_trial_case(
+                trial,
+                agent_type=agent_type,
+                llm_provider=llm_provider,
+                model=model,
+                max_steps=max_steps,
+                result_dir=result_dir,
+                session_tag=session_tag,
+                release_meta=release_meta,
+                verbose=verbose,
+                progress=progress,
+                trace=trace,
+            )
+    except BaseException as error:
+        trace.end_all(error)
+        raise
+
+
+def _trial_trace(
+    trial: Trial, *, result_dir: str | None, release_meta: dict | None
+) -> LifecycleTrace:
+    """Lifecycle trace written to the batch trial's directory."""
+    return LifecycleTrace(
+        trial_id=trial.trial_id,
+        run_id=run_id_of(release_meta),
+        setup_mode="restore" if firecracker_enabled() else "fresh",
+        session_dir=trial_dir(
+            resolve_results_root(result_dir), trial.case_key, trial.trial_index
+        ),
+    )
 
 
 def _firecracker_trial_scope(trial: Trial, *, agent_type: str, result_dir: str | None):
@@ -1295,6 +1390,7 @@ def _run_trial_case(
     release_meta: dict | None,
     verbose: bool = False,
     progress: BenchmarkProgress | None = None,
+    trace: LifecycleTrace | None = None,
 ) -> None:
     task = trial.task
     if task is not None:
@@ -1328,6 +1424,7 @@ def _run_trial_case(
             verbose=verbose,
             progress=progress,
             progress_label=trial.label if progress is not None else None,
+            trace=trace,
         )
         return
     row = trial.row
@@ -1363,6 +1460,7 @@ def _run_trial_case(
         verbose=verbose,
         progress=progress,
         progress_label=trial.label if progress is not None else None,
+        trace=trace,
     )
 
 
@@ -1451,7 +1549,16 @@ def _run_trial_with_timeout(
             _stop_worker(proc)
             raise KeyboardInterrupt()
         timed_out = proc.is_alive()
+        results_root = resolve_results_root(result_dir)
+        session_dir = trial_dir(results_root, trial.case_key, trial.trial_index)
         if timed_out:
+            if case_timeout > 0:
+                # Before SIGTERM, so the worker sees its running stage ended.
+                close_open_stages(
+                    session_dir,
+                    "timeout",
+                    error=f"case exceeded --case-timeout ({case_timeout}s)",
+                )
             # SIGTERM runs the worker's cleanup (sandbox, gateway, lab).
             _stop_worker(proc)
             if case_timeout <= 0:
@@ -1459,8 +1566,12 @@ def _run_trial_with_timeout(
         exit_code = proc.exitcode
         if not timed_out and exit_code in (0, None):
             return
-        results_root = resolve_results_root(result_dir)
-        session_dir = trial_dir(results_root, trial.case_key, trial.trial_index)
+        # Stages a killed or crashed worker left open.
+        close_open_stages(
+            session_dir,
+            "aborted" if timed_out else "error",
+            error=f"trial worker exited with code {exit_code}",
+        )
         logged = last_session_error(session_dir)
         if timed_out:
             leak_hint = (
@@ -1490,7 +1601,14 @@ def _run_trial_with_timeout(
                     )
                 )
             ):
-                _finalize_timed_out_trial(trial, result_dir=result_dir, error=error)
+                _finalize_timed_out_trial(
+                    trial,
+                    result_dir=result_dir,
+                    error=error,
+                    trace=_trial_trace(
+                        trial, result_dir=result_dir, release_meta=release_meta
+                    ),
+                )
         finally:
             _record_worker_crash(
                 results_root,

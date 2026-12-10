@@ -183,6 +183,40 @@ Run-directory `run.json` records `schema_version: 1` and `provenance.frontend`, 
 
 On resume, the frontend records changed provenance in `provenance_history`; it refuses a different schema version. Leaderboard packaging carries the schema version and provenance into `results/identity.yaml`, and validation rejects unsupported schema versions. Records written before the schema field existed use version 1.
 
+### Lifecycle stages
+
+To measure how long a trial spends on environment setup, injection, the agent, teardown, and scoring, read the `stage_start` and `stage_end` rows of the trial's `nika.jsonl`. The frontend writes these rows around its calls to the engine, so they cover every engine, including pinned release engines. The engine's own events in the same file add finer detail. Each stage times the frontend operation in the table below, not the whole trial. Worker startup, the frontend's bookkeeping between stages, and, with Firecracker execution, releasing the VM copy after `teardown` fall outside every stage, so the stage durations can add up to less than the trial's elapsed time.
+
+| Stage | What it covers |
+| --- | --- |
+| `setup` | `start_trial`: deploying the environment. With Firecracker execution, restoring the trial's VM from its lab image or [case image](../operations/firecracker.md#case-images-optional), plus any image build the trial still has to do; the batch runner builds missing required images before trials start, outside every stage |
+| `prepare` | `begin`: the engine prepares the task. The current engine only prepares the fault timeline here. An engine that injects at startup, such as the release 0.2.0 engine, injects and verifies the fault here; the `duration_ms` of its `failure_injected` and `failure_verified` events in `nika.jsonl` times each step; a multi-fault injection repeats one shared duration on every `failure_injected` row, so count it once |
+| `agent` | The agent run. With the current engine it also covers the fault timeline: an ordinary trial's fault is injected and verified inside this stage, and a Firecracker case-image trial's already injected fault is checked again here |
+| `teardown` | `stop_trial`: closing the trial, its agent gateway, and its environment |
+| `grade` | `score`: the engine scores the submission, and the frontend writes `eval_metrics.json` |
+
+A healthy task has no fault to inject, so neither stage includes injection, and a case-image trial's fault was injected when its image was built. Stage durations cannot isolate injection. For a fault injected during the trial on the current engine, use the trial's `schedule-events.jsonl` ([timing, isolation, and artifacts](../benchmarks/scheduling.md#timing-isolation-and-artifacts)): among the records with the same `event_index` and `occurrence_index` and `operation: start`, the `elapsed` of `applied` minus that of `executing` is the time in seconds from the start of the scheduled operation, which includes the scheduler's own preparation before the fault, to its `applied` record. A later `verified` record marks the presence check. The earlier `dispatched` record also counts queueing. A case-image trial records `restored` instead of `applied`, because its injection happened when the image was built. That build-time injection, including its verification, is `inject_sec` (seconds) in `cases/<key>/case.json` under the Firecracker root, while the image is kept; `<key>` is `data.case` of the trial's `lab_image_restore` row in `nika.jsonl`.
+
+Both rows keep the usual `nika.jsonl` fields (`timestamp`, `level`, `event`, `message`) and put the stage fields in `data`:
+
+| Field | Row | Meaning |
+| --- | --- | --- |
+| `stage` | both | One of the stages above |
+| `span_id` | both | Pairs a `stage_end` with its `stage_start` |
+| `trial_id`, `run_id` | both | The trial (`{task_id}__tNN`) and the benchmark run it belongs to; null for a single task run outside a batch |
+| `setup_mode` | both | `fresh` for a newly deployed environment, `restore` for a Firecracker lab image or case image |
+| `status` | `stage_end` | How the timed operation ended: `ok`, `error`, `timeout` (an agent timeout, a Python `TimeoutError`, or `--case-timeout`), or `aborted` (Ctrl+C, or a trial worker that was stopped). It is not the trial's result: read `outcome` and `score_status` in the trial's `run.json` for that |
+| `error` | `stage_end` | Diagnostic text for a failed stage, such as the exception or the case timeout; may be absent |
+| `duration_ms` | `stage_end`, top level | Stage wall-clock time in milliseconds |
+
+Timestamps use the same UTC clock as `messages.jsonl`, so agent steps can be placed inside the `agent` stage. Stages run one after another and do not overlap. Order rows by `timestamp`, not by position in the file: a single task run outside a batch writes its `setup` rows when `start_trial` returns, so a run whose `start_trial` fails has no stage rows. A failed stage ends at `WARNING` level, so the failure's own `ERROR` row stays the last error in the file. The rows are frontend facts and contain no ground truth. Like the rest of `nika.jsonl`, they are published with leaderboard trajectories.
+
+When a batch trial worker stops early, the batch runner ends the stages it left open:
+
+* **`--case-timeout`:** the runner ends the running stage with `timeout` before it stops the worker. The worker's cleanup inside the interrupted call, before its own `teardown` stage starts, is not in any stage.
+* **Crash or forced stop:** a stage still open after the worker exits ends with `error`, or with `aborted` if the runner stopped the worker.
+* **Runner cleanup:** when the runner then closes a timed-out or crashed trial itself, it adds its own `teardown` stage, which can be the trial's first or a short second one. The runner's Ctrl+C cleanup is not timed. Adding up the `teardown` stages present gives the recorded teardown time; a missing `teardown` stage does not mean that no cleanup ran.
+
 ## Contract versions
 
 Two interface versions serve different readers:
