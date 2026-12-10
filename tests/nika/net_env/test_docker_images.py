@@ -324,3 +324,12 @@ def test_docker_api_uses_digest_without_tag(image, reference):
         (reference,),
     ]
     client.images.pull.assert_called_once_with(reference)
+
+
+def test_prepare_skips_and_prune_keeps_images_only_0_1_0_labs_use() -> None:
+    """Installs skip 0.1.0-only builds; pruning must not delete a deployed one."""
+    from nika.workflows.setup.images import owned_images, runtime_images
+
+    legacy_only = {di.nika_image("pox"), di.nika_image("wireguard")}
+    assert not legacy_only & set(runtime_images())
+    assert legacy_only <= set(owned_images())

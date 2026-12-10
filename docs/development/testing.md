@@ -160,7 +160,7 @@ The command can exit successfully even when the oracle does not solve the task. 
 
 The local preview diffs your checkout against its merge base with the target branch, while Actions uses GitHub's pull request file list and compares changed task files in the test merge with the pull request's base commit. The two can therefore differ when the target branch has moved since you branched.
 
-For example, a change only under `docs/` selects no test jobs, and a change to dependencies, `ci.yml`, or a source path the planner has no rule for selects every standard job. *Standard jobs* are the jobs and images that a full run selects. The dedicated `nika/pox` image job is not one of them: that image serves only the 0.1.0 SDN environments, so the job runs only for changes to 0.1.0 compatibility files; the 0.1.0 rule in [`tests/ci/plan.py`](../../tests/ci/plan.py) lists the paths.
+For example, a change only under `docs/` selects no test jobs, and a change to dependencies, `ci.yml`, or a source path the planner has no rule for selects every standard job. *Standard jobs* are the jobs and images that a full run selects. The image jobs for `nika/pox` and `nika/wireguard` are not among them: those images serve only the 0.1.0 environments, so their jobs run only for changes to 0.1.0 compatibility files; the 0.1.0 rule in [`tests/ci/plan.py`](../../tests/ci/plan.py) lists the paths.
 
 Changed failure modules, changed failure tasks under `benchmark/working/` (pull requests only), shared failure code, and some environment changes request failure checks; [`tests/ci/plan.py`](../../tests/ci/plan.py) holds the full mapping, and the preview shows what your change requests. Most environment changes select light startups or mock-agent pipelines; some rules request a representative failure check instead, such as `link_flap` on `isp_abilene` for changes to ISP environment or topology source code, or on `k8s_lab` for shared Kubernetes code. The run summary shows what your change selected; test other affected environments locally. 0.1.0 compatibility failures request no checks.
 
@@ -183,7 +183,7 @@ The run summary lists the planned pairs, failures for which the planner found no
 | Event | Jobs | Architectures |
 | --- | --- | --- |
 | Pull request | Jobs selected by the planner | amd64; arm64 too when the pull request changes Kathará image build files, the installer, `.env.example`, dependencies, the Python version, `ci.yml`, or anything under `.github/actions/`; the planner preview shows the selection for your change |
-| Push to `main` or `dev` | Every standard job, including requested `link_down` failure checks on `dc_clos` and `min3clos`, plus checks the pushed changes select, such as the `nika/pox` image job (a push that creates the branch has no changed paths and runs the standard jobs only) | amd64 and arm64 |
+| Push to `main` or `dev` | Every standard job, including requested `link_down` failure checks on `dc_clos` and `min3clos`, plus checks the pushed changes select, such as the `nika/pox` and `nika/wireguard` image jobs (a push that creates the branch has no changed paths and runs the standard jobs only) | amd64 and arm64 |
 | Manual run | Every standard job, including those `link_down` failure checks | amd64 and arm64 |
 
 Unit and contract tests, failure checks, published-engine checks, and the SDN engine run on amd64 only. For why the SDN engine stays on amd64, see the [maintainer decision](https://github.com/sands-lab/nika/issues/309#issuecomment-6624618475). A pull request that changes dependencies, `ci.yml`, or another path that selects every standard job also requests these `link_down` checks; changed tasks come first under the planner's check limit, so the run summary shows which were scheduled.
@@ -202,19 +202,24 @@ Documentation review and submission review use separate GitHub Actions runner re
 
 The documentation fallback needs Python 3.10 or later and at least one reviewer CLI logged in with a subscription for the runner user. It tries Codex CLI, then Claude Code (`claude`), then Antigravity CLI (`agy`), and moves to the next when the current one is not installed or reports exhausted quota or credits. Any other reviewer failure fails the review. If you install Codex, run `codex --no-daemon exec --help` to check its support and update Codex if it rejects the option, and on Linux install the [Codex sandbox prerequisites](https://developers.openai.com/codex/concepts/sandboxing#prerequisites), including `bubblewrap`.
 
-Configure each runner in `~/.local/share/nika/github-runners/<instance>` using GitHub's runner registration instructions. Audit registrations use `--no-default-labels --labels nika-audit` so ordinary self-hosted jobs cannot select them. Keep registration credentials outside the repository. Install Git, Python 3, `uv`, and GitHub CLI for the runner user. Audit runners also need Codex CLI; run `codex login status` to check model access, and authenticate GitHub CLI for audit proposal publication. The documentation runner needs the reviewer CLIs described above. Both audit registrations need the auditor's dependencies; the workflow installs its selected NIKA checkout. Model access and repository secrets remain separate from runner registration.
+Choose a runner user and a runner root on the host's local disk that the user owns, for example `/srv/nika`. Keep the root off network-mounted home directories: runner work directories, tool caches, and reviewer CLI state grow with every job. The service sets the user's `HOME` to `<root>/home`, so log the reviewer CLIs and GitHub CLI in with that `HOME`.
 
-Use the shared [systemd user service](../../config/systemd/nika-github-runner@.service) for all instances:
+Configure each runner in `<root>/github-runners/<instance>` using GitHub's runner registration instructions. Audit registrations use `--no-default-labels --labels nika-audit` so ordinary self-hosted jobs cannot select them. Keep registration credentials outside the repository. Install Git, Python 3, `uv`, and GitHub CLI for the runner user. Audit runners also need Codex CLI; run `codex login status` to check model access, and authenticate GitHub CLI for audit proposal publication. The documentation runner needs the reviewer CLIs described above. Both audit registrations need the auditor's dependencies; the workflow installs its selected NIKA checkout. Model access and repository secrets remain separate from runner registration.
+
+Install the shared [systemd service template](../../config/systemd/nika-github-runner@.service) for all instances. It runs as a system service, so the runners start at boot without a login session:
 
 ```shell
-install -Dm644 config/systemd/nika-github-runner@.service \
-  ~/.config/systemd/user/nika-github-runner@.service
-systemctl --user daemon-reload
-systemctl --user enable --now nika-github-runner@docs-review.service \
+RUNNER_USER=nika-runner  # the account you chose
+RUNNER_ROOT=/srv/nika    # a local-disk directory that account owns
+sed -e "s|@RUNNER_USER@|$RUNNER_USER|g" -e "s|@RUNNER_ROOT@|$RUNNER_ROOT|g" \
+  config/systemd/nika-github-runner@.service |
+  sudo tee /etc/systemd/system/nika-github-runner@.service >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable --now nika-github-runner@docs-review.service \
   nika-github-runner@nika-audit.service nika-github-runner@leaderboard-audit.service
 ```
 
-Enable user lingering with `loginctl enable-linger <user>` if these services must survive logout. Inspect an instance with `systemctl --user status nika-github-runner@<instance>` and `journalctl --user -u nika-github-runner@<instance>`. Before moving a registration, wait for its current job to finish and stop its service. Verify the replacement with a real workflow before removing the old registration and service. A repository-scoped runner accepts jobs only from its registered repository, including jobs in a reusable workflow called by that repository.
+If a reviewer CLI is installed outside `<root>/home/.local/bin`, `/usr/local/bin`, `/usr/bin`, and `/bin`, set a complete `PATH` line in `<root>/github-runner.env`, such as `PATH=/opt/codex/bin:/srv/nika/home/.local/bin:/usr/local/bin:/usr/bin:/bin` with your runner root; it replaces the template's `PATH`. Restart an instance after its current job finishes to apply the change. Inspect an instance with `systemctl status nika-github-runner@<instance>` and `journalctl -u nika-github-runner@<instance>`. Before moving a registration, wait for its current job to finish and stop its service. Verify the replacement with a real workflow before removing the old registration and service. A repository-scoped runner accepts jobs only from its registered repository, including jobs in a reusable workflow called by that repository.
 
 ### Run leaderboard submission audits
 

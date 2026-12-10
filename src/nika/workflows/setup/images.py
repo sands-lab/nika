@@ -86,7 +86,7 @@ def runtime_images() -> list[str]:
     )
     from nika.workflows.benchmark.release import collect_images_for_scenarios
 
-    images = set(NIKA_IMAGE_DOCKERFILES)
+    images: set[str] = set()
     # k8s lab constructors stage Helm charts; their host images are static.
     # Licensed vendor images are prepared by install.sh --with-vendor-images.
     images.update(
@@ -101,7 +101,18 @@ def runtime_images() -> list[str]:
     for scenario in K8S_SCENARIOS:
         images.update(host_images_for_scenario(scenario))
     images.update({SRL_IMAGE, LINUX_IMAGE})
+    # Failures and runtime helpers deploy the remaining local builds. Images
+    # that only the restored 0.1.0 labs use are built when such a lab deploys.
+    images.update(set(NIKA_IMAGE_DOCKERFILES) - _legacy_only_images(images))
     return sorted(images)
+
+
+def _legacy_only_images(current: set[str]) -> set[str]:
+    """Images the restored 0.1.0 labs deploy and no current scenario does."""
+    from nika.net_env.net_env_pool import legacy_010_specs
+    from nika.workflows.benchmark.release import collect_images_for_scenarios
+
+    return set(collect_images_for_scenarios(set(legacy_010_specs()))) - current
 
 
 def build_parent_images() -> list[str]:
@@ -124,7 +135,8 @@ def owned_images() -> list[str]:
     from nika.net_env.utils.sonic.common import SOURCE_IMAGE as SONIC_SOURCE_IMAGE
     from nika.validation.batfish.service import BATFISH_IMAGE
 
-    images = set(runtime_images()) | set(build_parent_images())
+    images = set(runtime_images()) | set(NIKA_IMAGE_DOCKERFILES)
+    images.update(build_parent_images())
     images.update(
         {
             ROUTEROS_IMAGE,
