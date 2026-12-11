@@ -114,7 +114,7 @@ CORE_E2E_CASES = (
             sleep_after_inject_sec=30,
         )
         for scenario, host in (
-            ("dc_clos", "super_spine_router_0"),
+            ("dc_clos", "leaf_1"),
             ("campus_lan", "router_dist_1_1"),
         )
     ),

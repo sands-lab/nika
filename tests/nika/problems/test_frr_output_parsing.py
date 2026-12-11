@@ -5,6 +5,8 @@ import pytest
 from nika.problems.routing_control_plane.bgp import bgp_neighbors_by_instance
 from nika.problems.support.ospf import router_lsa_origins
 from nika.problems.routing_control_plane.isis import _hello_authentication
+from nika.problems.routing_control_plane.ospf import ospf_area_prefixes
+from nika.problems.support.frr import frr_config_without_housekeeping
 from nika.problems.routing_control_plane.vrf import _frr_imports
 
 pytestmark = pytest.mark.unit
@@ -128,3 +130,35 @@ exit
     assert _frr_imports(config, "vrf_corp") == {"default", "vrf_server"}
     assert _frr_imports(config, "vrf_server") == {"vrf_guest", "vrf_corp"}
     assert _frr_imports(config, "vrf_guest") == set()
+
+
+def test_ospf_area_prefixes_reads_both_binding_styles():
+    network_style = "router ospf\n network 10.0.0.0/31 area 0.0.0.0\nexit\n"
+    interface_style = (
+        "interface eth0\n ip address 172.16.0.6/31\n!\n"
+        "interface eth1\n ip address 10.1.1.1/24\n!\n"
+        "router ospf\nexit\n!\n"
+        "interface eth0\n ip ospf area 0.0.0.0\n!\n"
+        "interface eth1\n ip ospf area 0.0.0.1\n!\n"
+    )
+    assert ospf_area_prefixes(network_style) == [("10.0.0.0/31", "0.0.0.0")]
+    assert ospf_area_prefixes(interface_style) == [
+        ("172.16.0.6/31", "0.0.0.0"),
+        ("10.1.1.0/24", "0.0.0.1"),
+    ]
+
+
+def test_config_comparison_ignores_change_window_edits():
+    before = "interface eth0\n ip address 10.0.0.1/31\n!\nip prefix-list P seq 5 permit 10.0.0.0/8\n"
+    after = (
+        "interface eth0\n description uplink\n ip address 10.0.0.1/31\n!\n"
+        "ip prefix-list P seq 5 permit 10.0.0.0/8\n"
+        "ip prefix-list REF-DOCUMENTATION seq 15 permit 203.0.113.0/24\n"
+    )
+    changed = after.replace("seq 5 permit 10.0.0.0/8", "seq 5 deny 10.0.0.0/8")
+    assert frr_config_without_housekeeping(before) == frr_config_without_housekeeping(
+        after
+    )
+    assert frr_config_without_housekeeping(before) != frr_config_without_housekeeping(
+        changed
+    )

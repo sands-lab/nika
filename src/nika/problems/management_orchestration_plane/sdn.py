@@ -373,11 +373,8 @@ class SDNControllerCrash(ProblemBase):
                     f"Check the controller session of {switch}.",
                     _disconnected(ONOS_OF_PORT_DEFAULT),
                 ),
-                onos(
-                    "/onos/v1/devices",
-                    "Query the controller's device inventory over REST.",
-                    contains(r'"summary":\s*\{\}', "the ONOS REST API returns nothing"),
-                ),
+                # No REST query: with the controller gone it can only fail, and
+                # the listener step below shows that REST port 8181 is closed.
                 shell(
                     host,
                     "if out=$(ps -eo pid,stat,args 2>&1); then "

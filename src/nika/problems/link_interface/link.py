@@ -264,10 +264,11 @@ def _loss_runs(output: str) -> list[int]:
     return runs
 
 
+# Rerouting around a redundant link can shorten each outage to a few probes.
 _ON_OFF_LOSS = Check(
-    "probes are lost in at least two separate bursts of 3+ consecutive probes "
-    "while the probes between bursts get replies (on/off outages)",
-    lambda out: sum(run >= 3 for run in _loss_runs(out)) >= 2,
+    "probes are lost in at least two separate bursts while the probes between "
+    "bursts get replies (on/off outages)",
+    lambda out: len(_loss_runs(out)) >= 2,
 )
 
 
@@ -682,7 +683,12 @@ class LinkFlap(ProblemBase):
         period = params.down_time + params.up_time
         state_seconds = max(8, 2 * period)
         probe_seconds = max(12, 3 * period)
-        if native_router_profile(self.net_env, host) or srl_cli(self.net_env, host):
+        # Kathara flaps take the carrier down, as native and SR Linux ports show.
+        if (
+            self.lab_backend == "kathara"
+            or native_router_profile(self.net_env, host)
+            or srl_cli(self.net_env, host)
+        ):
             for up in (True, False):
                 steps.append(
                     carrier_read(
@@ -709,17 +715,6 @@ class LinkFlap(ProblemBase):
                     ),
                     evidence=True,
                     timeout=state_seconds + 10,
-                )
-            )
-        else:
-            steps.append(
-                carrier_read(
-                    self.net_env,
-                    host,
-                    intf,
-                    up=True,
-                    purpose=f"Confirm {host}:{intf} itself is up, so the outages are not a "
-                    "persistently down port.",
                 )
             )
         src = params.symptom_host or params.observer_device

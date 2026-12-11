@@ -9,7 +9,7 @@ import re
 from nika.net_env.native_routers import router_sketches
 from nika.net_env.verify import ping_stats
 from nika.problems.base import build_verify_result
-from nika.problems.routing_control_plane.ospf import ospf_networks
+from nika.problems.routing_control_plane.ospf import ospf_area_prefixes
 from nika.problems.support.benchmark_targets import hosts_behind_router
 from nika.problems.support.polling import wait_until
 from nika.problems.support.router_ops import native_fault_ops
@@ -25,7 +25,7 @@ def _probe_ends(problem, branch, abr):
     backbone = {
         ipaddress.IPv4Network(prefix)
         for config, _ in sketches.values()
-        for prefix, area in ospf_networks(config)
+        for prefix, area in ospf_area_prefixes(config)
         if area in {"0", "0.0.0.0"}
     }
     src = None

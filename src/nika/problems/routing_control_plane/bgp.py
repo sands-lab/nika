@@ -1373,7 +1373,7 @@ class BGPMissingAdvertise(ProblemBase):
                         all_of(
                             contains(r"BGP table version", "the BGP table is listed"),
                             lacks(
-                                r"^\*>\s*\S+\s+0\.0\.0\.0\s",
+                                r"^\s*\*>\s*\S+\s+0\.0\.0\.0[\s(]",
                                 f"{host} originates no route into BGP",
                             ),
                         ),
@@ -3351,7 +3351,9 @@ class BGPMaxPrefixExceeded(ProblemBase):
             limit = match.group(1) if match else "0"
             # Count the routes the peer originates itself (next hop 0.0.0.0).
             command = (
-                "n=$(vtysh -c 'show bgp ipv4 unicast' | grep -cE ' 0\\.0\\.0\\.0 '); "
+                # FRR may print the next hop as 0.0.0.0(<hostname>).
+                "n=$(vtysh -c 'show bgp ipv4 unicast' | grep -E ' 0\\.0\\.0\\.0[ (]' "
+                "| grep -oE '[0-9.]+/[0-9]+' | sort -u | wc -l); "
                 f'echo "originated=$n receiver_limit={limit}"; '
                 f'[ "$n" -gt {limit} ] && echo EXCEEDS_LIMIT || true'
             )

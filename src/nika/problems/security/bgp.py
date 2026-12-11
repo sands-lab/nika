@@ -102,7 +102,8 @@ def _bgp_paths(output: str) -> list[tuple[str, bool]]:
             origin = f"AS{as_path[-1]}"
         else:
             originator = re.search(r"Originator: ([\d.]+)", block)
-            hop = lines[1].split()[0] if lines[1].split() else ""
+            # FRR may print the next hop as ``<address>(<hostname>)``.
+            hop = lines[1].split()[0].split("(")[0] if lines[1].split() else ""
             origin = originator.group(1) if originator else hop
         best = bool(re.search(r"^\s+Origin [^\n]*\bbest\b", block, re.M))
         paths.append((origin, best))
@@ -320,7 +321,7 @@ class BGPHijacking(ProblemBase):
                         f"{hijacker} sources {prefix} as its best path",
                     ),
                     contains(
-                        r"Advertised to (?:non peer-group )?peers:\n\s+\d",
+                        r"Advertised to (?:non peer-group )?peers:\n\s+\S",
                         f"{hijacker} advertises it to its peers",
                     ),
                     *owner_seen,
