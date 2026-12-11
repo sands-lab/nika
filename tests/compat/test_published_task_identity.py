@@ -12,6 +12,7 @@ from nika.problems.rca.materialize import (
 )
 from nika.workflows.agent.submission import fault_candidates
 from nika.workflows.benchmark.load_config import read_benchmark_document
+from nika.workflows.benchmark.migrate import materialize_case
 from nika.workflows.benchmark.release import load_release
 
 pytestmark = pytest.mark.contract
@@ -39,6 +40,16 @@ def test_published_task_identity_and_ontology(version, split):
     }
     assert ontology["frr_service_down"] == "FRR routing daemon is unavailable."
     assert "routing_service_down" not in ontology
+
+
+@pytest.mark.parametrize("split", ["dev", "test"])
+def test_0_2_0_rows_recompute_their_ground_truth(split):
+    env_cache: dict = {}
+    for row in load_release("0.2.0", split=split).cases:
+        truth = materialize_case(row, env_cache=env_cache, release="0.2.0")
+        assert_root_causes_match(
+            {"root_causes": truth["root_causes"]}, row["root_causes"]
+        )
 
 
 def test_current_routing_service_candidates():

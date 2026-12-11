@@ -865,10 +865,26 @@ def test_load_balancer_overload_inject_params_target_campus_lan_vip() -> None:
     assert params["client_host"] not in load_hosts
 
 
-def test_dns_lookup_latency_pins_probe_resolver() -> None:
-    dc = resolve_inject_params("dns_lookup_latency", "dc_clos", "l", seed=42)
+@pytest.mark.parametrize(
+    "options", [None, {"backend": "containerlab", "device_profile": "sonic"}]
+)
+def test_dns_lookup_latency_pins_probe_resolver(options) -> None:
+    dc = resolve_inject_params(
+        "dns_lookup_latency", "dc_clos", "l", seed=42, isp_options=options
+    )
     assert dc["host_name"] == "web_1"
-    assert enumerate_inject_params("dns_lookup_latency", "dc_clos", "l") == [dc]
+    assert enumerate_inject_params(
+        "dns_lookup_latency", "dc_clos", "l", isp_options=options
+    ) == [dc]
+    from nika.workflows.benchmark.generate import build_failure_cases
+
+    cases, _ = build_failure_cases(
+        problem="dns_service_down",
+        scenario="dc_clos",
+        topo_size="l",
+        isp_options=options,
+    )
+    assert [case["inject"] for case in cases] == [{"host_name": "web_1"}]
     campus = resolve_inject_params("dns_lookup_latency", "campus_lan", "m", seed=42)
     assert campus["host_name"] == "dns_server"
 

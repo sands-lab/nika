@@ -228,7 +228,8 @@ class DNSLookupLatency(ProblemBase):
                     "grep -E '^nameserver' /etc/resolv.conf; " + probes(),
                     f"Time three lookups of {name} from {client} through its resolver.",
                     Check(
-                        "Recursive lookups match the fast authoritative answer and have a slow median response.",
+                        "Recursive lookups match the fast authoritative answer "
+                        f"and their median takes at least {slow_ms:.0f} ms.",
                         slow_answer,
                     ),
                     evidence=True,
@@ -256,6 +257,13 @@ class DNSLookupLatency(ProblemBase):
                             for ms in re.findall(r"time=([\d.]+) ms", output)
                         ),
                     ),
+                    evidence=True,
+                ),
+                shell(
+                    dns,
+                    f"dig +norecurse +time=3 +tries=1 @127.0.0.1 {shlex.quote(name)}",
+                    "Compare the recursive lookup with a direct authoritative query.",
+                    fast_answer(name, slow_ms),
                     evidence=True,
                 ),
                 shell(

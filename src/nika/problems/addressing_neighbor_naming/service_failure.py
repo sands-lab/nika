@@ -86,6 +86,10 @@ class DNSServiceDown(ProblemBase):
     def benchmark_inject_params(cls, ctx):
         return {"host_name": ctx.dns0}
 
+    @classmethod
+    def benchmark_node_targets(cls, ctx, targets):
+        return [host for host in targets if host in ctx.servers.get("dns", ())]
+
     def __init__(self, scenario_name: str | None, **kwargs):
         super().__init__(scenario_name, **kwargs)
         self.service_name = "named"

@@ -34,15 +34,12 @@ def _scenario_override(
         from nika.problems.compat.v010.dns_latency import DNSLookupLatency
 
         return DNSLookupLatency
-    if (
-        problem_name == "device_forwarding_packet_corruption"
-        and release in PUBLISHED_RELEASES
-    ):
-        from nika.problems.compat.attribution import (
-            PublishedDeviceForwardingPacketCorruption,
-        )
+    if release in PUBLISHED_RELEASES:
+        from nika.problems.compat.attribution import PUBLISHED_ATTRIBUTION
 
-        return PublishedDeviceForwardingPacketCorruption
+        published = PUBLISHED_ATTRIBUTION.get(problem_name)
+        if published is not None:
+            return published
     if not scenario_name:
         return None
     from nika.problems.compat.v010 import (

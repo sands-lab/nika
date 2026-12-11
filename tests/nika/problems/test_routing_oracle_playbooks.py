@@ -83,7 +83,7 @@ def _evidence(playbook, outputs):
                 if step.evidence:
                     evidence.append(False)
                 continue
-        passed = step.expect(output) if step.expect else None
+        passed = step.expect(output, saved) if step.expect else None
         if step.evidence:
             evidence.append(passed)
         if step.save_as:

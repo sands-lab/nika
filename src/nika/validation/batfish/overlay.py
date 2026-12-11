@@ -47,6 +47,7 @@ def project_vrf_imports(config: str) -> tuple[str, set[str]]:
     VRF-local tables and reverse imports are outside this projection.
     """
     vrfs = set(_VRF.findall(config))
+    imported = {v for v in _IMPORT.findall(_VRF_BGP.sub("", config)) if v != "default"}
     for match in _VRF_BGP.finditer(config):
         body = {
             line.strip()
@@ -57,6 +58,7 @@ def project_vrf_imports(config: str) -> tuple[str, set[str]]:
             "address-family ipv4 unicast",
             "redistribute connected",
             "import vrf default",
+            *(f"import vrf {name}" for name in imported),
             "exit-address-family",
             "no bgp ebgp-requires-policy",
         }
@@ -66,7 +68,6 @@ def project_vrf_imports(config: str) -> tuple[str, set[str]]:
             - allowed
         ):
             raise ValueError(f"Unsupported VRF BGP instance {match[1]}")
-    imported = {v for v in _IMPORT.findall(config) if v != "default"}
     if not imported <= vrfs:
         raise ValueError("Default BGP imports an undeclared VRF")
     config = _VRF_BGP.sub("", config)

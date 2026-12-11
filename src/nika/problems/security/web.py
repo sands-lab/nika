@@ -206,7 +206,7 @@ class WebDoS(ProblemBase):
         self._baseline: dict[str, Any] | None = None
 
     def root_cause_resources(self, params: WebDoSParams):
-        return [node_resource(params.host_name)]
+        return [node_resource(params.attacker_device)]
 
     def _probe_url(self, params: WebDoSParams, target_ip: str) -> str:
         return params.probe_url or f"http://{target_ip}/"

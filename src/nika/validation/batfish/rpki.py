@@ -91,3 +91,17 @@ def project_frr_rpki(config, slurm, *, cache):
         )
         config = config.replace(old, replacement, 1)
     return "\n".join(definitions) + "\n!\n" + config
+
+
+def project_router_rpki(env, name, config):
+    """Apply the router's configured cache and the lab's concrete RTR assertions."""
+    if not getattr(env, "rpki", False):
+        return config
+    node = next(node for node in env.bgp_plan.nodes if node.device_name == name)
+    if not node.rpki_cache:
+        return config
+    import json
+
+    machine = env.bgp_plan.inventory["rpki_rtr"]["machine"]
+    assertions = json.loads(env.lab.machines[machine].fs.readtext("tmp/slurm.json"))
+    return project_frr_rpki(config, assertions, cache=node.rpki_cache)

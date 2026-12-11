@@ -20,8 +20,10 @@ from nika.problems.support.oracle import (
     OracleStep,
     all_of,
     contains,
-    iface_down,
-    iface_state,
+    carrier_read,
+    router_cli,
+    srl_cli,
+    interface_read,
     lacks,
     shell,
 )
@@ -36,7 +38,7 @@ from nika.problems.rca.inventory import (
 from nika.problems.support.tbf import tbf_shape
 from nika.problems.support.recovery import checked_exec
 from nika.problems.support.polling import wait_until
-from nika.problems.support.router_ops import native_fault_ops
+from nika.problems.support.router_ops import native_fault_ops, native_router_profile
 from nika.problems.support.benchmark_targets import (
     CARRIER_FLAP_UP_SEC,
     endpoint_target,
@@ -208,7 +210,12 @@ def _probe_ends(net_env, node: str, intf: str) -> tuple[str, tuple[str, str]] | 
     if peer is None:
         return None
     src, target = None, None
-    if is_ip_node(net_env, node) and is_ip_node(net_env, peer[0]):
+    if all(
+        is_ip_node(net_env, host)
+        and native_router_profile(net_env, host) is None
+        and not srl_cli(net_env, host)
+        for host in (node, peer[0])
+    ):
         src, target = node, peer
     elif _single_homed(net_env, node):
         remote = _remote_host(net_env, {node, peer[0]})
@@ -436,16 +443,25 @@ class LinkFailure(ProblemBase):
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
         host = params.host_name
         steps = [
-            shell(
+            carrier_read(
+                self.net_env,
                 host,
-                "ip -br link; ip route",
-                f"List interface states and routes on {host}, an endpoint of the unreachable paths.",
-            ),
-            iface_down(host, intf),
+                intf,
+                up=False,
+                purpose=f"Check carrier on {host}:{intf}.",
+            )
         ]
         peer = self._peer_endpoint(host, intf)
         if peer is not None:
-            steps.append(iface_down(*peer, evidence=False))
+            steps.append(
+                carrier_read(
+                    self.net_env,
+                    *peer,
+                    up=False,
+                    purpose=f"Check carrier on {peer[0]}:{peer[1]}.",
+                    evidence=False,
+                )
+            )
         return OraclePlaybook(
             finding=f"The link on {host}:{intf} has no carrier, so every path across it is cut.",
             steps=steps,
@@ -656,16 +672,29 @@ class LinkFlap(ProblemBase):
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
         host = params.host_name
         steps = [
-            shell(
+            interface_read(
+                self.net_env,
                 host,
-                f"ip -br link show dev {intf}; ip -s link show dev {intf} | head -8",
+                intf,
                 f"Inspect {host}:{intf}, the attachment on the lossy paths.",
             )
         ]
         period = params.down_time + params.up_time
         state_seconds = max(8, 2 * period)
         probe_seconds = max(12, 3 * period)
-        if self.lab_backend == "containerlab":
+        if native_router_profile(self.net_env, host) or srl_cli(self.net_env, host):
+            for up in (True, False):
+                steps.append(
+                    carrier_read(
+                        self.net_env,
+                        host,
+                        intf,
+                        up=up,
+                        attempts=state_seconds * 2,
+                        purpose=f"Observe {host}:{intf} transition {'up' if up else 'down'}.",
+                    )
+                )
+        elif self.lab_backend == "containerlab":
             steps.append(
                 shell(
                     host,
@@ -684,11 +713,12 @@ class LinkFlap(ProblemBase):
             )
         else:
             steps.append(
-                iface_state(
+                carrier_read(
+                    self.net_env,
                     host,
                     intf,
-                    contains(r"<[^>]*LOWER_UP", f"{host}:{intf} has carrier"),
-                    f"Confirm {host}:{intf} itself is up, so the outages are not a "
+                    up=True,
+                    purpose=f"Confirm {host}:{intf} itself is up, so the outages are not a "
                     "persistently down port.",
                 )
             )
@@ -1050,11 +1080,13 @@ class LinkCapacityBottleneck(ProblemBase):
         host = params.host_name
         peer = _link_peer(self.net_env, host, intf)
         steps = [
-            shell(
+            carrier_read(
+                self.net_env,
                 host,
-                f"ip -br link show dev {intf}; ip -s link show dev {intf} | head -8",
-                f"Inspect {host}:{intf}, the attachment of the slow transfers.",
-                contains(r"<[^>]*LOWER_UP", f"{host}:{intf} has carrier"),
+                intf,
+                up=True,
+                purpose=f"Inspect {host}:{intf}, the attachment of the slow transfers.",
+                evidence=False,
             )
         ]
         direction = f"leaving {host}:{intf}"
@@ -1107,6 +1139,20 @@ class LinkCapacityBottleneck(ProblemBase):
             )
         elif ends is not None:
             src, (dst, dst_intf) = ends
+            if {_role(self.net_env, src), _role(self.net_env, dst)} & {
+                "router",
+                "switch",
+            }:
+                if params.symptom_host and params.peer_host:
+                    src, dst = params.symptom_host, params.peer_host
+                elif across is not None:
+                    src, dst = across
+                else:
+                    raise ValueError(
+                        f"link_capacity_bottleneck on {host}:{intf}: no end hosts "
+                        "can measure throughput and queueing across the link"
+                    )
+                dst_intf = kernel_data_interface(self.net_env, dst)
             steps += [
                 addr_step(dst, dst_intf, "cap_peer"),
                 shell(
@@ -1402,33 +1448,69 @@ class LinkDetach(ProblemBase):
     def oracle_playbook(self, params: LinkDetachParams) -> OraclePlaybook:
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
         host = params.host_name
-        steps = [
-            shell(
-                host,
-                "ip -br link; ip -4 route",
-                f"List interfaces and routes on {host}, an endpoint of the "
-                "unreachable paths.",
-            ),
-            shell(
-                host,
-                f"ip link show dev {intf} 2>&1; ls /sys/class/net",
-                f"Look up {host}:{intf} in the node's interface list.",
-                all_of(
-                    contains(r"does not exist", f"{intf} is unknown to {host}"),
-                    lacks(rf"^{re.escape(intf)}$", f"{intf} is absent from sysfs"),
+        profile = native_router_profile(self.net_env, host)
+        if profile or srl_cli(self.net_env, host):
+            from nika.net_env.utils.iosxr.common import iosxr_interface
+            from nika.net_env.utils.routeros.common import routeros_port
+            from nika.net_env.utils.sonic.common import sonic_port
+            from nika.service.containerlab.srl_api import srl_subif
+
+            if profile == "iosxr":
+                port, data_port = iosxr_interface(intf), r"GigabitEthernet[\d/]+"
+            elif profile == "routeros":
+                port, data_port = routeros_port(self.net_env, host, intf), r"ether\d+"
+            elif profile == "sonic":
+                port = sonic_port(intf) if intf.startswith("eth") else intf
+                data_port = r"Ethernet\d+"
+            else:
+                port, data_port = srl_subif(intf).split(".")[0], r"ethernet-\d+/\d+"
+            steps = [
+                router_cli(
+                    self.net_env,
+                    host,
+                    f"Look for {port} in the device interface inventory.",
+                    Check(
+                        f"the router lists data interfaces but omits {port}",
+                        lambda text: (
+                            bool(ports := set(re.findall(data_port, text)))
+                            and port not in ports
+                        ),
+                    ),
+                    frr="ip -br link",
+                    iosxr_command="show interfaces brief",
+                    routeros_command="/interface/ethernet/print terse",
+                    sonic_command="show interfaces status",
+                    srl_command="show interface brief",
+                    evidence=True,
+                )
+            ]
+        else:
+            steps = [
+                shell(
+                    host,
+                    "ip -br link; ip -4 route",
+                    f"List interfaces and routes on {host}, an endpoint of the "
+                    "unreachable paths.",
                 ),
-                evidence=True,
-            ),
-        ]
+                shell(
+                    host,
+                    f"ip link show dev {intf} 2>&1; ls /sys/class/net",
+                    f"Look up {host}:{intf} in the node's interface list.",
+                    all_of(
+                        contains(r"does not exist", f"{intf} is unknown to {host}"),
+                        lacks(rf"^{re.escape(intf)}$", f"{intf} is absent from sysfs"),
+                    ),
+                    evidence=True,
+                ),
+            ]
         peer = _link_peer(self.net_env, host, intf)
         if peer is not None and is_ip_node(self.net_env, peer[0]):
             steps.append(
-                iface_state(
+                carrier_read(
+                    self.net_env,
                     *peer,
-                    contains(
-                        r"<[^>]*LOWER_UP", f"{peer[0]}:{peer[1]} still has carrier"
-                    ),
-                    f"Check the far end {peer[0]}:{peer[1]} of the attachment.",
+                    up=True,
+                    purpose=f"Check the far end {peer[0]}:{peer[1]} of the attachment.",
                     evidence=False,
                 )
             )
@@ -1447,6 +1529,8 @@ class LinkDetach(ProblemBase):
         if self._detach_holder:
             node = self.runtime.get_container(host)
             holder = node.client.containers.get(self._detach_holder)
+            # Keep the holder if the move fails, so a recovery retry still
+            # finds the interface in its namespace.
             self._move_netns(node, f"container:{holder.id}", intf, node)
             holder.remove(force=True)
             self._detach_holder = None

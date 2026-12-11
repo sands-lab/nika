@@ -7,13 +7,18 @@ import re
 import shlex
 from typing import TYPE_CHECKING
 
-from nika.problems.rca.inventory import iter_link_termination_points
 from nika.problems.support.oracle import Check, OracleStep, shell
 
 if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
 
 DHCPD_CONF = "/etc/dhcp/dhcpd.conf"
+
+
+def restart_dhcp_server(exec_cmd, server: str, *, service="isc-dhcp-server") -> None:
+    """Restart DHCP and remove the previous lease database left by dhcpd."""
+    exec_cmd(server, f"systemctl restart {shlex.quote(service)}")
+    exec_cmd(server, "rm -f /var/lib/dhcp/dhcpd.leases~")
 
 
 def client_subnet(
@@ -130,6 +135,8 @@ def host_ipv4(output: str) -> ipaddress.IPv4Interface | None:
 
 def segment_router(net_env, host: str, intf: str = "eth0") -> str | None:
     """First router reached from *host*:*intf* through layer-2 switches."""
+    from nika.problems.rca.inventory import iter_link_termination_points
+
     routers = set(getattr(net_env, "routers", None) or [])
     switches = set(getattr(net_env, "switches", None) or [])
     links = [

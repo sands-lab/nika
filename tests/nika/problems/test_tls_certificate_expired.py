@@ -14,7 +14,6 @@ from pydantic import ValidationError
 from nika.config import pkg_path
 from nika.problems.endpoint_application import tls
 from nika.problems.endpoint_application.tls import (
-    EXPIRED_NOT_AFTER_EPOCH,
     TlsCertificateExpired,
     TlsCertificateExpiredParams,
     parse_expire_date,
@@ -31,7 +30,6 @@ _SERVER = "web_server_0"
 _CLIENT = "pc_1_1_1_1"
 _CERT_PATH = "/etc/ssl/certs/campus-repository.crt"
 _KEY_PATH = "/etc/ssl/private/campus-repository.key"
-_EXPIRED_CERT = (_CAMPUS / "campus-repository-expired.crt").read_text()
 _MARKER = "NIKA_RECOVERY_COMMAND_OK"
 _HTTPS = "https://web0.local/small"
 _HTTP = "http://web0.local/small"
@@ -67,7 +65,8 @@ def _load_state(
 class _Runtime:
     """Campus web server and client: files, nginx reloads, and curl outputs."""
 
-    def __init__(self, **overrides: str) -> None:
+    def __init__(self, now: dt.datetime | None = None, **overrides: str) -> None:
+        self.now = now or dt.datetime.now(dt.UTC).replace(microsecond=0)
         self.files = {
             _CERT_PATH: (_CAMPUS / "campus-repository.crt").read_text(),
             _KEY_PATH: (_CAMPUS / "campus-repository.key").read_text(),
@@ -84,7 +83,8 @@ class _Runtime:
         self._nginx_started = 1
 
     def _serves_expired(self) -> bool:
-        return self._served == _EXPIRED_CERT
+        cert = x509.load_pem_x509_certificate(self._served.encode())
+        return cert.not_valid_after_utc < self.now
 
     def exec(self, host: str, command: str, timeout: float = 10) -> str:
         # Probes must never pull the 64 MiB catalog.
@@ -127,6 +127,9 @@ class _Runtime:
                 cert_age=self._tick - self._written[_CERT_PATH],
                 key_age=self._tick - self._written[_KEY_PATH],
             )
+        if command == "date -u +%s":
+            assert host == _SERVER
+            return str(int(self.now.timestamp()))
         if "pgrep -x nginx" in command:
             return "OK"
         if "curl -sS" in command:
@@ -265,7 +268,8 @@ def test_inject_verify_recover_round_trip() -> None:
 
     runtime.commands.clear()
     problem.inject_fault(params)
-    assert runtime.files == {**original, _CERT_PATH: _EXPIRED_CERT}
+    assert runtime.files[_CERT_PATH] != original[_CERT_PATH]
+    assert runtime._serves_expired()
     assert runtime._written[_KEY_PATH] == 0  # the key is never rewritten
     assert runtime.reloads == 1
 
@@ -451,7 +455,7 @@ def test_inject_refuses_a_server_that_already_holds_the_expired_certificate() ->
     runtime, _, params = _injected()
     before, reloads = dict(runtime.files), runtime.reloads
     second = _problem(runtime)
-    with pytest.raises(RuntimeError, match="already holds the expired certificate"):
+    with pytest.raises(RuntimeError, match="already holds an expired certificate"):
         second.inject_fault(params)
     # The second instance kept no snapshot of the expired certificate and changed nothing.
     assert second.recover_fault(params)["verified"] is False
@@ -509,13 +513,9 @@ def test_oracle_probes_use_the_small_object() -> None:
 
 
 def test_parse_expire_date_formats() -> None:
+    assert parse_expire_date("*  expire date: Nov  1 00:00:00 2026 GMT") == 1793491200
     assert (
-        parse_expire_date("*  expire date: Nov  1 00:00:00 2026 GMT")
-        == EXPIRED_NOT_AFTER_EPOCH
-    )
-    assert (
-        parse_expire_date("*  expire date: Sun, 01 Nov 2026 00:00:00 GMT")
-        == EXPIRED_NOT_AFTER_EPOCH
+        parse_expire_date("*  expire date: Sun, 01 Nov 2026 00:00:00 GMT") == 1793491200
     )
     assert parse_expire_date("no certificate") is None
     assert parse_expire_date("*  expire date: garbage") is None
@@ -549,36 +549,32 @@ def _basic_constraints(cert: x509.Certificate) -> x509.BasicConstraints:
     return cert.extensions.get_extension_for_class(x509.BasicConstraints).value
 
 
-def test_campus_pki_and_the_expired_reissue() -> None:
-    """PCs trust a CA; web servers present a leaf it signed; the fault re-issues that leaf.
-
-    The expired certificate differs from the healthy one only in serial,
-    notAfter, and signature, so the fault changes nothing but validity.
-    """
+@pytest.mark.parametrize(
+    "guest_date", ["2026-10-10T00:00:00+00:00", "2090-01-01T00:00:00+00:00"]
+)
+def test_injection_reissues_the_leaf_relative_to_the_guest_clock(guest_date) -> None:
+    now = dt.datetime.fromisoformat(guest_date)
+    runtime = _Runtime(now=now)
+    problem = _problem(runtime)
     ca = x509.load_pem_x509_certificate((_CAMPUS / "campus-ca.crt").read_bytes())
-    healthy = x509.load_pem_x509_certificate(
-        (_CAMPUS / "campus-repository.crt").read_bytes()
-    )
-    expired = x509.load_pem_x509_certificate(_EXPIRED_CERT.encode())
-    key = serialization.load_pem_private_key(
-        (_CAMPUS / "campus-repository.key").read_bytes(), None
-    )
-    now = dt.datetime.now(dt.timezone.utc)
+    healthy = x509.load_pem_x509_certificate(runtime.files[_CERT_PATH].encode())
+    key = serialization.load_pem_private_key(runtime.files[_KEY_PATH].encode(), None)
 
     assert _basic_constraints(ca).ca and _signed_by(ca, ca)
     assert ca.not_valid_before_utc <= now < ca.not_valid_after_utc
-
     assert not _basic_constraints(healthy).ca and _signed_by(healthy, ca)
     assert healthy.not_valid_before_utc <= now < healthy.not_valid_after_utc
     assert key.public_key().public_numbers() == healthy.public_key().public_numbers()
     san = healthy.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert "web0.local" in san.get_values_for_type(x509.DNSName)
 
+    problem.inject_fault(_params())
+    expired = x509.load_pem_x509_certificate(runtime.files[_CERT_PATH].encode())
     assert _signed_by(expired, ca)
     assert expired.serial_number != healthy.serial_number
-    assert int(expired.not_valid_after_utc.timestamp()) == EXPIRED_NOT_AFTER_EPOCH
-    assert expired.not_valid_after_utc < now
+    assert expired.not_valid_after_utc == now - dt.timedelta(days=1)
+    assert expired.not_valid_before_utc < expired.not_valid_after_utc < now
     assert expired.subject == healthy.subject
     assert expired.public_key() == healthy.public_key()
-    assert expired.not_valid_before_utc == healthy.not_valid_before_utc
     assert list(expired.extensions) == list(healthy.extensions)
+    assert problem.verify_fault(_params())["verified"]

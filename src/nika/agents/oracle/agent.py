@@ -15,7 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from itertools import count
 from pathlib import Path
 from typing import Any
@@ -54,16 +55,16 @@ def tool_text(output: Any) -> str:
 # Results of a call that did not run: tool errors, missing tools, and command
 # timeouts. They are not observations, so no expectation holds on them.
 _FAILED_CALL = re.compile(
-    r'^(tool_error:|tool_unavailable:|\[TIMEOUT\]|\{"error": "(tool_execution|validation)_error")'
+    r'^(tool_error:|tool_unavailable:|Access denied:|\[TIMEOUT\]|\{"error": "(tool_execution|validation)_error")'
 )
 
 
-def _observed(expect: Check, text: str) -> bool:
+def _observed(expect: Check, text: str, outputs: dict[str, str] | None = None) -> bool:
     """Whether *text* is a real observation that satisfies *expect*."""
     if _FAILED_CALL.match(text.lstrip()):
         return False
     try:
-        return expect(text)
+        return expect(text, outputs)
     except Exception:  # noqa: BLE001 - an unparseable output does not match
         return False
 
@@ -125,6 +126,12 @@ class OracleAgent(DiagnosisAgent):
         self.verdicts: list[FaultVerdict] = []
 
     # -- answer key ---------------------------------------------------------
+
+    @cached_property
+    def _session_env(self):
+        from nika.problems.rca.inventory import load_session_offline_net_env
+
+        return load_session_offline_net_env(vars(self.session))
 
     def _faults(self) -> list[FaultVerdict]:
         """Playbook and expected root causes for each injected failure."""
@@ -197,7 +204,13 @@ class OracleAgent(DiagnosisAgent):
         call_ids: count,
     ) -> StepResult:
         try:
-            args = dict(step.args(outputs) if callable(step.args) else step.args)
+            if callable(step.args):
+                from nika.problems.support.oracle_access import native_step
+
+                step = replace(step, args=step.args(outputs))
+                if step.tool == "exec_shell":
+                    step = native_step(step, self._session_env)
+            args = dict(step.args)
         except Exception as exc:  # noqa: BLE001 - a broken step fails, not the run
             return StepResult(
                 index,
@@ -236,7 +249,9 @@ class OracleAgent(DiagnosisAgent):
                     output_type="str",
                 ),
             )
-            passed = None if step.expect is None else _observed(step.expect, text)
+            passed = (
+                None if step.expect is None else _observed(step.expect, text, outputs)
+            )
             if passed is not False or attempt >= step.attempts:
                 break
             await asyncio.sleep(step.interval_sec)

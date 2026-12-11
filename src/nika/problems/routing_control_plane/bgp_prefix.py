@@ -333,6 +333,11 @@ class BGPPrefixListLengthMismatch(ProblemBase):
                         "Established sessions have aggregate-only import filters rather than missing policy bindings",
                         evidence,
                     ),
+                    sonic_command=vtysh(
+                        "show bgp ipv4 unicast summary",
+                        "show ip route vrf vrf_corp",
+                        "show running-config",
+                    ),
                     frr=vtysh(
                         "show bgp ipv4 unicast summary", "show ip route vrf vrf_corp"
                     )

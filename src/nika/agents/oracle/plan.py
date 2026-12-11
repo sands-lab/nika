@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from nika.problems.support.oracle import (
@@ -11,6 +11,7 @@ from nika.problems.support.oracle import (
     healthy_playbook,
     triage,
 )
+from nika.problems.support.oracle_access import native_step
 from nika.workflows.benchmark.healthy import HEALTHY_PROBLEM
 
 # Benchmark row fields that select the deployment a failure instance targets.
@@ -41,6 +42,7 @@ def fault_plan(
     inject: dict[str, Any],
     *,
     release: str | None = None,
+    offline: bool = False,
 ) -> FaultPlan:
     """Instantiate *problem_name* on *scenario* and build its playbook."""
     from nika.problems.registry import get_problem_instance
@@ -48,10 +50,13 @@ def fault_plan(
     if problem_name == HEALTHY_PROBLEM:
         return FaultPlan(HEALTHY_PROBLEM, healthy_playbook(), [])
     problem = get_problem_instance(
-        [problem_name], scenario, release=release, **scenario_params
+        [problem_name], scenario, release=release, offline=offline, **scenario_params
     )
     params = problem.resolve_params(dict(inject))
     playbook = problem.oracle_playbook(params)
+    playbook = replace(
+        playbook, steps=[native_step(step, problem.net_env) for step in playbook.steps]
+    )
     if playbook.anomaly and not any(step.evidence for step in playbook.steps):
         raise ValueError(
             f"{problem_name} playbook has no evidence step for this target"
@@ -73,7 +78,9 @@ def row_plans(row: dict[str, Any], *, release: str | None = None) -> list[FaultP
         return [fault_plan(HEALTHY_PROBLEM, scenario, params, {})]
     injects = nested_inject_map(row)
     return [
-        fault_plan(name, scenario, params, injects.get(name, {}), release=release)
+        fault_plan(
+            name, scenario, params, injects.get(name, {}), release=release, offline=True
+        )
         for name in row_problems(row)
     ]
 

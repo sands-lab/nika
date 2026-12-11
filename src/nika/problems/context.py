@@ -13,8 +13,8 @@ if TYPE_CHECKING:
 
 
 def init_problem(
-    scenario_name: str | None, **kwargs: Any
-) -> tuple[NetworkEnvBase, LabRuntime]:
+    scenario_name: str | None, *, offline: bool = False, **kwargs: Any
+) -> tuple[NetworkEnvBase, LabRuntime | None]:
     """Resolve network environment and backend-neutral runtime for a problem."""
     # Session telemetry is attached after construction, not a lab kwarg; faults
     # target the scenario itself, never the telemetry network.
@@ -31,7 +31,7 @@ def init_problem(
             kwargs.pop("topo", None)
     net_env = get_net_env_instance(scenario_name, **kwargs)
     runtime = kwargs.get("runtime")
-    if runtime is None:
+    if runtime is None and not offline:
         runtime = runtime_for_net_env(net_env)
         net_env.runtime = runtime
     return net_env, runtime

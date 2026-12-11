@@ -89,35 +89,64 @@ class RoutingServiceDown(ProblemBase):
 
     def oracle_playbook(self, params: RoutingServiceDownParams) -> OraclePlaybook:
         host = params.host_name
-        steps = [
-            shell(
-                host,
-                "ip -br link; ip route | head -40",
-                f"List {host}'s interfaces and the routes it still has.",
-            ),
-            process_absent(
-                host,
-                "zebra|bgpd|ospfd|ospf6d|isisd|staticd|watchfrr",
-                f"Check whether FRR's daemons run on {host}.",
-            ),
-            shell(
-                host,
-                vtysh("show ip route") + " 2>&1 | head -5",
-                f"Query FRR on {host} through vtysh.",
-                contains(
-                    r"failed to connect|is not running|Connection refused",
-                    "vtysh cannot reach the routing daemons",
+        if native_router_profile(self.net_env, host) == "sonic":
+            steps = [
+                router_cli(
+                    self.net_env,
+                    host,
+                    f"Query the routing daemons on {host}.",
+                    contains(
+                        r"failed to connect|is not running|connection refused",
+                        "the routing CLI reports its daemons are unavailable",
+                    ),
+                    frr=vtysh("show ip route"),
+                    evidence=True,
+                )
+            ]
+        else:
+            steps = [
+                shell(
+                    host,
+                    "ip -br link; ip route | head -40",
+                    f"List {host}'s interfaces and the routes it still has.",
                 ),
-                evidence=True,
-            ),
-        ]
-        for _intf, peer, _peer_intf in linked_routers(self.net_env, host)[:1]:
+                process_absent(
+                    host,
+                    "zebra|bgpd|ospfd|ospf6d|isisd|staticd|watchfrr",
+                    f"Check whether FRR's daemons run on {host}.",
+                ),
+                shell(
+                    host,
+                    vtysh("show ip route") + " 2>&1 | head -5",
+                    f"Query FRR on {host} through vtysh.",
+                    contains(
+                        r"failed to connect|is not running|Connection refused",
+                        "vtysh cannot reach the routing daemons",
+                    ),
+                    evidence=True,
+                ),
+            ]
+        for _intf, peer, _peer_intf in linked_routers(self.net_env, host):
+            identity = self.net_env.machine_identities[peer]
+            if not set(identity.capabilities) & {
+                "frr",
+                "sonic",
+                "iosxr",
+                "routeros",
+                "nokia_srlinux",
+            }:
+                continue
             steps.append(
                 router_cli(
                     self.net_env,
                     peer,
                     f"Check neighbor {peer}'s routing adjacencies toward {host}.",
                     iosxr_command="show bgp summary",
+                    sonic_command=vtysh(
+                        "show ip ospf neighbor",
+                        "show isis neighbor",
+                        "show bgp summary",
+                    ),
                     routeros_command="/routing/bgp/session/print detail",
                     srl_command="show network-instance default protocols bgp neighbor",
                     frr="; ".join(
@@ -130,6 +159,7 @@ class RoutingServiceDown(ProblemBase):
                     ),
                 )
             )
+            break
         return OraclePlaybook(
             finding=(
                 f"The routing service on {host} is stopped, so it holds "

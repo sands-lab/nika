@@ -1,6 +1,6 @@
 # Campus environment TLS certificates
 
-Use `campus_pki.py` to issue and verify server certificates for the `campus_lan` environment or to generate a self-signed certificate authority (CA). Clients trust `campus-ca.crt` and web servers present `campus-repository.crt` with `campus-repository.key`. The committed certificate files, including `campus-repository-expired.crt` (the server certificate with a past expiration that the `tls_certificate_expired` failure installs), are in [`src/nika/net_env/campus_lan/`](../../src/nika/net_env/campus_lan/).
+Use `campus_pki.py` to issue and verify server certificates for the `campus_lan` environment or to generate a self-signed certificate authority (CA). Clients trust `campus-ca.crt` and web servers present `campus-repository.crt` with `campus-repository.key`. The committed certificate files are in [`src/nika/net_env/campus_lan/`](../../src/nika/net_env/campus_lan/).
 
 > [!WARNING]
 > `campus-ca.key` signs certificates for the isolated `campus_lan` environment. Only containers in that environment should trust this CA.
@@ -52,7 +52,7 @@ Already-running `campus_lan` containers keep the certificate copied in at startu
 
 ## Rotate the deployed CA
 
-Finish any active `campus_lan` sessions before rotating the CA. Running containers keep the CA and server certificate copied in at startup, and the `tls_certificate_expired` failure installs the checkout's `campus-repository-expired.crt` on a running server. That fixture is the server certificate with an expiration in the past, so it must be signed by the CA the environment trusts. Replacing it during rotation makes it incompatible with sessions that started with the previous CA.
+Finish any active `campus_lan` sessions before rotating the CA. Running containers keep the CA and server certificate copied in at startup, and the `tls_certificate_expired` failure signs its expired certificate with the checkout's `campus-ca.key`. After a rotation, injections in sessions that started with the previous CA install a certificate their clients do not trust.
 
 1. Inspect the existing server certificate's subject, Subject Alternative Name entries, and start date so you preserve the `--cn`, `--dns`, `--ip`, and validity start values:
 
@@ -60,7 +60,7 @@ Finish any active `campus_lan` sessions before rotating the CA. Running containe
    openssl x509 -in src/nika/net_env/campus_lan/campus-repository.crt -noout -subject -startdate -ext subjectAltName
    ```
 
-2. Replace the placeholders so `NOT_BEFORE` is the existing server certificate's start date from step 1, written as an ISO 8601 UTC timestamp ending in `Z`, `NEW_NOT_AFTER` is the requested future expiration for the server certificate, and `CA_NOT_AFTER` is the same time or later. Use ISO 8601 timestamps with `Z` or an explicit timezone offset. The new CA starts at `NOT_BEFORE`, so it is already valid when the server certificate begins. The expiry fixture inherits that start date, which must precede the fixture's fixed `2026-11-01T00:00:00Z` expiration. Replace `--cn`, `--dns`, and `--ip` with the values from step 1, then stage the new CA, server certificate, and expiry fixture in a temporary directory.
+2. Replace the placeholders so `NOT_BEFORE` is the existing server certificate's start date from step 1, written as an ISO 8601 UTC timestamp ending in `Z`, `NEW_NOT_AFTER` is the requested future expiration for the server certificate, and `CA_NOT_AFTER` is the same time or later. Use ISO 8601 timestamps with `Z` or an explicit timezone offset. The new CA starts at `NOT_BEFORE`, so it is already valid when the server certificate begins. Replace `--cn`, `--dns`, and `--ip` with the values from step 1, then stage the new CA and server certificate in a temporary directory.
 
    ```shell
    NOT_BEFORE="YYYY-MM-DDTHH:MM:SSZ"
@@ -84,42 +84,29 @@ Finish any active `campus_lan` sessions before rotating the CA. Running containe
      --key src/nika/net_env/campus_lan/campus-repository.key \
      --reuse-key \
      --cert "$staged/campus-repository.crt"
-
-   uv run --with 'cryptography>=42' python scripts/pki/campus_pki.py reissue \
-     --ca-key "$staged/campus-ca.key" \
-     --ca-cert "$staged/campus-ca.crt" \
-     --cert "$staged/campus-repository.crt" \
-     --not-after 2026-11-01T00:00:00Z \
-     --out "$staged/campus-repository-expired.crt"
    ```
 
-3. Verify the staged certificate against the staged CA and the staged fixture against its CA and the deployed fixture's expiration, then back up the deployed files and install the staged CA key, CA certificate, server certificate, and expiry fixture. Keep all `campus_lan` deployments stopped until installation or recovery finishes. If the install fails or is interrupted, follow [Recover from an interrupted CA rotation](#recover-from-an-interrupted-ca-rotation).
+3. Verify the staged certificate against the staged CA, then back up the deployed files and install the staged CA key, CA certificate, and server certificate. Keep all `campus_lan` deployments stopped until installation or recovery finishes. If the install fails or is interrupted, follow [Recover from an interrupted CA rotation](#recover-from-an-interrupted-ca-rotation).
 
    ```shell
    (
      uv run --with 'cryptography>=42' python scripts/pki/campus_pki.py verify \
        --cert "${staged:?stage the replacement certificates first}/campus-repository.crt" \
        --ca-cert "$staged/campus-ca.crt" || exit 1
-     openssl verify -no_check_time -CAfile "$staged/campus-ca.crt" \
-       "$staged/campus-repository-expired.crt" || exit 1
-     [ "$(openssl x509 -in "$staged/campus-repository-expired.crt" -noout -enddate)" = \
-       "$(openssl x509 -in src/nika/net_env/campus_lan/campus-repository-expired.crt -noout -enddate)" ] || \
-       { echo "Staged expiry fixture has a different expiration" >&2; exit 1; }
      backup=$(mktemp -d "$HOME/.campus-pki-backup.XXXXXX") || exit 1
      cp src/nika/net_env/campus_lan/campus-ca.crt \
        src/nika/net_env/campus_lan/campus-ca.key \
        src/nika/net_env/campus_lan/campus-repository.crt \
-       src/nika/net_env/campus_lan/campus-repository-expired.crt \
        "$backup/" || { echo "Backup failed; deployed files untouched. Staged files remain in $staged" >&2; exit 1; }
      printf 'Original certificates and CA key are backed up in %s; record this path\n' "$backup" || exit 1
 
      if cp "$staged/campus-ca.crt" "$staged/campus-ca.key" "$staged/campus-repository.crt" \
-       "$staged/campus-repository-expired.crt" src/nika/net_env/campus_lan/; then
+       src/nika/net_env/campus_lan/; then
        rm -rf "$staged"
        printf 'Installed. Keep %s until a client verifies the new certificate over HTTPS.\n' "$backup"
      else
        if cp "$backup/campus-ca.crt" "$backup/campus-ca.key" "$backup/campus-repository.crt" \
-         "$backup/campus-repository-expired.crt" src/nika/net_env/campus_lan/; then
+         src/nika/net_env/campus_lan/; then
          echo "Install failed; restored prior files from $backup. Staged files remain in $staged" >&2
        else
          echo "Install and automatic rollback both failed; manually restore from $backup (staged files in $staged)" >&2
@@ -148,17 +135,16 @@ Finish any active `campus_lan` sessions before rotating the CA. Running containe
 
 ### Recover from an interrupted CA rotation
 
-Use this when installation fails, is interrupted, or the step 4 check rejects the certificate. Close every session started with the new files first: its containers keep the new CA and server certificate, and a later `tls_certificate_expired` injection reads the restored fixture from the checkout. The installation block already tries to restore the prior files if the install copy fails, and its message says whether that restore succeeded. Otherwise set `CAMPUS_PKI_BACKUP` to the backup directory printed before installation, then restore all four files before deploying `campus_lan` again.
+Use this when installation fails, is interrupted, or the step 4 check rejects the certificate. Close every session started with the new files first: its containers keep the new CA and server certificate, and a later `tls_certificate_expired` injection there signs with the restored CA key. The installation block already tries to restore the prior files if the install copy fails, and its message says whether that restore succeeded. Otherwise set `CAMPUS_PKI_BACKUP` to the backup directory printed before installation, then restore all three files before deploying `campus_lan` again.
 
 ```shell
 (
   CAMPUS_PKI_BACKUP="${CAMPUS_PKI_BACKUP:?set to the printed backup directory}"
-  for f in campus-ca.crt campus-ca.key campus-repository.crt campus-repository-expired.crt; do
+  for f in campus-ca.crt campus-ca.key campus-repository.crt; do
     [ -f "$CAMPUS_PKI_BACKUP/$f" ] || { echo "Backup is missing $f; nothing was restored" >&2; exit 1; }
   done
   cp "$CAMPUS_PKI_BACKUP/campus-ca.crt" "$CAMPUS_PKI_BACKUP/campus-ca.key" \
-    "$CAMPUS_PKI_BACKUP/campus-repository.crt" \
-    "$CAMPUS_PKI_BACKUP/campus-repository-expired.crt" src/nika/net_env/campus_lan/
+    "$CAMPUS_PKI_BACKUP/campus-repository.crt" src/nika/net_env/campus_lan/
 )
 ```
 

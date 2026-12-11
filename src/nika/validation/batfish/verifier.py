@@ -106,6 +106,15 @@ class BatfishVerifier:
                     duration_ms=_elapsed(started),
                 ),
             )
+        if isinstance(self._client, BatfishClient):
+            questions = []
+            for intent in contract.intents:
+                if _model_limitation(contract, intent, snapshot) is None:
+                    try:
+                        questions.extend(compile_intent(intent))
+                    except UnsupportedIntentError:
+                        continue
+            self._client.prefetch_flow_queries(questions)
         results = tuple(
             self._verify_intent(
                 intent,
@@ -299,7 +308,11 @@ def _model_limitation(
     intent: ValidationIntent,
     snapshot: ValidationSnapshot,
 ) -> str | None:
-    if bool(contract.design_source.get("rpki")) and intent.property != "adjacency":
+    if (
+        contract.design_source.get("rpki")
+        and not snapshot.metadata.get("rpki_model")
+        and intent.property != "adjacency"
+    ):
         return (
             "Pinned Batfish does not model FRR RPKI route-map matches; "
             "flow and path results for this snapshot are unsupported"

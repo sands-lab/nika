@@ -23,6 +23,54 @@ def iosxr_batfish_config(config: str, shutdown=()) -> str:
     ``shutdown`` names native interfaces administratively disabled in the
     analyzed operating state.
     """
+    if " no bgp unsafe-ebgp-policy\n" in config:
+        # Batfish lacks the XR global missing-policy switch. Its setting has
+        # no effect when both directions of every external peer have a policy.
+        external = set()
+        policies = set()
+        asn = peer = family = None
+        for line in config.splitlines():
+            command = line.strip()
+            if line and not line[0].isspace() and command != "!":
+                asn = (
+                    command.removeprefix("router bgp ")
+                    if command.startswith("router bgp ")
+                    else None
+                )
+                peer = family = None
+            if asn and command.startswith("neighbor "):
+                peer = command.split()[1]
+                family = None
+            elif (
+                asn
+                and peer
+                and command.startswith("remote-as ")
+                and command.split()[1] != asn
+            ):
+                external.add((asn, peer))
+            elif command.startswith("address-family "):
+                family = command
+            elif (
+                asn
+                and peer
+                and family == "address-family ipv4 unicast"
+                and command.startswith("route-policy ")
+            ):
+                policies.add((asn, peer, command.split()[-1]))
+        if any(
+            (asn, peer, direction) not in policies
+            for asn, peer in external
+            for direction in ("in", "out")
+        ):
+            raise ValueError(
+                "IOS XR missing-policy rejection needs explicit external import and export policies for Batfish"
+            )
+        config = re.sub(
+            r"^router bgp [0-9]+\n no bgp unsafe-ebgp-policy\n!\n",
+            "",
+            config,
+            flags=re.M,
+        )
     for interface in shutdown:
         statement = r"^interface " + re.escape(interface) + r"\n"
         if len(re.findall(statement, config, re.M)) != 1:
