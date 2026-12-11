@@ -360,3 +360,34 @@ def test_runtime_ecmp_counts_selected_installed_active_next_hops(
     )
     report = verify_isp_contract(observations, contract=_contract(intent), plan=None)
     assert report.results[0].status == expected_status
+
+
+def test_flow_prefetch_only_reuses_empty_unions_with_identical_constraints():
+    from nika.validation.batfish.client import BatfishClient
+    from nika.validation.batfish.compiler import BatfishQuestion
+
+    client = object.__new__(BatfishClient)
+    client._empty_flows = set()
+    queried = []
+
+    def execute(question):
+        queried.append(question.parameters)
+        return (
+            [] if question.parameters["actions"] == "failure" else [{"Flow": "witness"}]
+        )
+
+    client.execute = execute
+    questions = [
+        BatfishQuestion(
+            kind="reachability",
+            parameters={"actions": action, "headers": {"dstIps": address}},
+            purpose="test",
+        )
+        for address in ("192.0.2.1", "192.0.2.2")
+        for action in ("success", "failure")
+    ]
+    client.prefetch_flow_queries(questions)
+    assert len(queried) == 2
+    assert all(q["headers"]["dstIps"] == "192.0.2.1,192.0.2.2" for q in queried)
+    assert len(client._empty_flows) == 2
+    assert all('"actions": "failure"' in params for _, params in client._empty_flows)

@@ -54,13 +54,13 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: leaf_1
+      host_name: leaf_4
       intf_name: eth1
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: leaf_1
+        node: leaf_4
         name: eth1
       fault_type: mtu_mismatch
   - topo_size: m
@@ -84,13 +84,13 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: leaf_7
+      host_name: leaf_1
       intf_name: eth1
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: leaf_7
+        node: leaf_1
         name: eth1
       fault_type: mtu_mismatch
   - topo_size: l
@@ -114,12 +114,12 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: leaf_1
+      host_name: leaf_8
       intf_name: eth1
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: leaf_1
+        node: leaf_8
         name: eth1
       fault_type: mtu_mismatch

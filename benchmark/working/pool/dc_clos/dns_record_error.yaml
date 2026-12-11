@@ -53,7 +53,7 @@ failure:
     inject:
       host_name: web_1
       target_domain: fabric
-      target_website: web-1
+      target_website: web-3
     root_causes:
     - resource:
         kind: node
@@ -81,7 +81,7 @@ failure:
     inject:
       host_name: web_1
       target_domain: fabric
-      target_website: web-1
+      target_website: web-8
     root_causes:
     - resource:
         kind: node
@@ -109,7 +109,7 @@ failure:
     inject:
       host_name: web_1
       target_domain: fabric
-      target_website: web-15
+      target_website: web-12
     root_causes:
     - resource:
         kind: node

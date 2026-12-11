@@ -1,6 +1,9 @@
+import random
+from nika.problems.support.frr import FRR_SAVE_COMMAND
+from nika.utils.parallel import bounded_parallel_map
+
 import ipaddress
 import json
-import random
 import re
 import shlex
 
@@ -10,15 +13,16 @@ from nika.net_env.isp.bgp.frr import EXPORT_DENY_PREFIX_LIST
 from nika.net_env.isp.identity import list_isp_base_scenarios
 from nika.problems.routing_control_plane.ospf import linked_routers
 from nika.problems.support.frr import (
-    FRR_SAVE_COMMAND,
     frr_config_command,
     frr_save_config,
 )
 from nika.problems.support.inject_resolve import resolve_victim_host_ip
 from nika.problems.support.kubernetes.base import control_node_from_net_env
 from nika.problems.support.oracle import (
+    compare,
     srl_cli,
     Check,
+    iosxr,
     OraclePlaybook,
     OracleStep,
     all_of,
@@ -26,6 +30,7 @@ from nika.problems.support.oracle import (
     lacks,
     ping,
     router_cli,
+    routeros,
     srl,
     shell,
     vtysh,
@@ -45,6 +50,7 @@ from nika.problems.base import (
     ProblemBase,
 )
 from nika.problems.support.benchmark_targets import (
+    NoValidTargetError,
     attached_end_hosts,
     choice,
     first,
@@ -54,16 +60,26 @@ from nika.problems.support.benchmark_targets import (
     require_role_member,
     role_subset,
 )
+from nika.net_env.isp.inject_targets import _business_originated
 from nika.runtime.base import RuntimeCapabilityError
 from nika.service.containerlab.srl_api import srl_json
 from nika.utils.logger import system_logger
-from nika.utils.parallel import bounded_parallel_map
 
 
 def _compile_isp_bgp_inventory(
-    scenario: str, *, igp: str, bgp_mode: str, rpki: bool = False, rtbh: bool = False
+    scenario: str,
+    *,
+    igp: str,
+    bgp_mode: str,
+    rpki: bool = False,
+    rtbh: bool = False,
+    backend: str | None = None,
+    device_profile: str | None = None,
 ):
-    """Compile the ISP plan for ``scenario`` and return it with its BGP inventory."""
+    """Compile the ISP plan for ``scenario`` and return it with its BGP inventory.
+
+    Compile eBGP with the security profiles declared by its deployment.
+    """
     from nika.net_env.isp.bgp import compile_bgp_plan
     from nika.net_env.isp.identity import isp_topo_from_scenario
     from nika.net_env.isp.igp import IspConfig, compile_isp_plan
@@ -71,7 +87,13 @@ def _compile_isp_bgp_inventory(
     isp_plan = compile_isp_plan(
         IspConfig(topology=isp_topo_from_scenario(scenario), igp=igp)  # type: ignore[arg-type]
     )
-    bgp = compile_bgp_plan(isp_plan, bgp_mode, rpki=rpki, rtbh=rtbh)
+    bgp = compile_bgp_plan(
+        isp_plan,
+        bgp_mode,
+        rpki=rpki,
+        rtbh=rtbh,
+        customer_site=backend != "containerlab" or device_profile == "sonic",
+    )
     assert bgp is not None
     return isp_plan, bgp.inventory
 
@@ -86,13 +108,13 @@ def _ensure_bgp_inventory(problem_cls, ctx) -> tuple[dict, dict]:
     bgp_inv = inventory.get("bgp")
     if not isinstance(bgp_inv, dict) or not bgp_inv.get("originated"):
         isp_opts = ctx.isp_options or isp_protocol_for(problem_cls, {"bgp"})
-        rtbh = ctx.scenario.endswith("_ebgp_rtbh") or bool(isp_opts.get("rtbh"))
         isp_plan, bgp_inv = _compile_isp_bgp_inventory(
             ctx.scenario,
             igp=str(isp_opts.get("igp") or "ospf"),
             bgp_mode=str(isp_opts.get("bgp_mode") or "ebgp"),
             rpki=bool(isp_opts.get("rpki")),
-            rtbh=rtbh,
+            backend=isp_opts.get("backend"),
+            device_profile=isp_opts.get("device_profile"),
         )
         inventory = dict(isp_plan.inventory)
         inventory["bgp"] = bgp_inv
@@ -147,7 +169,17 @@ def _oracle_bgp_peers(net_env, host: str) -> list[str]:
             for target in local
         )
     }
-    return sorted(remote) if remote else _bgp_peers(net_env, host)
+    peers = sorted(remote) if remote else _bgp_peers(net_env, host)
+    identities = getattr(net_env, "machine_identities", {})
+    return [
+        peer
+        for peer in peers
+        if not (
+            (identity := identities.get(peer)) is not None
+            and "static_routing" in identity.capabilities
+            and "bgp" not in identity.capabilities
+        )
+    ]
 
 
 def _oracle_password_peers(output: str) -> list[str]:
@@ -211,7 +243,9 @@ def _peer_expects_other_asn(output: str) -> bool:
         return False
     host_addrs = set(addrs.group(1).split(","))
     for block in re.split(r"(?m)^(?=BGP neighbor )", output):
-        m = re.match(r"BGP neighbor (?:is |on \S+: )([^,\s]+), remote AS (\d+)", block)
+        m = re.match(
+            r"BGP neighbor (?:is |on \S+: )([^,\s]+),?\s+remote AS (\d+)", block, re.I
+        )
         if (
             m
             and m.group(1) in host_addrs
@@ -270,13 +304,18 @@ class BGPAsnMisconfig(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name: str = "bgp_asn_misconfig"
+    # SR Linux splits gNMI payloads at byte boundaries, including inside "default".
+    NATIVE_LOG_KEYWORDS = (r"(\{part#[0-9]+/[0-9]+\} )fault_bgp_export",)
+    NATIVE_LOG_COPIES = tuple(
+        (
+            f"/var/log/srlinux/debug/ramdisk/{name}.log",
+            f"/var/log/srlinux/debug/shadow/{name}.log.shadow",
+        )
+        for name in ("sr_cli", "trace_events_gnmi")
+    )
     description = "BGP local ASN is misconfigured relative to peer expectation."
     effect_protocol = "bgp"
     TAGS: str = ["bgp"]
-    INCOMPATIBLE_SCENARIOS = {
-        "routeros_simple_bgp": "The injector reads and edits the FRR BGP "
-        "configuration, which RouterOS routers do not have."
-    }
     supported_backends = ("kathara", "containerlab")
     native_router_operations = frozenset({"bgp_asn", "set_bgp_asn"})
 
@@ -298,18 +337,20 @@ class BGPAsnMisconfig(ProblemBase):
 
     @classmethod
     def coordinate_benchmark_inject(cls, ctx, params_by_problem):
-        # Misconfigure a router other than the ACL-blocked one.
+        # Misconfigure a BGP router other than the ACL-blocked one.
         acl = dict(params_by_problem["bgp_acl_block"])
         asn = dict(params_by_problem["bgp_asn_misconfig"])
         if acl.get("host_name") == asn.get("host_name"):
             routers = (
                 ctx.net_env.target_roles().get("routers") or ctx.net_env.routers or []
             )
+            identities = ctx.net_env.machine_identities
             alternatives = [
                 r
                 for r in routers
                 if r != acl.get("host_name")
-                and "bgp" in ctx.net_env.machine_identities[r].capabilities
+                and r in identities
+                and "bgp" in identities[r].capabilities
             ]
             if alternatives:
                 asn["host_name"] = ctx.rng.choice(alternatives)
@@ -326,6 +367,8 @@ class BGPAsnMisconfig(ProblemBase):
         return [node_resource(params.host_name)]
 
     def oracle_playbook(self, params: BGPAsnMisconfigParams) -> OraclePlaybook:
+        from dataclasses import replace as replace_step
+
         host = params.host_name
         peers = _bgp_peers(self.net_env, host)
         if not peers:
@@ -333,27 +376,107 @@ class BGPAsnMisconfig(ProblemBase):
         peer = peers[0]
         if srl_cli(self.net_env, host):
             return self._srl_playbook(host, peer)
+        if native_router_profile(self.net_env, host) == "routeros":
+            return self._routeros_playbook(host, peer)
         control = control_node_from_net_env(self.net_env)
         if control and getattr(self.net_env, "kubernetes_nodes", None):
             return self._metallb_playbook(host, control)
 
-        def peer_view(outputs) -> dict:
-            text = outputs.get("host_bgp", "")
-            local = re.search(r"local AS number (\d+)", text)
-            addrs = re.findall(r"^addr ([^/\s]+)", text, re.M)
-            wanted = "|".join(re.escape(a) for a in addrs) or "none"
-            # Every session row of the peer, then the neighbor blocks (header
-            # and state) of its sessions toward the host's addresses.
-            command = (
-                f"echo host_local_as={local.group(1) if local else ''}; "
-                f"echo host_addrs={','.join(addrs)}; "
-                + vtysh("show bgp summary")
-                + " | grep -E '^[^ ]+ +4 '; "
-                + vtysh("show bgp neighbors")
-                + " | awk '/^BGP neighbor /{p = ($0 ~ /^BGP neighbor (is|on [^ ]+:) "
-                f"({wanted}),/)}} p && /^BGP neighbor |BGP state|Last reset/'"
+        def peer_expects(output, outputs):
+            local = re.search(r"local AS number (\d+)", outputs.get("host_bgp", ""))
+            addrs = re.findall(
+                r"\b(?:\d{1,3}\.){3}\d{1,3}\b", outputs.get("host_addrs", "")
             )
-            return {"host_name": peer, "command": command, "timeout": 20}
+            if not local or not addrs:
+                return False
+            summary = outputs.get("peer_summary", "")
+            if native_router_profile(self.net_env, peer) == "routeros":
+                from nika.net_env.utils.routeros.parse import routeros_terse_rows
+
+                up = {
+                    row.get("remote.address", "").split("@")[0]
+                    for row in routeros_terse_rows(summary)
+                }
+                return bool(up - set(addrs)) and any(
+                    row.get("remote.address") in addrs
+                    and row.get("remote.as", local[1]) != local[1]
+                    and row.get("remote.address") not in up
+                    for row in routeros_terse_rows(output)
+                )
+            if srl_cli(self.net_env, peer):
+                rows = _srl_bgp_rows(output)
+                return any(
+                    addr in addrs and asn != local[1] and state != "established"
+                    for addr, asn, state in rows
+                ) and any(
+                    addr not in addrs and state == "established"
+                    for addr, _, state in rows
+                )
+            return _peer_expects_other_asn(
+                f"host_local_as={local[1]}\nhost_addrs={','.join(addrs)}\n{summary}\n{output}"
+            )
+
+        peer_step = router_cli(
+            self.net_env,
+            peer,
+            f"Compare the AS that peer {peer} expects for {host} with {host}'s local AS.",
+            compare(
+                f"{peer}'s down session to {host} expects a different AS while other sessions are up",
+                peer_expects,
+            ),
+            frr=vtysh("show bgp neighbors"),
+            iosxr_command="show bgp neighbors",
+            routeros_command="/routing bgp connection print terse",
+            srl_command="show network-instance default protocols bgp neighbor",
+            evidence=True,
+        )
+        if peer_step.tool == "exec_shell":
+            original_args = peer_step.args
+
+            def peer_args(outputs):
+                addresses = set(
+                    re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", outputs["host_addrs"])
+                )
+                observed = set(
+                    re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", outputs["peer_summary"])
+                )
+                neighbors = sorted(addresses & observed)
+                if not neighbors:
+                    raise ValueError(
+                        "The peer summary has no session to the host's live addresses"
+                    )
+                command = vtysh(
+                    *(
+                        f"show bgp neighbors {ipaddress.IPv4Address(addr)}"
+                        for addr in neighbors
+                    )
+                )
+                return {**original_args, "command": command}
+
+            peer_step = replace_step(peer_step, args=peer_args)
+
+        def host_neighbor_args(outputs):
+            for line in outputs.get("host_bgp", "").splitlines():
+                first = line.split(maxsplit=1)
+                if first and (
+                    match := re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", first[0])
+                ):
+                    address = ipaddress.IPv4Address(match[0])
+                    return {
+                        "host_name": host,
+                        "command": vtysh(f"show bgp neighbors {address}"),
+                    }
+            raise ValueError(f"No observed BGP session for {host}")
+
+        host_neighbors = router_cli(
+            self.net_env,
+            host,
+            f"Read BGP reset reasons on {host}.",
+            frr=vtysh("show bgp neighbors"),
+            iosxr_command="show bgp neighbors",
+        )
+        if host_neighbors.tool == "exec_shell":
+            host_neighbors = replace_step(host_neighbors, args=host_neighbor_args)
 
         return OraclePlaybook(
             finding=(
@@ -361,34 +484,123 @@ class BGPAsnMisconfig(ProblemBase):
                 "expect, so its BGP sessions cannot establish."
             ),
             steps=[
-                shell(
+                router_cli(
+                    self.net_env,
                     host,
-                    vtysh("show bgp summary")
-                    + "; ip -o addr show | awk '{print \"addr \" $4}'",
                     f"Read {host}'s local AS and the state of its BGP sessions.",
                     all_of(
                         contains(r"local AS number \d+", "bgpd answers"),
                         contains(_BGP_ROW_DOWN, "its BGP sessions are down"),
                         lacks(_BGP_ROW_UP, "none of its sessions is Established"),
                     ),
+                    frr=vtysh("show bgp summary"),
+                    iosxr_command="show bgp summary",
                     evidence=True,
                     save_as="host_bgp",
                 ),
-                shell(
+                host_neighbors,
+                router_cli(
+                    self.net_env,
                     host,
-                    vtysh("show bgp neighbors")
-                    + " | grep -E '^BGP neighbor |BGP state|Last reset|Bad Peer'",
-                    f"Check why {host}'s sessions reset.",
+                    f"Read {host}'s interface addresses.",
+                    frr="ip -o addr show",
+                    iosxr_command="show ipv4 interface brief",
+                    sonic_command="show ip interfaces",
+                    save_as="host_addrs",
+                ),
+                router_cli(
+                    self.net_env,
+                    peer,
+                    "Read established sessions on the peer.",
+                    frr=vtysh("show bgp summary"),
+                    iosxr_command="show bgp summary",
+                    routeros_command="/routing bgp session print terse where established=yes",
+                    srl_command="show network-instance default protocols bgp neighbor",
+                    save_as="peer_summary",
+                ),
+                peer_step,
+            ],
+        )
+
+    def _routeros_playbook(self, host: str, peer: str) -> OraclePlaybook:
+        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+
+        seen: dict = {}
+        native_peer = native_router_profile(self.net_env, peer) == "routeros"
+
+        def peer_view(outputs):
+            seen["asn"] = int(re.search(r"\bas=(\d+)", outputs["host_as"])[1])
+            seen["addrs"] = set(
+                re.findall(r"\baddress=([\d.]+)/", outputs["host_addrs"])
+            )
+            if native_peer:
+                return {
+                    "router_name": peer,
+                    "command": '/routing/bgp/connection/print terse; :put "ESTABLISHED"; '
+                    "/routing/bgp/session/print terse where established=yes",
+                }
+            return {
+                "host_name": peer,
+                "command": vtysh("show bgp summary", "show bgp neighbors"),
+            }
+
+        def expects_other(output):
+            if not native_peer:
+                return _peer_expects_other_asn(
+                    f"host_local_as={seen['asn']}\nhost_addrs={','.join(sorted(seen['addrs']))}\n{output}"
+                )
+            connections, marker, established = output.partition("ESTABLISHED")
+            rows = routeros_terse_rows(connections)
+            up = {
+                row["remote.address"]
+                for row in routeros_terse_rows(established)
+                if "remote.address" in row
+            }
+            return (
+                bool(marker)
+                and bool(up - seen["addrs"])
+                and any(
+                    row.get("remote.address") in seen["addrs"]
+                    and row["remote.address"] not in up
+                    and row.get("remote.as", "").isdigit()
+                    and int(row["remote.as"]) != seen["asn"]
+                    for row in rows
+                )
+            )
+
+        return OraclePlaybook(
+            finding=f"{host}'s local BGP AS differs from the AS its peers expect.",
+            steps=[
+                routeros(
+                    host,
+                    "/routing/bgp/instance/print terse",
+                    f"Read {host}'s local BGP AS.",
+                    contains(r"\bas=\d+", "the configured local AS"),
+                    save_as="host_as",
+                ),
+                routeros(
+                    host,
+                    "/ip/address/print terse",
+                    f"Read {host}'s interface addresses.",
+                    contains(r"\baddress=[\d.]+/", "the router's addresses"),
+                    save_as="host_addrs",
+                ),
+                routeros(
+                    host,
+                    "/routing/bgp/session/print count-only where established=yes",
+                    f"Check that {host}'s BGP sessions are down.",
+                    Check(
+                        "no Established session", lambda output: output.strip() == "0"
+                    ),
+                    evidence=True,
                 ),
                 OracleStep(
-                    f"Compare the AS that peer {peer} expects for {host} with "
-                    f"{host}'s local AS.",
-                    "exec_shell",
+                    f"Compare {peer}'s expected peer AS with {host}'s local AS.",
+                    "routeros_exec" if native_peer else "exec_shell",
                     peer_view,
                     Check(
-                        f"{peer}'s down session to {host} expects a different AS "
-                        f"than {host} runs, while {peer}'s other sessions are up",
-                        _peer_expects_other_asn,
+                        "the down session expects another AS while an independent session is up",
+                        expects_other,
                     ),
                     evidence=True,
                 ),
@@ -401,11 +613,9 @@ class BGPAsnMisconfig(ProblemBase):
 
         def speaker_view(outputs) -> dict:
             text = outputs.get("host_bgp", "")
-            local = re.search(r"local AS number (\d+)", text)
-            addrs = " ".join(re.findall(r"^addr ([^/\s]+)", text, re.M))
+            addrs = " ".join(re.findall(r"inet ([^/\s]+)", text))
             peers_jsonpath = "{.items[*].spec.peerAddress}"
             command = (
-                f"echo host_local_as={local.group(1) if local else ''}; "
                 "for a in $(kubectl get bgppeers.metallb.io -A "
                 f"-o jsonpath='{peers_jsonpath}'); do "
                 f'case " {addrs} " in *" $a "*) '
@@ -430,7 +640,7 @@ class BGPAsnMisconfig(ProblemBase):
                     + "; "
                     + vtysh("show running-config")
                     + " | grep -E 'listen range'"
-                    + "; ip -o addr show | awk '{print \"addr \" $4}'",
+                    + "; ip -o addr show",
                     f"Read {host}'s local AS, its BGP sessions, and the dynamic "
                     "peers it listens for.",
                     all_of(
@@ -447,10 +657,19 @@ class BGPAsnMisconfig(ProblemBase):
                     f"Ask the MetalLB speakers why their sessions to {host} are down.",
                     "exec_shell",
                     speaker_view,
-                    Check(
-                        f"a MetalLB speaker expects a different AS for {host} than "
-                        f"{host} runs and refused it with Bad Peer AS",
-                        _speaker_refuses_host,
+                    compare(
+                        f"a MetalLB speaker expects a different AS for {host} and refuses it with Bad Peer AS",
+                        lambda output, outputs: (
+                            bool(
+                                local := re.search(
+                                    r"local AS number (\d+)",
+                                    outputs.get("host_bgp", ""),
+                                )
+                            )
+                            and _speaker_refuses_host(
+                                f"host_local_as={local[1]}\n{output}"
+                            )
+                        ),
                     ),
                     evidence=True,
                     # Speakers must retry TCP before rejecting the new AS.
@@ -562,12 +781,68 @@ class BGPAsnMisconfig(ProblemBase):
         as_number = self.runtime.srl_get_bgp_as(params.host_name)
         self._orig_asn = as_number
         wrong_asn = as_number + ASN_MISCONFIG_OFFSET
-        self.runtime.srl_set_bgp_as(params.host_name, wrong_asn)
-        self._orig_asn = as_number
+        bgp = self._srl_bgp_config(params.host_name)
+        groups = {group["group-name"]: group for group in bgp.get("group", [])}
+        self._asn_srl_multihop = {}
+        commands = []
+        for neighbor in bgp.get("neighbor", []):
+            group = groups.get(neighbor.get("peer-group"), {})
+            peer_as = neighbor.get("peer-as", group.get("peer-as"))
+            multihop = {**group.get("multihop", {}), **neighbor.get("multihop", {})}
+            if (
+                peer_as != as_number
+                or neighbor.get("local-as", group.get("local-as"))
+                or multihop.get("admin-state") == "enable"
+            ):
+                continue
+            peer = neighbor["peer-address"]
+            self._asn_srl_multihop[peer] = neighbor.get("multihop", {})
+            path = f"/network-instance default protocols bgp neighbor {peer} multihop"
+            # Renumbering infers eBGP, enabling the single-hop connected check
+            # and lowering TTL from 64 to 1. Preserve the iBGP transport so the
+            # peer can receive and refuse the wrong-AS OPEN.
+            commands.extend([f"{path} admin-state enable", f"{path} maximum-hops 64"])
+        self.runtime.lab_api.srl_configure(
+            params.host_name,
+            *commands,
+            f"/network-instance default protocols bgp autonomous-system {wrong_asn}",
+        )
         self._wrong_asn = wrong_asn
         self.logger.info(
             f"Injected BGP ASN misconfiguration on {params.host_name} "
             f"from ASN {as_number} to {wrong_asn} (SRL)."
+        )
+
+    def _srl_bgp_config(self, host: str) -> dict:
+        data = self.runtime.lab_api.srl_read(
+            host, "network-instance default protocols bgp", state=False
+        )
+        return data["network-instance"][0]["protocols"]["bgp"]
+
+    def _recover_srl_asn(self, host: str, original: int) -> bool:
+        bgp = self._srl_bgp_config(host)
+        neighbors = {n["peer-address"]: n for n in bgp.get("neighbor", [])}
+        saved = getattr(self, "_asn_srl_multihop", {})
+        commands = []
+        if bgp["autonomous-system"] != original:
+            commands.append(
+                f"/network-instance default protocols bgp autonomous-system {original}"
+            )
+        for peer, before in saved.items():
+            current = neighbors[peer].get("multihop", {})
+            if current == before:
+                continue
+            path = f"/network-instance default protocols bgp neighbor {peer} multihop"
+            if current:
+                commands.append(f"delete {path}")
+            commands.extend(f"{path} {key} {value}" for key, value in before.items())
+        if commands:
+            self.runtime.lab_api.srl_configure(host, *commands)
+            bgp = self._srl_bgp_config(host)
+            neighbors = {n["peer-address"]: n for n in bgp.get("neighbor", [])}
+        return bgp["autonomous-system"] == original and all(
+            neighbors[peer].get("multihop", {}) == before
+            for peer, before in saved.items()
         )
 
     def _inject_asn_misconfig_kathara(self, params: BGPAsnMisconfigParams) -> None:
@@ -680,12 +955,11 @@ class BGPAsnMisconfig(ProblemBase):
                 self.root_cause_name, False, {"error": "no_recovery_snapshot"}
             )
         host = params.host_name
-        if self.lab_backend == "containerlab":
-            self.runtime.srl_set_bgp_as(host, original)
-            restored = self.runtime.srl_get_bgp_as(host) == original
-        elif (ops := router_fault_ops(self, host)) is not None:
+        if (ops := router_fault_ops(self, host)) is not None:
             ops.set_bgp_asn(original)
             restored = wait_until(lambda: ops.bgp_asn() == original, 30)
+        elif self.lab_backend == "containerlab":
+            restored = self._recover_srl_asn(host, original)
         else:
             pattern = r"^router bgp .+\n(?:[ \t].*\n|!\n)*"
             blocks = re.findall(pattern, self._asn_running_config, re.M)
@@ -845,20 +1119,13 @@ class BGPMissingAdvertiseParams(BaseModel):
 
 class BGPMissingAdvertise(ProblemBase):
     failure_domain = FailureDomain.ROUTING_CONTROL_PLANE
-    # Remote speakers lose the route. Reachability can survive when the IGP
-    # also carries the prefix (see INCOMPATIBLE_SCENARIOS).
+    # Remote speakers lose the route; alternate paths may preserve reachability.
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name: str = "bgp_missing_route_advertisement"
     description = "An expected BGP route advertisement is missing."
     effect_property = "reachability"
     TAGS: str = ["bgp"]
-    INCOMPATIBLE_SCENARIOS = {
-        "min3clos": "The IGP also carries the host subnets, so peers keep a route "
-        "after BGP stops advertising it.",
-        "routeros_simple_bgp": "The injector reads and edits the FRR BGP "
-        "configuration, which RouterOS routers do not have.",
-    }
     supported_backends = ("kathara", "containerlab")
     native_router_operations = frozenset(
         {"bgp_networks", "withdraw_bgp_network", "save_config", "restore_config"}
@@ -867,6 +1134,33 @@ class BGPMissingAdvertise(ProblemBase):
     Params = BGPMissingAdvertiseParams
 
     BENCHMARK_TARGET_ROLE = "bgp_originators"
+
+    def withdrawal_prefixes(self, params: BGPMissingAdvertiseParams) -> set[str] | None:
+        """Network statements this failure withdraws, or all origins for redistribution."""
+        if params.prefix:
+            return {str(ipaddress.ip_network(params.prefix, strict=False))}
+        ops = router_fault_ops(self, params.host_name)
+        if ops is not None:
+            return set(ops.bgp_networks()) or None
+        if self.lab_backend != "kathara" or self._is_enterprise_branch():
+            return None
+        cfg = self.runtime.exec(
+            params.host_name, "vtysh -c 'show running-config' 2>/dev/null"
+        )
+        prefixes = set()
+        in_bgp = False
+        for line in cfg.splitlines():
+            text = line.lstrip()
+            if text.startswith("router bgp"):
+                in_bgp = True
+                continue
+            if text.startswith("router "):
+                in_bgp = False
+            if in_bgp and text.startswith("network ") and " area " not in text:
+                tokens = text[len("network ") :].split()
+                if tokens:
+                    prefixes.add(tokens[0])
+        return prefixes or None
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
@@ -895,7 +1189,7 @@ class BGPMissingAdvertise(ProblemBase):
         inventory, bgp = _ensure_bgp_inventory(cls, ctx)
         rows = []
         for item in sorted(
-            bgp.get("originated") or [],
+            _business_originated(bgp),
             key=lambda row: (
                 str(row.get("device") or ""),
                 str(row.get("prefix") or ""),
@@ -956,6 +1250,108 @@ class BGPMissingAdvertise(ProblemBase):
 
     def oracle_playbook(self, params: BGPMissingAdvertiseParams) -> OraclePlaybook:
         host = params.host_name
+        profile = native_router_profile(self.net_env, host)
+        if profile == "routeros":
+            from nika.net_env.utils.routeros.parse import routeros_terse_rows
+
+            def withdrawn(output, outputs):
+                names = {
+                    row["output.network"]
+                    for row in routeros_terse_rows(outputs.get("export_config", ""))
+                    if row.get("output.network")
+                }
+                return bool(names) and not any(
+                    row.get("list") in names
+                    and (params.prefix is None or row.get("address") == params.prefix)
+                    for row in routeros_terse_rows(output)
+                )
+
+            return OraclePlaybook(
+                finding=f"{host} has withdrawn its local BGP origination while sessions remain up.",
+                steps=[
+                    routeros(
+                        host,
+                        "/routing bgp session print terse where established=yes",
+                        "Read established BGP sessions.",
+                        contains(
+                            r"remote.address=", "a BGP session remains Established"
+                        ),
+                        evidence=True,
+                    ),
+                    routeros(
+                        host,
+                        "/routing bgp connection print terse",
+                        "Read the configured BGP origin lists.",
+                        save_as="export_config",
+                    ),
+                    routeros(
+                        host,
+                        "/ip firewall address-list print terse",
+                        "Compare exported origin lists with their prefix entries.",
+                        compare(
+                            "the connected prefix is absent from the configured origin list",
+                            withdrawn,
+                        ),
+                        evidence=True,
+                    ),
+                ],
+            )
+        if srl_cli(self.net_env, host):
+            return OraclePlaybook(
+                finding=f"{host}'s BGP export policy rejects the local prefix.",
+                steps=[
+                    srl(
+                        host,
+                        "info flat from running routing-policy",
+                        "Read the BGP export prefix policy.",
+                        all_of(
+                            contains(
+                                r"prefix-set .*prefix ",
+                                "the export policy identifies a prefix",
+                            ),
+                            contains(
+                                r"policy-result reject",
+                                "the prefix policy rejects export",
+                            ),
+                        ),
+                        evidence=True,
+                    ),
+                    srl(
+                        host,
+                        "info flat from running network-instance default protocols bgp",
+                        "Read BGP export policy bindings.",
+                        contains(r"export-policy", "BGP binds the export policy"),
+                        evidence=True,
+                    ),
+                ],
+            )
+        if profile == "iosxr":
+            return OraclePlaybook(
+                finding=f"{host} no longer originates its connected networks into BGP.",
+                steps=[
+                    iosxr(
+                        host,
+                        "show bgp summary",
+                        "Read established BGP sessions.",
+                        contains(_BGP_ROW_UP, "a BGP session remains Established"),
+                        evidence=True,
+                    ),
+                    iosxr(
+                        host,
+                        "show running-config router bgp",
+                        "Read the local BGP origination configuration.",
+                        all_of(
+                            contains(r"router bgp \d+", "BGP is configured"),
+                            lacks(
+                                r"^\s+network "
+                                + (re.escape(params.prefix) if params.prefix else ""),
+                                "the local prefix is not originated",
+                            ),
+                        ),
+                        evidence=True,
+                    ),
+                ],
+            )
         sessions_up = shell(
             host,
             vtysh("show bgp summary"),
@@ -965,10 +1361,7 @@ class BGPMissingAdvertise(ProblemBase):
         )
         if self._is_enterprise_branch():
             return self._enterprise_playbook(host, sessions_up)
-        bgp_block = (
-            vtysh("show running-config")
-            + " | sed -n '/^router bgp/,/^exit$/p' | grep -E '^router bgp|network|redistribute'"
-        )
+        bgp_block = vtysh("show running-config")
         if not params.prefix:
             return OraclePlaybook(
                 finding=f"{host} no longer originates its networks into BGP.",
@@ -986,10 +1379,12 @@ class BGPMissingAdvertise(ProblemBase):
                         ),
                         evidence=True,
                     ),
-                    shell(
+                    router_cli(
+                        self.net_env,
                         host,
-                        "ip -br addr",
                         f"List {host}'s connected networks that BGP should carry.",
+                        frr="ip -br addr show",
+                        sonic_command="show ip interfaces",
                     ),
                     sessions_up,
                     shell(
@@ -1092,14 +1487,20 @@ class BGPMissingAdvertise(ProblemBase):
                 sessions_up,
                 shell(
                     host,
-                    vtysh("show running-config") + " | sed -n '/^router bgp/,/^exit$/p'"
-                    " | grep -E '^router bgp|redistribute|network'",
+                    vtysh("show running-config"),
                     f"Inspect how {host}'s BGP instances originate the site LANs.",
-                    all_of(
-                        contains(r"^router bgp \d+ vrf ", "VRF BGP instances exist"),
-                        lacks(
-                            r"^\s+(redistribute connected|network )",
-                            "none redistributes connected or has a network statement",
+                    Check(
+                        "no BGP VRF redistributes connected or has a network statement",
+                        lambda output: (
+                            bool(re.search(r"^router bgp \d+ vrf ", output, re.M))
+                            and not any(
+                                re.search(
+                                    r"^ +(redistribute connected|network )", block, re.M
+                                )
+                                for block in re.findall(
+                                    r"^router bgp [^\n]+\n(?: +[^\n]*\n)*", output, re.M
+                                )
+                            )
                         ),
                     ),
                     evidence=True,
@@ -1113,7 +1514,7 @@ class BGPMissingAdvertise(ProblemBase):
 
     def inject_fault(self, params: BGPMissingAdvertiseParams):
         host = params.host_name
-        if self.lab_backend == "kathara":
+        if self.lab_backend == "kathara" or router_fault_ops(self, host) is not None:
             ops = router_fault_ops(self, host)
             if ops is not None:
                 self._advertise_native_config = ops.save_config()
@@ -1192,7 +1593,7 @@ class BGPMissingAdvertise(ProblemBase):
                 f"({ops.profile} withdrew network {prefix})."
             )
             return
-        prefixes = ops.bgp_networks()
+        prefixes = sorted(self.withdrawal_prefixes(params) or [])
         if not prefixes:
             raise RuntimeCapabilityError(
                 f"{type(self).__name__}: no BGP network statements on "
@@ -1237,28 +1638,7 @@ class BGPMissingAdvertise(ProblemBase):
     ) -> None:
         """Withdraw every BGP ``network`` statement via vtysh (leave OSPF alone)."""
         asn = self.runtime.frr_get_bgp_asn_number(params.host_name)
-        cfg = self.runtime.exec(
-            params.host_name, "vtysh -c 'show running-config' 2>/dev/null"
-        )
-        prefixes: list[str] = []
-        in_bgp = False
-        for line in cfg.splitlines():
-            s = line.lstrip()
-            if s.startswith("router bgp"):
-                in_bgp = True
-                continue
-            if s.startswith("router ") and not s.startswith("router bgp"):
-                in_bgp = False
-                continue
-            if not in_bgp or not s.startswith("network "):
-                continue
-            rest = s[len("network ") :].strip()
-            # OSPF uses ``network … area …``; BGP uses ``network <prefix>``.
-            if " area " in rest:
-                continue
-            token = rest.split()[0] if rest else ""
-            if token:
-                prefixes.append(token)
+        prefixes = sorted(self.withdrawal_prefixes(params) or [])
         if not prefixes:
             raise RuntimeCapabilityError(
                 f"{type(self).__name__}: no BGP network statements on "
@@ -1334,7 +1714,7 @@ class BGPMissingAdvertise(ProblemBase):
 
     def recover_fault(self, params: BGPMissingAdvertiseParams) -> dict:
         host = params.host_name
-        if self.lab_backend == "containerlab":
+        if self.lab_backend == "containerlab" and router_fault_ops(self, host) is None:
             snapshot = getattr(self, "_advertise_srl", None)
             if snapshot is None:
                 return build_verify_result(
@@ -3475,6 +3855,9 @@ class BGPSessionPolicyMissingParams(BaseModel):
     """Parameters for leaving a native router's eBGP sessions without a policy."""
 
     host_name: str = Field(description="Target IOS XR or RouterOS router.")
+    peer: ipaddress.IPv4Address | None = Field(
+        default=None, description="Target eBGP peer address; defaults to all sessions."
+    )
 
 
 class BGPSessionPolicyMissing(ProblemBase):
@@ -3492,6 +3875,8 @@ class BGPSessionPolicyMissing(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name = "bgp_session_policy_missing"
+    root_cause_owner = "node_or_interface"
+
     description = (
         "BGP sessions have no usable route policy, so the router drops their routes."
     )
@@ -3507,9 +3892,11 @@ class BGPSessionPolicyMissing(ProblemBase):
             "drop_bgp_session_policy",
             "bgp_session_policy_dropped",
             "bgp_established_peers",
+            "bgp_accepted_prefix_count",
             "remote_bgp_prefixes",
             "save_config",
             "restore_config",
+            "restore_bgp_session_policy",
         }
     )
     Params = BGPSessionPolicyMissingParams
@@ -3537,6 +3924,10 @@ class BGPSessionPolicyMissing(ProblemBase):
             and declared_ebgp(ctx.net_env, router)
             and attached_end_hosts(ctx.net_env, router)
         ]
+        if not native:
+            raise NoValidTargetError(
+                f"{cls.root_cause_name} needs a native eBGP router with end hosts."
+            )
         return {"host_name": choice(ctx.rng, native, ctx.router0)}
 
     @classmethod
@@ -3557,7 +3948,56 @@ class BGPSessionPolicyMissing(ProblemBase):
         super().__init__(scenario_name, **kwargs)
         self.logger = system_logger
 
+    @staticmethod
+    def session_interfaces(net_env, host: str) -> dict[str, str | None]:
+        """Declared eBGP peers and their physical or overlay interfaces, when present."""
+        from nika.net_env.native_routers import router_sketches
+        from nika.net_env.utils.frr_sketch import parse_frr, parse_startup
+
+        bgp = loaded_inventory(net_env).get("bgp") or {}
+        declared = {
+            session["remote_ip"]: None
+            for session in bgp.get("sessions", ())
+            if session.get("local_device") == host
+            and session.get("session_type") == "ebgp"
+        }
+        declared.update(
+            {
+                peer.remote_address: peer.interface
+                for peer in net_env.bgp_import_peers()
+                if peer.node == host
+            }
+        )
+        if declared:
+            return declared
+        sketch = router_sketches(net_env).get(host)
+        if sketch is None:
+            return {}
+        bgp, _, _ = parse_frr(sketch[0], host)
+        interfaces = parse_startup(sketch[1]).interfaces
+        return {
+            peer: next(
+                (
+                    name
+                    for name, address in interfaces
+                    if ipaddress.ip_address(peer)
+                    in ipaddress.ip_interface(address).network
+                ),
+                None,
+            )
+            for peer, remote_as in (bgp.neighbors.items() if bgp else ())
+            if remote_as != bgp.asn
+        }
+
     def root_cause_resources(self, params: BGPSessionPolicyMissingParams):
+        from nika.problems.rca.inventory import interface_on
+
+        if params.peer is not None:
+            intf = self.session_interfaces(self.net_env, params.host_name).get(
+                str(params.peer)
+            )
+            if intf is not None:
+                return [interface_on(self.net_env, params.host_name, intf)]
         return [node_resource(params.host_name)]
 
     def _native(self, ops: RouterFaultOps | None, host: str) -> RouterFaultOps:
@@ -3578,11 +4018,14 @@ class BGPSessionPolicyMissing(ProblemBase):
         self._saved_config = ops.save_config()
         self._healthy_peers = ops.bgp_established_peers()
         self._healthy_routes = set(ops.remote_bgp_prefixes())
+        peer = str(params.peer) if params.peer is not None else None
+        if peer is not None:
+            self._healthy_peers &= {peer}
         if not self._healthy_peers:
             raise RuntimeCapabilityError(
                 "BGP session policy needs an established session."
             )
-        ops.drop_bgp_session_policy()
+        ops.drop_bgp_session_policy(peer)
         self.logger.info(f"Dropped eBGP session policies on {params.host_name}.")
 
     def verify_fault(self, params: BGPSessionPolicyMissingParams) -> dict:
@@ -3594,8 +4037,14 @@ class BGPSessionPolicyMissing(ProblemBase):
         )
         return build_verify_result(
             fault_type=self.root_cause_name,
-            verified=ops.bgp_session_policy_dropped(),
-            details={"host": params.host_name, "profile": ops.profile},
+            verified=ops.bgp_session_policy_dropped(
+                str(params.peer) if params.peer else None
+            ),
+            details={
+                "host": params.host_name,
+                "profile": ops.profile,
+                "peer": str(params.peer) if params.peer else None,
+            },
         )
 
     def oracle_playbook(self, params: BGPSessionPolicyMissingParams) -> OraclePlaybook:
@@ -3603,12 +4052,17 @@ class BGPSessionPolicyMissing(ProblemBase):
 
         host = params.host_name
         profile = native_router_profile(self.net_env, host)
+        peer = str(params.peer) if params.peer else None
         if profile == "iosxr":
             check = Check(
                 "an Established eBGP session has the missing-policy marker (!), "
                 "distinguishing policy rejection from a failed BGP transport",
                 lambda o: bool(
-                    re.search(r"^\d+\.\d+\.\d+\.\d+\s+.*\s\d+!\s*$", o, re.M)
+                    re.search(
+                        rf"^{re.escape(peer) if peer else r'\d+\.\d+\.\d+\.\d+'}\s+.*\s\d+!\s*$",
+                        o,
+                        re.M,
+                    )
                 ),
             )
         elif profile == "routeros":
@@ -3631,7 +4085,9 @@ class BGPSessionPolicyMissing(ProblemBase):
                     iosxr_command="show bgp ipv4 unicast summary",
                     routeros_command=(
                         ":local missing 0; "
-                        ":foreach s in=[/routing bgp session find where established=yes] do={ "
+                        ":foreach s in=[/routing bgp session find where established=yes"
+                        + (f' remote.address="{peer}"' if peer else "")
+                        + "] do={ "
                         ":local inChain [/routing bgp session get $s input.filter]; "
                         ":local outChain [/routing bgp session get $s output.filter-chain]; "
                         ":if (([/routing bgp session get $s remote.as] != "
@@ -3667,7 +4123,12 @@ class BGPSessionPolicyMissing(ProblemBase):
         routes = getattr(self, "_healthy_routes", None)
         if not saved or not peers or routes is None:
             return {"verified": False, "details": {"error": "no_healthy_baseline"}}
-        ops.restore_config(saved)
+        policy_restored = True
+        peer = str(params.peer) if params.peer else None
+        if peer is None:
+            ops.restore_config(saved)
+        else:
+            policy_restored = ops.restore_bgp_session_policy(saved, peer)
         restored = wait_until(
             lambda: (
                 peers <= ops.bgp_established_peers()
@@ -3676,9 +4137,9 @@ class BGPSessionPolicyMissing(ProblemBase):
             180,
             interval_s=3,
         )
-        dropped = ops.bgp_session_policy_dropped()
+        dropped = ops.bgp_session_policy_dropped(peer)
         return {
-            "verified": restored and not dropped,
+            "verified": policy_restored and restored and not dropped,
             "details": {"host": params.host_name, "policy_dropped": dropped},
         }
 
@@ -3722,8 +4183,6 @@ class BGPMd5PasswordMismatch(ProblemBase):
         {
             "dc_clos",
             "enterprise_branch",
-            "iosxr_simple_bgp",
-            "routeros_simple_bgp",
             "isp_abilene/ebgp",
             "isp_abilene/ibgp_rr",
             "isp_dfn-bwin/ebgp",
@@ -3748,7 +4207,12 @@ class BGPMd5PasswordMismatch(ProblemBase):
     @classmethod
     def benchmark_inject_params(cls, ctx):
         plan = getattr(ctx.net_env, "bgp_plan", None)
-        originators = sorted({item.device for item in getattr(plan, "originated", ())})
+        originators = sorted(
+            {
+                item["device"]
+                for item in _business_originated(getattr(plan, "inventory", {}))
+            }
+        )
         return {"host_name": choice(ctx.rng, originators, ctx.router0)}
 
     @classmethod
@@ -3760,7 +4224,7 @@ class BGPMd5PasswordMismatch(ProblemBase):
         )
         plan = getattr(ctx.net_env, "bgp_plan", None)
         if plan is not None and inject.get("host_name") not in {
-            item.device for item in plan.originated
+            item["device"] for item in _business_originated(plan.inventory)
         }:
             raise ValueError(
                 f"{cls.root_cause_name} needs a router with a declared BGP prefix"

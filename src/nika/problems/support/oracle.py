@@ -24,15 +24,95 @@ from typing import Any
 Args = Mapping[str, Any] | Callable[[Mapping[str, str]], Mapping[str, Any]]
 
 
+def is_service_ipv4(value: str) -> bool:
+    """Whether an IPv4 address can represent a lab service endpoint."""
+    import ipaddress
+    from nika.telemetry import TELEMETRY_SUBNET
+
+    try:
+        address = ipaddress.ip_interface(value).ip
+    except ValueError:
+        return False
+    return (
+        address.version == 4
+        and not address.is_loopback
+        and address not in ipaddress.ip_network(TELEMETRY_SUBNET)
+    )
+
+
+def containerlab_data_eth0(runtime: Any) -> set[str] | None:
+    """Return nodes with a declared eth0 data link, or None for other backends."""
+    if getattr(runtime, "backend", None) != "containerlab":
+        return None
+    topology = getattr(runtime, "topology_file", None)
+    if not topology:
+        return set()
+    from nika.runtime.containerlab.parse import parse_clab_topology
+
+    return {
+        node
+        for link in parse_clab_topology(topology).links
+        for endpoint in link.endpoints
+        for node, interface in [endpoint.split(":", 1)]
+        if interface == "eth0"
+    }
+
+
+def management_interfaces(data_eth0: set[str] | None, node: str) -> set[str]:
+    """Identify Containerlab's management interface using the data topology."""
+    if data_eth0 is None:
+        return set()
+    return {"mgmt0", "br-mgmt"} | (set() if node in data_eth0 else {"eth0"})
+
+
+def management_networks(runtime: Any) -> tuple:
+    """Return Docker bridge networks used by Kathara bridged nodes."""
+    if getattr(runtime, "backend", None) != "kathara":
+        return ()
+    from nika.service.lab.semantic_mixin import _docker_bridge_networks
+
+    return _docker_bridge_networks()
+
+
+def service_addresses(
+    output: str, *, excluded_networks: tuple = ()
+) -> list[tuple[str, str]]:
+    """Return observed data-plane interface and IPv4 CIDR pairs."""
+    import ipaddress
+
+    addresses = []
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or parts[2] != "inet":
+            continue
+        name = parts[1].split("@", 1)[0]
+        if is_service_ipv4(parts[3]) and not any(
+            ipaddress.ip_interface(parts[3]).ip in network
+            for network in excluded_networks
+        ):
+            addresses.append((name, parts[3]))
+    return addresses
+
+
 @dataclass(frozen=True)
 class Check:
     """Expected observation in one tool result."""
 
     description: str
     predicate: Callable[[str], bool]
+    observations: Callable[[str, Mapping[str, str]], bool] | None = None
 
-    def __call__(self, output: str) -> bool:
+    def __call__(self, output: str, outputs: Mapping[str, str] | None = None) -> bool:
+        if self.observations is not None:
+            return bool(self.observations(output, outputs or {}))
         return bool(self.predicate(output))
+
+
+def compare(
+    description: str, predicate: Callable[[str, Mapping[str, str]], bool]
+) -> Check:
+    """Compare a device observation with earlier saved observations in Python."""
+    return Check(description, lambda _: False, observations=predicate)
 
 
 def contains(pattern: str, description: str | None = None) -> Check:
@@ -225,6 +305,7 @@ def router_cli(
     iosxr_command: str | None = None,
     routeros_command: str | None = None,
     srl_command: str | None = None,
+    sonic_command: str | None = None,
     evidence: bool = False,
     attempts: int = 1,
     interval_sec: float = 5.0,
@@ -232,8 +313,8 @@ def router_cli(
 ) -> OracleStep:
     """Read *router* with the CLI of its platform.
 
-    FRR routers run *frr* through ``exec_shell``. IOS XR, RouterOS, and SR Linux
-    run the matching command through their MCP tool. A missing platform command
+    FRR routers run *frr* through ``exec_shell``. IOS XR, RouterOS, SR Linux,
+    and SONiC use their native MCP tools. SONiC also accepts FRR CLI commands. A missing platform command
     raises ``ValueError``.
     """
     from nika.problems.support.router_ops import native_router_profile
@@ -245,10 +326,22 @@ def router_cli(
         interval_sec=interval_sec,
         save_as=save_as,
     )
-    if getattr(net_env, "backend", None) == "containerlab" and profile is None:
+    if srl_cli(net_env, router):
         if srl_command is None:
             raise ValueError(f"No SR Linux command for {purpose!r}")
         return srl(router, srl_command, purpose, expect, **options)
+    if profile == "sonic":
+        from nika.service.containerlab.sonic_api import sonic_cli_command
+
+        command = sonic_command or frr
+        sonic_cli_command(command)
+        return OracleStep(
+            purpose,
+            "sonic_exec_cli",
+            {"device_name": router, "command": command},
+            expect,
+            **options,
+        )
     if profile == "iosxr":
         if iosxr_command is None:
             raise ValueError(f"No IOS XR command for {purpose!r}")
@@ -258,6 +351,43 @@ def router_cli(
             raise ValueError(f"No RouterOS command for {purpose!r}")
         return routeros(router, routeros_command, purpose, expect, **options)
     return shell(router, frr, purpose, expect, **options)
+
+
+def interface_read(
+    net_env, node: str, intf: str, purpose: str, expect: Check | None = None, **options
+) -> OracleStep:
+    """Read interface operational state through the node's declared CLI."""
+    from nika.net_env.utils.iosxr.common import iosxr_interface
+    from nika.net_env.utils.routeros.common import routeros_port
+    from nika.service.containerlab.srl_api import srl_subif
+    from nika.net_env.utils.sonic.common import sonic_port
+    from nika.problems.support.router_ops import native_router_profile
+
+    identity = net_env.machine_identities.get(node)
+    caps = set(identity.capabilities) if identity else set()
+    if "ovs" in caps:
+        return shell(
+            node, f"ovs-vsctl list interface {intf}", purpose, expect, **options
+        )
+    profile = native_router_profile(net_env, node)
+    return router_cli(
+        net_env,
+        node,
+        purpose,
+        expect,
+        frr=f"ip -d -s link show dev {intf}",
+        iosxr_command=f"show ipv4 interface {iosxr_interface(intf)}"
+        if profile == "iosxr"
+        else None,
+        routeros_command=f":put [/interface get [find name={routeros_port(net_env, node, intf)}] running]; /interface print detail where name={routeros_port(net_env, node, intf)}"
+        if profile == "routeros"
+        else None,
+        srl_command=f"info from state interface {srl_subif(intf).split('.')[0]}",
+        sonic_command=f"show interfaces status {sonic_port(intf) if intf.startswith('eth') else intf}"
+        if profile == "sonic"
+        else None,
+        **options,
+    )
 
 
 def vtysh(*commands: str) -> str:
@@ -344,30 +474,40 @@ def iptables_rule(rule: str, description: str) -> Check:
     )
 
 
-def iface_state(
-    node: str, intf: str, expect: Check, purpose: str, *, evidence: bool = True
-) -> OracleStep:
-    return shell(
-        node,
-        f"ip -d link show dev {intf}; ip -br addr show dev {intf}",
-        purpose,
-        expect,
-        evidence=evidence,
-    )
+def carrier_read(net_env, node, intf, *, up, purpose, evidence=True, attempts=1):
+    """Observe the operational carrier, excluding administrative state."""
+    from nika.problems.support.router_ops import native_router_profile
 
-
-def iface_down(
-    node: str, intf: str, purpose: str | None = None, *, evidence: bool = True
-) -> OracleStep:
-    """*node*:*intf* has lost carrier or is administratively down."""
-    return iface_state(
+    profile = native_router_profile(net_env, node)
+    state = "up" if up else "down"
+    if srl_cli(net_env, node):
+        pattern = rf"oper-state\s+{state}\b"
+    elif profile == "routeros":
+        pattern = r"^true$" if up else r"^false$"
+    elif profile == "iosxr":
+        pattern = rf"line protocol is {state}\b"
+    elif profile == "sonic":
+        pattern = rf"^\s*Ethernet\d+\s+.*?\s{state}\s+(?:up|down)\s+"
+    else:
+        pattern = r"<[^>]*LOWER_UP" if up else r"state (?:DOWN|LOWERLAYERDOWN)"
+        return shell(
+            node,
+            f"ip -d link show dev {intf}",
+            purpose,
+            contains(pattern, f"{node}:{intf} is {state}"),
+            evidence=evidence,
+            attempts=attempts,
+            interval_sec=0.5,
+        )
+    return interface_read(
+        net_env,
         node,
         intf,
-        contains(
-            r"state (DOWN|LOWERLAYERDOWN)", f"{node}:{intf} is operationally down"
-        ),
-        purpose or f"Check the operational state of {node}:{intf}.",
+        purpose,
+        contains(pattern, f"{node}:{intf} is {state}"),
         evidence=evidence,
+        attempts=attempts,
+        interval_sec=0.5,
     )
 
 
@@ -389,8 +529,10 @@ def _pgrep(pattern: str) -> str:
     ``NO_PGREP`` when the node has no working pgrep.
     """
     return (
-        f"pgrep -a {shlex.quote(pattern)}; rc=$?; "
-        "[ $rc -eq 1 ] && echo NO_PROCESS; [ $rc -gt 1 ] && echo NO_PGREP; true"
+        f"out=$(pgrep -a {shlex.quote(pattern)}); rc=$?; "
+        "if [ $rc -eq 0 ]; then printf '%s\\n' \"$out\" | "
+        "awk '!/ <defunct>$/ {print; found=1} END {if (!found) print \"NO_PROCESS\"}'; "
+        "elif [ $rc -eq 1 ]; then echo NO_PROCESS; else echo NO_PGREP; fi"
     )
 
 
@@ -508,11 +650,7 @@ def is_ip_node(net_env, node: str) -> bool:
 
 
 def srl_cli(net_env, node: str) -> bool:
-    """Whether ``node`` is an SR Linux router, read through ``srl_exec_cli``.
-
-    Other routers, SONiC included, answer FRR and Linux commands in
-    ``exec_shell``.
-    """
+    """Whether ``node`` is an SR Linux router, read through ``srl_exec_cli``."""
     identity = (getattr(net_env, "machine_identities", None) or {}).get(node)
     return identity is not None and bool(
         {"srl", "nokia_srlinux"} & set(identity.capabilities)
@@ -539,6 +677,8 @@ def toward(
     *,
     evidence: bool = False,
     timeout: float = 30,
+    attempts: int = 1,
+    interval_sec: float = 5.0,
 ) -> OracleStep:
     """Run ``command`` on ``src`` with ``{ip}`` set to the address saved under ``key``.
 
@@ -555,7 +695,15 @@ def toward(
             "timeout": timeout,
         }
 
-    return OracleStep(purpose, "exec_shell", args, expect, evidence=evidence)
+    return OracleStep(
+        purpose,
+        "exec_shell",
+        args,
+        expect,
+        evidence=evidence,
+        attempts=attempts,
+        interval_sec=interval_sec,
+    )
 
 
 def _pingmesh_clean(output: str) -> bool:

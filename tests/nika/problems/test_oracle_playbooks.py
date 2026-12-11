@@ -98,11 +98,15 @@ def test_min3clos_oracle_covers_slow_flaps_and_declared_tcp_service(profile) -> 
         if failure == "link_flap":
             period = params.down_time + params.up_time
             evidence = [step for step in playbook.steps if step.evidence]
-            assert len(evidence) == 2
-            assert evidence[0].args["timeout"] > 2 * period
-            assert evidence[1].args["timeout"] > 3 * period
-            assert f"+{3 * period}" in evidence[1].args["command"]
-            assert "-W 0.1" in evidence[1].args["command"]
+            up, down, loss = evidence
+            tool = "sonic_exec_cli" if profile == "sonic" else "srl_exec_cli"
+            assert up.tool == down.tool == tool
+            for state in (up, down):
+                assert state.attempts * state.interval_sec >= 2 * period
+            assert loss.tool == "exec_shell"
+            assert loss.args["timeout"] > 3 * period
+            assert f"+{3 * period}" in loss.args["command"]
+            assert "-W 0.1" in loss.args["command"]
         else:
             assert problem.net_env.servers["web"] == ["client2"]
             address = playbook.steps[0]
@@ -168,7 +172,7 @@ def test_oracle_uses_latest_successful_injection_target(monkeypatch):
 
 
 @pytest.mark.unit
-def test_sonic_peer_oracle_uses_frr_shell():
+def test_sonic_peer_oracle_uses_native_cli():
     from types import SimpleNamespace
     from nika.problems.support.oracle import router_cli
 
@@ -179,7 +183,7 @@ def test_sonic_peer_oracle_uses_frr_shell():
     step = router_cli(
         env, "peer", "Read peer adjacencies.", frr="vtysh -c 'show bgp summary'"
     )
-    assert step.tool == "exec_shell"
+    assert step.tool == "sonic_exec_cli"
     assert step.args["command"] == "vtysh -c 'show bgp summary'"
 
 
@@ -247,6 +251,12 @@ def test_dns_latency_oracle_requires_a_successful_slow_local_answer(
     assert not step.expect(lookups(1000, 1000, 1000, 1000))
     wrong_authority = lookups(1, 1000, 1000, 1000).replace("192.0.2.1", "192.0.2.9", 1)
     assert not step.expect(wrong_authority)
+    authority = next(
+        s for s in playbook.steps if s.args["command"].startswith("dig +norecurse")
+    )
+    assert authority.evidence
+    assert authority.expect(answer + ";; Query time: 1 msec")
+    assert not authority.expect(answer + ";; Query time: 1000 msec")
 
 
 @pytest.mark.contract
@@ -275,3 +285,39 @@ def test_incast_oracle_checks_the_selected_queue_with_a_rate_override():
     assert not check(
         json.dumps([{**shallow, "dev": "eth1"}, {**normal, "dev": "eth0"}])
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("platform", ["linux", "frr", "ovs", "bmv2"])
+def test_shell_observation_retains_tool_and_arguments(platform):
+    from types import SimpleNamespace
+
+    from nika.problems.support.oracle import shell
+    from nika.problems.support.oracle_access import native_step
+
+    env = SimpleNamespace(
+        machine_identities={"device": SimpleNamespace(capabilities=(platform,))}
+    )
+    step = shell("device", "ip -s link", "Read interface counters.")
+    assert native_step(step, env) is step
+
+
+@pytest.mark.unit
+def test_sonic_observations_require_a_supported_cli_command():
+    from types import SimpleNamespace
+
+    from nika.problems.support.oracle import shell
+    from nika.problems.support.oracle_access import native_step
+    from nika.runtime.base import RuntimeCapabilityError
+
+    env = SimpleNamespace(
+        machine_identities={"leaf": SimpleNamespace(capabilities=("sonic",))}
+    )
+    step = shell(
+        "leaf", "vtysh -c 'show bgp summary'", "Read BGP peer states.", evidence=True
+    )
+    native = native_step(step, env)
+    assert native.tool == "sonic_exec_cli" and native.evidence
+    assert native.args == {"device_name": "leaf", "command": step.args["command"]}
+    with pytest.raises(RuntimeCapabilityError, match="No native CLI observation"):
+        native_step(shell("leaf", "cat /proc/net/snmp", "Read kernel counters."), env)

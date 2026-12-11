@@ -43,9 +43,9 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: spine_2
+      forwarding_device: spine_1
       intf_name: e1-4
-      observer_device: client_1_1
+      observer_device: client_2_1
       probe_dst_ip: 10.0.4.11
       seed: '42'
     root_causes:
@@ -55,7 +55,7 @@ failure:
       fault_type: device_forwarding_packet_corruption
     - resource:
         kind: node
-        node: spine_2
+        node: spine_1
       fault_type: device_forwarding_packet_corruption
   - topo_size: s
     backend: containerlab
@@ -64,9 +64,9 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: spine_2
+      forwarding_device: spine_1
       intf_name: eth4
-      observer_device: client_3_1
+      observer_device: client_2_2
       probe_dst_ip: 10.0.4.11
       seed: '42'
     root_causes:
@@ -76,7 +76,7 @@ failure:
       fault_type: device_forwarding_packet_corruption
     - resource:
         kind: node
-        node: spine_2
+        node: spine_1
       fault_type: device_forwarding_packet_corruption
   - topo_size: m
     traffic:
@@ -104,19 +104,19 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: spine_1
-      intf_name: e1-7
-      observer_device: client_4_3
-      probe_dst_ip: 10.0.7.11
+      forwarding_device: spine_2
+      intf_name: e1-6
+      observer_device: client_7_2
+      probe_dst_ip: 10.0.6.11
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: leaf_7
+        node: leaf_6
       fault_type: device_forwarding_packet_corruption
     - resource:
         kind: node
-        node: spine_1
+        node: spine_2
       fault_type: device_forwarding_packet_corruption
   - topo_size: m
     backend: containerlab
@@ -165,19 +165,19 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: spine_8
-      intf_name: e1-10
-      observer_device: client_4_3
-      probe_dst_ip: 10.0.10.11
+      forwarding_device: spine_4
+      intf_name: e1-14
+      observer_device: client_1_2
+      probe_dst_ip: 10.0.14.11
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: leaf_10
+        node: leaf_14
       fault_type: device_forwarding_packet_corruption
     - resource:
         kind: node
-        node: spine_8
+        node: spine_4
       fault_type: device_forwarding_packet_corruption
   - topo_size: l
     backend: containerlab

@@ -222,7 +222,7 @@ class PresenceWatch:
     """One during-agent read and one read before lab cleanup.
 
     The during-agent read waits ``delay_sec``, then runs once. If the agent
-    returns first, ``finish`` performs that read before cleanup. Reads are
+    returns first, ``finish`` performs only the final read. Reads are
     only logged; they do not change the trial outcome. The engine's ``begin``
     logs the post-inject read.
     """
@@ -282,5 +282,4 @@ class PresenceWatch:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=60.0)
-        self._run_phase("during_agent")
         self._run_phase("before_cleanup")

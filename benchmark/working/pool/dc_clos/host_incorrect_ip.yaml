@@ -74,11 +74,11 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: client_4_2
+      host_name: client_7_2
     root_causes:
     - resource:
         kind: interface
-        node: client_4_2
+        node: client_7_2
         name: eth0
       fault_type: host_incorrect_ip
   - topo_size: l
@@ -100,10 +100,10 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: client_6_3
+      host_name: client_6_2
     root_causes:
     - resource:
         kind: interface
-        node: client_6_3
+        node: client_6_2
         name: eth0
       fault_type: host_incorrect_ip

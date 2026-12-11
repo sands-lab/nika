@@ -595,7 +595,9 @@ def _clear_session_record(
 
     session.clear_session(status=status)
     from nika.validation.presence import clear_injected_problem
+    from nika.validation.symptom.snapshot import clear_session_baseline
 
+    clear_session_baseline(session_id)
     clear_injected_problem(session_id)
     log_event(
         "session_cleared",

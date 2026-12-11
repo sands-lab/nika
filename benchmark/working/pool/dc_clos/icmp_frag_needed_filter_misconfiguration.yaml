@@ -45,11 +45,11 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: leaf_4
+      host_name: leaf_2
     root_causes:
     - resource:
         kind: node
-        node: leaf_4
+        node: leaf_2
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: m
     traffic:
@@ -69,11 +69,11 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: leaf_3
+      host_name: leaf_6
     root_causes:
     - resource:
         kind: node
-        node: leaf_3
+        node: leaf_6
       fault_type: icmp_frag_needed_filter_misconfiguration
   - topo_size: l
     traffic:
@@ -93,9 +93,9 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      host_name: leaf_8
+      host_name: leaf_4
     root_causes:
     - resource:
         kind: node
-        node: leaf_8
+        node: leaf_4
       fault_type: icmp_frag_needed_filter_misconfiguration

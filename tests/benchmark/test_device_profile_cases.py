@@ -755,7 +755,10 @@ def test_ospf_timer_mismatch_requires_a_host_serving_cut_edge(profile):
         topo_size="s",
         net_env=env,
     )
-    assert [cause.resource.id for cause in truth.root_causes] == ["node/router_core_1"]
+    assert [cause.resource.id for cause in truth.root_causes] == [
+        "interface/router_core_1/eth2",
+        "interface/router_dist_1_1/eth0",
+    ]
     if profile != "frr":
         assert failure_supports_profile(problem, profile)
     for ends in ospf_router_links(env):

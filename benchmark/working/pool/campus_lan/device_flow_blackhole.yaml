@@ -8,13 +8,13 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: switch_access_2_1_1
-      intf_name: eth1
+      forwarding_device: server_access_router
+      intf_name: eth4
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: switch_access_2_1_1
+        node: server_access_router
       fault_type: device_flow_blackhole
   - topo_size: s
     device_profile: iosxr
@@ -22,13 +22,13 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: switch_access_1_1_1
-      intf_name: eth1
+      forwarding_device: server_access_router
+      intf_name: eth2
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: switch_access_1_1_1
+        node: server_access_router
       fault_type: device_flow_blackhole
   - topo_size: s
     device_profile: routeros
@@ -36,13 +36,13 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: switch_access_2_1_1
-      intf_name: eth1
+      forwarding_device: server_access_router
+      intf_name: eth3
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: switch_access_2_1_1
+        node: server_access_router
       fault_type: device_flow_blackhole
   - topo_size: m
     traffic:
@@ -62,11 +62,11 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: switch_access_2_4_3
+      forwarding_device: server_access_router
       intf_name: eth1
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: switch_access_2_4_3
+        node: server_access_router
       fault_type: device_flow_blackhole

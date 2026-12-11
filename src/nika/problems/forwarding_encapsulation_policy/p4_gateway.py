@@ -374,7 +374,9 @@ class IcmpFragNeededFilterMisconfiguration(ProblemBase):
         else:
             step = shell(
                 host,
-                FILTER_DUMP,
+                "iptables -S"
+                if native_router_profile(self.net_env, host) == "sonic"
+                else FILTER_DUMP,
                 f"Inspect the packet filter on {host} for ICMP rules.",
                 any_of(
                     contains(r"frag-needed.*drop", "a filter drops ICMP frag-needed"),

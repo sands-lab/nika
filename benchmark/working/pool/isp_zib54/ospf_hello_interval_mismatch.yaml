@@ -17,8 +17,14 @@ failure:
       intf_name: eth1
     root_causes:
     - resource:
-        kind: node
+        kind: interface
         node: n9
+        name: eth1
+      fault_type: ospf_hello_interval_mismatch
+    - resource:
+        kind: interface
+        node: n32
+        name: eth1
       fault_type: ospf_hello_interval_mismatch
   - topo_size: l
     igp: ospf
@@ -34,6 +40,12 @@ failure:
       intf_name: eth0
     root_causes:
     - resource:
-        kind: node
+        kind: interface
         node: n9
+        name: eth0
+      fault_type: ospf_hello_interval_mismatch
+    - resource:
+        kind: interface
+        node: n32
+        name: eth0
       fault_type: ospf_hello_interval_mismatch

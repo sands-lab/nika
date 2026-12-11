@@ -4,6 +4,9 @@ import json
 import math
 import re
 import time
+from collections import defaultdict
+from dataclasses import replace
+from ipaddress import IPv4Address
 from collections.abc import Callable
 from typing import Any
 
@@ -21,6 +24,11 @@ ACCEPTED_PARSE_WARNINGS = (
     (r"bgp default show-(nexthop-)?hostname", "display only"),
     (r"domain ipv4 host .*", "name resolution only"),
     (r"debug .*", "logging only"),
+    (
+        r"no zebra nexthop kernel enable|no fpm use-next-hop-groups|"
+        r"fpm address 127\.0\.0\.1|zebra nexthop-group keep 1",
+        "SONiC FRR-to-FIB service plumbing; native checks verify route installation",
+    ),
     (r"no management enable", "management plane only"),
     (
         r"(no )?neighbor \S+ send-community.*",
@@ -71,6 +79,7 @@ class BatfishClient:
                 "Batfish validation requires `uv sync --extra batfish`."
             ) from exc
         self._session = Session(host=host, port_v2=port)
+        self._empty_flows = set()
         self._snapshot_name: str | None = None
         self._snapshot_metadata: dict[str, Any] = {}
         self._question_cache: dict[str, list[dict[str, Any]]] = {}
@@ -82,6 +91,7 @@ class BatfishClient:
         self._session.set_network(network)
         self._snapshot_metadata = snapshot.metadata
         self._question_cache.clear()
+        self._empty_flows.clear()
         self._snapshot_name = self._session.init_snapshot(
             str(snapshot.path), name=snapshot_name, overwrite=True
         )
@@ -91,11 +101,56 @@ class BatfishClient:
             "components": dict(self._session.get_component_versions()),
         }
 
+    def prefetch_flow_queries(self, questions):
+        """Prove empty counterexample sets for unions of destination addresses.
+
+        Batfish searches the union symbolically. A nonempty result does not
+        classify its members, so each original query still runs in that case.
+        """
+        groups = defaultdict(dict)
+        for q in questions:
+            if q.kind not in {"reachability", "bidirectional_reachability"}:
+                continue
+            headers = dict(q.parameters["headers"])
+            dest = headers.pop("dstIps", None)
+            try:
+                IPv4Address(dest)
+            except ValueError:
+                continue
+            base = {**q.parameters, "headers": headers}
+            groups[(q.kind, json.dumps(base, sort_keys=True))][dest] = q
+        for group in groups.values():
+            if len(group) < 2:
+                continue
+            question = next(iter(group.values()))
+            headers = {
+                **question.parameters["headers"],
+                "dstIps": ",".join(sorted(group)),
+            }
+            union = replace(
+                question, parameters={**question.parameters, "headers": headers}
+            )
+            try:
+                counterexamples = self.execute(union)
+            except Exception:
+                # Report any backend errors on the individual predicates.
+                continue
+            if not counterexamples:
+                self._empty_flows.update(
+                    (q.kind, json.dumps(q.parameters, sort_keys=True))
+                    for q in group.values()
+                )
+
     def execute(self, question: BatfishQuestion) -> list[dict[str, Any]]:
         snapshot = self._require_snapshot()
         if question.kind in self._question_cache:
             return self._question_cache[question.kind]
         if question.kind in {"reachability", "bidirectional_reachability"}:
+            if (
+                question.kind,
+                json.dumps(question.parameters, sort_keys=True),
+            ) in self._empty_flows:
+                return []
             from pybatfish.datamodel import HeaderConstraints, PathConstraints
 
             parameters = question.parameters

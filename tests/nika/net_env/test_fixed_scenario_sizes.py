@@ -7,6 +7,9 @@ import yaml
 
 from nika.net_env.net_env_pool import get_net_env_instance
 from nika.problems.rca.materialize import ground_truth_for_case
+from nika.problems.support.benchmark_targets import attached_end_hosts
+from nika.problems.link_interface.link import LinkFailureParams
+from nika.validation.symptom.probe import _resolve_path
 from nika.workflows.benchmark.task_label import format_task_label, parse_task_label
 
 pytestmark = pytest.mark.contract
@@ -57,6 +60,8 @@ def test_kubernetes_inventory_storage_and_addresses_scale_together(
             f"{node}.startup"
         )
     if scenario == "k8s_lab":
+        for leaf, attached in env.topology.leaf_nodes.items():
+            assert set(attached_end_hosts(env, leaf)) == set(attached)
         controller = env.lab.machines["controller"]
         volumes = list(yaml.safe_load_all(controller.fs.readtext("/k8s/pv.yaml")))
         pins = {
@@ -110,6 +115,38 @@ def test_kubernetes_hijack_has_a_remote_observer_and_live_destination(size):
         assert victim != target.observer_host
         assert victim in env.topology.leaf_nodes[target.observer]
         assert victim not in env.topology.leaf_nodes[target.hijacker]
+
+
+@pytest.mark.parametrize("size", ["s", "m", "l"])
+def test_kubernetes_access_link_probe_targets_the_attached_worker(size):
+    env = environment("k8s_lab", topo_size=size)
+    workers = env.topology.leaf_nodes["leaf_1_2"]
+    for node, interface in (
+        ("leaf_1_2", f"eth{len(workers) + 1}"),
+        (workers[-1], "eth0"),
+    ):
+        path = _resolve_path(
+            "k8s_lab",
+            LinkFailureParams(host_name=node, intf_name=interface),
+            topo_size=size,
+            net_env=env,
+        )
+        assert path.src_host == "client"
+        assert path.dst_ip == env.topology.addresses[workers[-1]]
+
+
+@pytest.mark.parametrize("size", ["s", "m", "l"])
+def test_inference_access_link_probe_targets_the_affected_node(size):
+    env = environment("llmd_lab", topo_size=size)
+    for node in ("controller", list(env.topology.addresses)[-1]):
+        path = _resolve_path(
+            "llmd_lab",
+            LinkFailureParams(host_name=node, intf_name="eth0"),
+            topo_size=size,
+            net_env=env,
+        )
+        assert path.src_host == "client"
+        assert path.dst_ip == env.topology.addresses[node]
 
 
 @pytest.mark.parametrize("profile", ["nokia_srlinux", "sonic"])

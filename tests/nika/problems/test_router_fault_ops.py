@@ -292,7 +292,11 @@ def test_sonic_containerlab_dispatch_uses_frr_for_fault_state():
     step = router_cli(
         env, "r1", "Read routing state.", frr="vtysh -c 'show running-config'"
     )
-    assert step.tool == "exec_shell"
+    assert step.tool == "sonic_exec_cli"
+    assert step.args == {
+        "device_name": "r1",
+        "command": "vtysh -c 'show running-config'",
+    }
 
 
 def test_srl_area_move_preserves_other_areas_and_ignores_yang_list_order(monkeypatch):

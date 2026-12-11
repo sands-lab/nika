@@ -51,7 +51,7 @@ def build_isp_snapshot(
 
     for device in sorted(deployment_configs):
         content = deployment_configs[device]
-        snapshot_content = _cumulus_frr_snapshot(device, content)
+        snapshot_content = _cumulus_frr_snapshot(device, "frr version 10.5\n" + content)
         (configs_dir / f"{device}.cfg").write_text(snapshot_content, encoding="utf-8")
 
     for host in sorted(traffic.hosts, key=lambda item: item.host_name):

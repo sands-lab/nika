@@ -15,7 +15,7 @@ failure:
     root_causes:
     - resource:
         kind: node
-        node: web_2
+        node: client_4_2
       fault_type: web_dos_attack
   - topo_size: s
     device_profile: iosxr
@@ -30,7 +30,7 @@ failure:
     root_causes:
     - resource:
         kind: node
-        node: web_2
+        node: client_4_2
       fault_type: web_dos_attack
   - topo_size: s
     device_profile: routeros
@@ -45,7 +45,7 @@ failure:
     root_causes:
     - resource:
         kind: node
-        node: web_2
+        node: client_4_2
       fault_type: web_dos_attack
   - topo_size: s
     backend: containerlab
@@ -61,7 +61,7 @@ failure:
     root_causes:
     - resource:
         kind: node
-        node: web_2
+        node: client_4_2
       fault_type: web_dos_attack
   - topo_size: m
     traffic:
@@ -75,7 +75,7 @@ failure:
     root_causes:
     - resource:
         kind: node
-        node: web_2
+        node: client_8_3
       fault_type: web_dos_attack
   - topo_size: m
     backend: containerlab
@@ -91,7 +91,7 @@ failure:
     root_causes:
     - resource:
         kind: node
-        node: web_2
+        node: client_8_3
       fault_type: web_dos_attack
   - topo_size: l
     traffic:
@@ -105,7 +105,7 @@ failure:
     root_causes:
     - resource:
         kind: node
-        node: web_2
+        node: client_16_3
       fault_type: web_dos_attack
   - topo_size: l
     backend: containerlab
@@ -121,5 +121,5 @@ failure:
     root_causes:
     - resource:
         kind: node
-        node: web_2
+        node: client_16_3
       fault_type: web_dos_attack
