@@ -510,7 +510,7 @@ After writing the CSV, the command prints headline scores, run health, a fault-v
 | `--top` | Max rows per breakdown table; `0` shows all (default: 15) |
 | `--json` | Also write the report aggregates to this JSON path |
 
-For releases `0.1.0` and `0.2.0`, an unfiltered report and a package built from the same complete run use the same headline means. Later packages average eligible tasks and report vendor twins separately. See the [leaderboard aggregation rules](../benchmarks/root-cause-evaluation.md#aggregate-leaderboard-and-nika-eval-summary).
+For releases `0.1.0` and `0.2.0`, an unfiltered report and a package built from the same complete run use the same headline means. For later releases, an unfiltered `nika eval summary` uses the recorded full split count—including omitted optional vendor twins—so unrun twin slots can lower its headline means even when every mandatory trial is complete; by contrast, the automatic end-of-run report from `nika benchmark run` uses the active launch's full task grid, which excludes vendor twins on a default mandatory launch. Leaderboard packages average eligible core and healthy tasks and report vendor twins separately, so use the packed submission's metrics for the official leaderboard score. See the [leaderboard aggregation rules](../benchmarks/root-cause-evaluation.md#aggregate-leaderboard-and-nika-eval-summary).
 
 When you compare against the raw CSV:
 
