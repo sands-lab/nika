@@ -79,6 +79,17 @@ def _repo_files(repo: Path) -> list[str]:
     return sorted(p for p in out.decode().split("\0") if p and (repo / p).is_file())
 
 
+def guest_remote_token(uds: Path) -> str:
+    """The lab VM daemon's ``NIKA_REMOTE_TOKEN``, read over the host-only exec socket.
+
+    The daemon writes it to its state folder, ``GUEST_REPO``, when it first
+    starts; images built before daemons had a token return ``""``.
+    """
+    return guest_exec(
+        uds, f"cat {GUEST_REPO}/remote_token 2>/dev/null || true", timeout=30
+    ).strip()
+
+
 def _log(message: str) -> None:
     print(f"+ {message}", flush=True)
 

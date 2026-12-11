@@ -36,6 +36,7 @@ from nika.firecracker.base import (
     SYNCED_FILES,
     _repo_files,
     ensure_base,
+    guest_remote_token,
 )
 from nika.firecracker.binary import binary_id
 from nika.firecracker.config import firecracker_root, firecracker_settings
@@ -456,7 +457,10 @@ def _build(build: Path, key: str, params: dict[str, Any]) -> None:
     try:
         client = RemoteClient(
             RemoteConfig(
-                enabled=True, url=f"http://127.0.0.1:{forwarder.port}", artifact_root=""
+                enabled=True,
+                url=f"http://127.0.0.1:{forwarder.port}",
+                artifact_root="",
+                token=guest_remote_token(uds),
             )
         )
         client.env_start(  # deploys and runs the startup verification

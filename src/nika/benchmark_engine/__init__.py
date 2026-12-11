@@ -270,7 +270,7 @@ def stop_recorded_trial(
         if engine.get("remote"):
             from nika.benchmark_engine.lab_host import lab_host_engine
             from nika.remote.client import RemoteClient
-            from nika.remote.config import RemoteConfig
+            from nika.remote.config import RemoteConfig, remote_token
 
             # The run's lab host keeps the image the run recorded.
             client, _ = stack.enter_context(
@@ -280,7 +280,10 @@ def stop_recorded_trial(
                     results_root=path.parent.parent,
                     remote=RemoteClient(
                         RemoteConfig(
-                            enabled=True, url=str(engine["remote"]), artifact_root=""
+                            enabled=True,
+                            url=str(engine["remote"]),
+                            artifact_root="",
+                            token=remote_token(),
                         )
                     ),
                 )

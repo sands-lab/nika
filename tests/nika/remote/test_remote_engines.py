@@ -80,7 +80,9 @@ def test_lab_host_runs_a_trial_and_returns_its_files(tmp_path, monkeypatch) -> N
     ):
         hosted, stopped = _host_engine(host, engine_url, results, staging)
         remote = RemoteClient(
-            RemoteConfig(enabled=True, url=daemon_url, artifact_root="")
+            RemoteConfig(
+                enabled=True, url=daemon_url, artifact_root="", token=LAB_TOKEN
+            )
         )
         client = LabHostEngineClient(remote, "e1", token=TOKEN)
 
@@ -172,7 +174,9 @@ def test_expired_lease_aborts_open_trials(tmp_path, monkeypatch) -> None:
     ):
         hosted, stopped = _host_engine(host, engine_url, results, tmp_path / "s")
         remote = RemoteClient(
-            RemoteConfig(enabled=True, url=daemon_url, artifact_root="")
+            RemoteConfig(
+                enabled=True, url=daemon_url, artifact_root="", token=LAB_TOKEN
+            )
         )
         client = LabHostEngineClient(remote, "e1", token=TOKEN)
         trial_dir = str(results / "trials" / "t1")

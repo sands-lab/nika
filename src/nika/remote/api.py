@@ -7,10 +7,13 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from starlette.applications import Starlette
+from starlette.datastructures import Headers
+from starlette.middleware import Middleware
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from nika.remote.handlers import (
     handle_artifacts,
@@ -249,18 +252,43 @@ async def session_verify(request: Request) -> JSONResponse:
 _Handler = Callable[[Request], Awaitable[Response]]
 
 
-def _engine_routes(engines: EngineHost, token: str | None) -> list[Route]:
-    """Routes that run benchmark engines for agent hosts; they need the token."""
+# The only route without the token: a liveness probe that returns no session data.
+_OPEN_PATHS = frozenset({"/health"})
 
-    def guarded(handler: _Handler) -> _Handler:
-        async def route(request: Request) -> Response:
-            expected = token or daemon_token()
-            presented = request.headers.get(REMOTE_TOKEN_HEADER, "")
-            if not hmac.compare_digest(presented.encode(), expected.encode()):
-                return JSONResponse(
+
+class _RequireToken:
+    """Refuse every request but ``/health`` that lacks the lab host's token.
+
+    Lab nodes and agent sandboxes may reach the daemon's port; without the
+    token they get no session, its files, or its ground truth.
+    """
+
+    def __init__(self, app: ASGIApp, token: str | None) -> None:
+        self.app = app
+        self.token = token
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"] not in _OPEN_PATHS:
+            # Resolved on the first guarded request, so building the app does
+            # not create a token file.
+            self.token = self.token or daemon_token()
+            expected = self.token.encode()
+            presented = Headers(scope=scope).get(REMOTE_TOKEN_HEADER, "").encode()
+            if not hmac.compare_digest(presented, expected):
+                response = JSONResponse(
                     ErrorBody(error="invalid NIKA Remote token").model_dump(),
                     status_code=401,
                 )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def _engine_routes(engines: EngineHost) -> list[Route]:
+    """Routes that run benchmark engines for agent hosts."""
+
+    def guarded(handler: _Handler) -> _Handler:
+        async def route(request: Request) -> Response:
             try:
                 return await handler(request)
             except EngineNotFound as exc:
@@ -340,10 +368,10 @@ def create_remote_app(
 ) -> Starlette:
     """Build the remote daemon ASGI application.
 
-    Only the benchmark engine routes check the lab host's token (*token*, by
-    default ``daemon_token()``); the hands-on routes trust the network.
+    Every route but ``/health`` requires the lab host's token (*token*, by
+    default ``daemon_token()``).
     """
-    engines = engines or EngineHost()
+    engines = EngineHost() if engines is None else engines
     routes = [
         Route("/health", health, methods=["GET"]),
         Route("/v1/env/start", env_start, methods=["POST"]),
@@ -381,7 +409,7 @@ def create_remote_app(
             session_artifacts,
             methods=["GET"],
         ),
-        *_engine_routes(engines, token),
+        *_engine_routes(engines),
     ]
 
     @asynccontextmanager
@@ -390,4 +418,8 @@ def create_remote_app(
         # Engines exit with this process; tear their trials down first.
         await run_in_threadpool(engines.stop_all)
 
-    return Starlette(routes=routes, lifespan=lifespan)
+    return Starlette(
+        routes=routes,
+        lifespan=lifespan,
+        middleware=[Middleware(_RequireToken, token=token)],
+    )

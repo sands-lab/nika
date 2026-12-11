@@ -25,7 +25,7 @@ from nika.benchmark_engine.protocol import (
     TrialRequest,
 )
 from nika.remote.client import RemoteClient, RemoteError
-from nika.remote.config import REMOTE_TOKEN_HEADER, remote_token
+from nika.remote.config import REMOTE_TOKEN_HEADER
 from nika.remote.workflows import RemoteLogFollower
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ class LabHostEngineClient(EngineClient):
         super().__init__(
             f"{remote.config.base_url}/v1/engines/{engine_id}",
             token=token,
-            headers={REMOTE_TOKEN_HEADER: remote_token()},
+            headers={REMOTE_TOKEN_HEADER: remote.config.token},
         )
         self.remote = remote
         self.engine_id = engine_id
@@ -141,12 +141,6 @@ def lab_host_engine(
     """
     from nika.remote.protocol import EngineStartRequest
 
-    if not remote_token():
-        raise RuntimeError(
-            "Set NIKA_REMOTE_TOKEN to the lab host's token (its `remote_token` "
-            "file, or the NIKA_REMOTE_TOKEN the daemon runs with) to run a "
-            "release that pins a benchmark engine on NIKA Remote."
-        )
     remote = remote or RemoteClient()
     started = remote.start_engine(
         EngineStartRequest(

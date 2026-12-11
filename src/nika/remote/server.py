@@ -61,8 +61,8 @@ def serve_remote(
     log.info("daemon listening on http://%s:%s", host, port)
     if not remote_token():
         log.info(
-            "benchmark engine requests need this lab host's token: set %s on "
-            "agent hosts to the contents of %s",
+            "every request except /health needs this lab host's token: set %s "
+            "on agent hosts to the contents of %s",
             ENV_REMOTE_TOKEN,
             STATE_DIR / "remote_token",
         )

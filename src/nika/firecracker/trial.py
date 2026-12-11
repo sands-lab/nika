@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from nika.firecracker.base import guest_remote_token
 from nika.remote.config import RemoteConfig, remote_override
 from nika.firecracker.case import ZDIFF, CaseImage, ensure_case
 from nika.firecracker.config import firecracker_settings
@@ -180,6 +181,7 @@ class TrialLab:
             gateway_ports={GATEWAY_PORT: gateway.port},
             gateway_host=agent_host,
             disposable_lab=True,
+            token=guest_remote_token(uds),
         )
         self._override = remote_override(config)
         self._override.__enter__()

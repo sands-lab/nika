@@ -15,7 +15,6 @@ from nika.remote.config import (
     REMOTE_TOKEN_HEADER,
     RemoteConfig,
     load_remote_config,
-    remote_token,
 )
 from nika.remote.protocol import (
     EngineStartRequest,
@@ -54,8 +53,8 @@ class RemoteClient:
         self, *, content_type: str | None = "application/json"
     ) -> dict[str, str]:
         headers: dict[str, str] = {}
-        if token := remote_token():
-            headers[REMOTE_TOKEN_HEADER] = token
+        if self.config.token:
+            headers[REMOTE_TOKEN_HEADER] = self.config.token
         if content_type:
             headers["Content-Type"] = content_type
         return headers
@@ -96,6 +95,12 @@ class RemoteClient:
                 message = payload.get("error") or detail
             except json.JSONDecodeError:
                 message = detail or str(exc)
+            if exc.code == 401:
+                message += (
+                    "; set NIKA_REMOTE_TOKEN on this host to the lab host's token "
+                    "(its NIKA_REMOTE_TOKEN, or the `remote_token` file in its "
+                    "NIKA state folder)"
+                )
             raise RemoteError(
                 f"Remote {method} {path} failed ({exc.code}): {message}",
                 status=exc.code,
@@ -253,7 +258,7 @@ class RemoteClient:
             raise RemoteError("Artifact response was not binary")
         unpack_session_dir(bytes(raw), dest_dir)
 
-    # Benchmark engines on the lab host (``/v1/engines``); they need the token.
+    # Benchmark engines on the lab host (``/v1/engines``).
     def start_engine(self, request: EngineStartRequest) -> EngineStartResponse:
         # Building the engine image or lab images can take a while.
         return EngineStartResponse.model_validate(

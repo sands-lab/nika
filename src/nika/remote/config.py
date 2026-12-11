@@ -12,8 +12,9 @@ from urllib.parse import urlparse
 ENV_REMOTE_URL = "NIKA_REMOTE_URL"
 ENV_REMOTE_SERVER = "NIKA_REMOTE_SERVER"
 ENV_REMOTE_ARTIFACT_ROOT = "NIKA_REMOTE_ARTIFACT_ROOT"
-# Shared secret of a lab host. Requests to its benchmark engine endpoints carry
-# it in ``REMOTE_TOKEN_HEADER``. Agent sandboxes get only allowlisted variables.
+# Shared secret of a lab host. Every request to its daemon except ``/health``
+# carries it in ``REMOTE_TOKEN_HEADER``. Agent sandboxes get only allowlisted
+# variables, and lab nodes do not inherit the daemon's environment.
 ENV_REMOTE_TOKEN = "NIKA_REMOTE_TOKEN"
 REMOTE_TOKEN_HEADER = "NIKA-Remote-Token"
 
@@ -37,6 +38,8 @@ class RemoteConfig:
     gateway_host: str | None = None
     # The lab is thrown away after the trial: close without undeploying it.
     disposable_lab: bool = False
+    # The lab host's token (``NIKA_REMOTE_TOKEN``, or a lab VM's own).
+    token: str = field(default="", repr=False)
 
     @property
     def base_url(self) -> str:
@@ -131,16 +134,17 @@ def load_remote_config() -> RemoteConfig:
         enabled=enabled,
         url=url or "http://127.0.0.1:8700",
         artifact_root=(remote.artifact_root or "").strip(),
+        token=remote_token(),
     )
 
 
 def remote_token() -> str:
-    """The lab host's token, as the agent host sends it."""
+    """The lab host's token from ``NIKA_REMOTE_TOKEN``, as the agent host sends it."""
     return os.environ.get(ENV_REMOTE_TOKEN, "").strip()
 
 
 def daemon_token() -> str:
-    """The token this lab host's daemon requires on its engine endpoints.
+    """The token this lab host's daemon requires on every request but ``/health``.
 
     ``NIKA_REMOTE_TOKEN`` when set; otherwise a token generated on first use
     and kept in ``remote_token`` in the NIKA state folder.
