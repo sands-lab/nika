@@ -18,7 +18,7 @@ from pathlib import Path
 from agent.protocols import DIAGNOSIS
 from nika.agents.sandbox.model_calls import MODEL_CALLS_FILENAME, model_call_metrics
 from nika.evaluator.usage import normalize_usage
-from nika.mcp.gateway.tool_log import TOOL_CALLS_FILENAME
+from nika.mcp.gateway.tool_log import TOOL_CALLS_FILENAME, is_tool_timeout
 
 
 class AgentTraceParser:
@@ -47,7 +47,9 @@ class AgentTraceParser:
             return
         if event == "tool_start":
             self.tool_calls += 1
-        elif event == "tool_error":
+        elif event == "tool_error" or (
+            event == "tool_end" and is_tool_timeout(entry.get("output"))
+        ):
             self.tool_errors += 1
         elif event == "llm_end":
             self.steps += 1
@@ -58,9 +60,9 @@ class AgentTraceParser:
                 self.tool_calls += 1
         elif event == "item.completed":
             codex_item = (entry.get("codex_event") or {}).get("item") or {}
-            if (
-                codex_item.get("type") == "mcp_tool_call"
-                and codex_item.get("status") == "failed"
+            if codex_item.get("type") == "mcp_tool_call" and (
+                codex_item.get("status") == "failed"
+                or is_tool_timeout(codex_item.get("result"))
             ):
                 self.tool_errors += 1
         elif event == "turn.completed":
@@ -84,6 +86,17 @@ class AgentTraceParser:
                 1
                 for b in message.get("content") or []
                 if isinstance(b, dict) and b.get("type") == "tool_use"
+            )
+        elif event == "user":
+            content = ((entry.get("claude_event") or {}).get("message") or {}).get(
+                "content"
+            ) or []
+            self.tool_errors += sum(
+                1
+                for block in content
+                if isinstance(block, dict)
+                and block.get("type") == "tool_result"
+                and (block.get("is_error") or is_tool_timeout(block.get("content")))
             )
         elif event == "result" and "claude_event" in entry:
             # num_turns includes tool results, so it is not a model call count.
@@ -115,7 +128,10 @@ class AgentTraceParser:
                     if self.phase_filter and entry.get("phase") != self.phase_filter:
                         continue
                     self.tool_calls += 1
-                    self.tool_errors += int(bool(entry.get("is_error")))
+                    self.tool_errors += int(
+                        bool(entry.get("is_error"))
+                        or is_tool_timeout(entry.get("output"))
+                    )
 
     def parse_trace(self) -> dict:
         time_start: datetime | None = None

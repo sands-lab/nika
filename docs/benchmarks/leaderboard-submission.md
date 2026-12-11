@@ -15,6 +15,8 @@ Publish the result of an official benchmark release run on the NIKA leaderboard.
 
 > [!IMPORTANT]
 > The run must include every trial the release defines for its split. Agent failures and timeouts count as finished trials with a zero score. Retry infrastructure failures. For grading errors, repair the grading inputs and regrade the saved submissions.
+>
+> Optional [vendor-twin](benchmark-configuration.md#optional-vendor-twin-tasks) tasks are the exception. A package can leave out a router platform's twins. Once it includes one twin of a platform, it must include every twin of that platform in the split.
 
 **Terms** (see the [glossary](../../GLOSSARY.md)):
 
@@ -225,7 +227,7 @@ uv run nika benchmark run --release <version> --split <split> \
 
 ### `ERROR_TRIALS_MISSING`
 
-Some task × trial slots of the release have no result. Resume the run until every trial finishes, then pack again.
+Some task × trial slots of the release have no result. Resume the run until every trial finishes, then pack again. For a platform's vendor twins, resume with every twin of that platform selected; see [Optional vendor-twin tasks](benchmark-configuration.md#optional-vendor-twin-tasks).
 
 ### `ERROR_TRIALS_UNEXPECTED`
 
@@ -296,7 +298,7 @@ A required package file or directory is missing, or the package contains symboli
 
 ### `ERROR_RESULTS_INVALID`
 
-A metrics, RCA confusion, or per-trial result file does not match the package schema, or a trial directory name differs from its trial ID. Pack again.
+A metrics, RCA confusion, or per-trial result file does not match the package schema, a trial directory name differs from its trial ID, or, for releases after `0.2.0`, a trial result's task, trial index, environment, or failure differs from the release's definition of that trial. Pack again from the release run directory.
 
 ### `ERROR_TRAJECTORY_INVALID`
 

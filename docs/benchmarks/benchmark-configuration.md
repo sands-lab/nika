@@ -51,6 +51,19 @@ Recovery probes use the agent's API protocol, upstream endpoint, and API key or 
 
 Per-trial `run.json` is stamped with the same release identity fields plus `trial_id` / `trial_index` / `outcome`.
 
+### Optional vendor-twin tasks
+
+Releases after `0.2.0` can add [vendor-twin](../../GLOSSARY.md#benchmarks) tasks. Each twin reruns a core task's incident on another router platform (IOS XR, RouterOS, SR Linux, or SONiC) to compare vendors. Twins need the platform's router images, and IOS XR and RouterOS images need a license, so a release run skips them by default and runs only the mandatory core and healthy tasks.
+
+To add a platform's twins, first finish the mandatory trials. Then rerun the same command in the same `--result_dir` with `--resume` and one `--task-id` per twin of that platform:
+
+```shell
+nika benchmark run --release VERSION --split test --result_dir results/my-run --resume \
+  --task-id TWIN_TASK_ID
+```
+
+Before any lab starts, a release run with image checks verifies only the images of the selected tasks, so a mandatory run does not need licensed images. When you submit to the leaderboard, include every twin of each platform you add; see [Leaderboard submission](leaderboard-submission.md#before-you-start).
+
 ## Working matrix
 
 `benchmark/working/` is the in-development matrix. It has two parts: the full executable pool and a coverage-selected runnable subset.
@@ -139,7 +152,7 @@ Compatibility also requires a backend supported by both the failure and the envi
 
 `ProblemBase.is_compatible(scenario, device_profile)` and `runs_on_device_profile` record this compatibility; the coverage matrix below shows it per environment and profile, with the last result of `nika benchmark validate-profiles` (see [Validate device-profile cells](../development/creating-benchmark-tasks.md#validate-device-profile-cells)). `nika benchmark generate --validated-only` keeps IOS XR, RouterOS and SONiC rows only for validated cells.
 
-IOS XR and RouterOS rows need licensed vendor images (`./scripts/install.sh --with-vendor-images`). SONiC rows need no license: `uv run nika images prepare` downloads the SONiC image. Rows of all three platforms run as heavy trials, one at a time. Like `routeros_simple_bgp`, IOS XR and RouterOS rows stay in the pool, and `nika benchmark select` and releases leave out every row that needs a licensed image.
+IOS XR and RouterOS rows need licensed vendor images (`./scripts/install.sh --with-vendor-images`). SONiC rows need no license: `uv run nika images prepare` downloads the SONiC image. Rows of all three platforms run as heavy trials, one at a time. Like `routeros_simple_bgp`, IOS XR and RouterOS rows stay in the pool, and `nika benchmark select` and published releases `0.1.0` and `0.2.0` leave out every row that needs a licensed image. Later releases can include these platforms only as [optional vendor twins](#optional-vendor-twin-tasks).
 
 Before any lab starts, `nika benchmark run --config` and `nika case run` check that the licensed images their rows need are installed. When one is missing, the run stops and lists the image and the affected rows by scenario and platform. Choose which rows a pool run includes:
 
@@ -4543,3 +4556,7 @@ Before [freezing a release](../operations/cli-reference.md#nika-benchmark), use 
 | Other environments | Different deployment variants, even when faults differ. Variant identity includes environment, scale, routing options, backend, and router profile; omitted defaults are resolved before comparison. |
 
 Published releases retain their original split rules. Passing the new candidate gate does not resample or modify an existing release.
+
+Vendor twins in a candidate must match their core task: the twin's `base_task_id` names a core task on FRR routers, and the twin differs from it only in backend and router platform (`router_platform` equals `device_profile`, with `vendor_tier` `A` or `C`). The Test healthy ratio counts only core and healthy tasks.
+
+`nika benchmark freeze` also requires an admission receipt (`admission.json` in the source directory, or the file passed with `--admission`). The receipt records a passing verdict and every required check for each Dev and Test task, together with the commit and the image IDs it tested. Freeze rejects a receipt with a missing or extra task, a failed or missing check, an unexplained exemption, a different or uncommitted source tree, or a different local image, and writes the receipt into the release directory. The frozen manifest lists every image the tasks deploy and the MCP servers their declared capabilities need.

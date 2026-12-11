@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from nika.config import REPO_ROOT
 from nika.workflows.benchmark.provenance import (
     UNVERSIONED_SCHEMA,
     Provenance,
@@ -169,7 +171,7 @@ class PackageIdentity(BaseModel):
 
 
 class TrialResult(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     trial_id: str
     case_key: str
@@ -229,7 +231,7 @@ class RcaConfusion(BaseModel):
 
 
 class AggregatedMetrics(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     primary_metric: str = PRIMARY_METRIC
     mean_rca_f1: float
@@ -244,6 +246,10 @@ class AggregatedMetrics(BaseModel):
     conditional_mean_rca_f1: float | None = None
     conditional_mean_localization_f1: float | None = None
     conditional_mean_detection_score: float | None = None
+    main_score: float | None = None
+    healthy_false_positive_rate: float | None = None
+    vendor_deltas: dict[str, Any] = Field(default_factory=dict)
+    case_consistency: float | None = Field(default=None, ge=0.0, le=1.0)
     fault_mean_rca_f1: float = 0.0
     fault_mean_localization_f1: float = 0.0
     healthy_mean_detection_score: float = 0.0
@@ -251,3 +257,11 @@ class AggregatedMetrics(BaseModel):
     steps_totals: dict[str, int] = Field(default_factory=dict)
     # Trials per run-validity flag; flags that never fired are omitted.
     validity_counts: dict[str, int] = Field(default_factory=dict)
+
+
+def resolve_repo_path(path: str | Path) -> Path:
+    """Resolve *path* to an absolute path, taking relative paths from the repository root."""
+    root = Path(path)
+    if not root.is_absolute():
+        root = REPO_ROOT / root
+    return root.resolve()

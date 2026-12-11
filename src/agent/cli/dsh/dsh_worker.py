@@ -29,7 +29,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from agent.cli.worker_common import drain_stderr
 from agent.base import max_steps_report
+from agent.cli.model_metadata import model_context_window
 from agent.cli.dsh.config import (
     ENV_DEEPSEEK_API_KEY,
     dsh_env,
@@ -204,10 +206,17 @@ def build_headless_patch(
         "api": "openai-completions",
         "models": [{"id": model}],
     }
+    if window := model_context_window(
+        resolved_base, model, os.environ.get("OPENAI_API_KEY", "")
+    ):
+        proxy["models"][0]["contextWindow"] = window
     if resolved_base:
         proxy["baseURL"] = resolved_base
     if effort is not None:
         proxy["reasoning"] = effort
+        proxy["models"][0]["reasoningEfforts"] = {
+            effort: "xhigh" if reasoning_effort == "xhigh" else effort
+        }
     if max_tokens is not None:
         proxy["defaultMaxTokens"] = max_tokens
     ops.append({"id": "llm-pi-ai", "config": {"providers": {PROXY_PROVIDER: proxy}}})
@@ -444,15 +453,7 @@ class DshWorker:
         """Read dsh stdout line-by-line until the process exits."""
         stderr_chunks: list[bytes] = []
 
-        async def _read_stderr() -> None:
-            assert proc.stderr is not None
-            while True:
-                chunk = await proc.stderr.read(4096)
-                if not chunk:
-                    break
-                stderr_chunks.append(chunk)
-
-        stderr_task = asyncio.create_task(_read_stderr())
+        stderr_task = asyncio.create_task(drain_stderr(proc, stderr_chunks))
 
         try:
             assert proc.stdout is not None

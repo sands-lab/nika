@@ -18,9 +18,11 @@ from nika.config import BENCHMARK_DIR, BENCHMARK_VERSION, REPO_ROOT
 from nika.evaluator.validity import DEFAULT_MAX_HARNESS_RATE
 from nika.utils.session_artifacts import write_json_atomic
 from nika.net_env.utils.kathara.docker_files.docker_images import (
+    _docker_image_ref,
     ensure_nika_docker_images,
     image_repository,
 )
+from nika.problems.compat import is_task_release
 from nika.problems.compat.v010 import RELEASE_VERSION as RELEASE_010
 from nika.problems.rca.models import RootCause
 from nika.net_env.net_env_pool import (
@@ -31,6 +33,7 @@ from nika.net_env.net_env_pool import (
     resolve_scenario_backend,
     scenario_family,
     scenario_requires_topo_size,
+    scenario_default_topo_size,
 )
 from nika.net_env.isp.identity import is_isp_scenario, isp_topo_from_scenario
 from nika.net_env.isp.profiles import default_device_profile
@@ -277,6 +280,27 @@ def collect_images_for_scenarios(scenario_names: set[str]) -> list[str]:
             kwargs["topo_size"] = "s"
         env = get_net_env_instance(name, **kwargs)
         images.update(env._collect_lab_images())
+    return sorted(images)
+
+
+def collect_images_for_cases(cases: list[dict[str, Any]]) -> list[str]:
+    """Collect images from each selected deployment, including vendor profiles."""
+    from nika.workflows.benchmark.isp_options import ISP_DEPLOY_KEYS
+
+    images: set[str] = set()
+    seen = set()
+    for row in cases:
+        name = row["scenario"]
+        kwargs = {key: row[key] for key in ISP_DEPLOY_KEYS if key in row}
+        if scenario_requires_topo_size(name):
+            kwargs["topo_size"] = (
+                row.get("topo_size") or scenario_default_topo_size(name) or "s"
+            )
+        key = (name, json.dumps(kwargs, sort_keys=True))
+        if key in seen:
+            continue
+        seen.add(key)
+        images.update(get_net_env_instance(name, **kwargs)._collect_lab_images())
     return sorted(images)
 
 
@@ -528,6 +552,11 @@ def load_release_from_dir(
         raise ReleaseError(f"Missing {split} cases file: {cases_path}")
 
     cases = load_benchmark_yaml(cases_path, release=version) if read_tasks else []
+    if is_task_release(version):
+        from nika.workflows.benchmark.network_identity import validate_vendor_twins
+
+        validate_vendor_twins(cases)
+
     defaults = dict(manifest.get("defaults") or DEFAULTS_V1)
     defaults.pop("case_timeout_sec", None)
     scoring = dict(manifest.get("scoring") or SCORING)
@@ -597,6 +626,23 @@ def resolve_cases(
     return list(load_release(ref, split=split).cases)
 
 
+def _tools_for_cases(cases: list[dict[str, Any]], *, version: str) -> dict[str, Any]:
+    """Derive the release MCP allowlist from the cases' declared capabilities."""
+    servers: set[str] = {SUBMISSION_SERVER}
+    for row in cases:
+        servers.update(
+            select_diagnosis_servers(
+                row["scenario"],
+                telemetry=row.get("telemetry") or (),
+                device_profile=row.get("device_profile"),
+                backend=row.get("backend"),
+                benchmark_version=version,
+            )
+        )
+    ordered = [name for name in MCP_SERVER_SPECS if name in servers]
+    return {"allowed_mcp_servers": ordered}
+
+
 def _verify_mcp_policy(
     cases: list[dict[str, Any]], tools: dict[str, Any], version: str
 ) -> None:
@@ -613,9 +659,10 @@ def _verify_mcp_policy(
         servers = set(
             select_diagnosis_servers(
                 row["scenario"],
-                benchmark_version=version,
                 telemetry=row.get("telemetry") or (),
                 device_profile=row.get("device_profile"),
+                backend=row.get("backend"),
+                benchmark_version=version,
             )
         )
         servers.add(SUBMISSION_SERVER)
@@ -809,8 +856,9 @@ def _validate_release_splits(
                 f"{name} is missing backends: "
                 f"{sorted(REQUIRED_SPLIT_BACKENDS - backends)}"
             )
-    test_healthy = sum(is_healthy_case(row["problem"]) for row in test_cases)
-    test_ratio = test_healthy / len(test_cases)
+    test_main = [row for row in test_cases if row.get("slice") != "vendor_twin"]
+    test_healthy = sum(is_healthy_case(row["problem"]) for row in test_main)
+    test_ratio = test_healthy / len(test_main) if test_main else 0.0
     if not 0.10 <= test_ratio <= 0.20:
         raise ReleaseError(
             f"Test healthy ratio {test_ratio:.4f} is outside [0.10, 0.20]"
@@ -961,6 +1009,9 @@ def verify_local_release_tasks(release: BenchmarkRelease) -> set[str]:
             + (f" ({row['device_profile']})" if row.get("device_profile") else "")
             for row in release.cases
             if row["scenario"] in specs
+            and not (
+                is_task_release(release.version) and row.get("slice") == "vendor_twin"
+            )
             and deployment_needs_licensed_images(
                 row["scenario"], row.get("device_profile")
             )
@@ -1020,7 +1071,7 @@ def read_git_commit() -> tuple[str | None, bool]:
         )
         dirty = bool(dirty_out.strip())
     except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-        dirty = False
+        dirty = True
     return commit or None, dirty
 
 
@@ -1252,7 +1303,7 @@ def freeze_release(
         splits=splits,
         defaults=dict(DEFAULTS_V1),
         scoring=dict(SCORING),
-        tools=dict(TOOLS_V1),
+        tools=_tools_for_cases(loaded, version=version),
         resources=dict(RESOURCES_V1),
         images=images,
     )
@@ -1264,6 +1315,7 @@ def freeze_split_release(
     version: str,
     source_dir: Path,
     out_dir: Path | None = None,
+    admission_path: Path | None = None,
 ) -> BenchmarkRelease:
     """Freeze validated Dev/Test candidate files as an immutable release."""
     if is_deprecated_release(version):
@@ -1281,37 +1333,62 @@ def freeze_split_release(
         expected_failures=_benchmark_failures(),
     )
 
+    git_state = read_git_commit()
     dest = out_dir or (releases_dir() / version)
     if dest.exists():
         raise ReleaseError(f"Release destination already exists: {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{version}-", dir=dest.parent))
-    for name in required:
-        shutil.copy2(source_dir / name, staging / name)
-
-    splits = {
-        name: {
-            "cases_file": f"{name}.yaml",
-            "case_count": len(cases),
-        }
-        for name, cases in (("dev", dev), ("test", test))
-    }
-    scenarios = {str(row["scenario"]) for row in dev + test}
     try:
+        for name in required:
+            shutil.copy2(source_dir / name, staging / name)
+
+        from nika.workflows.benchmark.admission_receipt import (
+            AdmissionReceipt,
+            validate_receipt,
+        )
+        import docker
+
+        receipt_path = admission_path or source_dir / "admission.json"
+        try:
+            raw_receipt = receipt_path.read_bytes()
+            receipt = AdmissionReceipt.model_validate_json(raw_receipt)
+            required_images = collect_images_for_cases(dev + test)
+            client = docker.from_env()
+            try:
+                image_ids = {
+                    _docker_image_ref(ref): client.images.get(_docker_image_ref(ref)).id
+                    for ref in required_images
+                }
+            finally:
+                client.close()
+            validate_receipt(receipt, dev + test, git_state, image_ids)
+        except (OSError, ValueError, docker.errors.DockerException) as exc:
+            raise ReleaseError(f"Invalid admission receipt: {exc}") from exc
+        (staging / "admission.json").write_bytes(raw_receipt)
+
+        splits = {
+            name: {
+                "cases_file": f"{name}.yaml",
+                "case_count": len(cases),
+            }
+            for name, cases in (("dev", dev), ("test", test))
+        }
         write_release_manifest(
             staging,
             version=version,
             splits=splits,
             defaults=dict(DEFAULTS_V1),
             scoring=dict(SCORING),
-            tools=dict(TOOLS_V1),
+            tools=_tools_for_cases(dev + test, version=version),
             resources=dict(RESOURCES_V1),
-            images={"required": collect_images_for_scenarios(scenarios)},
+            images={"required": required_images},
         )
-        staged = load_release_from_dir(staging, split="dev")
-        preflight_release(staged, check_images=False)
+        for split_name in ("dev", "test"):
+            staged = load_release_from_dir(staging, split=split_name)
+            preflight_release(staged, check_images=False)
         staging.rename(dest)
-    except Exception:
+    except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
     return load_release_from_dir(dest, split="dev")

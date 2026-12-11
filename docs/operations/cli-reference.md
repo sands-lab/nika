@@ -319,7 +319,7 @@ nika benchmark run --release 0.2.0 --split test \
 |---------|----------------|
 | `nika benchmark list` | Without `--release` or `--config`, prints one row per frozen release: version, default split, case count per split, `n_trials`, and status. It reads only the `RELEASE.yaml` manifests and skips preflight. With `--release` (optionally `--split`) or `--config`, prints `SCENARIO`, `PROBLEM`, `DEPLOY`, and `TASK_ID` for each case. Add `--json` for scripts. |
 | `nika benchmark describe TASK_ID` | Prints scenario, problem, deploy fields, inject, and `root_causes`. Accepts a case id or a trial dirname; strips `__tNN`. `--oracle` also prints the task's reference diagnosis, the oracle's playbook steps (see [Oracle solver](../benchmarks/oracle-solver.md)). |
-| `nika benchmark run --task-id ID` | Batch mode only. Repeatable. A case id runs every trial for that case; `{task_id}__t02` runs that trial slot only. Unknown ids fail before any trial starts; with `--release`, NIKA checks them against the task list of the release's benchmark engine after starting it. |
+| `nika benchmark run --task-id ID` | Batch mode only. Repeatable. A case id runs every trial for that case; `{task_id}__t02` runs that trial slot only. Unknown ids fail before any trial starts; with `--release`, NIKA checks them against the task list of the release's benchmark engine after starting it. Without `--task-id`, a release after `0.2.0` runs its mandatory tasks and skips [optional vendor twins](../benchmarks/benchmark-configuration.md#optional-vendor-twin-tasks). |
 | `nika benchmark run --skip-licensed` | `--config` batch mode only. Leaves out rows that need licensed vendor images: IOS XR and RouterOS `device_profile` rows, `iosxr_simple_bgp`, `routeros_simple_bgp`. Without it, a run that needs a missing licensed image stops before any lab starts and lists the affected rows. |
 | `nika benchmark run --device-profile NAME` | `--config` batch mode only. Repeatable. Runs only rows of these router platforms (`frr`, `nokia_srlinux`, `sonic`, `iosxr`, `routeros`); an explicit `device_profile` takes precedence. Otherwise Containerlab rows count as `nokia_srlinux`, and other rows use the environment's uniquely declared native platform, with `frr` as the fallback. For example, `routeros_simple_bgp` rows count as `routeros` without the field. |
 
@@ -366,6 +366,8 @@ Python library warnings are buffered and printed once afterward (Rich **Warnings
 | Delete and rerun incomplete or `running` trials, including trials with unrecoverable metrics. | |
 
 See [`trials.py`](../../src/nika/workflows/benchmark/trials.py) for the exact artifact and log checks for recovery.
+
+A trial that ran on a recorded benchmark engine is cleaned through that engine. When the engine cannot stop the trial, for example because its image is missing or the run's `run.json` is unreadable, NIKA keeps the trial directory, skips that trial, and prints the skipped trial IDs. Resume again once the engine is available.
 
 <a id="rerun-infra-error-trials"></a>
 
@@ -424,7 +426,9 @@ For the exact finalization and classification rules, see [`run.py`](../../src/ni
 
 ### Freeze a release
 
-**`nika benchmark freeze --version VERSION --source DIRECTORY`** copies validated `dev.yaml` and `test.yaml` into `benchmark/releases/VERSION/`. It refuses to overwrite an existing destination.
+**`nika benchmark freeze --version VERSION --source DIRECTORY [--admission PATH]`** copies validated `dev.yaml` and `test.yaml` into `benchmark/releases/VERSION/`. It refuses to overwrite an existing destination.
+
+Freeze needs an [admission receipt](../../GLOSSARY.md#benchmarks) for both splits, read from `admission.json` in `--source` unless you pass `--admission`. Run it from the clean commit the receipt records, with the receipt's images present locally. Freeze stops without creating the release when the receipt is missing or does not match; see [Prepare Dev and Test splits](../benchmarks/benchmark-configuration.md#prepare-dev-and-test-splits).
 
 ### Migrate root causes
 

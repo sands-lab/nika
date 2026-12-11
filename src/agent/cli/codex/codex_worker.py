@@ -15,10 +15,9 @@ isolated, per-session workspace of the agent's sandbox.  It handles:
   line-by-line, logged to ``messages.jsonl`` (``trace_dir``) in real
   time, and pretty-printed to the terminal via
   :func:`~agent.utils.display.display_agent_event`.
-* **Step budget** – ``codex exec`` has no turn limit and reports usage only
-  once per ``codex exec`` turn, so the worker infers model responses from item
-  boundaries (:class:`_ResponseCounter`), logs one ``llm_end`` per response,
-  and stops Codex when a response past ``max_steps`` begins.
+* **Step budget** – the sandbox host counts model requests. Without a host
+  budget, the worker bounds inferred responses from item boundaries
+  (:class:`_ResponseCounter`). These boundaries also drive the CLI trace.
 """
 
 import asyncio
@@ -28,9 +27,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
 
 from agent.base import max_steps_report
+from agent.cli.model_budget import host_enforces_model_budget
 from agent.llm.endpoints import (
     ENV_OPENAI_API_KEY,
     ENV_OPENAI_BASE_URL,
@@ -44,7 +43,7 @@ from agent.utils.loggers import (
 )
 from agent.utils.mcp_client import mcp_read_timeout_seconds, session_mcp_config
 from agent.utils.skills import prepare_codex_workspace
-from agent.utils.usage import normalize_usage
+from agent.cli.worker_common import ResponseFlushMixin, drain_stderr
 
 REASONING_EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh")
 DEFAULT_STALL_TIMEOUT_S = 300
@@ -299,6 +298,7 @@ def _build_mcp_toml(
     provider: str | None = None,
     base_url: str | None = None,
     tool_timeout_sec: float | None = None,
+    model_context_window: int | None = None,
 ) -> str:
     """Serialise Codex ``config.toml``: approvals, optional provider, MCP servers.
 
@@ -311,6 +311,13 @@ def _build_mcp_toml(
         # The agent reaches the network only through its MCP tools.
         'web_search = "disabled"',
     ]
+    if model_context_window is not None:
+        lines.extend(
+            [
+                f"model_context_window = {model_context_window}",
+                f"model_auto_compact_token_limit = {model_context_window * 9 // 10}",
+            ]
+        )
     provider_id = _codex_model_provider_id(provider)
     resolved_base = (base_url or "").strip() or _codex_provider_base_url(provider)
     if provider_id and resolved_base:
@@ -384,7 +391,7 @@ def _build_mcp_toml(
 # ---------------------------------------------------------------------------
 
 
-class CodexWorker:
+class CodexWorker(ResponseFlushMixin):
     """Run one non-interactive ``codex exec`` invocation for a pipeline phase.
 
     Parameters
@@ -448,6 +455,7 @@ class CodexWorker:
         self.stall_timeout = stall_timeout
         self.scenario_name = scenario_name
         self.max_steps = max_steps
+        self._host_model_budget = host_enforces_model_budget()
         self._reconnect_failure_at: float | None = None
         self._last_progress_at: float | None = None
 
@@ -492,11 +500,17 @@ class CodexWorker:
             {"phase": self.phase, "servers": list(servers.keys())},
         )
         config_path = self._codex_home / "config.toml"
+        window = (
+            os.environ.get("MODEL_CONTEXT_WINDOW")
+            if self.llm_provider == "custom"
+            else None
+        )
         config_path.write_text(
             _build_mcp_toml(
                 servers,
                 provider=self.llm_provider,
                 tool_timeout_sec=mcp_read_timeout_seconds(),
+                model_context_window=int(window) if window else None,
             ),
             encoding="utf-8",
         )
@@ -699,15 +713,7 @@ class CodexWorker:
         loop = asyncio.get_running_loop()
         self._last_progress_at = loop.time()
 
-        async def _read_stderr() -> None:
-            assert proc.stderr is not None
-            while True:
-                chunk = await proc.stderr.read(4096)
-                if not chunk:
-                    break
-                stderr_chunks.append(chunk)
-
-        stderr_task = asyncio.create_task(_read_stderr())
+        stderr_task = asyncio.create_task(drain_stderr(proc, stderr_chunks))
 
         try:
             assert proc.stdout is not None
@@ -773,21 +779,6 @@ class CodexWorker:
             self._track_codex_progress(event, loop)
         self._log_codex_event(event)
 
-    def _flush_response(self, usage: Any | None = None) -> None:
-        """Write the open model response as one ``llm_end``."""
-        if not self._response_open:
-            return
-        payload: dict[str, Any] = {
-            "text": "\n".join(self._response_text),
-            "usage_metadata": normalize_usage(usage) if usage is not None else {},
-        }
-        if self._response_reasoning:
-            payload["reasoning_content"] = "\n\n".join(self._response_reasoning)
-        self._logger.log("llm_end", payload)
-        self._response_open = False
-        self._response_text = []
-        self._response_reasoning = []
-
     def _log_codex_event(self, event: dict) -> None:
         event_type = event.get("type", "codex_event")
         item = event.get("item") or {}
@@ -795,7 +786,10 @@ class CodexWorker:
 
         if self._responses.observe(event):
             self._flush_response()
-            if self._responses.responses > self.max_steps:
+            if (
+                not self._host_model_budget
+                and self._responses.responses > self.max_steps
+            ):
                 raise CodexMaxStepsReached()
             self._response_open = True
             self._logger.log(

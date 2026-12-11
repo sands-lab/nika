@@ -8,6 +8,7 @@ from typing import Any
 import yaml
 
 from nika.net_env.net_env_pool import resolve_scenario_id, scenario_fixed_topo_size
+from nika.problems.compat import is_task_release
 from nika.problems.registry import get_problem_class, resolve_problem_name
 from nika.telemetry import telemetry_field
 from nika.traffic.profiles import traffic_field
@@ -86,6 +87,15 @@ def normalize_benchmark_row(
     isp_backend = row.get("backend")
     isp_device_profile = row.get("device_profile")
     telemetry_option = telemetry_field(row.get("telemetry"))
+    dataset = {}
+    if is_task_release(release):
+        from nika.workflows.benchmark.network_identity import DATASET_METADATA_FIELDS
+
+        dataset = {
+            key: row[key]
+            for key in (*DATASET_METADATA_FIELDS, "objectives")
+            if key in row
+        }
     telemetry_option.update(traffic_field(row.get("traffic")))
 
     if is_healthy_case(raw_problem):
@@ -138,6 +148,7 @@ def normalize_benchmark_row(
         }
         if isp_options is not None:
             normalized.update(isp_options)
+        normalized.update(dataset)
         normalized.update(telemetry_option)
         if plan:
             normalized["schedule"] = plan.case_value()
@@ -218,6 +229,7 @@ def normalize_benchmark_row(
         normalized["root_causes"] = root_causes
     if row.get("root_causes_status"):
         normalized["root_causes_status"] = row["root_causes_status"]
+    normalized.update(dataset)
     return normalized
 
 

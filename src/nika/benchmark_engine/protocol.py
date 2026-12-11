@@ -66,6 +66,21 @@ class TaskInfo(_Reply):
     trial number.
     """
 
+    slice: Literal["core", "healthy", "vendor_twin"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    router_platform: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    vendor_tier: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    base_task_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    objectives: list[str] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     task_id: str
     scenario: str
     topo_size: str | None = None

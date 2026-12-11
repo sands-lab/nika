@@ -34,6 +34,11 @@ def task_info(row: dict[str, Any]) -> TaskInfo:
     scenario = str(row["scenario"])
     return TaskInfo(
         task_id=task_id,
+        slice=row.get("slice"),
+        router_platform=row.get("router_platform"),
+        vendor_tier=row.get("vendor_tier"),
+        base_task_id=row.get("base_task_id"),
+        objectives=row.get("objectives"),
         scenario=scenario,
         topo_size=row.get("topo_size") or None,
         resource_class=resource_class_for_row({**row, "case_key": task_id}),

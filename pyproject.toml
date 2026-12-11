@@ -43,6 +43,7 @@ dependencies = [
     "uvicorn>=0.47.0,<0.48",
     "zstandard>=0.25.0,<0.26",
     "prometheus-client>=0.26.0,<1",
+    "scipy>=1.13,<2",
 ]
 
 [project.optional-dependencies]

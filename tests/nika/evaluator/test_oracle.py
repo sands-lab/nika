@@ -61,7 +61,11 @@ def test_oracle_submission_scores_one(row: dict) -> None:
         "root_causes"
     ]
     assert root_causes == canonical_root_causes(row.get("root_causes") or [])
-    gt = {"is_anomaly": bool(root_causes), "root_causes": root_causes}
+    gt = {
+        "is_anomaly": bool(root_causes),
+        "root_causes": root_causes,
+        "benchmark_version": _RELEASE,
+    }
 
     submission = OracleSolver().solve(gt)
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from nika.evaluator.scoring import score_rca_v2
+from nika.evaluator.scoring import score_rca
 from nika.problems.rca.materialize import (
     build_ground_truth,
     build_multi_ground_truth,
@@ -159,8 +159,6 @@ class ResourceMappingTest:
     def test_forwarding_fault_credits_only_forwarding_devices(
         self, fault, endpoints, routers, switches, params, credited, victim
     ):
-        from nika.evaluator.scoring import score_rca_v2
-
         env = _Env(endpoints)
         env.routers, env.switches = routers, switches
         truth = ground_truth_for_case(
@@ -174,7 +172,7 @@ class ResourceMappingTest:
             submission = {
                 "root_causes": [{"resource_id": resource, "fault_type": fault}]
             }
-            scores = score_rca_v2(submission, truth)
+            scores = score_rca(submission, truth)
             assert scores["rca_f1"] == scores["localization_accuracy"] == expected
 
     @pytest.mark.parametrize("release", ["0.1.0", "0.2.0"])
@@ -407,7 +405,7 @@ def test_symmetric_fault_scores_either_declared_endpoint(fault, params, expected
     endpoints = truth["root_causes"]
     assert tuple(item["resource_id"] for item in endpoints) == expected
     for endpoint in endpoints:
-        scores = score_rca_v2({"root_causes": [endpoint]}, truth)
+        scores = score_rca({"root_causes": [endpoint]}, truth)
         for metric in ("rca", "localization", "fault_type"):
             assert scores[f"{metric}_f1"] == 1.0
 

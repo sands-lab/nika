@@ -24,6 +24,7 @@ import os
 import sys
 from pathlib import Path
 
+from agent.cli.worker_common import drain_stderr
 from agent.base import max_steps_report
 from agent.cli.claude.config import (
     claude_env,
@@ -264,15 +265,7 @@ class ClaudeWorker:
         stderr_chunks: list[bytes] = []
         final_result = ""
 
-        async def _read_stderr() -> None:
-            assert proc.stderr is not None
-            while True:
-                chunk = await proc.stderr.read(4096)
-                if not chunk:
-                    break
-                stderr_chunks.append(chunk)
-
-        stderr_task = asyncio.create_task(_read_stderr())
+        stderr_task = asyncio.create_task(drain_stderr(proc, stderr_chunks))
 
         try:
             assert proc.stdout is not None

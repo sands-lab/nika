@@ -121,3 +121,30 @@ class UsageNormalizeTest:
                 "thinking": "b" * 1000,
             }
         ) == _u(1, 2)
+
+
+def test_sandbox_usage_matches_evaluator_usage():
+    """Sandbox agents cannot import ``nika``, so ``agent.utils.usage`` is a copy.
+
+    The two modules must keep identical code; only the module docstring differs.
+    """
+    import ast
+    import inspect
+
+    from agent.utils import usage as agent_usage
+    from nika.evaluator import usage as nika_usage
+
+    def body(module) -> str:
+        tree = ast.parse(inspect.getsource(module))
+        tree.body = [
+            node
+            for node in tree.body
+            if not (
+                isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            )
+        ]
+        return ast.dump(tree)
+
+    assert body(agent_usage) == body(nika_usage)

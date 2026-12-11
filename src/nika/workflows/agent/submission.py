@@ -9,7 +9,7 @@ from typing import Any
 
 from agent.protocols import DIAGNOSIS
 from agent.runtime.contract import MESSAGES_FILENAME
-from nika.problems.compat import PUBLISHED_RELEASES
+from nika.problems.compat import is_published_legacy_release
 from nika.problems.compat.routing import published_fault_ontology
 from nika.problems.compat.v010 import (
     RELEASE_VERSION as RELEASE_010,
@@ -39,7 +39,7 @@ def fault_candidates(benchmark_version: str | None = None) -> list[str]:
     names = {name for name in list_avail_problem_names() if not is_healthy_case(name)}
     if benchmark_version == RELEASE_010:
         names.update(legacy_010_fault_types())
-    if benchmark_version in PUBLISHED_RELEASES:
+    if is_published_legacy_release(benchmark_version):
         names.discard("routing_service_down")
         names.add("frr_service_down")
     return sorted(names)
@@ -116,7 +116,7 @@ def load_submission_catalog(session_id: str) -> dict[str, Any]:
     )
     ontology = (
         published_fault_ontology
-        if row.get("benchmark_version") in PUBLISHED_RELEASES
+        if is_published_legacy_release(row.get("benchmark_version"))
         else ownership_entries
     )
     return {
