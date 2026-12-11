@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ import yaml
 from nika.workflows.benchmark.release import (
     JOB_FILENAME,
     ReleaseError,
+    ensure_release_images,
     freeze_release,
     freeze_split_release,
     load_release,
@@ -467,6 +469,26 @@ class TestFreezeRelease:
             assert ensure.call_args.args[0] == list(
                 release.images.get("required") or []
             )
+
+    def test_engine_release_leaves_images_to_its_engine(self, tmp_path: Path) -> None:
+        source = _mini_cases_yaml(tmp_path / "cases_src.yaml")
+        release = freeze_release(
+            version="mini",
+            source_cases=source,
+            out_dir=tmp_path / "releases" / "mini",
+        )
+        pinned = replace(
+            release,
+            manifest={
+                **release.manifest,
+                "engine": {"tag": "abc", "api": {"version": 1}},
+            },
+        )
+        with patch(
+            "nika.workflows.benchmark.release.ensure_nika_docker_images",
+        ) as ensure:
+            ensure_release_images(pinned)
+            ensure.assert_not_called()
 
     def test_preflight_image_ensure_failure(self, tmp_path: Path) -> None:
         source = _mini_cases_yaml(tmp_path / "cases_src.yaml")

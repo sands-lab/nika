@@ -875,15 +875,13 @@ def preflight_release(
     """Validate release integrity before deployment and return the verified task count.
 
     When ``check_images`` is true, missing required images are built or pulled
-    via ``ensure_nika_docker_images`` (same path as ordinary lab deploy).
+    via ``ensure_nika_docker_images`` (same path as ordinary lab deploy). A
+    release that pins an engine leaves its images to that engine.
 
     Raises ``ReleaseError`` on the first failure.
     """
     if release.manifest.get("engine") is not None:
-        listed = pinned_release_tasks(release)
-        if check_images:
-            ensure_release_images(release)
-        return len(listed.tasks)
+        return len(pinned_release_tasks(release).tasks)
     release_scenarios = verify_release_tasks(release)
     required = list(release.images.get("required") or [])
     if check_images and required:
@@ -902,7 +900,14 @@ def preflight_release(
 def ensure_release_images(
     release: BenchmarkRelease, required: list[str] | None = None
 ) -> None:
-    """Build or pull the images *release*'s manifest requires (or *required*)."""
+    """Build or pull the images *release*'s manifest requires (or *required*).
+
+    A release that pins a benchmark engine is skipped: its engine builds and
+    checks the images its labs deploy from its own commit's Dockerfiles, which
+    can differ from the installed NIKA's.
+    """
+    if release.manifest.get("engine") is not None:
+        return
     if required is None:
         required = list(release.images.get("required") or [])
     if not required:
