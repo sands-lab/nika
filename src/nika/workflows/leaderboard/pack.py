@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,14 +86,70 @@ class PackResult:
     trajectories_dir: Path
 
 
-def _host_path_redact(results_root: Path) -> re.Pattern[str]:
-    """Match host-local paths: the validator's rule plus this host's roots."""
+# run.json fields that hold paths on the host that recorded the trial.
+_RECORDED_PATH_KEYS = ("session_dir", "runtime_workdir", "topology_file")
+# A recorded path below one of these markers lies inside that host's checkout
+# (or its runtime state dir); the part before the marker is the root to redact.
+_CHECKOUT_MARKERS = ("/runtime/", "/src/nika/")
+# The engine's own log names agent workspaces and labs under the checkout's
+# runtime dir, e.g. ``<checkout>/runtime/agent_workspaces/<session>``.
+_RUNTIME_PATH_RE = re.compile(
+    r"(/[^\s\"'\\:,;=]+?)/runtime/(?:agent_workspaces|kathara|sessions|benchmark_runs)/"
+)
+
+
+def _recorded_host_roots(session_dir: Path) -> set[Path]:
+    """Roots of the host that recorded a trial, read from its own records.
+
+    A trial packed on another host (or copied from an archive) keeps that
+    host's results directory and checkout in its trace, which the local roots
+    in :func:`_host_path_redact` do not cover. ``run.json`` gives the results
+    directory; the engine log ``nika.jsonl`` gives the checkout.
+    """
+    values: list[Any] = []
+    try:
+        data = json.loads((session_dir / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        params = data.get("scenario_params")
+        values += [data.get(key) for key in _RECORDED_PATH_KEYS]
+        if isinstance(params, dict):
+            values += [params.get(key) for key in _RECORDED_PATH_KEYS]
+    try:
+        log = (session_dir / "nika.jsonl").read_text(encoding="utf-8")
+    except OSError:
+        log = ""
+    values += [m.group(1) + "/runtime/" for m in _RUNTIME_PATH_RE.finditer(log)]
+    roots: set[Path] = set()
+    for value in values:
+        if not isinstance(value, str) or not value.startswith("/"):
+            continue
+        for marker in _CHECKOUT_MARKERS:
+            if marker in value:
+                value = value.split(marker, 1)[0]
+                break
+        root = Path(value)
+        # Keep at least two components so a root never covers all of /workspace.
+        if len(root.parts) > 2:
+            roots.add(root)
+    return roots
+
+
+def _host_path_redact(
+    results_root: Path, recorded_roots: Iterable[Path] = ()
+) -> re.Pattern[str]:
+    """Match host-local paths: the validator's rule plus this host's roots.
+
+    ``recorded_roots`` adds the roots a trial recorded on the host that ran it.
+    """
     roots = {
         str(path)
         for root in (REPO_ROOT, resolve_results_root(), results_root)
         for path in (root, root.resolve())
         if path.parent != path
     }
+    roots |= {str(root) for root in recorded_roots}
     # Roots are absolute, so each one starts with the "/" that PATH_START matches.
     local = "|".join(re.escape(r[1:]) for r in sorted(roots, key=len, reverse=True))
     checkout = rf"{PATH_START}(?:{local})(?![\w.-])[^\s\"'\\]*"
@@ -550,9 +607,9 @@ def pack_leaderboard_submission(
     (traj_root / README_FILENAME).write_text(readme_body, encoding="utf-8")
     _write_yaml(traj_root / IDENTITY_FILENAME, traj_identity)
 
-    path_re = _host_path_redact(results_root)
     for result in trial_results:
         session_dir = session_by_trial_id[result.trial_id]
+        path_re = _host_path_redact(results_root, _recorded_host_roots(session_dir))
         _copy_trajectory_trial_files(
             session_dir=session_dir,
             dest_dir=traj_trials / result.trial_id,
