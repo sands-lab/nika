@@ -1,12 +1,17 @@
 import json
 import os
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from nika.config import RESULTS_DIR, resolve_results_root
 from nika.utils.session_artifacts import (
+    ENGINE_RECORD_KEY,
     RUN_FILENAME,
+    flat_trial_record,
     is_finished_session,
     iter_session_dirs,
     write_text_atomic,
@@ -14,6 +19,50 @@ from nika.utils.session_artifacts import (
 from nika.utils.session_resolve import resolve_running_session_id
 from nika.utils.session_index import extract_gt_fields, extract_index_fields
 from nika.utils.session_store import SessionStore
+
+
+# Session-document key naming who writes the trial's ``run.json``. A benchmark
+# trial's frontend writes that file, so engine-side session writes leave it alone.
+TRIAL_RECORD_KEY = "trial_record"
+FRONTEND_TRIAL_RECORD = "frontend"
+_frontend_trial_record: ContextVar[bool] = ContextVar(
+    "nika_frontend_trial_record", default=False
+)
+
+
+@contextmanager
+def frontend_trial_record() -> Iterator[None]:
+    """Sessions created inside this context leave ``run.json`` to the frontend.
+
+    The benchmark engine deploys a frontend's trial inside it.
+    """
+    token = _frontend_trial_record.set(True)
+    try:
+        yield
+    finally:
+        _frontend_trial_record.reset(token)
+
+
+def creating_frontend_trial() -> bool:
+    """True while the engine creates a session for a frontend's trial."""
+    return _frontend_trial_record.get()
+
+
+def frontend_writes_record(session_meta: Mapping[str, Any]) -> bool:
+    """True when the frontend, not the session, writes the trial's ``run.json``."""
+    return session_meta.get(TRIAL_RECORD_KEY) == FRONTEND_TRIAL_RECORD
+
+
+def trial_record_view(run_meta: dict[str, Any]) -> dict[str, Any]:
+    """Session metadata read from a trial's ``run.json``.
+
+    A frontend-written record keeps its environment under ``engine``; the view
+    lifts it to the top level and marks the record as the frontend's, so session
+    writes leave the file alone.
+    """
+    if ENGINE_RECORD_KEY not in run_meta:
+        return run_meta
+    return {**flat_trial_record(run_meta), TRIAL_RECORD_KEY: FRONTEND_TRIAL_RECORD}
 
 
 class Session:
@@ -57,8 +106,15 @@ class Session:
             results_root = resolve_results_root(result_dir)
             self.session_dir = os.path.join(str(results_root), session_id)
         os.makedirs(self.session_dir, exist_ok=True)
+        if creating_frontend_trial():
+            self.trial_record = FRONTEND_TRIAL_RECORD
         self.store.create_session(
             {
+                **(
+                    {TRIAL_RECORD_KEY: FRONTEND_TRIAL_RECORD}
+                    if creating_frontend_trial()
+                    else {}
+                ),
                 "session_id": self.session_id,
                 "lab_name": self.lab_name,
                 "scenario_name": self.scenario_name,
@@ -72,7 +128,9 @@ class Session:
                 "metadata": self.metadata,
             }
         )
-        self._write_run_json({k: v for k, v in self.__dict__.items() if k != "store"})
+        self._write_own_run_json(
+            {k: v for k, v in self.__dict__.items() if k != "store"}
+        )
 
     def load_from_run_json(self, session_dir: str | Path) -> "Session":
         """Load session metadata from a mounted ``run.json`` (sandbox execution)."""
@@ -80,7 +138,7 @@ class Session:
         run_path = session_path / RUN_FILENAME
         if not run_path.is_file():
             raise FileNotFoundError(f"Missing session run metadata: {run_path}")
-        run_meta = json.loads(run_path.read_text(encoding="utf-8"))
+        run_meta = trial_record_view(json.loads(run_path.read_text(encoding="utf-8")))
         self._apply_session_meta(run_meta)
         self.session_dir = str(session_path.resolve())
         return self
@@ -164,7 +222,7 @@ class Session:
                 "Close the session with `nika session close` first."
             )
 
-        run_meta = json.loads(run_path.read_text(encoding="utf-8"))
+        run_meta = trial_record_view(json.loads(run_path.read_text(encoding="utf-8")))
         if not is_finished_session(run_meta):
             raise ValueError(
                 f"Session '{session_id}' is not closed. Run `nika session close` before running eval."
@@ -212,8 +270,7 @@ class Session:
             raise ValueError("Session ID is not set.")
         payload = {k: v for k, v in self.__dict__.items() if k != "store"}
         if os.environ.get("NIKA_SANDBOX_EXECUTION") == "1":
-            if getattr(self, "session_dir", None):
-                self._write_run_json(payload)
+            self._write_own_run_json(payload)
             return self.session_id
         try:
             self.store.update_session(self.session_id, payload)
@@ -221,12 +278,15 @@ class Session:
             # Runtime session doc may have been cleared by another process
             # (e.g. concurrent `nika env run` / session close) while a long
             # sandbox agent run was still in flight. Persist results only.
-            if getattr(self, "session_dir", None):
-                self._write_run_json(payload)
+            self._write_own_run_json(payload)
             return self.session_id
-        if getattr(self, "session_dir", None):
-            self._write_run_json(payload)
+        self._write_own_run_json(payload)
         return self.session_id
+
+    def _write_own_run_json(self, payload: dict) -> None:
+        """Mirror the session into ``run.json`` unless the frontend writes it."""
+        if getattr(self, "session_dir", None) and not frontend_writes_record(payload):
+            self._write_run_json(payload)
 
     def _write_run_json(self, payload: dict) -> None:
         """Write/update run.json in the session results directory."""
@@ -255,7 +315,7 @@ class Session:
             else:
                 self.root_cause_name = self.problem_names[0]
         payload = {k: v for k, v in self.__dict__.items() if k != "store"}
-        self._write_run_json(payload)
+        self._write_own_run_json(payload)
         if hasattr(self, "session_id"):
             fields = extract_index_fields(payload)
             fields["session_id"] = self.session_id
@@ -277,8 +337,7 @@ class Session:
             raise ValueError("Session ID is not set.")
         payload = {k: v for k, v in self.__dict__.items() if k != "store"}
         payload["status"] = status
-        if getattr(self, "session_dir", None):
-            self._write_run_json(payload)
+        self._write_own_run_json(payload)
         self.store.delete_session(self.session_id, status=status)
 
     def start_session(self):

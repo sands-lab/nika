@@ -11,7 +11,7 @@ Release 0.1.0 is the benchmark of the NIKA paper (arXiv 2512.16381 v1). Its code
 
 ### Test split: the paper's 150 incidents
 
-`test.yaml` holds the 150 incidents the paper evaluates and the Zenodo record publishes: `benchmark/additional_splits/outputs/benchmark_selected_150.yaml` from pull request #15. The release first shipped a 56-task test split. The test split changed so that 0.1.0 scores are comparable with the paper's results.
+`test.yaml` holds the 150 incidents the paper evaluates and the Zenodo record publishes: `benchmark/additional_splits/outputs/benchmark_selected_150.yaml` from pull request #15. The release first shipped a 56-task test split. The test split changed so that 0.1.0 covers the paper's incidents. Its scores are not directly comparable with the paper's: the paper reports RCA accuracy from two runs per model with randomly selected fault targets, while this release ranks by RCA F1, runs three trials per task by default on the fixed targets in `test.yaml`, and changes runtime behavior on 9 test tasks (see [Corrections](#corrections)).
 
 The rows were not edited. `nika benchmark migrate` of this commit added their ground truth (`root_causes`); all 150 resolved, 111 at node level and 39 at interface level. `rebuild_release_manifest` wrote the counts, split hashes, source pins, and digest in `RELEASE.yaml`.
 
@@ -37,7 +37,7 @@ No task is in both splits, which the release preflight checks. The splits cover 
 
 ## Corrections
 
-`sender_resource_contention`, `receiver_resource_contention`, and `load_balancer_overload` run only stress-ng's CPU stressors. At `249d5fdb` they also ran memory, disk, and I/O stressors sized from the host's memory, which the 256 MiB limit of a lab container killed within about 90 seconds, taking a web server with them. NIKA 0.2.0 made the same change (`7c682f44`). This changes what the agent encounters on 9 test tasks and 2 dev tasks, so it is a revision under the versioning policy.
+`sender_resource_contention`, `receiver_resource_contention`, and `load_balancer_overload` run only stress-ng's CPU stressors. At `249d5fdb` they also ran memory, disk, and I/O stressors sized from the host's memory, which the 256 MiB limit of a lab container killed within about 90 seconds, taking a web server with them. NIKA 0.2.0 made the same change (`7c682f44`). This changes what the agent encounters on 9 test tasks and 2 dev tasks, so it is a revision under the versioning policy. The release keeps version 0.1.0 as an approved exception, because no official 0.1.0 results existed on these tasks when this engine was published. A run's provenance records the engine commit, which identifies the task files and runtime that produced its results.
 
 ## Running the release
 

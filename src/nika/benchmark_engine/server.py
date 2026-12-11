@@ -360,9 +360,12 @@ def serve_engine(
     *, host: str, port: int, token: str, parent_pid: int | None = None
 ) -> None:
     """Serve release 0.1.0's benchmark engine over HTTP (blocking)."""
+    from nika.benchmark_engine import ENV_ENGINE_SERVER
     from nika.benchmark_engine.workers import ProcessPerTrialEngine
     from nika.remote.server import configure_host_logging
 
+    # Trial workers inherit it: a frontend drives this engine.
+    os.environ[ENV_ENGINE_SERVER] = "1"
     configure_host_logging()
     logging.getLogger("nika.benchmark_engine").addHandler(logging.StreamHandler())
     if parent_pid:

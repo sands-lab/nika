@@ -18,7 +18,7 @@ from nika.net_env.net_env_pool import get_net_env_instance
 from nika.runtime.factory import resolve_backend, runtime_for_session
 from nika.runtime.meta import meta_get, meta_path
 from nika.utils.logger import bind_session_dir, log_error_event, log_event
-from nika.utils.session import Session
+from nika.utils.session import Session, trial_record_view
 from nika.utils.session_artifacts import RUN_FILENAME
 from nika.utils.session_resolve import resolve_running_session_id
 from nika.utils.session_store import SessionStore
@@ -162,6 +162,8 @@ def load_session_meta_for_close(
         seen.add(key)
         run_meta = _load_run_json(candidate)
         if run_meta:
+            # A frontend's trial record: closing must not rewrite it.
+            run_meta = trial_record_view(run_meta)
             run_meta.setdefault("session_id", session_id)
             run_meta.setdefault("session_dir", str(candidate))
             return run_meta
