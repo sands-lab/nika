@@ -52,7 +52,7 @@ Already-running `campus_lan` containers keep the certificate copied in at startu
 
 ## Rotate the deployed CA
 
-Finish any active `campus_lan` sessions before rotating the CA. Running containers keep the CA and server certificate copied in at startup, and the `tls_certificate_expired` failure signs its expired certificate with the checkout's `campus-ca.key`. After a rotation, injections in sessions that started with the previous CA install a certificate their clients do not trust.
+Finish any active `campus_lan` sessions before rotating the CA. Running containers keep the CA and server certificate copied in at startup, and the `tls_certificate_expired` failure verifies that the existing server certificate was issued by the checkout's `campus-ca.crt` before reissuing it with `campus-ca.key`. After a rotation, injection in a session started with the previous CA stops on the CA mismatch before any certificate is written or nginx is reloaded; close the stale session and start a fresh one before retrying.
 
 1. Inspect the existing server certificate's subject, Subject Alternative Name entries, and start date so you preserve the `--cn`, `--dns`, `--ip`, and validity start values:
 
@@ -135,7 +135,7 @@ Finish any active `campus_lan` sessions before rotating the CA. Running containe
 
 ### Recover from an interrupted CA rotation
 
-Use this when installation fails, is interrupted, or the step 4 check rejects the certificate. Close every session started with the new files first: its containers keep the new CA and server certificate, and a later `tls_certificate_expired` injection there signs with the restored CA key. The installation block already tries to restore the prior files if the install copy fails, and its message says whether that restore succeeded. Otherwise set `CAMPUS_PKI_BACKUP` to the backup directory printed before installation, then restore all three files before deploying `campus_lan` again.
+Use this when installation fails, is interrupted, or the step 4 check rejects the certificate. Close every session started with the new files first: its containers keep the new CA and server certificate, so a later `tls_certificate_expired` injection there stops on a CA mismatch against the restored `campus-ca.crt` before any certificate is written or nginx is reloaded; start a fresh session after restoring the files. The installation block already tries to restore the prior files if the install copy fails, and its message says whether that restore succeeded. Otherwise set `CAMPUS_PKI_BACKUP` to the backup directory printed before installation, then restore all three files before deploying `campus_lan` again.
 
 ```shell
 (

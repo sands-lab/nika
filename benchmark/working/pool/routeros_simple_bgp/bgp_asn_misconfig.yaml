@@ -1,7 +1,7 @@
 scenario:
   name: routeros_simple_bgp
 failure:
-  fault_type: bgp_md5_password_mismatch
+  fault_type: bgp_asn_misconfig
   cases:
   - traffic:
       pattern: uniform
@@ -12,7 +12,7 @@ failure:
     - resource:
         kind: node
         node: router1
-      fault_type: bgp_md5_password_mismatch
+      fault_type: bgp_asn_misconfig
   - traffic:
       pattern: uniform
       load_mbps: 1.0
@@ -22,4 +22,4 @@ failure:
     - resource:
         kind: node
         node: router2
-      fault_type: bgp_md5_password_mismatch
+      fault_type: bgp_asn_misconfig

@@ -66,18 +66,18 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      client_host: client_1_1
+      client_host: client_3_2
       cpu_quota: '0.05'
-      dst_ip: 10.0.2.11
+      dst_ip: 10.0.1.11
       duration: '3600'
-      host_name: web_2
-      large_url: http://10.0.2.11/large.bin
-      small_url: http://10.0.2.11/small.bin
+      host_name: web_1
+      large_url: http://10.0.1.11/large.bin
+      small_url: http://10.0.1.11/small.bin
       stress_cpus: '16'
     root_causes:
     - resource:
         kind: node
-        node: web_2
+        node: web_1
       fault_type: sender_resource_contention
   - topo_size: m
     traffic:
@@ -104,18 +104,18 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      client_host: client_3_2
+      client_host: client_7_1
       cpu_quota: '0.05'
-      dst_ip: 10.0.1.11
+      dst_ip: 10.0.3.11
       duration: '3600'
-      host_name: web_1
-      large_url: http://10.0.1.11/large.bin
-      small_url: http://10.0.1.11/small.bin
+      host_name: web_3
+      large_url: http://10.0.3.11/large.bin
+      small_url: http://10.0.3.11/small.bin
       stress_cpus: '16'
     root_causes:
     - resource:
         kind: node
-        node: web_1
+        node: web_3
       fault_type: sender_resource_contention
   - topo_size: l
     traffic:
@@ -142,16 +142,16 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      client_host: client_1_3
+      client_host: client_11_2
       cpu_quota: '0.05'
-      dst_ip: 10.0.4.11
+      dst_ip: 10.0.2.11
       duration: '3600'
-      host_name: web_4
-      large_url: http://10.0.4.11/large.bin
-      small_url: http://10.0.4.11/small.bin
+      host_name: web_2
+      large_url: http://10.0.2.11/large.bin
+      small_url: http://10.0.2.11/small.bin
       stress_cpus: '16'
     root_causes:
     - resource:
         kind: node
-        node: web_4
+        node: web_2
       fault_type: sender_resource_contention

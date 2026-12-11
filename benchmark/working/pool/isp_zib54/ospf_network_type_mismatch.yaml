@@ -21,6 +21,11 @@ failure:
         node: n9
         name: eth1
       fault_type: ospf_network_type_mismatch
+    - resource:
+        kind: interface
+        node: n32
+        name: eth1
+      fault_type: ospf_network_type_mismatch
   - topo_size: l
     igp: ospf
     bgp_mode: none
@@ -37,5 +42,10 @@ failure:
     - resource:
         kind: interface
         node: n32
+        name: eth0
+      fault_type: ospf_network_type_mismatch
+    - resource:
+        kind: interface
+        node: n9
         name: eth0
       fault_type: ospf_network_type_mismatch

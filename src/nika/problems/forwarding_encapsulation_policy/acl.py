@@ -1106,6 +1106,10 @@ class DNSPortBlocked(_AclRecovery, ProblemBase):
     def benchmark_inject_params(cls, ctx):
         return {"host_name": ctx.dns0}
 
+    @classmethod
+    def benchmark_node_targets(cls, ctx, targets):
+        return [host for host in targets if host in ctx.servers.get("dns", ())]
+
     def root_cause_resources(self, params: DNSPortBlockedParams):
         return [node_resource(params.host_name)]
 

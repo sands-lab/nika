@@ -52,12 +52,12 @@ failure:
       load_mbps: 1.0
     inject:
       delay_ms: '1000'
-      host_name: web_3
+      host_name: web_1
       intf_name: eth0
     root_causes:
     - resource:
         kind: node
-        node: web_3
+        node: web_1
       fault_type: dns_lookup_latency
   - topo_size: m
     traffic:
@@ -80,12 +80,12 @@ failure:
       load_mbps: 1.0
     inject:
       delay_ms: '1000'
-      host_name: client_5_2
+      host_name: web_1
       intf_name: eth0
     root_causes:
     - resource:
         kind: node
-        node: client_5_2
+        node: web_1
       fault_type: dns_lookup_latency
   - topo_size: l
     traffic:
@@ -108,10 +108,10 @@ failure:
       load_mbps: 1.0
     inject:
       delay_ms: '1000'
-      host_name: client_1_1
+      host_name: web_1
       intf_name: eth0
     root_causes:
     - resource:
         kind: node
-        node: client_1_1
+        node: web_1
       fault_type: dns_lookup_latency

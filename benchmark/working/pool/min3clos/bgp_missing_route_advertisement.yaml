@@ -1,0 +1,47 @@
+scenario:
+  name: min3clos
+failure:
+  fault_type: bgp_missing_route_advertisement
+  cases:
+  - traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf1
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf1
+      fault_type: bgp_missing_route_advertisement
+  - traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf2
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf2
+      fault_type: bgp_missing_route_advertisement
+  - device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf1
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf1
+      fault_type: bgp_missing_route_advertisement
+  - device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf2
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf2
+      fault_type: bgp_missing_route_advertisement

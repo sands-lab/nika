@@ -878,13 +878,14 @@ def test_dns_lookup_latency_pins_probe_resolver(options) -> None:
     ) == [dc]
     from nika.workflows.benchmark.generate import build_failure_cases
 
-    cases, _ = build_failure_cases(
-        problem="dns_service_down",
-        scenario="dc_clos",
-        topo_size="l",
-        isp_options=options,
-    )
-    assert [case["inject"] for case in cases] == [{"host_name": "web_1"}]
+    for problem_name in ("dns_service_down", "dns_port_blocked"):
+        cases, _ = build_failure_cases(
+            problem=problem_name,
+            scenario="dc_clos",
+            topo_size="l",
+            isp_options=options,
+        )
+        assert [case["inject"] for case in cases] == [{"host_name": "web_1"}]
     campus = resolve_inject_params("dns_lookup_latency", "campus_lan", "m", seed=42)
     assert campus["host_name"] == "dns_server"
 
