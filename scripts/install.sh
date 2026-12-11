@@ -1054,8 +1054,10 @@ Vendor labs (after --with-vendor-images):
 
 ${uv_note}New docker or clab_admins group membership: open a new login shell.
 Remote install: docs/operations/remote.md
-Every agent runs in a sandbox: install a runtime with --with-agentenv (recommended)
-or --with-sbx (then sbx login). See docs/operations/agent-sandbox.md
+Set up the default agent sandbox with --with-agentenv.
+For Docker Sandboxes, install with --with-sbx, run sbx login, then run:
+     ${VENV_BIN}/nika config set nika.sandbox.backend=sbx
+See docs/operations/agent-sandbox.md for E2B and other AgentENV endpoints.
 Remove NIKA again: ./scripts/uninstall.sh
 EOF
   if [[ ${#MANUAL_STEPS[@]} -gt 0 ]]; then

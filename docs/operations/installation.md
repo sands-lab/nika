@@ -83,6 +83,10 @@ Re-run `./scripts/install.sh` after `git pull` or on a host with an older or par
 
 The installer preserves existing `.env` and `config/nika.yaml` settings, except when `--with-agentenv` adds the service credentials and selects the AgentENV sandbox runtime, or `--with-firecracker` selects Firecracker execution. When `config/nika.yaml` fails validation (for example, it uses a key that this version removed), the installer prints the validation error. Compare the file with `config/nika.example.yaml` and fix it.
 
+If you used a custom `UV_PROJECT_ENVIRONMENT`, set it to the same path when you rerun the installer. Run subsequent commands using that environment's `bin/nika`.
+
+If your previous configuration used Docker Sandboxes by default, keep it after upgrading with `.venv/bin/nika config set nika.sandbox.backend=sbx`.
+
 A second re-run prints `No stale NIKA images` and builds nothing.
 
 ## Choose `main` or `dev`
@@ -106,20 +110,23 @@ uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-r
 
 NIKA runs every agent in a sandbox, so agent runs need a sandbox runtime. On a host with KVM, the installer can set one up. See [Choose a sandbox runtime](agent-sandbox.md#choose-a-sandbox-runtime) to compare them.
 
-**AgentENV in Docker (recommended).** An open-source, E2B-compatible sandbox service that runs on this host and needs no account:
+**AgentENV in Docker (default).** An open-source, E2B-compatible sandbox service that runs on this host and needs no account. It requires `/dev/kvm` and kernel 6.8 or later. The host must allow loading `ublk_drv` and running a privileged Docker container with access to `/dev`.
 
 ```shell
 ./scripts/install.sh --with-agentenv
 ```
 
-It needs `/dev/kvm` and kernel 6.8 or later. The installer loads the `ublk_drv` kernel module and persists it in `/etc/modules-load.d/`, starts the privileged `nika-agentenv` container on `127.0.0.1:8800`, writes its key to `.env`, and points `config/nika.yaml` at it.
+The installer loads the `ublk_drv` kernel module and persists it in `/etc/modules-load.d/`, starts the privileged `nika-agentenv` container on `127.0.0.1:8800`, writes its key to `.env`, and points `config/nika.yaml` at it.
 
 **Docker Sandboxes (sbx).** Docker's microVM sandboxes; they need a Docker account:
 
 ```shell
 ./scripts/install.sh --with-sbx
 sbx login
+.venv/bin/nika config set nika.sandbox.backend=sbx
 ```
+
+If you set `UV_PROJECT_ENVIRONMENT`, use that directory's `bin/nika` for the configuration command.
 
 The flag installs `docker-sbx` from Docker's apt repo, or runs `get.docker.com` with `SBX=1` when that package is unavailable. sbx ships only as a package, so this opt-in step uses apt. It skips the install when `sbx` is already on `PATH`.
 

@@ -123,11 +123,10 @@ class FirecrackerSettings(BaseModel):
 class SandboxSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Sandbox runtime for sandbox-supported agents:
-    # Docker Sandboxes ("sbx") or an E2B-compatible service ("e2b").
-    backend: Literal["sbx", "e2b"] = "sbx"
-    # e2b: API URL of a self-hosted E2B-compatible service such as AgentENV,
-    # also used as its sandbox URL. Null keeps the E2B SDK defaults (E2B cloud).
+    # Null selects the default E2B-compatible runtime, local AgentENV.
+    backend: Literal["sbx", "e2b"] | None = None
+    # Service URL for both the API and sandboxes. With explicit e2b, null uses
+    # E2B_DOMAIN if set, or E2B cloud.
     url: str | None = None
     keep: bool = False
     # Explicit null hands sizing to sbx: every host vCPU and half of host memory.

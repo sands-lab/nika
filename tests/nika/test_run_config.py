@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from typer.testing import CliRunner
 
+from nika.agents.sandbox.config import resolve_sandbox_config
 from nika.cli.main import app
 from nika.config import REPO_ROOT
 from nika.run_config.loader import (
@@ -20,7 +21,9 @@ from nika.run_config.loader import (
     load_run_config,
     merge_cli,
     persist_effective_run_config,
+    reset_run_config,
     resolve_run_config_path,
+    set_run_config,
 )
 from nika.run_config.schema import RunConfig
 
@@ -35,6 +38,49 @@ def test_load_missing_uses_defaults(tmp_path: Path) -> None:
     assert cfg.agent.max_steps == 20
     assert cfg.agent.enable_skills is True
     assert cfg.benchmark.case_timeout_sec == 2400
+
+
+@pytest.mark.parametrize(
+    ("sandbox", "override", "backend", "url"),
+    [
+        ({}, None, "e2b", "http://127.0.0.1:8800"),
+        ({"url": ""}, None, "e2b", "http://127.0.0.1:8800"),
+        ({"url": "http://127.0.0.1:9900"}, None, "e2b", "http://127.0.0.1:9900"),
+        ({"backend": "sbx"}, None, "sbx", None),
+        ({"backend": "e2b"}, None, "e2b", None),
+        ({}, "sbx", "sbx", None),
+        ({}, "e2b", "e2b", None),
+    ],
+)
+def test_sandbox_selection_survives_worker_config(
+    monkeypatch, sandbox, override, backend, url
+) -> None:
+    monkeypatch.delenv(ENV_RUN_CONFIG, raising=False)
+    cfg = RunConfig.model_validate({"nika": {"sandbox": sandbox}})
+    effective = persist_effective_run_config(merge_cli(cfg, sandbox_backend=override))
+    set_run_config(load_run_config(effective))
+    try:
+        resolved = resolve_sandbox_config()
+        assert (resolved.backend, resolved.url) == (backend, url)
+    finally:
+        reset_run_config()
+
+
+def test_image_preparation_skips_implicit_agentenv(monkeypatch) -> None:
+    from nika.agents.sandbox import backend
+
+    def prepare(agent_types):
+        assert agent_types == ["byo.langgraph"]
+        return ["template"]
+
+    monkeypatch.setattr(backend, "prepare_sandbox_templates", prepare)
+    set_run_config(RunConfig())
+    try:
+        assert backend.prepare_configured_sandbox_templates() == []
+        set_run_config(merge_cli(RunConfig(), sandbox_backend="sbx"))
+        assert backend.prepare_configured_sandbox_templates() == ["template"]
+    finally:
+        reset_run_config()
 
 
 def test_resolve_run_config_path_relative_and_absolute(tmp_path: Path) -> None:

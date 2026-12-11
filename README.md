@@ -116,31 +116,23 @@ Depending on the network environment, agents can use MCP tools to inspect hosts,
 - Linux with Python 3.12+, `curl`, `git`, and `sudo`.
 - [Docker Engine](https://docs.docker.com/engine/install/).
 - The host `vrf` kernel module. On Ubuntu, install it with `sudo apt-get install linux-modules-extra-$(uname -r)`.
-- KVM (`/dev/kvm`) for the agent sandboxes, or an [E2B](https://e2b.dev/) account on hosts without it.
+- KVM (`/dev/kvm`) and kernel 6.8 or later for AgentENV, the default sandbox runtime. The host must allow loading the `ublk_drv` kernel module and running a privileged Docker container with access to `/dev`.
 
 ### Install NIKA
+
+Choose a runtime your host supports. The command below sets up AgentENV. See the sandbox guide for [Docker Sandboxes and E2B cloud](docs/operations/agent-sandbox.md#choose-a-sandbox-runtime).
 
 ```shell
 git clone https://github.com/sands-lab/nika.git
 cd nika
-./scripts/install.sh
+./scripts/install.sh --with-agentenv
 ```
 
-The installer keeps NIKA's tools in `.venv/` and `.nika_cache/` and does not install system packages.
+The installer keeps NIKA's tools in `.venv/` and `.nika_cache/` and starts AgentENV on your host.
 
 More install options: [Installation](docs/operations/installation.md).
 If containers lose network access or environments fail to start, see [Troubleshooting](docs/operations/troubleshooting.md).
 To run networks on another server, see [remote execution](docs/operations/remote.md).
-
-### Agent sandboxing
-
-Every agent runs in its own sandbox, so its framework and dependencies never touch NIKA's environment and it reaches the network only through NIKA's tools. Install a sandbox runtime; we recommend [AgentENV](https://github.com/kvcache-ai/AgentENV), an open-source sandbox service that runs in Docker on your host:
-
-```shell
-./scripts/install.sh --with-agentenv
-```
-
-It needs KVM and kernel 6.8 or later. To use Docker Sandboxes instead, run `./scripts/install.sh --with-sbx` and `sbx login`; without KVM, use E2B cloud. See [agent sandboxing](docs/operations/agent-sandbox.md) to compare them.
 
 ## 🚀 Quick start
 
@@ -148,22 +140,25 @@ It needs KVM and kernel 6.8 or later. To use Docker Sandboxes instead, run `./sc
 
 NIKA ships preconfigured agents with templates in [`config/`](config/). The example below sets up the LangGraph agent with an OpenAI model.
 
-**Step 1. Pick an agent.** List the available agents:
+**Step 1. Pick an agent.** Activate NIKA's environment and list the available agents.
+
+`source .venv/bin/activate` below uses the default environment. If you set `UV_PROJECT_ENVIRONMENT`, source that directory's `bin/activate`.
 
 ```shell
-uv run nika agent list
+source .venv/bin/activate
+nika agent list
 ```
 
 **Step 2. Select the agent.** Update the installer-created configuration, keeping its sandbox settings:
 
 ```shell
-uv run nika config set agent.type=byo.langgraph
+nika config set agent.type=byo.langgraph
 ```
 
 **Step 3. Select the provider and model:**
 
 ```shell
-uv run nika config set agent.provider=openai agent.model=gpt-5-mini
+nika config set agent.provider=openai agent.model=gpt-5-mini
 ```
 
 **Step 4. Add your API key.** The installer also creates `.env` for credentials. Add your key to it:
@@ -175,7 +170,7 @@ OPENAI_API_KEY=<your key>
 **Step 5. Check the active configuration:**
 
 ```shell
-uv run nika config show
+nika config show
 ```
 
 For other agents or a custom model endpoint, see [choose and run an agent](docs/agents/agent-implementations.md). For configuration options, see the [configuration reference](docs/operations/configuration.md).
@@ -185,8 +180,8 @@ For other agents or a custom model endpoint, see [choose and run an agent](docs/
 Browse the available tasks (Ctrl+C to leave the browser), then try one with the agent you configured:
 
 ```shell
-uv run nika case browse
-uv run nika agent run --problem dc_clos_s_link_down
+nika case browse
+nika agent run --problem dc_clos_s_link_down
 ```
 
 NIKA deploys the environment, injects the fault, runs the agent, closes the session, and saves the results.
@@ -194,7 +189,7 @@ NIKA deploys the environment, injects the fault, runs the agent, closes the sess
 Review the run in the NIKA Inspect dashboard:
 
 ```shell
-uv run nika inspect
+nika inspect
 ```
 
 ![NIKA Inspect timeline: model reasoning, MCP tool calls, and a selected router command with its output](./assets/images/nika-inspect-timeline.png)
@@ -202,8 +197,8 @@ uv run nika inspect
 To evaluate the same agent on a benchmark release:
 
 ```shell
-uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
-uv run nika eval summary --result_dir results/my-run
+nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
+nika eval summary --result_dir results/my-run
 ```
 
 ### Interactive shell
@@ -211,7 +206,7 @@ uv run nika eval summary --result_dir results/my-run
 NIKA also provides a terminal UI for browsing tasks and running agents:
 
 ```shell
-uv run nika
+nika
 ```
 
 ![NIKA interactive shell: home screen with the active agent profile and the command menu](./assets/images/nika-tui-home.png)

@@ -312,7 +312,7 @@ def agent_run(
     sandbox_backend: str | None = typer.Option(
         None,
         "--sandbox-backend",
-        help="Sandbox runtime: sbx or e2b (default: nika.sandbox.backend).",
+        help="Select sbx or e2b. Uses the run config, then local AgentENV by default.",
     ),
     sandbox_keep_container: bool = typer.Option(
         False,

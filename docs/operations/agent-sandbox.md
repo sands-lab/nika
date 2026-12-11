@@ -6,12 +6,12 @@ Every agent runs in its own isolated sandbox while NIKA deploys the network envi
 
 NIKA runs every agent in a sandbox, so you need one sandbox runtime. Each one runs the same agents and scores them the same way; they differ in what the NIKA host needs.
 
-| | [AgentENV](https://github.com/kvcache-ai/AgentENV) in Docker (recommended) | [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`) | [E2B](https://e2b.dev/) cloud |
+| | [AgentENV](https://github.com/kvcache-ai/AgentENV) in Docker (default) | [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`) | [E2B](https://e2b.dev/) cloud |
 |---|---|---|---|
 | Sandboxes run | As microVMs in an open-source, E2B-compatible service on the NIKA host | As microVMs on the NIKA host | On E2B's servers |
-| The NIKA host needs | KVM, kernel 6.8+, and a privileged container | KVM and a Docker account | Network access and an E2B account |
+| The NIKA host needs | KVM, kernel 6.8+, `ublk_drv`, and a privileged container with access to `/dev` | KVM and a Docker account | Network access and an E2B account |
 | Set up with | `./scripts/install.sh --with-agentenv` | `./scripts/install.sh --with-sbx`, then `sbx login` | An `E2B_API_KEY` in `.env` |
-| Selected by | `nika.sandbox.backend: e2b` and `nika.sandbox.url` | `nika.sandbox.backend: sbx` (default) | `nika.sandbox.backend: e2b` |
+| Selected by | The installer configures AgentENV. Omitting both sandbox settings also selects the default local address. | `nika.sandbox.backend: sbx` | `nika.sandbox.backend: e2b` with a null URL and no `E2B_DOMAIN` |
 
 AgentENV needs no account and keeps everything on your host. Docker Sandboxes also stays on the host but requires signing in to Docker. Without KVM, such as on a VM without nested virtualization, use E2B cloud. Every runtime also works when the network environment runs on a [remote lab host](remote.md).
 
@@ -38,6 +38,10 @@ The templates are Docker's `docker/sandbox-templates` images. sbx runs them dire
 
 Every runtime needs a [NIKA installation](installation.md), a Docker engine for the network environment, and the agent's [API key or subscription login](#authentication). OpenCode (`cli.opencode`) and DeepSeek Harness (`cli.dsh`) also need [Node.js](https://nodejs.org/) 22+ with npm on the NIKA host, so NIKA can stage their CLIs into the sandbox. Then set up the runtime you chose.
 
+When switching AgentENV or E2B services, unset or update any exported `E2B_API_KEY` and `E2B_DOMAIN`. Nonempty shell values take precedence over `.env`.
+
+The commands below use `.venv/bin/nika`. If you set `UV_PROJECT_ENVIRONMENT`, use that directory's `bin/nika`.
+
 ### Run AgentENV in Docker
 
 Run the installer with `--with-agentenv`:
@@ -46,20 +50,31 @@ Run the installer with `--with-agentenv`:
 ./scripts/install.sh --with-agentenv
 ```
 
-It loads the `ublk_drv` kernel module that AgentENV needs (and loads it again at boot), starts AgentENV as the `nika-agentenv` container on `127.0.0.1:8800` (set `AGENTENV_PORT` to change it), writes its API key to `.env` as `E2B_API_KEY`, and sets `nika.sandbox.backend: e2b` and `nika.sandbox.url: http://127.0.0.1:8800` in `config/nika.yaml`. The container restarts with Docker. `./scripts/uninstall.sh` removes it.
+The installer configures `ublk_drv` to load at boot and starts the `nika-agentenv` container on loopback. It saves the service key as `E2B_API_KEY` in `.env` and sets `nika.sandbox.backend: e2b` and `nika.sandbox.url` in `config/nika.yaml`. The URL uses `AGENTENV_PORT`, which defaults to `8800`. The container restarts with Docker. `./scripts/uninstall.sh` removes it.
+
+To reuse AgentENV at the default address, clear any previous backend and service URL.
+
+```bash
+.venv/bin/nika config set nika.sandbox.backend=null nika.sandbox.url=null
+```
+
+Set `E2B_API_KEY` to that service's key. For AgentENV at another address, set `nika.sandbox.backend: e2b` and `nika.sandbox.url` to the service URL.
 
 The container runs privileged with the host's `/dev`, because AgentENV starts each sandbox as a Firecracker microVM. Its API has no TLS, so the installer publishes it on the loopback address only. For many concurrent sandboxes, also apply AgentENV's host tuning in [`docker-setup.sh`](https://github.com/kvcache-ai/AgentENV/blob/main/scripts/docker-setup.sh).
 
 ### Install Docker Sandboxes
 
-- Install `sbx` and sign in to Docker. On Linux, `./scripts/install.sh --with-sbx` also sets up KVM access:
+- Install Docker Sandboxes, sign in, and select it for NIKA. On Linux, `--with-sbx` also sets up KVM access.
 
   ```bash
   ./scripts/install.sh --with-sbx
   sbx login
+  .venv/bin/nika config set nika.sandbox.backend=sbx
   ```
 
-- On Linux, your user needs read/write access to `/dev/kvm`, usually through the `kvm` group. `sbx diagnose` checks virtualization support. See [Manual sbx installation](installation.md#install-a-sandbox-runtime) for other install methods.
+- If NIKA already uses AgentENV or E2B, run the configuration command before rerunning the installer. Image preparation uses the selected backend.
+- On Linux, your user needs read/write access to `/dev/kvm`, usually through the `kvm` group. If setup changed your group membership, refresh your login and restart the sandbox daemon before the first run. See [KVM permissions for sbx](#sbx-create-fails-with-a-kvm-error).
+- To select Docker Sandboxes for a single run, pass `--sandbox-backend sbx` to `nika agent run`.
 - `sbx login` authenticates Docker; agent credentials require separate setup.
 - NIKA supports the Balanced and deny-all global network policies of sbx. It initializes Balanced only when sbx has no policy. Under Open (`allow-all`), runs stop before anything is deployed; see [Runs stop because sbx allows all traffic](#runs-stop-because-sbx-allows-all-traffic).
 
@@ -73,12 +88,12 @@ The container runs privileged with the host's `/dev`, because AgentENV starts ea
        backend: e2b
    ```
 
-2. Point NIKA at your service:
+2. Point NIKA at your service using the settings below.
 
    | Service | In `.env` | In `config/nika.yaml` |
    |---------|-----------|-----------------------|
-   | E2B cloud | `E2B_API_KEY` from your E2B account | Nothing else |
-   | Self-hosted E2B | `E2B_API_KEY`, and `E2B_DOMAIN` with the domain of your deployment (its API runs at `api.<domain>`) | Nothing else |
+   | E2B cloud | `E2B_API_KEY` from your E2B account. Clear `E2B_DOMAIN` in both `.env` and your shell. | Set `nika.sandbox.url: null`. |
+   | Self-hosted E2B | `E2B_API_KEY`, and `E2B_DOMAIN` with the domain of your deployment (its API runs at `api.<domain>`). | Set `nika.sandbox.url: null`. |
    | E2B-compatible service that serves its API and sandboxes at one address (like AgentENV on another host) | The service's API key as `E2B_API_KEY` | `nika.sandbox.url` with the service URL |
 
 ## Authentication
@@ -203,7 +218,7 @@ OpenCode and DeepSeek Harness need their Node CLIs inside the sandbox. The sandb
 
 E2B starts each sandbox from a template that the service builds and keeps. NIKA builds one template for each sandbox template an agent uses, from the same `docker/sandbox-templates` image that sbx runs, and installs the agent's pinned Python packages into it. OpenCode and DeepSeek Harness still receive their host-cached npm packages through the workspace.
 
-NIKA prepares the configured agent's template when it deploys an environment, when you run `uv run nika images prepare`, and before an agent run. A build can take several minutes; later runs reuse the template. NIKA builds a new template when the pinned image, the pinned packages, `nika.sandbox.cpus`, or `nika.sandbox.memory` change.
+NIKA prepares the template before an agent run. When the backend or service URL is configured explicitly, NIKA also prepares the template on environment deployment and during `uv run nika images prepare`. The first build can take several minutes. Later runs reuse the template until the pinned image, package versions, CPU count, or memory limit changes.
 
 ## Model proxy and run records
 
@@ -345,8 +360,8 @@ NIKA also sets `HTTPS_PROXY` on host `sbx` subprocesses from that URL when `HTTP
 
 ### AgentENV or E2B runs stop before the sandbox starts
 
-- `connection refused` on `127.0.0.1:8800` means AgentENV is not running; check `docker ps -a --filter name=nika-agentenv` and `docker logs nika-agentenv`, or run `./scripts/install.sh --with-agentenv` again.
-
+- `Could not reach AgentENV` means the agent run could not connect to the local service. Check `docker ps -a --filter name=nika-agentenv` and `docker logs nika-agentenv`, or run `./scripts/install.sh --with-agentenv`.
+- `AgentENV ... rejected E2B_API_KEY` means the configured key does not authenticate to that service. Check whether your shell exports a different key from the one in `.env`.
 - `The e2b sandbox backend needs the E2B SDK` means the Python environment is out of date; run `uv sync`.
 - `Set E2B_API_KEY in .../.env` means NIKA found no service key; see [Connect to E2B](#connect-to-e2b-cloud-or-another-e2b-compatible-service).
 - `Could not build e2b template` means the service rejected the template build. The service must implement E2B's template build API. The next run removes the failed template and builds it again.

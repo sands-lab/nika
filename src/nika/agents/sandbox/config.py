@@ -19,6 +19,7 @@ ENV_GATEWAY_SESSION_TOKEN = "NIKA_MCP_GATEWAY_SESSION_TOKEN"
 ENV_GATEWAY_SERVERS = "NIKA_MCP_GATEWAY_SERVERS"
 
 SANDBOX_GATEWAY_HOST_BRIDGE = "host.docker.internal"
+DEFAULT_AGENTENV_URL = "http://127.0.0.1:8800"
 
 
 def _repo_root() -> Path:
@@ -123,19 +124,22 @@ def resolve_sandbox_config(
     """Resolve sandbox settings from CLI flags and run config YAML."""
     from nika.run_config.loader import get_run_config
 
-    sbx = get_run_config().nika.sandbox
+    settings = get_run_config().nika.sandbox
+    url = settings.url
+    if settings.backend is None and not url:
+        url = DEFAULT_AGENTENV_URL
     return SandboxConfig(
-        backend=sbx.backend,
+        backend=settings.backend or "e2b",
         env_file=project_credentials_env_file(),
         keep_container=(
-            keep_container if keep_container is not None else bool(sbx.keep)
+            keep_container if keep_container is not None else settings.keep
         ),
-        cpus=cpus if cpus is not None else sbx.cpus,
-        memory=memory if memory is not None else sbx.memory,
+        cpus=cpus if cpus is not None else settings.cpus,
+        memory=memory if memory is not None else settings.memory,
         offline_sdk_wheels=(
             offline_sdk_wheels
             if offline_sdk_wheels is not None
-            else bool(sbx.offline_sdk_wheels)
+            else settings.offline_sdk_wheels
         ),
-        url=sbx.url,
+        url=url,
     )
