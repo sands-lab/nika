@@ -56,6 +56,7 @@ from nika.traffic.profiles import (
     stop_background_traffic,
 )
 from nika.telemetry import (
+    PINGMESH,
     apply_telemetry,
     configure_telemetry,
     normalize_telemetry,
@@ -291,6 +292,17 @@ def _configure_telemetry(net_env: Any, session: Session, *, scenario: str) -> No
             f"Telemetry {sorted(plan['kinds'])} collectors or exporters are not running "
             f"after {timeout:.0f}s."
         )
+
+
+def _initialize_pingmesh_latency(session: Session) -> None:
+    from nika.service.pingmesh.baseline import initialize_latency_baseline
+
+    initialize_latency_baseline(session.session_dir)
+    log_event(
+        "latency_verification_pending",
+        "Latency evidence is not verified. Background probes continue sampling.",
+        session_id=session.session_id,
+    )
 
 
 def start_net_env(
@@ -707,6 +719,8 @@ def start_net_env(
                 node_count=len(background.nodes),
                 duration_ms=elapsed_ms(traffic_started),
             )
+        if PINGMESH in telemetry_kinds:
+            _initialize_pingmesh_latency(session)
     except BaseException as exc:
         # Session is registered before deploy; clean up so interrupted starts
         # do not leave a running lab (KeyboardInterrupt is not Exception).
