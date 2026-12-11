@@ -1,4 +1,5 @@
 import json
+from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 
@@ -24,6 +25,8 @@ def int_query_telemetry(
     summary: bool = False,
     path_switch_id: int | None = None,
     egress_switch: str | None = None,
+    view: Literal["traces", "delivery"] = "traces",
+    egress_port: int | None = None,
 ) -> dict:
     """Return a bounded page of INT-MX traces, newest page first.
 
@@ -32,8 +35,47 @@ def int_query_telemetry(
     Add egress_switch (switch name) or path_switch_id to summarize finalized
     traces per egress port on that switch.
     Follow next_offset with fixed absolute time bounds, mode and filters.
+    Set view="delivery" with egress_switch or path_switch_id, and optionally
+    egress_port, to total those finalized-trace counts over every flow in one response.
     """
-    rows = KatharaTelemetryAPI(lab_name=get_lab_name()).int_query_telemetry(
+    api = KatharaTelemetryAPI(lab_name=get_lab_name())
+    if view == "delivery":
+        if egress_switch is None and path_switch_id is None:
+            raise ValueError("Delivery view requires egress_switch or path_switch_id.")
+        ports = [
+            {
+                key: value
+                for key, value in row.items()
+                if key not in ("switch", "switch_id")
+            }
+            for row in api.int_query_telemetry(
+                start_time=start_time,
+                end_time=end_time,
+                src=src,
+                dst=dst,
+                protocol=protocol,
+                src_port=src_port,
+                dst_port=dst_port,
+                flow_id=flow_id,
+                packet_id=packet_id,
+                limit=1000,
+                summary=True,
+                path_switch_id=path_switch_id,
+                egress_switch=egress_switch,
+            )
+            if egress_port is None or row["egress_port"] == egress_port
+        ]
+        return {
+            "switch": path_switch_id if egress_switch is None else egress_switch,
+            "egress_port": egress_port,
+            "with_sink": sum(row["with_sink"] for row in ports),
+            "ended_here": sum(row["ended_here"] for row in ports),
+            "ports": ports,
+        }
+    if egress_port is not None:
+        raise ValueError('egress_port requires view="delivery".')
+
+    rows = api.int_query_telemetry(
         start_time=start_time,
         end_time=end_time,
         src=src,
