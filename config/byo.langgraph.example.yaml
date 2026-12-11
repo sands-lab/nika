@@ -2,8 +2,8 @@
 # Setup: cp config/nika.yaml config/byo.langgraph.yaml
 # Replace the copied agent section with this example; preserve your sandbox settings.
 # Use:   uv run nika agent run --run-config config/byo.langgraph.yaml --problem dc_clos_s_link_down
-# Credentials stay in the repo-root .env file. This template uses sbx by default;
-# see config/nika.example.yaml for the full platform / benchmark reference.
+# Credentials stay in the repo-root .env file.
+# See config/nika.example.yaml for the full platform and benchmark settings.
 
 agent:
   type: byo.langgraph

@@ -44,7 +44,7 @@ NIKA resolves values in this order:
 2. The selected YAML file
 3. Defaults in [`run_config/schema.py`](../../src/nika/run_config/schema.py)
 
-The tracked [`config/nika.example.yaml`](../../config/nika.example.yaml) is the full platform reference (`agent:` / `nika:` / `benchmark:`) with a default `byo.langgraph` profile. The per-agent `config/<agent>.example.yaml` files provide agent settings to use in your profile. Missing keys fall back to schema defaults, including `sbx` for the sandbox backend. A run must set `agent.model` (or pass `-m/--model`).
+The tracked [`config/nika.example.yaml`](../../config/nika.example.yaml) is the full platform reference (`agent:` / `nika:` / `benchmark:`) with a default `byo.langgraph` profile. The per-agent `config/<agent>.example.yaml` files provide agent settings to use in your profile. Missing keys use schema defaults. A run must set `agent.model` (or pass `-m/--model`).
 
 Relative result paths resolve from the repository root. NIKA rejects unknown YAML keys and values outside the validation constraints below.
 
@@ -108,8 +108,8 @@ Leaderboard trajectory submit reads `HF_TOKEN` from `.env` / the environment. Se
 | `nika.remote.enabled` | `false` | Route lab lifecycle calls to the remote control plane. |
 | `nika.remote.url` | `null` | Remote control-plane base URL. Required when remote mode is enabled. |
 | `nika.remote.artifact_root` | `null` | Reserved path carried in the remote client configuration. Current workflows do not consume it. |
-| `nika.sandbox.backend` | `sbx` | Sandbox runtime: `sbx` (Docker Sandboxes on the host) or `e2b` (E2B or an E2B-compatible service). See [Choose a sandbox runtime](agent-sandbox.md#choose-a-sandbox-runtime). |
-| `nika.sandbox.url` | `null` | `e2b` only: address of an E2B-compatible service that serves its API and sandboxes at one address, such as AgentENV. `null` uses `E2B_DOMAIN` from `.env`, else E2B cloud. |
+| `nika.sandbox.backend` | `null` | With `null`, NIKA uses the E2B backend with the configured URL or the local AgentENV address. Set `sbx` for Docker Sandboxes or `e2b` to configure E2B explicitly. See [Choose a sandbox runtime](agent-sandbox.md#choose-a-sandbox-runtime). |
+| `nika.sandbox.url` | `null` | Address of an E2B-compatible service that serves its API and sandboxes at one address. With both settings null, NIKA uses `http://127.0.0.1:8800`. With explicit `e2b` and a null URL, NIKA uses `E2B_DOMAIN` if set or E2B cloud. Docker Sandboxes ignores this setting. |
 | `nika.sandbox.keep` | `false` | Keep the sandbox after the agent exits. An E2B sandbox stays until `nika session close` or the end of its lifetime. |
 | `nika.sandbox.cpus` | `2` | vCPU count per sandbox. `null` lets sbx give each sandbox every host vCPU, or E2B use the service default. |
 | `nika.sandbox.memory` | `4g` | Memory limit per sandbox. `null` lets sbx use half of host memory, or E2B use the service default. |

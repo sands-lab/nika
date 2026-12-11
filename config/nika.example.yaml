@@ -120,10 +120,11 @@ nika:
       # (false) takes disk but makes later runs much faster.
       clean_after_run: false
   sandbox:
-    # Sandbox runtime: sbx (Docker Sandboxes) or e2b (E2B-compatible service).
-    backend: sbx
-    # e2b: URL of a service that serves its API and sandboxes at one address.
-    # Null uses E2B_DOMAIN from .env, else E2B cloud.
+    # Null selects local AgentENV. Set sbx for Docker Sandboxes or e2b for
+    # an explicitly configured E2B service.
+    backend: null
+    # Service URL for both the API and sandboxes. With explicit e2b, null uses
+    # E2B_DOMAIN if set, or E2B cloud.
     url: null
     # Keep the sandbox after a run for debugging.
     keep: false

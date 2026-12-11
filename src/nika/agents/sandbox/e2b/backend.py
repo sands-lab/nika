@@ -39,6 +39,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+
 from nika.agents.sandbox.backend import (
     SandboxBackend,
     SandboxCleanupResult,
@@ -46,6 +48,7 @@ from nika.agents.sandbox.backend import (
 )
 from nika.agents.sandbox.model_calls import ModelCallLog
 from nika.agents.sandbox.config import (
+    DEFAULT_AGENTENV_URL,
     SandboxConfig,
     load_sandbox_env_values,
 )
@@ -66,6 +69,10 @@ logger = logging.getLogger(__name__)
 
 ENV_E2B_API_KEY = "E2B_API_KEY"
 ENV_E2B_DOMAIN = "E2B_DOMAIN"
+_AGENTENV_SETUP = (
+    "Run `./scripts/install.sh --with-agentenv` and use that service's "
+    "E2B_API_KEY. To use Docker Sandboxes, set nika.sandbox.backend to sbx."
+)
 _RELAY_NAME = "tunnel_relay.py"
 _METADATA_SESSION_KEY = "nika_agent_session_id"
 _TUNNEL_READY_TIMEOUT_SEC = 30
@@ -454,9 +461,12 @@ class E2bBackend(SandboxBackend):
                 "The e2b sandbox backend needs the E2B SDK: run uv sync"
             ) from exc
         if not _api_key(self.config.env_file):
+            hint = (
+                f" {_AGENTENV_SETUP}" if self.config.url == DEFAULT_AGENTENV_URL else ""
+            )
             raise RuntimeError(
                 f"Set {ENV_E2B_API_KEY} in {self.config.env_file} "
-                "for the e2b sandbox backend."
+                f"for the e2b sandbox backend.{hint}"
             )
 
     def prepare_templates(self, agent_types: Sequence[str]) -> list[str]:
@@ -509,7 +519,25 @@ class E2bBackend(SandboxBackend):
         api = get_api_client(ConnectionConfig(**opts)).get_httpx_client()
         lock = Path.home() / ".local/state/nika/locks" / f"e2b-template-{name}.lock"
         with host_file_lock(lock):
-            entry = _template_entry(api, name)
+            try:
+                entry = _template_entry(api, name)
+            except httpx.RequestError as exc:
+                if self.config.url != DEFAULT_AGENTENV_URL:
+                    raise
+                raise RuntimeError(
+                    f"Could not reach AgentENV at {DEFAULT_AGENTENV_URL}. "
+                    f"{_AGENTENV_SETUP}"
+                ) from exc
+            except httpx.HTTPStatusError as exc:
+                if (
+                    self.config.url != DEFAULT_AGENTENV_URL
+                    or exc.response.status_code not in (401, 403)
+                ):
+                    raise
+                raise RuntimeError(
+                    f"AgentENV at {DEFAULT_AGENTENV_URL} rejected E2B_API_KEY. "
+                    f"{_AGENTENV_SETUP}"
+                ) from exc
             if entry is not None and entry.get("buildStatus") == "ready":
                 return name
             if entry is not None and entry.get("buildStatus") == "error":

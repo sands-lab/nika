@@ -203,10 +203,15 @@ def prepare_sandbox_templates(agent_types: Iterable[str]) -> list[str]:
 
 
 def prepare_configured_sandbox_templates() -> list[str]:
-    """Prepare sandbox templates for the agent selected in the run config."""
+    """Prewarm templates for an explicitly configured sandbox runtime."""
     from nika.run_config.loader import get_run_config
 
-    return prepare_sandbox_templates([get_run_config().agent.type])
+    config = get_run_config()
+    if config.nika.sandbox.backend is None and not config.nika.sandbox.url:
+        # Image preparation and lab deployment also run before runtime setup.
+        # Prepare the default AgentENV template when an agent needs it.
+        return []
+    return prepare_sandbox_templates([config.agent.type])
 
 
 def cleanup_sandbox_for_session(
