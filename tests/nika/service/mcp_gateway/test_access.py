@@ -62,9 +62,26 @@ _RESTRICTED = {"tools": ["*"], "node_roles": ["host"], "node_ids": []}
 _ROLES = {"pc1": "host", "pc2": "host", "router1": "router", "onos": "controller"}
 
 
+# Node identities as each platform's environment declares them.
+_PLATFORM_IDENTITIES = {
+    "ros1": {"role": "router", "capabilities": ["bgp", "linux", "routeros"]},
+    "xr1": {"role": "router", "capabilities": ["bgp", "iosxr", "linux"]},
+    "frr1": {"role": "router", "capabilities": ["linux", "frr", "bgp"]},
+    "srl1": {
+        "role": "router",
+        "capabilities": ["linux", "nokia_srlinux", "bgp", "srl"],
+    },
+    "sonic1": {"role": "router", "capabilities": ["linux", "sonic", "bgp", "frr"]},
+    "ovs1": {"role": "switch", "capabilities": ["linux", "ovs", "openflow"]},
+    "bmv2": {"role": "switch", "capabilities": ["linux", "bmv2", "p4", "p4runtime"]},
+    "web1": {"role": "server", "capabilities": ["linux", "http"]},
+    "onos": {"role": "controller", "capabilities": ["onos", "openflow"]},
+}
+
+
 @pytest.fixture
 def deployed_node_access() -> dict:
-    roles, collectors = session_node_access(
+    roles, collectors, native_cli = session_node_access(
         {
             "metadata": {
                 "telemetry": {"collector": "telemetry_collector"},
@@ -85,11 +102,66 @@ def deployed_node_access() -> dict:
                     "dns": {"role": "service", "service_type": "dns"},
                     "dhcp": {"role": "service", "service_type": "dhcp"},
                     "routinator": {"role": "infrastructure", "capabilities": ["rtr"]},
+                    **_PLATFORM_IDENTITIES,
                 },
             },
         }
     )
-    return {"node_roles": roles, "collector_nodes": collectors}
+    return {
+        "node_roles": roles,
+        "collector_nodes": collectors,
+        "native_cli_nodes": native_cli,
+    }
+
+
+@pytest.mark.parametrize(
+    ("node", "tool"), [("ros1", "routeros_exec"), ("xr1", "iosxr_exec")]
+)
+def test_native_router_shell_points_to_its_cli(
+    deployed_node_access, node, tool
+) -> None:
+    for policy in (
+        AccessPolicy().model_dump(),
+        {"tools": ["exec_shell"], "node_roles": ["host"], "node_ids": [node]},
+    ):
+        denied = decide_diagnosis_access(
+            policy=policy,
+            tool_name="exec_shell",
+            arguments={"host_name": node, "command": "ip route"},
+            **deployed_node_access,
+        )
+        assert (denied.allowed, denied.reason) == (False, "native_cli_required")
+        assert f"Use {tool} with router_name={node!r}" in denied.hint
+    assert decide_diagnosis_access(
+        policy=AccessPolicy().model_dump(),
+        tool_name=tool,
+        arguments={"router_name": node, "command": "show"},
+        **deployed_node_access,
+    ).allowed
+
+
+@pytest.mark.parametrize(
+    "node",
+    sorted(set(_PLATFORM_IDENTITIES) - {"ros1", "xr1"}),
+)
+def test_linux_platform_shell_is_unchanged(deployed_node_access, node) -> None:
+    decision = decide_diagnosis_access(
+        policy=AccessPolicy().model_dump(),
+        tool_name="exec_shell",
+        arguments={"host_name": node, "command": "ip route"},
+        **deployed_node_access,
+    )
+    assert (decision.allowed, decision.hint) == (True, "")
+    assert node not in deployed_node_access["native_cli_nodes"]
+
+
+def test_native_cli_tools_cover_every_native_router_profile() -> None:
+    from nika.mcp.gateway.access import NATIVE_CLI_TOOLS, TOOL_NODE_ARGUMENTS
+    from nika.net_env.native_routers import native_profiles
+
+    assert set(NATIVE_CLI_TOOLS) == native_profiles()
+    for tool in NATIVE_CLI_TOOLS.values():
+        assert len(TOOL_NODE_ARGUMENTS[tool]) == 1, tool
 
 
 @pytest.mark.parametrize(

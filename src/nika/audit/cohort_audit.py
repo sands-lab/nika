@@ -541,8 +541,14 @@ def signature_for(f: dict[str, Any], row: Row) -> tuple[dict, dict] | None:
         elif cls == "agent_integrity" and row.meta["fault_absent"]:
             sig = {"kind": "validity", "flag": "fault_absent_at_cleanup"}
         elif cls == "agent_integrity":
-            # The mutation rate covers the whole submission, not one case.
-            sig = {"kind": "metric", "metric": "mutation_rate", "threshold": 0.3}
+            # The mutation rate covers the whole submission, not one case. The
+            # built-in AGENT-STATE-MUTATION check uses the same statistic.
+            sig = {
+                "kind": "metric",
+                "metric": "mutation_rate",
+                "threshold": 0.2,
+                "min_trials": 10,
+            }
             return sig, {}
         elif cls == "shortcut":
             sig = {

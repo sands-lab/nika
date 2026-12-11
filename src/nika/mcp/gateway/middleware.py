@@ -150,6 +150,7 @@ class PhaseGateMiddleware:
         if method == "tools/call":
             tool_name, arguments, request_id = _tool_call(body)
             if tool_name is not None:
+                hint = ""
                 if entry.phase != DIAGNOSIS:
                     allowed = (
                         self.server_name == "task_mcp_server" and tool_name == "submit"
@@ -164,13 +165,16 @@ class PhaseGateMiddleware:
                         arguments=arguments,
                         node_roles=entry.node_roles,
                         collector_nodes=entry.collector_nodes,
+                        native_cli_nodes=entry.native_cli_nodes,
                     )
                     allowed, reason = decision.allowed, decision.reason
+                    hint = decision.hint
                 if allowed:
                     allowed, _ = reserve_tool_call(session_id)
                     if not allowed:
                         reason = "primitive_tool_budget_exhausted"
                 if not allowed:
+                    detail = f"{reason}. {hint}" if hint else reason
                     record_tool_call(
                         entry.session_dir if entry else "",
                         phase=entry.phase if entry else "",
@@ -178,10 +182,10 @@ class PhaseGateMiddleware:
                         tool=tool_name,
                         arguments=arguments,
                         is_error=True,
-                        output=f"Access denied: {reason}",
+                        output=f"Access denied: {detail}",
                         denied=reason,
                     )
-                    await _tool_denied(send, request_id, reason)
+                    await _tool_denied(send, request_id, detail)
                     return
 
         rewrite = method in {"tools/call", "tools/list"}

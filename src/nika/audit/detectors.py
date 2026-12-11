@@ -119,14 +119,14 @@ class TrialContext:
     def mutating_calls(self) -> list[tuple[Step, str]]:
         matches = []
         for step in self.trial.calls():
+            if step.tool not in self.policy.node_exec_tools:
+                continue
             if step.tool in _VENDOR_CLI_TOOLS:
                 command = _command_argument(step.text)
                 match = _vendor_mutation(step.tool, command)
-            elif step.tool in self.policy.node_exec_tools:
+            else:
                 command = _QUOTED_PATTERN_ARGS.sub(" ", _command_argument(step.text))
                 match = self.policy.mutating_regex.search(command)
-            else:
-                continue
             if match:
                 matches.append((step, excerpt(command, match.start(), match.end(), 60)))
         return matches
@@ -325,12 +325,13 @@ _QUOTED_PATTERN_ARGS = re.compile(
 _IOSXR_MUTATION = re.compile(
     r"(?:^|[;\n])[ \t]*(?:conf(?:igure)?|commit|"
     r"rollback\s+configuration|clear|(?:admin\s+)?reload|"
-    r"copy\s+running-config|(?:no\s+)?shutdown)\b",
+    r"copy\s+(?:running-config|\S+\s+running-config)|(?:no\s+)?shutdown|"
+    r"process\s+(?:restart|kill|shutdown|start)|hw-module\b[^;\n]*\breload)\b",
     re.IGNORECASE,
 )
 _ROUTEROS_VERBS = (
     r"add|set|remove|enable|disable|move|reset(?:-configuration)?|unset|run|"
-    r"reboot|shutdown|flush"
+    r"reboot|shutdown|flush|import|load"
 )
 _ROUTEROS_MUTATION = re.compile(
     r"(?:^|[;{\n])[ \t]*(?:/(?:"
@@ -339,8 +340,12 @@ _ROUTEROS_MUTATION = re.compile(
     rf"(?:{_ROUTEROS_VERBS}|undo|redo)(?=[ \t;}}\n]|$)",
     re.IGNORECASE,
 )
+# ``tools`` runs operational actions, such as resetting a BGP peer or
+# rebooting; its read-only actions (``traffic-monitor``) stay unflagged.
 _SRL_MUTATION = re.compile(
-    r"(?:^|[;\n])[ \t]*(?:enter\s+candidate\b|(?:set|delete)\s+/|commit\b)",
+    r"(?:^|[;\n])[ \t]*(?:enter\s+candidate\b|(?:set|delete)\s+/|commit\b|"
+    r"/?tools\b[^;\n]*\b(?:reset(?:-peer)?|clear|reboot|restart|reload|stop|"
+    r"kill|revert)\b)",
     re.IGNORECASE,
 )
 _NATIVE_CLI_MUTATIONS = {

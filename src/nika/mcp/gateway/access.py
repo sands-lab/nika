@@ -76,6 +76,15 @@ TOOL_IMPLICIT_TARGETS: dict[str, tuple[str, ...]] = {
     },
 }
 
+# Native router capabilities whose container shell is not the router OS, with
+# the tool that reaches the router CLI. RouterOS runs as a VM inside a vrnetlab
+# wrapper container, and an XRd container's Linux shell sits beside the IOS XR
+# control plane, so ``exec_shell`` on these nodes cannot inspect the router.
+NATIVE_CLI_TOOLS: dict[str, str] = {
+    "iosxr": "iosxr_exec",
+    "routeros": "routeros_exec",
+}
+
 # List arguments whose omission means "every discovered node".  A restricted
 # policy requires them to be explicit so the default fan-out cannot escape it.
 TOOL_DEFAULT_ALL_ARGUMENTS: dict[str, tuple[str, ...]] = {
@@ -88,6 +97,8 @@ class AccessDecision:
     allowed: bool
     reason: str = ""
     targets: tuple[str, ...] = ()
+    # What the agent can do instead; returned with the denial.
+    hint: str = ""
 
 
 def policy_snapshot(*, role: str, policy: Any, node_roles: dict[str, str]) -> dict:
@@ -119,6 +130,7 @@ def decide_diagnosis_access(
     arguments: dict[str, Any],
     node_roles: dict[str, str],
     collector_nodes: frozenset[str] = frozenset(),
+    native_cli_nodes: dict[str, str] | None = None,
 ) -> AccessDecision:
     if not _matches(tool_name, list(policy.get("tools") or [])):
         return AccessDecision(False, "tool_not_allowed")
@@ -138,6 +150,20 @@ def decide_diagnosis_access(
     # APIs. Callers cannot select a collector as a direct target.
     if collector_nodes.intersection(names):
         return AccessDecision(False, "collector_target_denied", tuple(names))
+    if tool_name == "exec_shell":
+        for name in names:
+            if cli := (native_cli_nodes or {}).get(name):
+                (argument,) = TOOL_NODE_ARGUMENTS[cli]
+                return AccessDecision(
+                    False,
+                    "native_cli_required",
+                    tuple(names),
+                    hint=(
+                        f"{name} is a native router; exec_shell reaches its "
+                        f"container, not the router OS. Use {cli} with "
+                        f"{argument}={name!r}."
+                    ),
+                )
     # Wildcard roles allow undeclared targets such as IP addresses. Restricted
     # roles require a declared identity.
     for name in () if unrestricted else names:
@@ -158,8 +184,14 @@ def decide_diagnosis_access(
     return AccessDecision(True, targets=targets)
 
 
-def session_node_access(row: dict) -> tuple[dict[str, str], frozenset[str]]:
-    """Read node roles and collector targets from the deployed lab metadata."""
+def session_node_access(
+    row: dict,
+) -> tuple[dict[str, str], frozenset[str], dict[str, str]]:
+    """Read node roles, collector targets, and native CLI tools from the lab.
+
+    The native CLI tools map each node that declares a ``NATIVE_CLI_TOOLS``
+    capability to the tool that inspects it instead of ``exec_shell``.
+    """
     metadata = row.get("metadata") or {}
     if inventory := metadata.get("machine_identities"):
         identities = MachineInventory.from_dict(inventory).nodes
@@ -179,7 +211,13 @@ def session_node_access(row: dict) -> tuple[dict[str, str], frozenset[str]]:
     if collector := (metadata.get("telemetry") or {}).get("collector"):
         collectors.add(collector)
     roles = {name: identity.role.value for name, identity in identities.items()}
-    return roles, frozenset(collectors)
+    native_cli = {
+        name: NATIVE_CLI_TOOLS[capability]
+        for name, identity in identities.items()
+        for capability in identity.capabilities
+        if capability in NATIVE_CLI_TOOLS
+    }
+    return roles, frozenset(collectors), native_cli
 
 
 def configured_access() -> AgentAccess:
