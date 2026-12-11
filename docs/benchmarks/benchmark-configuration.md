@@ -55,11 +55,11 @@ Per-trial `run.json` is stamped with the same release identity fields plus `tria
 
 Releases after `0.2.0` can add [vendor-twin](../../GLOSSARY.md#benchmarks) tasks. Each twin reruns a core task's incident on another router platform (IOS XR, RouterOS, SR Linux, or SONiC) to compare vendors. Twins need the platform's router images, and IOS XR and RouterOS images need a license, so a release run skips them by default and runs only the mandatory core and healthy tasks.
 
-To add a platform's twins, first finish the mandatory trials. Then rerun the same command in the same `--result_dir` with `--resume` and one `--task-id` per twin of that platform:
+To add a platform's twins, first finish the mandatory trials and [prepare the vendor images](../operations/multi-vendor-routers.md#prepare-the-host-and-the-vendor-image). Run `nika benchmark list --release VERSION --split test` and use the deployment column to find the task IDs for that platform. Resume in the same results directory, repeating `--task-id` for each twin:
 
 ```shell
 nika benchmark run --release VERSION --split test --result_dir results/my-run --resume \
-  --task-id TWIN_TASK_ID
+  --task-id FIRST_TWIN_ID --task-id SECOND_TWIN_ID
 ```
 
 Before any lab starts, a release run with image checks verifies only the images of the selected tasks, so a mandatory run does not need licensed images. When you submit to the leaderboard, include every twin of each platform you add; see [Leaderboard submission](leaderboard-submission.md#before-you-start).
@@ -4559,4 +4559,6 @@ Published releases retain their original split rules. Passing the new candidate 
 
 Vendor twins in a candidate must match their core task: the twin's `base_task_id` names a core task on FRR routers, and the twin differs from it only in backend and router platform (`router_platform` equals `device_profile`, with `vendor_tier` `A` or `C`). The Test healthy ratio counts only core and healthy tasks.
 
-`nika benchmark freeze` also requires an admission receipt (`admission.json` in the source directory, or the file passed with `--admission`). The receipt records a passing verdict and every required check for each Dev and Test task, together with the commit and the image IDs it tested. Freeze rejects a receipt with a missing or extra task, a failed or missing check, an unexplained exemption, a different or uncommitted source tree, or a different local image, and writes the receipt into the release directory. The frozen manifest lists every image the tasks deploy and the MCP servers their declared capabilities need.
+For unaudited splits, request a candidate audit from the NIKA release maintainers in the [NIKA issue tracker](https://github.com/sands-lab/nika/issues). Include the proposed version, the clean Git commit, and both candidate files (`dev.yaml` and `test.yaml`). Ask for the admission receipt covering both splits on that commit and the image IDs used for the audit. The maintainer supplies the per-task check results and evidence digests in the [admission receipt format](../../src/nika/workflows/benchmark/admission_receipt.py). This checkout provides the receipt validator only. A candidate with split files alone still needs the audit and its receipt before freeze.
+
+Place the supplied receipt beside the splits as `admission.json`, or pass its path with `--admission`. Run freeze at the recorded commit with the audited images available locally. Freeze checks task coverage, verdicts, exemptions, and image IDs, then copies the receipt into the release directory.

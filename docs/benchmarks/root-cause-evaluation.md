@@ -201,7 +201,7 @@ Infrastructure evidence includes deployment failures, provider authentication or
 
 Each trial contributes its score when `score_status=scored`, and `0` for every other status (including `null` scores and trials that never landed). Missing expected trials contribute `0`.
 
-For releases `0.1.0` and `0.2.0`, and for `nika eval summary`, primary means pool trials with a fixed denominator `N = case_count × n_trials`:
+Packages for releases `0.1.0` and `0.2.0` pool trials with a fixed denominator `N = case_count × n_trials`. An unfiltered `nika eval summary` uses the expected count when available. With filters or no expected count, it uses the number of included sessions.
 
 `mean = (sum of per-trial contributions) / N`
 
@@ -231,14 +231,14 @@ Example: three trials with primary scores `[1.0, no_submission, no_submission]` 
 
 ### Run offline eval
 
-Benchmark runs already write metrics when each case closes; a release run uses its engine's scoring code. `nika eval metrics` regrades with the installed NIKA's scoring code and overwrites those metrics. NIKA has no command that regrades with a release engine's scoring code, so keep the engine's metrics to reproduce a release's official scores.
+Benchmark runs write metrics when each trial closes. Regrading a saved submission with `nika eval metrics` overwrites its `eval_metrics.json`. For a run with a recorded engine image, NIKA uses that image and stops if the image is unavailable. With no engine pin, the installed NIKA applies the published scoring rules for releases `0.1.0` and `0.2.0` and its current rules for later releases and ad-hoc runs.
 
 ```shell
 nika eval metrics --result_dir results/my_run
 nika eval summary --result_dir results/my_run
 ```
 
-`nika eval metrics` with `--result_dir` and no `--session_id` processes every closed session under that directory. `nika eval summary` uses the same aggregation as `nika leaderboard pack`. CLI options: [nika eval](../operations/cli-reference.md#nika-eval).
+`nika eval metrics` with `--result_dir` and no `--session_id` processes every closed session under that directory. The summary pools trial scores, as leaderboard packages do for releases `0.1.0` and `0.2.0`. Later packages average eligible tasks and report vendor comparisons separately. See the [aggregation rules](#aggregate-leaderboard-and-nika-eval-summary) and [CLI options](../operations/cli-reference.md#nika-eval).
 
 ## Materialize labels on a case matrix
 

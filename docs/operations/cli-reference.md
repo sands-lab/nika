@@ -367,7 +367,7 @@ Python library warnings are buffered and printed once afterward (Rich **Warnings
 
 See [`trials.py`](../../src/nika/workflows/benchmark/trials.py) for the exact artifact and log checks for recovery.
 
-A trial that ran on a recorded benchmark engine is cleaned through that engine. When the engine cannot stop the trial, for example because its image is missing or the run's `run.json` is unreadable, NIKA keeps the trial directory, skips that trial, and prints the skipped trial IDs. Resume again once the engine is available.
+NIKA uses the recorded engine to clean up its trials. If cleanup fails, NIKA keeps the trial directory and prints its ID. Restore a missing engine image or recover the unreadable engine provenance record (`<result_dir>/run.json` or its legacy counterpart `benchmark_job.json`) from the original run, then resume.
 
 <a id="rerun-infra-error-trials"></a>
 
@@ -468,7 +468,7 @@ nika eval summary --result_dir results/
 
 Eval commands operate on **closed** sessions only. After a benchmark run (or a manual `nika session close`), use eval for post-hoc scoring:
 
-- **`nika eval metrics [--session_id ID] [--result_dir PATH]`**: write rule-based metrics to `eval_metrics.json`. Scoring contract: [Score a submission](../benchmarks/root-cause-evaluation.md#score-a-submission). With `--result_dir` and no `--session_id`, processes every closed session under that directory. Benchmark writes metrics when each case closes; for a release run, the release's engine computes them. This command regrades with the installed NIKA's scoring code and overwrites them.
+- **`nika eval metrics [--session_id ID] [--result_dir PATH]`** overwrites `eval_metrics.json` for the selected closed sessions. With only `--result_dir`, it processes every closed session under that directory. See [Run offline eval](../benchmarks/root-cause-evaluation.md#run-offline-eval) for scorer selection and engine image requirements.
 - **`nika eval judge -p PROVIDER -m MODEL [--session_id ID] [--result_dir PATH]`**: LLM judge → `llm_judge.json`. With `--result_dir` and no `--session_id`, judges every closed session under that directory.
 - **`nika eval summary [filters] [-o PATH] [--result_dir PATH]`**: scan finished sessions, write one CSV, and print a visual summary to the terminal. See [report output](#nika-eval-summary-report-output).
 - **`nika eval clean [-y] [--force]`**: delete historical artifacts under `results/`, runtime session JSON files, and the SQLite index at `runtime/sessions.db`. Refuses when running sessions exist unless **`--force`** is passed.
@@ -510,7 +510,7 @@ After writing the CSV, the command prints headline scores, run health, a fault-v
 | `--top` | Max rows per breakdown table; `0` shows all (default: 15) |
 | `--json` | Also write the report aggregates to this JSON path |
 
-Scoring matches `nika leaderboard pack`, so the headline here and a submission built from the same directory agree. Full formulas and `score_status` rules: [Score a submission](../benchmarks/root-cause-evaluation.md#score-a-submission).
+For releases `0.1.0` and `0.2.0`, an unfiltered report and a package built from the same complete run use the same headline means. Later packages average eligible tasks and report vendor twins separately. See the [leaderboard aggregation rules](../benchmarks/root-cause-evaluation.md#aggregate-leaderboard-and-nika-eval-summary).
 
 When you compare against the raw CSV:
 

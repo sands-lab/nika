@@ -191,7 +191,7 @@ Newly proposed audit rules require maintainer review before adoption. For review
 `submit` runs the same checks as leaderboard CI. You need the details below only when a check fails. It verifies that:
 
 - Identity and trial IDs match the official release. When the run's recorded NIKA commit is available, its task definitions and release settings must match too; an unavailable commit produces a warning.
-- Every trial the release defines is present, and the package metrics match the per-trial results. Trials that are not `scored` count as 0 in primary means.
+- Every mandatory trial and every trial for each included vendor platform is present, and the package metrics match the per-trial results. Trials that are not `scored` count as 0 in primary means.
 - No trial ended with a scoring error. Each trial's `score_status` in its `run.json` is `grading_error` when grading failed, or `infra_error` when the environment, LLM API, or MCP failed. Rerun completed `infra_error` trials as described in [Rerun trials with `infra_error`](../operations/cli-reference.md#rerun-infra-error-trials); for `grading_error`, repair the grading inputs and regrade (see [trial `score_status`](root-cause-evaluation.md#trial-score_status)).
 - Each trial's transcript records model or tool activity, and harness flags meet the [per-flag rate limits](#error_run_validity).
 - The trajectories package has the required per-trial files and the same trial set.
@@ -250,7 +250,7 @@ The package metrics differ from the aggregate NIKA recomputes from the per-trial
 Some trials have `score_status=grading_error`. Repair the grading inputs and [regrade the saved submissions](root-cause-evaluation.md#run-offline-eval), then pack again. Keep the recorded agent answers.
 
 > [!WARNING]
-> This command regrades every closed trial under the directory with the installed NIKA's scoring code and overwrites their metrics, including trials that were graded correctly. A release that runs on a pinned benchmark engine is scored by that engine's code, which can differ from the installed NIKA's, and NIKA has no command that regrades with the engine's code. Run it on such a release only if the installed NIKA scores the same way as the release's engine.
+> This command overwrites metrics for every closed trial under the results directory. To regrade a single repaired trial, add `--session_id ID`. For an engine-pinned run, make the recorded engine image available first.
 
 ```shell
 uv run nika eval metrics --result_dir results/my-run
@@ -298,7 +298,7 @@ A required package file or directory is missing, or the package contains symboli
 
 ### `ERROR_RESULTS_INVALID`
 
-A metrics, RCA confusion, or per-trial result file does not match the package schema, a trial directory name differs from its trial ID, or, for releases after `0.2.0`, a trial result's task, trial index, environment, or failure differs from the release's definition of that trial. Pack again from the release run directory.
+Pack again from the original run directory if a package file fails schema validation or a trial directory has the wrong name. For releases after `0.2.0`, NIKA also checks the task, trial index, environment, and failure against the release. If repacking reproduces an identity mismatch, compare the original trial with the official task and follow the [release drift recovery steps](#error_release_drift) for any changed tasks.
 
 ### `ERROR_TRAJECTORY_INVALID`
 
