@@ -51,3 +51,20 @@ def frr_config_command(*lines: str) -> str:
     """
     parts = ["configure terminal file-lock", *lines, "mgmt commit apply", "end"]
     return "vtysh " + " ".join(f"-c {shlex.quote(part)}" for part in parts)
+
+
+def frr_config_without_housekeeping(running_config: str) -> str:
+    """``running_config`` without the edits the change-window workload makes.
+
+    That workload sets interface descriptions and edits an unused reference
+    prefix-list while a trial runs, so a recovery check that compares whole
+    configurations must ignore those lines.
+    """
+    from nika.traffic.apps.change_window import REFERENCE_LIST
+
+    return "\n".join(
+        line
+        for line in running_config.splitlines()
+        if not line.startswith(" description ")
+        and not line.startswith(f"ip prefix-list {REFERENCE_LIST} ")
+    )

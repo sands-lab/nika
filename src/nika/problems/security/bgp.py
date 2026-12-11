@@ -16,6 +16,7 @@ from nika.problems.support.frr import (
     FRR_CONF,
     FRR_DIR,
     frr_config_command,
+    frr_config_without_housekeeping,
     frr_save_config,
 )
 from nika.problems.support.oracle import (
@@ -843,7 +844,9 @@ class BGPHijacking(ProblemBase):
             for snapshot in self._bgp_files:
                 snapshot.restore(self.runtime, host)
             current = checked_exec(self.runtime, host, "vtysh -c 'show running-config'")
-            verified = current == running
+            verified = frr_config_without_housekeeping(
+                current
+            ) == frr_config_without_housekeeping(running)
         else:
             raise RuntimeCapabilityError(
                 f"BGP recovery is unsupported on {self.lab_backend!r}."
