@@ -155,13 +155,13 @@ Every prompt has the same four parts:
 3. The sampled devices with 3 views each. Every view is cut to a similar size, so no device stands out by the amount of text.
 4. The list of fault types and the answer format.
 
-The devices are chosen in three ways:
+The devices are chosen so that a model has to read the evidence:
 
-- **Evidence group**: the views that prove the fault, on the device that holds them, and the same views on 2 peer devices of the same role. They are the views an engineer would check to confirm this fault; for a wrong default gateway, for example, the PC's routes, neighbors and interfaces.
-- **Decoy group**: the evidence pattern of a fault recorded in the same network, placed on other devices of the same roles and mirrored the same way. It shows what an evidence group looks like when nothing is wrong there. Patterns are picked in proportion to how often each fault occurs in the dataset; a network with no recorded fault borrows the patterns of all faults.
-- **Random devices and views** fill the remaining slots, chosen from the whole recording.
+- **Evidence group**: the views that prove the fault, taken from NIKA's reference diagnosis of that fault, and the same views on up to 2 peer devices. For a wrong default gateway, for example, the PC's routes, neighbors and interfaces.
+- **Decoy groups**: the evidence pattern of a fault recorded in the same network, placed on devices with nothing wrong and mirrored the same way. A prompt with a fault has one and a healthy prompt two, when the network has room for them.
+- **Random devices and views** fill the remaining slots.
 
-A healthy task gets two decoy groups and no evidence group, so prompts with and without a fault have the same shape and length. Because decoys copy the same network's faults, each kind of view and each device role appears about as often in prompts with a fault as in healthy prompts of that network, so neither gives the answer away. Run-specific values (times, ages, IDs, process numbers, MAC addresses, keys and passwords) are masked or replaced with names that are consistent within one prompt.
+Run-specific values (times, ages, IDs, process numbers, MAC addresses, keys and passwords) are masked or replaced with names that are consistent within one prompt. [How the prompts are built](PROMPTS.md) explains each choice, what changes between the prompts of a task, and how the builder checks that the prompt's shape does not give the answer away.
 
 Each task yields 10 prompts that draw different samples. They share the evidence views, the network description and the network tests, so they are 10 samples of one example, not 10 independent examples. Split training and evaluation data by `task_id`, never by prompt.
 
@@ -190,18 +190,13 @@ test = ds.filter(lambda x: x["task_id"] in test_tasks)
 
 ### Build prompts for another token budget
 
-The published prompts are at most 30,000 tokens long. To fit a model with a smaller context window, build your own set from the downloaded dataset, which must include the full recordings. You need [uv](https://docs.astral.sh/uv/) and two scripts from this folder, [`build_prompts.py`](build_prompts.py) and [`prompt_text.py`](prompt_text.py), saved next to each other; NIKA is not needed. For example, for prompts of at most 16,000 tokens:
+The published prompts are at most 30,000 tokens long. For a model with a smaller context window, build your own set from the downloaded dataset with the full recordings. You need [uv](https://docs.astral.sh/uv/) and two scripts from this folder, [`build_prompts.py`](build_prompts.py) and [`prompt_text.py`](prompt_text.py), saved next to each other; NIKA is not needed. For example, for prompts of at most 16,000 tokens:
 
 ```bash
 uv run --with tiktoken python build_prompts.py dataset --max-tokens 16000
 ```
 
-The command writes `prompts_16k.jsonl` and a `prompts_16k/` folder per task into the dataset folder, next to the published `prompts_30k`. Each prompt uses at most 95% of the budget in `cl100k_base` tokens, which leaves room for other tokenizers. Running it again with the same options gives the same prompts.
-
-Views shrink only down to a size that keeps the evidence whole; below that, a smaller budget shows fewer devices, each still with 3 views of similar size. Random devices leave first, then one decoy group (its peers first), and last the peers of the remaining group. The command prints, per task, the token range, whether the evidence is present, and how many devices and decoy groups the prompts kept; each prompt's `build_checks.jsonl` line records `decoys_fitted`, `first_group_peers` (peers kept of those placed) and `evidence_intact`.
-
-> [!WARNING]
-> The warning `only 0 decoy group(s) fit` means the network is too large for the budget. In a prompt with a fault, the evidence is then the only mirrored group, so a model can narrow the fault down to a few devices without diagnosing it. Healthy prompts of that network lose a decoy group the same way, so prompts with and without a fault still look alike. The prompts are written anyway, so that every network and fault stays in the set: leave out the tasks a warning names, or choose a larger budget, when you need the full difficulty. With 16,000 tokens, this affects three networks of the sample: the campus network, the backbone with BGP, and the programmable gateway.
+The command writes `prompts_16k.jsonl` and `prompts_16k/` folders next to the published prompts. At small budgets some networks no longer fit a decoy group, which makes their tasks easier; the command warns about it. See [Build prompts for another token budget](PROMPTS.md#build-prompts-for-another-token-budget) for how prompts shrink and [When only one group fits](PROMPTS.md#when-only-one-group-fits) for what the warning means.
 
 ## Example: a wrong default gateway
 

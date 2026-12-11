@@ -1065,8 +1065,13 @@ def main() -> None:
                 continue
             groups = meta["groups_fitted"]
             decoys = groups - (1 if evidence[t.id] else 0)
-            if groups < meta["groups_placed"]:
-                warnings[t.id][f"only {decoys} decoy group(s) fit"] += 1
+            if groups < 2:
+                cause = (
+                    "budget too small"
+                    if groups < meta["groups_placed"]
+                    else "the pattern fits on the network only once"
+                )
+                warnings[t.id][f"only {decoys} decoy group(s) fit ({cause})"] += 1
             kept, placed = meta["first_group_peers"].split("/")
             if kept != placed:
                 what = "evidence" if evidence[t.id] else "first decoy"
@@ -1165,8 +1170,8 @@ def main() -> None:
         )
     if any("only 0 decoy" in what for c in warnings.values() for what in c):
         print(
-            "A prompt without a decoy group shows only the evidence as a mirrored group, "
-            "which gives the fault away: the network is too large for this budget."
+            "A prompt with a fault and no decoy group shows the evidence as its only "
+            "mirrored group, which narrows the fault down to a few devices."
         )
 
 
