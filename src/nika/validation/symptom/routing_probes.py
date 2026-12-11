@@ -1402,8 +1402,11 @@ def isis_authentication_baseline(
     circuits = sorted(modes)
     problem._audit_isis_hello_circuits = circuits
     details.update({"hello_authentication": modes, "circuit_states": states})
+    local_ok, local_view = problem.capture_hello_routing(params)
+    details["local_routing"] = local_view
     return (
         ok
+        and local_ok
         and bool(circuits)
         and all(modes[c] == "none" and states.get(c) == "Up" for c in circuits),
         details,
@@ -1414,7 +1417,7 @@ def isis_authentication_lost(problem: Any, params: Any) -> tuple[bool, dict[str,
     circuits = getattr(problem, "_audit_isis_hello_circuits", [])
     if not circuits:
         return False, {"error": "no_healthy_circuit_baseline", "host": params.host_name}
-    ok, result = isis_adj_and_stubs_lost(problem, params)
+    ok, result = problem.hello_routing_lost(params)
     states = _isis_live_interfaces(problem, params.host_name)
     running = bool(circuits) and all(states.get(c) == "Up" for c in circuits)
     result.setdefault("details", {})["circuit_states"] = states
