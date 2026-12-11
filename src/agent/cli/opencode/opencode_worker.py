@@ -30,7 +30,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from agent.cli.worker_common import ResponseFlushMixin, drain_stderr
 from agent.base import max_steps_report
+from agent.cli.model_metadata import model_context_window
 from agent.llm.endpoints import (
     ENV_ANTHROPIC_API_KEY,
     ENV_ANTHROPIC_AUTH_TOKEN,
@@ -48,7 +50,6 @@ from agent.utils.loggers import (
 )
 from agent.utils.mcp_client import session_mcp_config
 from agent.utils.skills import prepare_skill_workspace
-from agent.utils.usage import normalize_usage
 
 PROVIDER_ID = "endpoint"
 NPM_BIN_DIRNAME = Path(".npm-prefix") / "bin"
@@ -139,6 +140,7 @@ def build_provider_section(
     llm_provider: str,
     model: str,
     max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     """Custom ``endpoint`` provider that uses the sandbox model variables."""
     provider = (llm_provider or "").strip().lower()
@@ -170,12 +172,25 @@ def build_provider_section(
     options["apiKey"] = api_key or f"{{env:{key_env}}}"
 
     model_cfg: dict[str, Any] = {"name": model_id}
-    # OpenCode requires ``limit.context`` whenever ``limit`` is present.
-    # Custom endpoints are not in models.dev, so supply a conservative window.
-    if max_tokens is not None:
+    window = (
+        model_context_window(base_url, model_id, api_key)
+        if provider == "custom"
+        else None
+    )
+    if window is not None or max_tokens is not None:
+        # OpenCode requires both context and output when a limit is supplied.
         model_cfg["limit"] = {
-            "context": 128_000,
-            "output": max_tokens,
+            "context": window or 128_000,
+            "output": min(
+                max_tokens if max_tokens is not None else 32_000, window or 128_000
+            ),
+        }
+    if provider == "custom" and reasoning_effort not in (None, "none"):
+        model_cfg["reasoning"] = True
+        model_cfg["variants"] = {
+            map_opencode_variant(reasoning_effort): {
+                "reasoningEffort": reasoning_effort
+            }
         }
 
     return {
@@ -194,6 +209,7 @@ def build_opencode_config(
     llm_provider: str,
     model: str,
     max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     """Full ``opencode.json`` body for one phase."""
     return {
@@ -201,7 +217,10 @@ def build_opencode_config(
         "model": opencode_model_ref(model),
         "permission": {"*": "allow"},
         "provider": build_provider_section(
-            llm_provider=llm_provider, model=model, max_tokens=max_tokens
+            llm_provider=llm_provider,
+            model=model,
+            max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
         ),
         "mcp": build_mcp_section(servers),
     }
@@ -212,7 +231,7 @@ def is_model_response_start(event: dict) -> bool:
     return event.get("type") == "step_start"
 
 
-class OpenCodeWorker:
+class OpenCodeWorker(ResponseFlushMixin):
     """Run one non-interactive ``opencode run`` invocation for a pipeline phase.
 
     Parameters
@@ -302,6 +321,7 @@ class OpenCodeWorker:
             llm_provider=self.llm_provider,
             model=self.model,
             max_tokens=self.max_tokens,
+            reasoning_effort=self.reasoning_effort,
         )
         self._config_path.write_text(
             json.dumps(config, indent=2, ensure_ascii=False),
@@ -461,15 +481,7 @@ class OpenCodeWorker:
         """Read OpenCode stdout line-by-line until the process exits."""
         stderr_chunks: list[bytes] = []
 
-        async def _read_stderr() -> None:
-            assert proc.stderr is not None
-            while True:
-                chunk = await proc.stderr.read(4096)
-                if not chunk:
-                    break
-                stderr_chunks.append(chunk)
-
-        stderr_task = asyncio.create_task(_read_stderr())
+        stderr_task = asyncio.create_task(drain_stderr(proc, stderr_chunks))
 
         try:
             assert proc.stdout is not None
@@ -648,18 +660,3 @@ class OpenCodeWorker:
             self._logger.log("tool_error", payload)
         else:
             self._logger.log("tool_end", payload)
-
-    def _flush_response(self, usage: Any | None = None) -> None:
-        """Write the open model response as one ``llm_end``."""
-        if not self._response_open:
-            return
-        payload: dict[str, Any] = {
-            "text": "\n".join(self._response_text),
-            "usage_metadata": normalize_usage(usage) if usage is not None else {},
-        }
-        if self._response_reasoning:
-            payload["reasoning_content"] = "\n\n".join(self._response_reasoning)
-        self._logger.log("llm_end", payload)
-        self._response_open = False
-        self._response_text = []
-        self._response_reasoning = []

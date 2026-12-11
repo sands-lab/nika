@@ -19,7 +19,7 @@ from nika.evaluator.scoring import (
     parse_root_causes,
     resource_within,
     score_detection,
-    score_rca_v2,
+    score_rca_for_release,
 )
 
 COMPARED = ("rca_f1", "localization_f1", "fault_type_f1", "detection_score")
@@ -76,8 +76,11 @@ def regrade_trial(trial: Trial) -> list[dict[str, Any]]:
     if not trial.submission or not trial.eval_metrics or not trial.ground_truth:
         return []
     try:
-        regraded: dict[str, float] = dict(
-            score_rca_v2(trial.submission, trial.ground_truth)
+        release = trial.ground_truth.get(
+            "benchmark_version", trial.run.get("benchmark_version")
+        )
+        regraded = score_rca_for_release(
+            trial.submission, trial.ground_truth, release=release
         )
         regraded["detection_score"] = score_detection(
             trial.submission, trial.ground_truth

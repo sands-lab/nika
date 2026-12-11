@@ -319,7 +319,7 @@ nika benchmark run --release 0.2.0 --split test \
 |---------|----------------|
 | `nika benchmark list` | Without `--release` or `--config`, prints one row per frozen release: version, default split, case count per split, `n_trials`, and status. It reads only the `RELEASE.yaml` manifests and skips preflight. With `--release` (optionally `--split`) or `--config`, prints `SCENARIO`, `PROBLEM`, `DEPLOY`, and `TASK_ID` for each case. Add `--json` for scripts. |
 | `nika benchmark describe TASK_ID` | Prints scenario, problem, deploy fields, inject, and `root_causes`. Accepts a case id or a trial dirname; strips `__tNN`. `--oracle` also prints the task's reference diagnosis, the oracle's playbook steps (see [Oracle solver](../benchmarks/oracle-solver.md)). |
-| `nika benchmark run --task-id ID` | Batch mode only. Repeatable. A case id runs every trial for that case; `{task_id}__t02` runs that trial slot only. Unknown ids fail before any trial starts; with `--release`, NIKA checks them against the task list of the release's benchmark engine after starting it. |
+| `nika benchmark run --task-id ID` | Batch mode only. Repeatable. A case id runs every trial for that case; `{task_id}__t02` runs that trial slot only. Unknown ids fail before any trial starts; with `--release`, NIKA checks them against the task list of the release's benchmark engine after starting it. Without `--task-id`, a release after `0.2.0` runs its mandatory tasks and skips [optional vendor twins](../benchmarks/benchmark-configuration.md#optional-vendor-twin-tasks). |
 | `nika benchmark run --skip-licensed` | `--config` batch mode only. Leaves out rows that need licensed vendor images: IOS XR and RouterOS `device_profile` rows, `iosxr_simple_bgp`, `routeros_simple_bgp`. Without it, a run that needs a missing licensed image stops before any lab starts and lists the affected rows. |
 | `nika benchmark run --device-profile NAME` | `--config` batch mode only. Repeatable. Runs only rows of these router platforms (`frr`, `nokia_srlinux`, `sonic`, `iosxr`, `routeros`); an explicit `device_profile` takes precedence. Otherwise Containerlab rows count as `nokia_srlinux`, and other rows use the environment's uniquely declared native platform, with `frr` as the fallback. For example, `routeros_simple_bgp` rows count as `routeros` without the field. |
 
@@ -366,6 +366,8 @@ Python library warnings are buffered and printed once afterward (Rich **Warnings
 | Delete and rerun incomplete or `running` trials, including trials with unrecoverable metrics. | |
 
 See [`trials.py`](../../src/nika/workflows/benchmark/trials.py) for the exact artifact and log checks for recovery.
+
+NIKA uses the recorded engine to clean up its trials. If cleanup fails, NIKA keeps the trial directory and prints its ID. Restore a missing engine image or recover the unreadable engine provenance record (`<result_dir>/run.json` or its legacy counterpart `benchmark_job.json`) from the original run, then resume.
 
 <a id="rerun-infra-error-trials"></a>
 
@@ -424,7 +426,9 @@ For the exact finalization and classification rules, see [`run.py`](../../src/ni
 
 ### Freeze a release
 
-**`nika benchmark freeze --version VERSION --source DIRECTORY`** copies validated `dev.yaml` and `test.yaml` into `benchmark/releases/VERSION/`. It refuses to overwrite an existing destination.
+**`nika benchmark freeze --version VERSION --source DIRECTORY [--admission PATH]`** copies validated `dev.yaml` and `test.yaml` into `benchmark/releases/VERSION/`. It refuses to overwrite an existing destination.
+
+Freeze needs an [admission receipt](../../GLOSSARY.md#benchmarks) for both splits, read from `admission.json` in `--source` unless you pass `--admission`. Run it from the clean commit the receipt records, with the receipt's images present locally. Freeze stops without creating the release when the receipt is missing or does not match; see [Prepare Dev and Test splits](../benchmarks/benchmark-configuration.md#prepare-dev-and-test-splits).
 
 ### Migrate root causes
 
@@ -464,7 +468,7 @@ nika eval summary --result_dir results/
 
 Eval commands operate on **closed** sessions only. After a benchmark run (or a manual `nika session close`), use eval for post-hoc scoring:
 
-- **`nika eval metrics [--session_id ID] [--result_dir PATH]`**: write rule-based metrics to `eval_metrics.json`. Scoring contract: [Score a submission](../benchmarks/root-cause-evaluation.md#score-a-submission). With `--result_dir` and no `--session_id`, processes every closed session under that directory. Benchmark writes metrics when each case closes; for a release run, the release's engine computes them. This command regrades with the installed NIKA's scoring code and overwrites them.
+- **`nika eval metrics [--session_id ID] [--result_dir PATH]`** overwrites `eval_metrics.json` for the selected closed sessions. With only `--result_dir`, it processes every closed session under that directory. See [Run offline eval](../benchmarks/root-cause-evaluation.md#run-offline-eval) for scorer selection and engine image requirements.
 - **`nika eval judge -p PROVIDER -m MODEL [--session_id ID] [--result_dir PATH]`**: LLM judge → `llm_judge.json`. With `--result_dir` and no `--session_id`, judges every closed session under that directory.
 - **`nika eval summary [filters] [-o PATH] [--result_dir PATH]`**: scan finished sessions, write one CSV, and print a visual summary to the terminal. See [report output](#nika-eval-summary-report-output).
 - **`nika eval clean [-y] [--force]`**: delete historical artifacts under `results/`, runtime session JSON files, and the SQLite index at `runtime/sessions.db`. Refuses when running sessions exist unless **`--force`** is passed.
@@ -506,7 +510,7 @@ After writing the CSV, the command prints headline scores, run health, a fault-v
 | `--top` | Max rows per breakdown table; `0` shows all (default: 15) |
 | `--json` | Also write the report aggregates to this JSON path |
 
-Scoring matches `nika leaderboard pack`, so the headline here and a submission built from the same directory agree. Full formulas and `score_status` rules: [Score a submission](../benchmarks/root-cause-evaluation.md#score-a-submission).
+For releases `0.1.0` and `0.2.0`, an unfiltered report and a package built from the same complete run use the same headline means. For later releases, an unfiltered `nika eval summary` uses the recorded full split count—including omitted optional vendor twins—so unrun twin slots can lower its headline means even when every mandatory trial is complete; by contrast, the automatic end-of-run report from `nika benchmark run` uses the active launch's full task grid, which excludes vendor twins on a default mandatory launch. Leaderboard packages average eligible core and healthy tasks and report vendor twins separately, so use the packed submission's metrics for the official leaderboard score. See the [leaderboard aggregation rules](../benchmarks/root-cause-evaluation.md#aggregate-leaderboard-and-nika-eval-summary).
 
 When you compare against the raw CSV:
 

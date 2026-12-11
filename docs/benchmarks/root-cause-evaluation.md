@@ -6,9 +6,9 @@ Implementation: [`rca/models.py`](../../src/nika/problems/rca/models.py) defines
 
 ## Root-cause contract
 
-NIKA represents each independent injected fault as one `(resource_id, fault_type)` pair.
+NIKA represents an injected fault with one or more `(resource_id, fault_type)` pairs. A symmetric fault can list equivalent resources for the same occurrence.
 
-- `resource_id` identifies the mutated resource in the lab catalog.
+- `resource_id` identifies a root-cause resource in the environment's catalog.
 - `fault_type` is a registered failure ID such as `link_down` or `bgp_asn_misconfig`. The task MCP server returns the accepted values from `list_avail_problems()`.
 
 The resource catalog uses these canonical IDs:
@@ -116,14 +116,16 @@ Exact eval and leaderboard scoring contract. Implementation: [`scoring.py`](../.
 
 ### Per-trial rule-based metrics
 
-NIKA writes `eval_metrics.json` when a trial closes (or when you run `nika eval metrics`). Detection is binary. RCA metrics compare predicted and expected sets. Duplicate pairs do not change a score. Use the official release reference to reproduce its scoring. Changes to these rules require a new benchmark revision under the [versioning policy](../../VERSIONING.md).
+NIKA writes `eval_metrics.json` when a trial closes (or when you run `nika eval metrics`). Detection is binary. Repeating the same predicted pair does not change a score. Changes to these rules require a new benchmark revision under the [versioning policy](../../VERSIONING.md).
 
-| Metric group | Compared set | Fields |
+The trial's release selects the scorer, both when the trial closes and when NIKA regrades it. Published releases `0.1.0` and `0.2.0` keep their published scorer, described in [Published release scoring](#published-release-scoring). Every later release and every ad-hoc run uses the current contract in the table below.
+
+| Metric group | Predictions vs ground truth | Fields |
 | --- | --- | --- |
-| Detection | `is_anomaly` bool | `detection_score` (`1.0` or `0.0`) |
-| Joint RCA | `(resource_id, fault_type)` | `rca_precision`, `rca_recall`, `rca_f1` |
-| Localization | `resource_id` | `localization_precision`, `localization_recall`, `localization_f1` |
-| Fault type | `fault_type` | `fault_type_precision`, `fault_type_recall`, `fault_type_f1` |
+| Detection | predicted `is_anomaly` vs ground-truth `is_anomaly` | `detection_score` (`1.0` or `0.0`) |
+| Joint RCA | distinct predicted `(resource_id, fault_type)` pairs vs ground-truth fault occurrences | `rca_precision`, `rca_recall`, `rca_f1` |
+| Localization | distinct predicted `resource_id` values vs distinct ground-truth resource groups | `localization_precision`, `localization_recall`, `localization_f1` |
+| Fault type | fault types of the distinct predicted pairs vs fault types of the ground-truth occurrences, counted with multiplicity | `fault_type_precision`, `fault_type_recall`, `fault_type_f1` |
 
 `rca_accuracy` and `localization_accuracy` equal the corresponding recall (backward-compatible aliases).
 
@@ -132,6 +134,8 @@ For a predicted set `P` and ground-truth set `T`, let `M` be the number of match
 - `precision = M / |P|` (0 if `P` is empty)
 - `recall = M / |T|` (0 if `T` is empty)
 - `F1 = 2 * precision * recall / (precision + recall)` (0 if both are 0)
+
+The scorer computes F1 from unrounded precision and recall, then rounds all three values to four decimal places.
 
 Fault types match only when they are identical. A predicted resource matches a ground-truth resource when it has the same `resource_id`, or when it is a more specific part of it:
 
@@ -142,7 +146,21 @@ Fault types match only when they are identical. A predicted resource matches a g
 
 Joint RCA uses the same rule for the resource half of each pair. Each ground-truth item is matched at most once, so naming both ends of a faulty link scores one true positive and one false positive. A coarser prediction, such as `node/{node}` for an interface fault, does not match.
 
-A failure can declare `root_cause_resource_match = "any"` when its listed resources are alternative locations for one distributed fault. For `bgp_max_prefix_exceeded`, either the receiver or its advertising peer earns full RCA credit with the correct fault type. Localization treats those endpoints as one location; naming both counts once. Other failures retain their resource requirements for RCA.
+A failure declares `root_cause_resource_match = "any"` when its listed resources are equivalent locations for one occurrence. For `bgp_max_prefix_exceeded`, either the receiver or its advertising peer matches the occurrence in joint RCA and localization.
+
+- Naming both endpoints of one occurrence produces one joint RCA match and one localization match. Both predictions stay in the precision denominators.
+- Ground-truth entries of an `"any"` failure form one occurrence when they share a fault type and a `group_id`. Entries without `group_id` pair up in emission order, two endpoints per occurrence. Entries of other failures form one occurrence per fault type and resource.
+- Two occurrences of the same fault type need two distinct matching predicted pairs for full joint RCA recall. Occurrences with the same set of resources count as one localization group.
+
+Fault-type metrics ignore locations and keep multiplicity. Each distinct predicted pair adds one count for its fault type, and each ground-truth occurrence adds one count. For each type, the smaller count is the number of matches.
+
+#### Published release scoring
+
+Releases `0.1.0` and `0.2.0` score with their published rules, so their scores stay comparable across NIKA versions:
+
+- Joint RCA compares distinct `(resource_id, fault_type)` pairs, and localization compares distinct resources, both with the more-specific resource matching above.
+- Fault-type metrics compare the sets of distinct fault types.
+- The endpoints of `bgp_max_prefix_exceeded` fold into one resource for joint RCA and localization. No other failure folds its endpoints, including failures that later declared `"any"` matching.
 
 Special case: when both `P` and `T` are empty, precision, recall, and F1 are all `1.0` only if the submission also says `is_anomaly: false`. That is the correct score for a healthy case. A healthy case submitted as `is_anomaly: true` with an empty `root_causes` list scores `0.0`. An agent that never submits must not reach this path (see `score_status` below).
 
@@ -177,24 +195,35 @@ Check `outcome` first: a trial with `outcome=infra_failed` or `outcome=endpoint_
 
 If the agent already wrote `submission.json` and cleanup later hits an infra fault, status stays on the submission path (`scored` or `grading_error`).
 
+Infrastructure evidence includes deployment failures, provider authentication or rate-limit errors, and MCP connection or transport failures. The classifier ignores filesystem paths and requires an error signature, so a bare mention of a provider, protocol, or tool is not evidence.
+
 ### Aggregate (leaderboard and `nika eval summary`)
 
-Primary means use a fixed denominator `N = case_count × n_trials`:
+Each trial contributes its score when `score_status=scored`, and `0` for every other status (including `null` scores and trials that never landed). Missing expected trials contribute `0`.
+
+Packages for releases `0.1.0` and `0.2.0` pool trials with a fixed denominator `N = case_count × n_trials`. An unfiltered `nika eval summary` uses the expected count when available. With filters or no expected count, it uses the number of included sessions.
 
 `mean = (sum of per-trial contributions) / N`
 
-Each contribution is the trial's score when `score_status=scored`, and `0` for every other status (including `null` scores and trials that never landed). Missing expected trials contribute `0`.
+Leaderboard packages for later releases average per task instead:
+
+1. Headline means (`mean_rca_f1`, `mean_localization_f1`, `mean_detection_score`) cover the mandatory core and healthy tasks. `main_score` equals `mean_rca_f1`.
+2. A task counts toward a metric only when its `objectives` include that metric (`detection`, `localization`, or `rca`). A task without `objectives` counts toward all three.
+3. Each task averages its trial contributions over the release's `n_trials`, and the headline mean averages those task means.
+4. Optional [vendor-twin](../../GLOSSARY.md#benchmarks) tasks stay out of the headline means. `vendor_deltas` reports, per vendor tier and router platform, the mean RCA F1 difference between each twin and its core task, with a 95% confidence interval clustered by fault type. Twins whose core task or own trials are missing count in `n_unmatched`.
+5. `healthy_false_positive_rate` is the mean share of scored healthy trials that reported an anomaly, averaged over healthy tasks.
 
 Always report these as a pair:
 
-- `submission_rate = n(scored) / N`
-- `conditional_mean_*` over the `scored` subset only (`null` when `n(scored)=0`)
+- `submission_rate = n(scored) / N`, where `N` counts every expected trial in the package
+- `conditional_mean_*` over the `scored` subset only (`null` when no scored trial qualifies). Per-task packages average the scored trials within each task first.
 
 Also report:
 
 - `status_counts` for each `score_status`
 - fault-case means for `rca_f1` and `localization_f1`
 - healthy-case mean for `detection_score` (RCA/localization are not meaningful for healthy controls)
+- `case_consistency`, the share of tasks in which every trial scored `rca_f1 = 1`
 
 Leaderboard pack/validate rejects a package when any trial has `grading_error` or residual `infra_error`.
 
@@ -202,14 +231,14 @@ Example: three trials with primary scores `[1.0, no_submission, no_submission]` 
 
 ### Run offline eval
 
-Benchmark runs already write metrics when each case closes; a release run uses its engine's scoring code. `nika eval metrics` regrades with the installed NIKA's scoring code and overwrites those metrics. NIKA has no command that regrades with a release engine's scoring code, so keep the engine's metrics to reproduce a release's official scores.
+Benchmark runs write metrics when each trial closes. Regrading a saved submission with `nika eval metrics` overwrites its `eval_metrics.json`. For a run with a recorded engine image, NIKA uses that image and stops if the image is unavailable. With no engine pin, the installed NIKA applies the published scoring rules for releases `0.1.0` and `0.2.0` and its current rules for later releases and ad-hoc runs.
 
 ```shell
 nika eval metrics --result_dir results/my_run
 nika eval summary --result_dir results/my_run
 ```
 
-`nika eval metrics` with `--result_dir` and no `--session_id` processes every closed session under that directory. `nika eval summary` uses the same aggregation as `nika leaderboard pack`. CLI options: [nika eval](../operations/cli-reference.md#nika-eval).
+`nika eval metrics` with `--result_dir` and no `--session_id` processes every closed session under that directory. The summary pools trial scores, as leaderboard packages do for releases `0.1.0` and `0.2.0`. Later packages average eligible tasks and report vendor comparisons separately. See the [aggregation rules](#aggregate-leaderboard-and-nika-eval-summary) and [CLI options](../operations/cli-reference.md#nika-eval).
 
 ## Materialize labels on a case matrix
 

@@ -65,6 +65,8 @@ class BenchmarkEngine:
         # Started trials: the request ``begin`` prepares, and whether the
         # environment came up with its failure already injected.
         self._started: dict[str, tuple[TrialRequest, bool]] = {}
+        # Each started trial's release, kept after stop so scoring picks its scorer.
+        self._releases: dict[str, str | None] = {}
 
     def describe(self, release: str | None = None) -> EngineDescription:
         """Describe *release*; this engine serves every release NIKA ships."""
@@ -169,6 +171,7 @@ class BenchmarkEngine:
             raise
         preinjected = image_lab is not None and image_lab.case is not None
         self._started[session_id] = (request, preinjected)
+        self._releases[session_id] = request.release
         return TrialHandle(
             session_id=session_id,
             trial_dir=trial_dir,
@@ -341,7 +344,11 @@ class BenchmarkEngine:
 
     def score(self, handle: TrialHandle, *, infra_evidence: bool = False) -> Scores:
         """Grade the trial's submission; the frontend writes the results file."""
-        return grade_trial(handle.trial_path, infra_evidence=infra_evidence)
+        return grade_trial(
+            handle.trial_path,
+            infra_evidence=infra_evidence,
+            release=self._releases.get(handle.session_id),
+        )
 
     def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None:
         scheduler = self._schedulers.pop(handle.session_id, None)

@@ -16,7 +16,11 @@ from pydantic import ValidationError
 
 from nika.config import BENCHMARK_DIR, resolve_results_root
 from nika.evaluator.result_log import MESSAGES_FILENAME
-from nika.net_env.net_env_pool import scenario_requires_topo_size
+from nika.net_env.net_env_pool import (
+    resolve_scenario_topo_size,
+    scenario_requires_topo_size,
+)
+from nika.problems.compat import is_task_release
 from nika.problems.registry import get_problem_class, get_problem_instance
 from nika.firecracker import firecracker_enabled
 from nika.firecracker.case import wants_case_image
@@ -97,7 +101,6 @@ from nika.workflows.benchmark.official_release import (
     official_release_drift,
 )
 from nika.workflows.benchmark.release import (
-    DEFAULT_RELEASE_VERSION,
     RUN_CONFIG_FILENAME,
     BenchmarkRelease,
     ReleaseError,
@@ -105,11 +108,13 @@ from nika.workflows.benchmark.release import (
     build_job_metadata,
     build_run_identity,
     check_run_settings,
+    collect_images_for_cases,
     load_release,
     load_run_config,
     normalize_split,
     ensure_release_images,
     release_fields_for_session,
+    releases_dir,
     verify_engine,
     verify_task_list,
     write_job_metadata,
@@ -410,10 +415,6 @@ def _mark_session_aborted(session_dir: Path) -> None:
 
 def default_benchmark_yaml_path() -> str:
     return str(BENCHMARK_DIR / "working" / "pool")
-
-
-def default_release_ref() -> str:
-    return DEFAULT_RELEASE_VERSION
 
 
 def _start_progress_monitoring() -> bool:
@@ -928,10 +929,8 @@ def run_single_case(
     if not verbose:
         quiet_third_party_logging()
 
-    if scenario_requires_topo_size(scenario) and not topo_size:
-        raise ValueError(
-            f"Scenario '{scenario}' requires a non-empty topology size (-s s|m|l)."
-        )
+    if scenario_requires_topo_size(scenario):
+        resolve_scenario_topo_size(scenario, topo_size)
     return _run_engine_trial(
         {
             "task": row,
@@ -1427,7 +1426,6 @@ def _run_trial_with_timeout(
     import multiprocessing
 
     from nika.workflows.benchmark._trial_worker import run_trial_worker
-    from nika.workflows.benchmark.release import releases_dir
 
     current_releases_dir = releases_dir()
     if current_releases_dir != BENCHMARK_DIR / "releases":
@@ -2316,8 +2314,11 @@ def run_benchmark_from_release(
             ) from exc
         verify_task_list(resolved, task_list)
         resolved = replace(resolved, case_count=len(task_list.tasks))
+        tasks = task_list.tasks
+        if is_task_release(resolved.version) and not task_ids:
+            tasks = [task for task in tasks if task.slice != "vendor_twin"]
         all_trials = expand_task_trials(
-            task_list.tasks,
+            tasks,
             n_trials,
             # Lab images need the rows; Firecracker runs only in-process engines.
             rows=release_task_rows(resolved.version, resolved.split)
@@ -2327,7 +2328,21 @@ def run_benchmark_from_release(
         planned = select_trials(all_trials, task_ids) if task_ids else None
         # With Firecracker execution, labs (and their images) live in the lab images.
         if check_images and not firecracker_enabled():
-            ensure_release_images(resolved)
+            if is_task_release(resolved.version):
+                from nika.workflows.benchmark.licensed import require_licensed_images
+
+                rows = release_task_rows(resolved.version, resolved.split)
+                selected = [
+                    rows[key]
+                    for key in dict.fromkeys(
+                        trial.case_key
+                        for trial in (planned if planned is not None else all_trials)
+                    )
+                ]
+                require_licensed_images(selected)
+                ensure_release_images(resolved, collect_images_for_cases(selected))
+            else:
+                ensure_release_images(resolved)
 
         # Timeout is operational (run config / CLI), not a release pin.
         if case_timeout is None:

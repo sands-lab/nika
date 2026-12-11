@@ -38,6 +38,8 @@ from nika.workflows.leaderboard.meta_input import (
 from nika.workflows.leaderboard.release_check import (
     compare_trial_ids,
     load_reference,
+    submission_trials,
+    aggregation_rows,
     release_drift_issue,
     run_commit_changes,
 )
@@ -366,6 +368,7 @@ def pack_leaderboard_submission(
     }
     # Trials left over from other task definitions do not block packing; only
     # expected trials are packed.
+    trials = submission_trials(release, trials, finished_ids)
     coverage = compare_trial_ids(
         trials,
         finished_ids,
@@ -514,7 +517,12 @@ def pack_leaderboard_submission(
     trials_out = results_out / TRIALS_DIRNAME
     trials_out.mkdir(parents=True)
 
-    metrics = aggregate_trial_results(trial_results, n_trials_expected=len(trials))
+    metrics = aggregate_trial_results(
+        trial_results,
+        n_trials_expected=len(trials),
+        task_rows=aggregation_rows(release, trials),
+        trials_per_task=release.n_trials,
+    )
     confusion = build_rca_confusion(trial_results)
 
     metadata_path = package_root / METADATA_FILENAME

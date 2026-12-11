@@ -20,7 +20,7 @@ from nika.evaluator.scoring import (
     SCORING_ID,
     GradingError,
     score_detection,
-    score_rca_v2,
+    score_rca_for_release,
 )
 from nika.evaluator.score_status import (
     is_infra_error_evidence,
@@ -97,17 +97,18 @@ def _eval_sessions(
     return candidates
 
 
-def generic_eval(gt, submission):
+def generic_eval(gt, submission, *, release=None):
     """Score detection and pair-based RCA from structured ``gt`` and ``submission``."""
     detection_score = score_detection(submission, gt)
     return {
         "detection_score": detection_score,
-        **score_rca_v2(submission, gt),
+        **score_rca_for_release(submission, gt, release=release),
     }
 
 
 def _grade(
     *,
+    release: str | None = None,
     gt: dict | None,
     submission: dict | None,
     infra_evidence: bool = False,
@@ -132,7 +133,7 @@ def _grade(
     if not gt_present or gt is None:
         return dict(null_scores()), "grading_error", "no ground truth"
     try:
-        return generic_eval(gt, submission), "scored", None
+        return generic_eval(gt, submission, release=release), "scored", None
     except Exception as exc:  # noqa: BLE001 - recorded as grading_error
         return dict(null_scores()), "grading_error", f"{type(exc).__name__}: {exc}"
 
@@ -155,6 +156,7 @@ def build_eval_metrics_payload(
     never ``-1``.
     """
     scores, status, _error = _grade(
+        release=gt.get("benchmark_version") if gt is not None else None,
         gt=gt,
         submission=submission,
         infra_evidence=infra_evidence,
@@ -179,11 +181,13 @@ def _ground_truth_readable(session_dir: Path) -> bool:
     return True
 
 
-def grade_trial(trial_dir: str | Path, *, infra_evidence: bool = False) -> Scores:
+def grade_trial(
+    trial_dir: str | Path, *, infra_evidence: bool = False, release: str | None = None
+) -> Scores:
     """Grade ``submission.json`` against ``ground_truth.json`` in *trial_dir*.
 
-    This is the benchmark engine's half of scoring: it reads only those two
-    files and the caller's *infra_evidence* flag, and writes nothing.
+    The release selects the scorer. The caller's release wins over a
+    ``benchmark_version`` recorded in the ground truth.
     """
     trial_dir = Path(trial_dir)
     submission_path = trial_dir / SUBMISSION_FILENAME
@@ -210,7 +214,10 @@ def grade_trial(trial_dir: str | Path, *, infra_evidence: bool = False) -> Score
         error = f"ground truth unreadable: {exc}"
     else:
         scores, status, error = _grade(
-            gt=gt, submission=submission, infra_evidence=infra_evidence
+            release=release or gt.get("benchmark_version"),
+            gt=gt,
+            submission=submission,
+            infra_evidence=infra_evidence,
         )
     return Scores(status=status, scoring_id=SCORING_ID, metrics=scores, error=error)
 
@@ -345,10 +352,16 @@ def _score_closed_session(
     engine: LifecycleProtocol,
     infra_evidence: bool,
 ) -> Scores:
+    from nika.benchmark_engine.engine import BenchmarkEngine
+
     session_dir = Path(session.session_dir)
-    scores = engine.score(
-        handle, infra_evidence=frontend_infra_evidence(session_dir, infra_evidence)
-    )
+    evidence = frontend_infra_evidence(session_dir, infra_evidence)
+    release = getattr(session, "benchmark_version", None)
+    if isinstance(engine, BenchmarkEngine) and release:
+        # The session records its release; the ground truth does not.
+        scores = grade_trial(session_dir, infra_evidence=evidence, release=release)
+    else:
+        scores = engine.score(handle, infra_evidence=evidence)
     _write_eval_metrics(session, scores)
     return scores
 

@@ -21,6 +21,98 @@ def _write_trace(tmp_path: Path, entries: list[dict]) -> str:
 
 
 class TraceParserTest:
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "[TIMEOUT] Command 'show route' on 'r1' exceeded 10s.",
+            "partial output\n[TIMEOUT] Device command exceeded its ten-second timeout",
+            [
+                {"type": "text", "text": "partial output"},
+                {
+                    "type": "text",
+                    "text": "[TIMEOUT] Device command exceeded its ten-second timeout",
+                },
+            ],
+        ],
+    )
+    def test_tool_end_with_timeout_counts_as_error(
+        self, tmp_path: Path, output
+    ) -> None:
+        trace = _write_trace(
+            tmp_path,
+            [
+                {"phase": "diagnosis", "event": "tool_start"},
+                {"phase": "diagnosis", "event": "tool_end", "output": output},
+                {"phase": "diagnosis", "event": "tool_start"},
+                {
+                    "phase": "diagnosis",
+                    "event": "tool_end",
+                    "output": "Help text mentions [TIMEOUT] Device command exceeded its ten-second timeout.",
+                },
+            ],
+        )
+        metrics = AgentTraceParser(trace_path=trace).parse_trace()
+        assert metrics["tool_calls"] == 2
+        assert metrics["tool_errors"] == 1
+
+    def test_host_trace_counts_old_timeout_records_once(self, tmp_path: Path) -> None:
+        trace = _write_trace(tmp_path, [{"phase": "diagnosis", "event": "tool_error"}])
+        rows = [
+            {
+                "phase": "diagnosis",
+                "is_error": False,
+                "output": "[TIMEOUT] Command 'x' on 'r1' exceeded 10s.",
+            },
+            {
+                "phase": "diagnosis",
+                "is_error": True,
+                "output": "[TIMEOUT] Device command exceeded its ten-second timeout",
+            },
+            {"phase": "diagnosis", "is_error": False, "output": "ok"},
+            {
+                "phase": "submission",
+                "is_error": False,
+                "output": "[TIMEOUT] Command 'y' on 'r1' exceeded 10s.",
+            },
+        ]
+        (tmp_path / "tool_calls.jsonl").write_text(
+            "\n".join(map(json.dumps, rows)), encoding="utf-8"
+        )
+        metrics = AgentTraceParser(trace_path=trace).parse_trace()
+        assert metrics["tool_calls"] == 3
+        assert metrics["tool_errors"] == 2
+
+    def test_timeout_in_cli_transcripts_counts_as_tool_error(
+        self, tmp_path: Path
+    ) -> None:
+        timeout = {"type": "text", "text": "[TIMEOUT] Command timed out"}
+        trace = _write_trace(
+            tmp_path,
+            [
+                {
+                    "phase": "diagnosis",
+                    "event": "item.completed",
+                    "codex_event": {
+                        "item": {
+                            "type": "mcp_tool_call",
+                            "status": "completed",
+                            "result": {"content": [timeout]},
+                        }
+                    },
+                },
+                {
+                    "phase": "diagnosis",
+                    "event": "user",
+                    "claude_event": {
+                        "message": {
+                            "content": [{"type": "tool_result", "content": [timeout]}]
+                        }
+                    },
+                },
+            ],
+        )
+        assert AgentTraceParser(trace_path=trace).parse_trace()["tool_errors"] == 2
+
     def test_claude_replies_without_message_ids_leave_steps_unknown(
         self, tmp_path: Path
     ) -> None:

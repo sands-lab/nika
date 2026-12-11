@@ -308,6 +308,23 @@ class TestTrialHelpers:
             )
         assert pending == [0]
 
+    def test_resume_scan_skips_slot_whose_engine_cannot_stop(
+        self, tmp_path: Path
+    ) -> None:
+        trials = expand_trials([ROW_A], n_trials=2)
+        paths = [trial_dir(tmp_path, t.case_key, t.trial_index) for t in trials]
+        for path in paths:
+            path.mkdir(parents=True)
+            (path / "run.json").write_text(
+                json.dumps({"session_id": path.name, "status": "running"})
+            )
+        # An unreadable run record makes ``recorded_engine`` raise.
+        (tmp_path / "run.json").write_text("{not json")
+
+        _root, pending = scan_trials(trials=trials, result_dir=tmp_path, resume=True)
+        assert pending == []
+        assert all(path.is_dir() for path in paths)
+
     @pytest.mark.parametrize("stored_outcome", [None, "success"])
     def test_resume_recovers_solved_trial_interrupted_before_metrics(
         self, tmp_path: Path, stored_outcome: str | None
@@ -1629,11 +1646,10 @@ def test_resume_uses_recorded_engine_and_retains_slot_on_failure(tmp_path, monke
         lambda **kw: pytest.fail("frontend cleanup"),
     )
     engine.stop_trial.side_effect = RuntimeError("engine unavailable")
-    with pytest.raises(RuntimeError, match="engine unavailable"):
-        cleanup_benchmark_session("archived-session", path)
+    assert cleanup_benchmark_session("archived-session", path) is False
     assert path.is_dir()
     engine.stop_trial.side_effect = None
-    cleanup_benchmark_session("archived-session", path)
+    assert cleanup_benchmark_session("archived-session", path) is True
     (handle,) = engine.stop_trial.call_args.args
     assert (handle.session_id, handle.trial_dir) == ("archived-session", str(path))
     assert engine.stop_trial.call_args.kwargs == {"status": "aborted"}

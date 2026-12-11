@@ -21,8 +21,55 @@ from agent.protocols import DIAGNOSIS, SUBMISSION
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _no_model_metadata_network(monkeypatch):
+    monkeypatch.setattr(
+        "agent.cli.dsh.dsh_worker.model_context_window", lambda *args: None
+    )
+
+
 class DshMcpPatchTest:
     """Headless-profile patch generation for DeepSeek Harness MCP clients."""
+
+    def test_xhigh_maps_native_max_to_upstream_xhigh(self) -> None:
+        patch = yaml.safe_load(
+            build_headless_patch(
+                {},
+                model="custom-model",
+                base_url="http://proxy/v1",
+                reasoning_effort="xhigh",
+                max_tokens=8192,
+            )
+        )
+        config = next(row["config"] for row in patch if row.get("id") == "llm-pi-ai")
+        provider = next(iter(config["providers"].values()))
+        assert provider["reasoning"] == "max"
+        assert provider["models"][0]["reasoningEfforts"] == {"max": "xhigh"}
+
+    def test_custom_model_uses_served_context(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            "agent.cli.dsh.dsh_worker.model_context_window", lambda *args: 1_000_000
+        )
+        patch = yaml.safe_load(
+            build_headless_patch(
+                {},
+                model="custom-model",
+                base_url="http://proxy/v1",
+                reasoning_effort="high",
+                max_tokens=8192,
+            )
+        )
+        config = next(row["config"] for row in patch if row.get("id") == "llm-pi-ai")
+        provider = next(iter(config["providers"].values()))
+        assert provider["models"] == [
+            {
+                "id": "custom-model",
+                "contextWindow": 1_000_000,
+                "reasoningEfforts": {"high": "high"},
+            }
+        ]
+        assert provider["reasoning"] == "high"
+        assert provider["defaultMaxTokens"] == 8192
 
     def test_http_servers_become_streamable_http_entries(self) -> None:
         patch = build_headless_patch(
@@ -89,7 +136,9 @@ class DshMcpPatchTest:
         assert proxy["api"] == "openai-completions"
         assert proxy["baseURL"] == "http://127.0.0.1:18080/v1"
         assert proxy["apiKeyEnv"] == "DEEPSEEK_API_KEY"
-        assert proxy["models"] == [{"id": "deepseek-v4-flash"}]
+        assert proxy["models"] == [
+            {"id": "deepseek-v4-flash", "reasoningEfforts": {"high": "high"}}
+        ]
         assert by_id["agent-default-model"]["config"]["provider"] == "proxy"
         assert by_id["agent-default-model"]["config"]["model"] == "deepseek-v4-flash"
         assert by_id["agent-default-model"]["config"]["reasoningEffort"] == "high"

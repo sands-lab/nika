@@ -51,6 +51,19 @@ Recovery probes use the agent's API protocol, upstream endpoint, and API key or 
 
 Per-trial `run.json` is stamped with the same release identity fields plus `trial_id` / `trial_index` / `outcome`.
 
+### Optional vendor-twin tasks
+
+Releases after `0.2.0` can add [vendor-twin](../../GLOSSARY.md#benchmarks) tasks. Each twin reruns a core task's incident on another router platform (IOS XR, RouterOS, SR Linux, or SONiC) to compare vendors. Twins need the platform's router images, and IOS XR and RouterOS images need a license, so a release run skips them by default and runs only the mandatory core and healthy tasks.
+
+To add a platform's twins, first finish the mandatory trials and [prepare the vendor images](../operations/multi-vendor-routers.md#prepare-the-host-and-the-vendor-image). Find the rows in `benchmark/releases/VERSION/test.yaml` that carry both `slice: vendor_twin` and the target `router_platform` (`iosxr`, `routeros`, `nokia_srlinux`, or `sonic`), because a release can also include mandatory tasks on those platforms that are not vendor twins. Map each matching row position to its `task_id` in `nika benchmark list --release VERSION --split test --json` (entries appear in the same order as `cases` in `test.yaml`). Reuse the original command and run settings when resuming in the same results directory—changing run settings can cause NIKA to reject the existing results directory—and repeat `--task-id` for each selected twin:
+
+```shell
+nika benchmark run --release VERSION --split test --result_dir results/my-run --resume \
+  --task-id FIRST_TWIN_ID --task-id SECOND_TWIN_ID
+```
+
+Before any lab starts, a release run with image checks verifies only the images of the selected tasks, so a mandatory run does not need licensed images. When you submit to the leaderboard, include every twin of each platform you add; see [Leaderboard submission](leaderboard-submission.md#before-you-start).
+
 ## Working matrix
 
 `benchmark/working/` is the in-development matrix. It has two parts: the full executable pool and a coverage-selected runnable subset.
@@ -139,7 +152,7 @@ Compatibility also requires a backend supported by both the failure and the envi
 
 `ProblemBase.is_compatible(scenario, device_profile)` and `runs_on_device_profile` record this compatibility; the coverage matrix below shows it per environment and profile, with the last result of `nika benchmark validate-profiles` (see [Validate device-profile cells](../development/creating-benchmark-tasks.md#validate-device-profile-cells)). `nika benchmark generate --validated-only` keeps IOS XR, RouterOS and SONiC rows only for validated cells.
 
-IOS XR and RouterOS rows need licensed vendor images (`./scripts/install.sh --with-vendor-images`). SONiC rows need no license: `uv run nika images prepare` downloads the SONiC image. Rows of all three platforms run as heavy trials, one at a time. Like `routeros_simple_bgp`, IOS XR and RouterOS rows stay in the pool, and `nika benchmark select` and releases leave out every row that needs a licensed image.
+IOS XR and RouterOS rows need licensed vendor images (`./scripts/install.sh --with-vendor-images`). SONiC rows need no license: `uv run nika images prepare` downloads the SONiC image. Rows of all three platforms run as heavy trials, one at a time. Like `routeros_simple_bgp`, IOS XR and RouterOS rows stay in the pool, and `nika benchmark select` and published releases `0.1.0` and `0.2.0` leave out every row that needs a licensed image. Later releases can include these platforms only as [optional vendor twins](#optional-vendor-twin-tasks).
 
 Before any lab starts, `nika benchmark run --config` and `nika case run` check that the licensed images their rows need are installed. When one is missing, the run stops and lists the image and the affected rows by scenario and platform. Choose which rows a pool run includes:
 
@@ -4543,3 +4556,21 @@ Before [freezing a release](../operations/cli-reference.md#nika-benchmark), use 
 | Other environments | Different deployment variants, even when faults differ. Variant identity includes environment, scale, routing options, backend, and router profile; omitted defaults are resolved before comparison. |
 
 Published releases retain their original split rules. Passing the new candidate gate does not resample or modify an existing release.
+
+Vendor twins in a candidate must match their core task: the twin's `base_task_id` names a core task on FRR routers, and the twin differs from it only in backend and router platform (`router_platform` equals `device_profile`, with `vendor_tier` `A` or `C`). The Test healthy ratio counts only core and healthy tasks.
+
+For unaudited splits, request a candidate audit from the NIKA release maintainers in the [NIKA issue tracker](https://github.com/sands-lab/nika/issues). Include the proposed version, the clean Git commit, and both candidate files (`dev.yaml` and `test.yaml`). Ask for the admission receipt covering both splits on that commit and the image IDs used for the audit. The maintainer supplies the per-task check results and evidence digests in the [admission receipt format](../../src/nika/workflows/benchmark/admission_receipt.py). This checkout provides the receipt validator only. A candidate with split files alone still needs the audit and its receipt before freeze.
+
+Keep the supplied `admission.json` outside the checkout so the working tree stays clean—freeze checks `git status --porcelain` and rejects untracked files even when `HEAD` matches the receipt. Run freeze at the recorded commit with the audited images available locally, either pointing `--source` at a directory outside the checkout that holds `dev.yaml`, `test.yaml`, and `admission.json`:
+
+```shell
+nika benchmark freeze --version VERSION --source /path/to/candidate
+```
+
+or, if the candidate split files are already tracked at the audited commit, passing `--admission` with the external receipt path:
+
+```shell
+nika benchmark freeze --version VERSION --source benchmark/candidates/VERSION --admission /path/to/admission.json
+```
+
+Freeze checks task coverage, verdicts, exemptions, and image IDs, then copies the receipt into the release directory.

@@ -597,3 +597,25 @@ class TestReleaseRunMetadata:
         assert run_trials.called
         assert run_trials.call_args.kwargs["case_timeout"] == 60
         assert "run_judge" not in run_trials.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("copy failed"), KeyboardInterrupt("copy failed")]
+)
+def test_split_freeze_cleans_its_staging_on_copy_failure(tmp_path, error):
+    from unittest.mock import patch
+
+    source = tmp_path / "source"
+    source.mkdir()
+    for split in ("dev", "test"):
+        (source / f"{split}.yaml").write_text("cases: []")
+    with (
+        patch("nika.workflows.benchmark.release._validate_release_splits"),
+        patch("nika.workflows.benchmark.release.load_benchmark_yaml", return_value=[]),
+        patch("nika.workflows.benchmark.release.shutil.copy2", side_effect=error),
+    ):
+        with pytest.raises(type(error), match="copy failed"):
+            freeze_split_release(
+                version="9.8.7", source_dir=source, out_dir=tmp_path / "release"
+            )
+    assert list(tmp_path.iterdir()) == [source]

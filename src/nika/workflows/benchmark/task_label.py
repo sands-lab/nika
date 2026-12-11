@@ -34,7 +34,7 @@ def format_task_label(scenario: str, problem: str, topo_size: str | None = None)
     return f"{canonical}_{problem}"
 
 
-def parse_task_label(label: str) -> tuple[str, str, str]:
+def parse_task_label(label: str, *, release: str | None = None) -> tuple[str, str, str]:
     """Parse a canonical task label into ``(scenario, topo_size, problem)``."""
     text = (label or "").strip()
     if not text:
@@ -50,10 +50,10 @@ def parse_task_label(label: str) -> tuple[str, str, str]:
             prefix = format_task_label(scenario, "", size or None)
             if not text.startswith(prefix):
                 continue
-            problem = resolve_problem_name(text[len(prefix) :], scenario)
+            problem = resolve_problem_name(text[len(prefix) :], scenario, release)
             if (
                 is_healthy_case(problem)
-                or get_problem_class(problem, scenario) is not None
+                or get_problem_class(problem, scenario, release) is not None
             ):
                 matches.append((scenario, size, problem))
     if len(matches) == 1:

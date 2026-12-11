@@ -172,9 +172,10 @@ def test_offline_metrics_require_recorded_image(tmp_path, monkeypatch, availabil
         lambda *args: None if availability == "unrecognized" else "commit",
     )
     service = Mock(base_url="test", token="test")
+    container = Mock(return_value=nullcontext(service))
     monkeypatch.setattr(
         "nika.benchmark_engine.container.engine_container",
-        lambda *args, **kw: nullcontext(service),
+        container,
     )
     monkeypatch.setattr(
         "nika.benchmark_engine.EngineClient", lambda *args, **kw: client
@@ -182,6 +183,7 @@ def test_offline_metrics_require_recorded_image(tmp_path, monkeypatch, availabil
     if availability == "available":
         second, _ = _trial(tmp_path, "no_submission")
         run_eval_metrics(result_dir=tmp_path)
+        container.assert_called_once()
         assert {call.args[0].trial_dir for call in client.score.call_args_list} == {
             handle.trial_dir,
             second.trial_dir,
@@ -203,6 +205,7 @@ def test_offline_metrics_require_recorded_image(tmp_path, monkeypatch, availabil
             run_eval_metrics(session_id=handle.session_id, result_dir=tmp_path)
         assert metrics.read_text() == "old scores"
         client.score.assert_not_called()
+        container.assert_not_called()
 
 
 def test_in_process_fallback_cannot_regrade_pinned_run(tmp_path, monkeypatch):
@@ -217,3 +220,47 @@ def test_in_process_fallback_cannot_regrade_pinned_run(tmp_path, monkeypatch):
     with pytest.raises(EngineUnsupported, match=image):
         score_trial(BenchmarkEngine(), handle)
     assert not (handle.trial_path / "eval_metrics.json").exists()
+
+
+def test_0_1_0_live_and_regrade_scores_agree(tmp_path: Path) -> None:
+    """A 0.1.0 trial is graded with the published scorer on every path."""
+    from nika.workflows.benchmark.release import load_release
+
+    row = next(
+        row
+        for row in load_release("0.1.0", split="test").cases
+        if row["problem"] == "mtu_mismatch" and len(row["root_causes"]) == 2
+    )
+    named = row["root_causes"][0]
+    metrics = {}
+    for path in ("engine", "offline"):
+        trial = tmp_path / path
+        trial.mkdir()
+        handle = TrialHandle(session_id=f"v010-{path}", trial_dir=str(trial))
+        files = {
+            "run.json": {
+                "session_id": handle.session_id,
+                "status": "finished",
+                "scenario_name": row["scenario"],
+                "problem_names": [row["problem"]],
+                "benchmark_version": "0.1.0",
+            },
+            # Trials written before every release was stamped carry no version.
+            "ground_truth.json": {
+                "is_anomaly": True,
+                "root_causes": row["root_causes"],
+            },
+            "submission.json": {"is_anomaly": True, "root_causes": [named]},
+        }
+        for filename, content in files.items():
+            (trial / filename).write_text(json.dumps(content), encoding="utf-8")
+        if path == "engine":
+            score_trial(BenchmarkEngine(), handle)
+        else:
+            run_eval_metrics(session_id=handle.session_id, session_dir=trial)
+        metrics[path] = json.loads((trial / "eval_metrics.json").read_text())
+
+    assert {key: metrics["engine"][key] for key in SCORE_KEYS} == {
+        key: metrics["offline"][key] for key in SCORE_KEYS
+    }
+    assert metrics["engine"]["fault_type_f1"] == 1.0
