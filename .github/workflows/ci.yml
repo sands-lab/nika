@@ -60,9 +60,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           BEFORE: ${{ github.event.before }}
+          SYNC_PR: ${{ github.event.pull_request.head.ref == 'main' && github.event.pull_request.base.ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           : > "$RUNNER_TEMP/changed.txt"
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
+          if [ "$SYNC_PR" = true ]; then
+            # Sync main into dev: these commits already passed the full run on main.
+            echo "main -> dev sync pull request: no jobs selected." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
             gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename' > "$RUNNER_TEMP/changed.txt"
           elif [ -n "$PR" ]; then
             gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"

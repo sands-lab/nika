@@ -192,6 +192,8 @@ Merges into `dev` start no CI run, because the pull request already ran its sele
 gh workflow run ci.yml --repo sands-lab/nika --ref dev
 ```
 
+When `dev` lacks commits from `main`, the [Sync main into dev](../../.github/workflows/sync-main-to-dev.yml) workflow opens or updates a pull request from `main` into `dev` after each push to `main`. That pull request selects no CI jobs and no documentation review, because the push to `main` starts its own full CI run and eligible documentation changes were reviewed on the pull requests that brought them into `main`; check that push's CI run on `main` for the result.
+
 Unit and contract tests, failure checks, published-engine checks, and the SDN engine run on amd64 only. For why the SDN engine stays on amd64, see the [maintainer decision](https://github.com/sands-lab/nika/issues/309#issuecomment-6624618475). A pull request that changes dependencies, `ci.yml`, or another path that selects every standard job also requests these `link_down` checks; changed tasks come first under the planner's check limit, so the run summary shows which were scheduled.
 
 `ci-ok` passes when every job passed or was skipped; make it the required check instead of individual jobs. Light startup deploys each environment at size `s` and waits for startup verification at the configured `nika.runtime_validation.depth`, which defaults to `light`. Failure checks and light startups use published pool environments, not test-only fixtures.
