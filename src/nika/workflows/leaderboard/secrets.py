@@ -34,8 +34,13 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "api_key_assignment",
+        # A masked or referenced value (``***``, ``<REDACTED>``, ``$OPENAI_API_KEY``)
+        # is not a credential: harnesses print env vars that way. Text may be
+        # JSON-escaped, so the value can end at a literal ``\n``.
         re.compile(
-            r"(?i)\b(api[_-]?key|openai_api_key|anthropic_api_key|deepseek_api_key)\s*[=:]\s*\S+"
+            r"(?i)\b(api[_-]?key|openai_api_key|anthropic_api_key|deepseek_api_key)\s*[=:]\s*"
+            r"(?!(?:\\?[\"'])?(?:\*+|<redacted[^>\s]*>|\$\{?[A-Za-z_]\w*\}?)"
+            r"(?:[\s\"',;]|\\[nrt\"]|$))\S+"
         ),
     ),
     (

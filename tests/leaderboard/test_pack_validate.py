@@ -780,6 +780,9 @@ class TestLeaderboardPackValidate:
             ({"Authorization": "Bearer tokens"}, "bearer_token"),
             ("sk-abcdefghijklmnopqrstuvwxyz0123456789", "openai_sk"),
             ("hf_abcdefghijklmnopqrstuvwxyz0123456789", "hf_token"),
+            ("OPENAI_API_KEY=abc123def456", "api_key_assignment"),
+            ("api_key: ***abc", "api_key_assignment"),
+            ("OPENAI_API_KEY=$(cat key.txt)", "api_key_assignment"),
             (r"C:\Users\operator\state.json", "absolute path"),
         ],
     )
@@ -800,6 +803,33 @@ class TestLeaderboardPackValidate:
         report = validate_trajectory_package(trajectories, scores_dir=package)
         assert not report.ok
         assert any(expected_issue in e for e in report.errors)
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "/tmp/ws/.codex\nOPENAI_API_KEY=***\n",
+            "OPENAI_API_KEY=*** next",
+            "api_key=<REDACTED>",
+            "export OPENAI_API_KEY=$OPENAI_API_KEY",
+            'ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY}"',
+        ],
+    )
+    def test_trajectory_validation_accepts_masked_api_keys(
+        self, mini_release_env, content
+    ) -> None:
+        # Harnesses print env vars masked or as references; neither is a key.
+        from nika.workflows.leaderboard.validate_trajectories import (
+            validate_trajectory_package,
+        )
+
+        _release, result_dir = mini_release_env
+        package = _pack(result_dir)
+        trajectories = package.parent / f"{package.name}_trajectories"
+        trial = next((trajectories / "trials").iterdir())
+        with (trial / "messages.jsonl").open("a") as messages:
+            messages.write(json.dumps({"role": "tool", "output": [content]}) + "\n")
+        report = validate_trajectory_package(trajectories, scores_dir=package)
+        assert report.ok, report.errors
 
     def test_pack_from_submission_dir(self, mini_release_env, tmp_path: Path) -> None:
         _release, result_dir = mini_release_env
