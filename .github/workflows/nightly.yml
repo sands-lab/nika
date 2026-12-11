@@ -2,7 +2,8 @@ name: Nightly
 
 on:
   schedule:
-    # 05:15 UTC daily (takes effect only after this file is on the default branch)
+    # 05:15 UTC daily on the default branch (main). The dispatch-dev job also
+    # starts dev's own copies of this workflow and of CI (every standard job).
     - cron: "15 5 * * *"
   workflow_dispatch:
 
@@ -11,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly-${{ github.workflow }}
+  group: nightly-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -25,6 +26,21 @@ env:
   NIKA_CI_ISP_BGP_MODES: "ibgp_rr"
 
 jobs:
+  dispatch-dev:
+    name: start Nightly and CI on dev
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Run Nightly and CI on dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run nightly.yml --repo "$GITHUB_REPOSITORY" --ref dev
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref dev
+
   full-scenario-verify:
     name: scenario startup (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
