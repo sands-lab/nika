@@ -344,7 +344,11 @@ class ContainerlabRuntime(LabRuntime):
                 pass
 
     def exists(self) -> bool:
-        return self._refresh_node_map() and bool(self._node_containers)
+        # Inspect by lab name also lists stopped nodes; only running ones count.
+        return self._refresh_node_map() and any(
+            container.status == "running"
+            for container in self._node_containers.values()
+        )
 
     def inspect(self) -> list[dict[str, Any]]:
         if not self._refresh_node_map():
