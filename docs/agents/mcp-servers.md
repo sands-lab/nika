@@ -61,7 +61,7 @@ Traces exist only for packets whose destination address is in `10.0.0.0/8`, the 
 - **Raw traces.** `{"start_time":"-60"}` returns one page of traces from the last minute.
 - **Port summaries.** `{"start_time":"-70","end_time":"-10","summary":true}` returns the first page of ten-second hop statistics per switch and egress port. See [how summaries select buckets](#port-summary-buckets).
 - **Trace endings by port.** `{"start_time":"-180","summary":true,"egress_switch":"gateway_1"}` returns, per egress port on `gateway_1`, the `with_sink` and [`ended_here`](#compare-finalized-traces-by-egress-port) counts of finalized traces.
-- **Trace endings for one switch.** `{"start_time":"-180","view":"delivery","egress_switch":"gateway_1"}` returns the same per-port counts and their totals across the switch in a single response that covers the whole window, without pages; add `egress_port` to keep one port.
+- **Trace endings for one switch.** `{"start_time":"-180","view":"delivery","egress_switch":"gateway_1"}` returns the same per-port counts and their totals across the switch in a single unpaginated response covering the overlapping retained ten-second buckets (see [choosing aligned, fully retained windows](#compare-finalized-traces-by-egress-port)); add `egress_port` to keep one port.
 
 These previews use relative bounds that move with each request. To read every page of raw traces or summaries, restart at `offset=0` with fixed UTC bounds and follow the [pagination steps](#telemetry-query-reference); raw pages still rescan the live log, so late reports and log eviction can make pages skip or repeat traces.
 
