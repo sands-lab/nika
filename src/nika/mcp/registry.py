@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
-from nika.telemetry import NETFLOW, PROMETHEUS, SYSLOG
+from nika.telemetry import NETFLOW, PINGMESH, PROMETHEUS, SYSLOG
 
 Backend = Literal["kathara", "containerlab"]
 Role = Literal[
@@ -202,6 +202,7 @@ def select_diagnosis_servers(
     backend: str | None = None,
     telemetry: Iterable[str] = (),
     device_profile: str | None = None,
+    benchmark_version: str | None = None,
 ) -> list[str]:
     """Return MCP server names needed for diagnosis on *scenario*.
 
@@ -211,16 +212,19 @@ def select_diagnosis_servers(
     names another one, and each Containerlab platform gets its vendor CLI
     server from ``CONTAINERLAB_ROUTER_SERVERS``.
     """
-    backend = _resolve_diagnosis_backend(scenario_name, backend)
+    from nika.problems.compat import PUBLISHED_RELEASES
 
+    backend = _resolve_diagnosis_backend(scenario_name, backend)
+    published = benchmark_version in PUBLISHED_RELEASES
     tokens = _scenario_tokens(scenario_name)
     if device_profile in ("iosxr", "routeros"):
         tokens.add(device_profile)
     servers = [
         DIAGNOSIS_HOST_SERVER,
-        DIAGNOSIS_PINGMESH_SERVER,
         DIAGNOSIS_PACKET_CAPTURE_SERVER,
     ]
+    if published:
+        servers.insert(1, DIAGNOSIS_PINGMESH_SERVER)
 
     if backend == "containerlab" and tokens & ROUTING_KEYWORDS:
         router_server = CONTAINERLAB_ROUTER_SERVERS.get(
@@ -240,9 +244,10 @@ def select_diagnosis_servers(
         servers.append("kathara_sdn_mcp_server")
     if tokens & TELEMETRY_KEYWORDS:
         servers.append("kathara_telemetry_mcp_server")
+    telemetry = set(telemetry)
     if NETFLOW in telemetry:
         servers.append("kathara_netflow_mcp_server")
-    if PROMETHEUS in telemetry:
+    if PROMETHEUS in telemetry or (not published and telemetry & {NETFLOW, PINGMESH}):
         servers.append("kathara_prometheus_mcp_server")
     if SYSLOG in telemetry:
         servers.append("kathara_syslog_mcp_server")

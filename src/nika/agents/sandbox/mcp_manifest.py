@@ -15,6 +15,7 @@ def build_sandbox_mcp_servers(
     gateway_agent_url: str,
     telemetry: Iterable[str] = (),
     device_profile: str | None = None,
+    benchmark_version: str | None = None,
 ) -> dict:
     """Build HTTP MCP client entries reachable from inside an sbx microVM."""
     base = gateway_agent_url.rstrip("/")
@@ -23,6 +24,7 @@ def build_sandbox_mcp_servers(
         backend=backend,
         telemetry=telemetry,
         device_profile=device_profile,
+        benchmark_version=benchmark_version,
     )
     headers = agent_http_headers(agent_session_id)
     return {

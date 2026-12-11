@@ -32,7 +32,18 @@ async def test_generic_and_specialized_tool_catalog() -> None:
         (srl_mcp, {"srl_exec_cli"}),
         (sonic_mcp, {"sonic_exec_cli"}),
         (sdn_mcp, {"sdn_onos_rest"}),
-        (netflow_mcp, {"netflow_query"}),
+        (
+            netflow_mcp,
+            {
+                "flow_coverage",
+                "flow_timeline",
+                "flow_current_load",
+                "flow_top_talkers",
+                "flow_conversations",
+                "flow_records",
+                "nfdump",
+            },
+        ),
         (prometheus_mcp, {"prometheus_query"}),
         (syslog_mcp, {"syslog_query"}),
     )
@@ -63,6 +74,14 @@ def test_frr_server_only_selected_for_rpki() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "version, expected", [("0.1.0", True), ("0.2.0", True), (None, False)]
+)
+def test_snapshot_server_requires_legacy_release(version, expected):
+    servers = select_diagnosis_servers("dc_clos", benchmark_version=version)
+    assert ("pingmesh_mcp_server" in servers) is expected
+
+
 def test_telemetry_servers_only_selected_with_session_telemetry() -> None:
     def telemetry_servers(telemetry: tuple[str, ...]) -> set[str]:
         servers = select_diagnosis_servers(
@@ -77,7 +96,11 @@ def test_telemetry_servers_only_selected_with_session_telemetry() -> None:
         }
 
     assert telemetry_servers(()) == set()
-    assert telemetry_servers(("netflow",)) == {"kathara_netflow_mcp_server"}
+    assert telemetry_servers(("netflow",)) == {
+        "kathara_netflow_mcp_server",
+        "kathara_prometheus_mcp_server",
+    }
+    assert telemetry_servers(("pingmesh",)) == {"kathara_prometheus_mcp_server"}
     assert telemetry_servers(("prometheus",)) == {"kathara_prometheus_mcp_server"}
     assert telemetry_servers(("syslog",)) == {"kathara_syslog_mcp_server"}
     assert "kathara_netflow_mcp_server" in select_diagnosis_servers(

@@ -50,8 +50,8 @@ def flow_probe_name(router: str) -> str:
     return f"{FLOW_PROBE_PREFIX}{router}"
 
 
-def data_ports(name: str, links: list[dict[str, Any]]) -> list[str]:
-    """SONiC ports of ``name``'s topology links, in port order."""
+def port_aliases(name: str, links: list[dict[str, Any]]) -> dict[str, str]:
+    """SONiC ports of ``name``'s topology links, in port order, to their ``eth<N>``."""
     prefix = f"{name}:"
     numbers = sorted(
         int(match.group(1))
@@ -60,7 +60,12 @@ def data_ports(name: str, links: list[dict[str, Any]]) -> list[str]:
         if isinstance(endpoint, str) and endpoint.startswith(prefix)
         if (match := _ETH.match(endpoint.split(":", 1)[1]))
     )
-    return [sonic_port(f"eth{number}") for number in numbers]
+    return {sonic_port(f"eth{number}"): f"eth{number}" for number in numbers}
+
+
+def data_ports(name: str, links: list[dict[str, Any]]) -> list[str]:
+    """SONiC ports of ``name``'s topology links, in port order."""
+    return list(port_aliases(name, links))
 
 
 def flow_probe_node(router: str) -> dict[str, Any]:

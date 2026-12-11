@@ -363,4 +363,5 @@ def session_diagnosis_servers(
         backend=backend,
         telemetry=telemetry_for_session(row),
         device_profile=device_profile_for(row),
+        benchmark_version=row.get("benchmark_version"),
     )

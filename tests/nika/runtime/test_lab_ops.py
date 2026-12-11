@@ -317,13 +317,11 @@ class LabOpsTest:
         class _FRR(FRRAPIMixin):
             def exec_cmd(self, node: str, cmd: str, **_kwargs) -> str:
                 commands.append(cmd)
-                return ""
+                return "\n__rc=0\n"
 
         runtime = _FRR()
         runtime.frr_get_rpki_status("router1", prefix="2001:db8::1/32")
-        assert "vtysh -c 'show rpki prefix 2001:db8::/32' 2>/dev/null || true" in (
-            commands
-        )
+        assert any("show rpki prefix 2001:db8::/32" in cmd for cmd in commands)
         assert any("show bgp ipv6 unicast 2001:db8::/32" in cmd for cmd in commands)
 
         commands.clear()

@@ -102,6 +102,8 @@ def test_running_accepts_ovs_netflow() -> None:
     runtime = _Runtime(
         {
             "pgrep -x nfcapd": "12",
+            "pgrep -x prometheus": "13",
+            "curl -fsS": "{}",
             "pgrep -x pmacctd": "",
             "list NetFlow": 'targets : ["172.28.0.254:9995"]\n',
         }
@@ -119,3 +121,79 @@ def test_pmacct_path_unchanged_without_version() -> None:
     }
     lines = netflow.device_lines({"data_ifaces": ["eth0"]}, "172.28.0.3")
     assert "pmacctd" in lines[0]
+
+
+@pytest.mark.parametrize(
+    ("version", "outputs", "expected"),
+    [
+        ("1.7.7", {"ip -o link": "42: eth0@if9: <UP> mtu 1500"}, {"42": "eth0"}),
+        (
+            "ovs-3.1.0",
+            # OVSDB rows, read without OpenFlow so OpenFlow13-only bridges work.
+            {"list Interface": "7,eth3\n65534,leaf_1\n-1,eth9\n"},
+            {"7": "eth3", "65534": "leaf_1"},
+        ),
+        (
+            "srl-24.10.1",
+            {
+                "info from state interface": '{"interface":[{"name":"ethernet-1/1","ifindex":8192}]}'
+            },
+            {"8192": "ethernet-1/1"},
+        ),
+        (
+            "ros-7.21.5",
+            {
+                "/interface print terse": "0 R name=ether2 type=ether",
+                "/interface print oid": "0 R name=.1.3.6.1.2.1.2.2.1.2.7",
+            },
+            {"7": "ether2"},
+        ),
+    ],
+)
+def test_interface_enrichment_uses_each_exporters_native_index_space(
+    version, outputs, expected
+):
+    assert netflow.interface_map(_Runtime(outputs), "device", version) == expected
+
+
+def test_inventory_joins_native_interface_names_to_topology_peers(monkeypatch):
+    import json
+
+    maps = {
+        "sonic1": {"5": "Ethernet4"},
+        "srl1": {"7": "ethernet-1/1.0"},
+        "ros1": {"4": "ether3"},
+    }
+    monkeypatch.setattr(netflow, "interface_map", lambda _rt, name, _v: maps[name])
+    plan = {
+        "devices": {
+            "sonic1": {"interface_aliases": {"Ethernet4": "eth2"}},
+            "srl1": {},
+            # A RouterOS scenario node: no converted port map, ether<N+1> is ethN.
+            "ros1": {"data_ifaces": ["eth0", "eth1", "eth2"]},
+            "xrd1": {},
+        },
+        "link_peers": {
+            "sonic1": {"eth2": ["spine:eth1"]},
+            "srl1": {"e1-1": ["spine:e1-2"]},
+            "ros1": {"eth2": ["pc1:eth0"]},
+        },
+    }
+    inventory = json.loads(
+        netflow.snapshot_inventory(
+            None,
+            plan,
+            {"sonic1": "1.7.7", "srl1": "srl-24.10.1", "ros1": "ros-7.21.5"},
+            {"sonic1": "172.28.0.2", "srl1": "172.28.0.3", "ros1": "172.28.0.4"},
+        )
+    )
+    assert inventory["sonic1"]["interfaces"]["5"] == {
+        "name": "Ethernet4",
+        "link_peers": ["spine:eth1"],
+    }
+    assert inventory["srl1"]["interfaces"]["7"]["link_peers"] == ["spine:e1-2"]
+    assert inventory["ros1"]["interfaces"]["4"] == {
+        "name": "ether3",
+        "link_peers": ["pc1:eth0"],
+    }
+    assert inventory["xrd1"] == {"supported": False, "address": None, "interfaces": {}}
