@@ -64,6 +64,11 @@ jobs:
             const docs = files.filter(f => f.status !== 'removed' &&
               (f.filename.startsWith('docs/') || /(^|\/)README\.md$/.test(f.filename)));
             const sameRepo = pr.head.repo.full_name === process.env.GITHUB_REPOSITORY;
+            // A main -> dev sync PR carries only commits reviewed in pull requests to main.
+            if (sameRepo && pr.head.ref === 'main' && pr.base.ref === 'dev') {
+              core.setOutput('changed', 'false');
+              return;
+            }
             const approval = 'run-docs-review';
             const block = message => {
               core.setOutput('blocked', message);
