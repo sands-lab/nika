@@ -68,8 +68,8 @@ Workflows live under [`.github/workflows/`](../../.github/workflows/):
 
 | Workflow | When | Runners | What |
 |----------|------|---------|------|
-| [`ci.yml`](../../.github/workflows/ci.yml) | PR, push to `main` or `dev`, manual | `ubuntu-24.04`; `ubuntu-24.04-arm` as described below | `unit`+`contract` (including the published release preflight); `nika/*` images; Kathará light startups; one-shot install through user CLI benchmark completion; `dc_clos` and Containerlab `min3clos` mock-agent pipelines; engine oracle jobs covering Kathará, Containerlab, P4, and SDN; available published-engine checks; [failure checks](../../GLOSSARY.md#runs) |
-| [`nightly.yml`](../../.github/workflows/nightly.yml) | schedule + manual | dual-arch startup/artifact suites; amd64 benchmark shards | All dev and test tasks from the latest benchmark release through the current engine and in process. Existing startup/artifact suites remain. |
+| [`ci.yml`](../../.github/workflows/ci.yml) | PR, push to `main`, daily on `dev`, manual | `ubuntu-24.04`; `ubuntu-24.04-arm` as described below | `unit`+`contract` (including the published release preflight); `nika/*` images; Kathará light startups; one-shot install through user CLI benchmark completion; `dc_clos` and Containerlab `min3clos` mock-agent pipelines; engine oracle jobs covering Kathará, Containerlab, P4, and SDN; available published-engine checks; [failure checks](../../GLOSSARY.md#runs) |
+| [`nightly.yml`](../../.github/workflows/nightly.yml) | daily on `main` and on `dev`, manual | dual-arch startup/artifact suites; amd64 benchmark shards | All dev and test tasks from the latest benchmark release through the current engine and in process. Existing startup/artifact suites remain. |
 
 A pull request runs only the jobs its changed paths need. The `changes` job runs the planner, [`tests/ci/plan.py`](../../tests/ci/plan.py), which holds the path-to-job mapping, and writes the selected jobs, architectures, and failure checks to the run summary. To preview the selection locally, fetch your pull request's target branch and pass it:
 
@@ -183,8 +183,14 @@ The run summary lists the planned pairs, failures for which the planner found no
 | Event | Jobs | Architectures |
 | --- | --- | --- |
 | Pull request | Jobs selected by the planner | amd64; arm64 too when the pull request changes Kathará image build files, the installer, `.env.example`, dependencies, the Python version, `ci.yml`, or anything under `.github/actions/`; the planner preview shows the selection for your change |
-| Push to `main` or `dev` | Every standard job, including requested `link_down` failure checks on `dc_clos` and `min3clos`, plus checks the pushed changes select, such as the `nika/pox` and `nika/wireguard` image jobs (a push that creates the branch has no changed paths and runs the standard jobs only) | amd64 and arm64 |
+| Push to `main` | Every standard job, including requested `link_down` failure checks on `dc_clos` and `min3clos`, plus checks the pushed changes select, such as the `nika/pox` and `nika/wireguard` image jobs (a push that creates the branch has no changed paths and runs the standard jobs only) | amd64 and arm64 |
 | Manual run | Every standard job, including those `link_down` failure checks | amd64 and arm64 |
+
+Merges into `dev` start no CI run, because the pull request already ran its selected jobs. Instead, the daily Nightly run on `main` starts a manual CI run and a Nightly run on `dev`, each from `dev`'s own workflow file. The CI run uses the manual-run selection in the table above, so jobs that support arm64 also run there. Together with the Nightly suites, it checks the merged state of `dev` within a day, including interactions between merged pull requests. To check a merge sooner, start CI on `dev` yourself; this needs GitHub CLI authenticated with write access to the repository:
+
+```shell
+gh workflow run ci.yml --repo sands-lab/nika --ref dev
+```
 
 Unit and contract tests, failure checks, published-engine checks, and the SDN engine run on amd64 only. For why the SDN engine stays on amd64, see the [maintainer decision](https://github.com/sands-lab/nika/issues/309#issuecomment-6624618475). A pull request that changes dependencies, `ci.yml`, or another path that selects every standard job also requests these `link_down` checks; changed tasks come first under the planner's check limit, so the run summary shows which were scheduled.
 
