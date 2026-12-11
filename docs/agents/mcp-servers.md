@@ -61,8 +61,9 @@ Traces exist only for packets whose destination address is in `10.0.0.0/8`, the 
 - **Raw traces.** `{"start_time":"-60"}` returns one page of traces from the last minute.
 - **Port summaries.** `{"start_time":"-70","end_time":"-10","summary":true}` returns the first page of ten-second hop statistics per switch and egress port. See [how summaries select buckets](#port-summary-buckets).
 - **Trace endings by port.** `{"start_time":"-180","summary":true,"egress_switch":"gateway_1"}` returns, per egress port on `gateway_1`, the `with_sink` and [`ended_here`](#compare-finalized-traces-by-egress-port) counts of finalized traces.
+- **Trace endings for one switch.** `{"start_time":"-180","view":"delivery","egress_switch":"gateway_1"}` returns the same per-port counts and their totals across the switch in a single unpaginated response covering the overlapping retained ten-second buckets (see [choosing aligned, fully retained windows](#compare-finalized-traces-by-egress-port)); add `egress_port` to keep one port.
 
-These previews use relative bounds that move with each request. To read every page, restart at `offset=0` with fixed UTC bounds and follow the [pagination steps](#telemetry-query-reference); raw pages still rescan the live log, so late reports and log eviction can make pages skip or repeat traces.
+These previews use relative bounds that move with each request. To read every page of raw traces or summaries, restart at `offset=0` with fixed UTC bounds and follow the [pagination steps](#telemetry-query-reference); raw pages still rescan the live log, so late reports and log eviction can make pages skip or repeat traces.
 
 ---
 
@@ -70,7 +71,7 @@ These previews use relative bounds that move with each request. To read every pa
 
 Use this reference to page through results and to interpret trace and port measurements across incident windows.
 
-`limit` defaults to 20 rows per page. The server clamps it to 1–1000 rows and returns fewer rows on a page when needed so that the page's JSON fits in 7,000 characters; the rows it leaves out start the next page. This page limit is separate from, and smaller than, the gateway's [output limit](#tool-output-limit).
+Raw and summary queries return pages. `limit` defaults to 20 rows per page. The server clamps it to 1–1000 rows and returns fewer rows on a page when needed so that the page's JSON fits in 7,000 characters; the rows it leaves out start the next page. This page limit is separate from, and smaller than, the gateway's [output limit](#tool-output-limit).
 
 1. Choose fixed absolute UTC bounds for `start_time` and `end_time` from your session, for example `{"start_time":"2026-01-01T12:00:00Z","end_time":"2026-01-01T12:00:59Z","summary":true}`.
 2. Keep the bounds, the query mode, the filters, and any `egress_switch` or `path_switch_id` fixed across pages.
@@ -123,6 +124,8 @@ Add exactly one switch selector to a `summary=true` query: `egress_switch` (a sw
 | `with_sink` | Finalized traces that contain a hop report for the port and a sink report. |
 | `ended_here` | Finalized traces without a sink report whose latest exported hop was on the port. Switches export independently, so the latest export is not always the furthest hop. A missing sink report can also come from a lost telemetry report, so this count marks where the observed trace ends, not where the packet was dropped. |
 | `ended_here_destinations` | Number of distinct destination addresses among the traces counted in `ended_here`. |
+
+To read a whole switch in one response, set `view="delivery"` with the same switch selector instead of `summary=true`. The response lists each port's row under `ports` without `switch` and `switch_id`, and sums `with_sink` and `ended_here` across those ports. Add `egress_port` to keep a single BMv2 port. The delivery view ignores `limit` and `offset`, and, like summary mode, it rejects flow and packet filters.
 
 To compare a sustained incident, query the same switch over disjoint windows with equal numbers of [whole buckets](#port-summary-buckets), each fully retained and old enough to be final. The windows select when the collector closed each trace. A trace normally stays open for 10 seconds after the collector receives its first report, and the timer restarts when its first sink report arrives, so a trace usually closes within about 20 seconds of its first report. The two-second wait for raw queries does not apply here. As a rule of thumb for a sustained incident, start the post-onset window at the first ten-second bucket boundary at or after onset plus 25 seconds; delayed reports can still place pre-onset traces in a later bucket, so use raw traces near the onset. For an onset at 12:00:15 UTC, compare 11:59:40–12:00:09 with 12:00:40–12:01:09.
 

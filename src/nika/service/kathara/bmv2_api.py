@@ -81,7 +81,7 @@ class BMv2APIMixin:
         """Run a read-only ``p4rt_manager.py`` query on fabric_mgr."""
         try:
             command = p4rt_command(args)
-        except _UsageError as exc:
+        except (_UsageError, ValueError) as exc:
             return f"error: {exc}\n\n{P4RT_HELP}"
         if command is None:
             return P4RT_HELP

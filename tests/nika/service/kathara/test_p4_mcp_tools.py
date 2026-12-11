@@ -40,7 +40,10 @@ async def test_p4_mcp_tool_schemas() -> None:
         "summary",
         "path_switch_id",
         "egress_switch",
+        "view",
+        "egress_port",
     } == set(schema["properties"])
+    assert schema["properties"]["view"]["enum"] == ["traces", "delivery"]
 
 
 def test_p4rt_exec_tool_calls_session_api(monkeypatch) -> None:
@@ -117,6 +120,78 @@ def test_int_query_telemetry_tool_forwards_filters(monkeypatch) -> None:
     ]
 
 
+def test_int_delivery_view_totals_path_counts(monkeypatch) -> None:
+    calls: list[dict] = []
+    rows = [
+        {
+            "switch_id": 1,
+            "switch": "gateway_1",
+            "egress_port": port,
+            "with_sink": with_sink,
+            "ended_here": ended_here,
+            "ended_here_destinations": destinations,
+        }
+        for port, with_sink, ended_here, destinations in ((2, 40, 0, 0), (3, 5, 9, 4))
+    ]
+
+    class FakeAPI:
+        def __init__(self, lab_name: str) -> None:
+            pass
+
+        def int_query_telemetry(self, **kwargs) -> list[dict]:
+            calls.append(kwargs)
+            return rows
+
+    monkeypatch.setattr(telemetry_server, "get_lab_name", lambda: "gateway_session")
+    monkeypatch.setattr(telemetry_server, "KatharaTelemetryAPI", FakeAPI)
+
+    result = telemetry_server.int_query_telemetry(
+        "-180", view="delivery", egress_switch="gateway_1"
+    )
+    assert result == {
+        "switch": "gateway_1",
+        "egress_port": None,
+        "with_sink": 45,
+        "ended_here": 9,
+        "ports": [
+            {key: row[key] for key in row if key not in ("switch", "switch_id")}
+            for row in rows
+        ],
+    }
+    assert calls[0]["summary"] is True
+    assert calls[0]["egress_switch"] == "gateway_1"
+    assert calls[0]["path_switch_id"] is None
+
+    one_port = telemetry_server.int_query_telemetry(
+        "-180", view="delivery", path_switch_id=1, egress_port=3
+    )
+    assert (one_port["switch"], one_port["with_sink"], one_port["ended_here"]) == (
+        1,
+        5,
+        9,
+    )
+    assert [row["egress_port"] for row in one_port["ports"]] == [3]
+    assert calls[1]["path_switch_id"] == 1
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"view": "delivery"}, {"egress_port": 3, "egress_switch": "gateway_1"}],
+)
+def test_int_delivery_view_rejects_unscoped_queries(monkeypatch, kwargs) -> None:
+    class FakeAPI:
+        def __init__(self, lab_name: str) -> None:
+            pass
+
+        def int_query_telemetry(self, **kwargs) -> list[dict]:
+            raise AssertionError("an unscoped delivery query reached the collector")
+
+    monkeypatch.setattr(telemetry_server, "get_lab_name", lambda: "gateway_session")
+    monkeypatch.setattr(telemetry_server, "KatharaTelemetryAPI", FakeAPI)
+    with pytest.raises(ValueError):
+        telemetry_server.int_query_telemetry("-180", **kwargs)
+
+
 def _recording_api(monkeypatch) -> tuple[KatharaBMv2API, list[tuple[str, str]]]:
     api = KatharaBMv2API.__new__(KatharaBMv2API)
     calls: list[tuple[str, str]] = []
@@ -154,6 +229,7 @@ def test_p4rt_exec_runs_read_only_queries(monkeypatch) -> None:
         "read @/tmp/args",
         "read --switch 'leaf_1;id'",
         "read-table --switch leaf_1",
+        "read --switch 'leaf_1",
     ],
 )
 def test_p4rt_exec_rejects_writes_and_overrides(monkeypatch, args: str) -> None:
