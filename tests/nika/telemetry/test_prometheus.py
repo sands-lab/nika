@@ -226,9 +226,9 @@ def test_parse_frr_bgp_summary() -> None:
     assert by_peer["10.0.0.9"]["up"] == 0
 
 
-def test_collector_relabels_p4_switch_onto_node() -> None:
+def test_collector_relabels_switch_series_onto_node() -> None:
     files = prometheus.collector_files({"fabric_mgr": "172.28.0.5"})
     config = json.loads(files[prometheus.PROMETHEUS_CONFIG])
     relabel = config["scrape_configs"][0]["metric_relabel_configs"]
     assert relabel[0]["target_label"] == "node"
-    assert relabel[0]["regex"] == "p4_.+;(.+)"
+    assert relabel[0]["regex"] == "(?:p4|int)_.+;(.+)"

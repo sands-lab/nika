@@ -29,7 +29,11 @@ def prometheus_query(
     conntrack (``node_nf_conntrack_*``), and ARP (``node_arp_*``). OVS
     switches export OpenFlow port counters (``openflow_port_*``). P4 switches
     export pipeline counters (``p4_ingress_*``, ``p4_egress_*``) labelled
-    with the BMv2 node. SR Linux nodes export interface counters
+    with the BMv2 node. On p4_dc_gateway, INT metrics summarize received
+    packet traces: ``int_hop_latency_nanoseconds`` and
+    ``int_queue_occupancy_packets`` histograms by node and egress ``port``,
+    and per-leaf ``int_traces_total``, ``int_complete_traces_total``,
+    ``int_m_flag_traces_total``, and ``int_e_flag_traces_total``. SR Linux nodes export interface counters
     (``srl_interface_*``). SONiC nodes export port state and counters
     (``sonic_interface_up``, ``sonic_interface_{in,out}_{octets,packets,
     errors,discards}``) labelled with the ``EthernetN`` port, plus

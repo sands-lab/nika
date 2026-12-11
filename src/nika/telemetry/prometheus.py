@@ -12,7 +12,8 @@ read-only, so the ``tcp_l3mdev_accept`` sysctl is not an option.)
 OVS switches have no node_exporter. They serve OpenFlow port counters from a
 small Python exporter bound to the management address. P4 fabric managers that
 already run node_exporter also write pipeline counters as a textfile that
-node_exporter scrapes; PromQL keeps those series under the switch name.
+node_exporter scrapes, and INT collectors write INT hop and trace metrics the
+same way; PromQL keeps those series under the switch name.
 XRd routers scrape ``xr_cli`` interface counters the same way. RouterOS
 counters are scraped from the collector over SSH.
 
@@ -548,7 +549,7 @@ def node_job(targets: dict[str, str]) -> dict[str, Any]:
         "metric_relabel_configs": [
             {
                 "source_labels": ["__name__", "switch"],
-                "regex": "p4_.+;(.+)",
+                "regex": "(?:p4|int)_.+;(.+)",
                 "target_label": "node",
                 "replacement": "$1",
             }
@@ -562,8 +563,8 @@ def collector_files(
     """Prometheus config scraping each device, labelled ``node`` with its name.
 
     Not ``device``: node_exporter already uses that label for interface names.
-    P4 series carry ``switch``; relabel copies it onto ``node`` so queries use
-    the BMv2 name. RouterOS series are scraped from a collector-side exporter.
+    P4 counter and INT series carry ``switch``; relabel copies it onto ``node``
+    so queries use the BMv2 name. RouterOS series are scraped from a collector-side exporter.
     """
     from nika.telemetry import routeros
 

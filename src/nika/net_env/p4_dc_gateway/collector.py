@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect JSON INT-MX hop reports over UDP and preserve observed traces."""
+"""Collect JSON INT-MD packet traces over UDP and keep bounded history."""
 
 from __future__ import annotations
 
@@ -9,21 +9,15 @@ import mmap
 import shutil
 import socket
 import time
-from collections import OrderedDict
 from itertools import islice
 from pathlib import Path
 
-# Bound in-flight state and the on-disk window so flood-rate INT cannot OOM the
-# 256 MiB collector cgroup (JSONL page cache counts toward the limit).
-MAX_TRACES = 4096
+# Bound traces and the on-disk window so flood-rate INT cannot OOM the 256 MiB
+# collector cgroup (JSONL page cache counts toward the limit).
 MAX_HOPS = 32
+MAX_DATAGRAM = 8192
 MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 KEEP_OUTPUT_BYTES = 16 * 1024 * 1024
-# Hop reports travel as separate datagrams and can arrive after the sink's
-# report, so a trace keeps accepting hops for this long after it completes.
-LATE_HOP_SECONDS = 10.0
-
-TraceKey = tuple[str, str]
 
 
 # Each file holds one ten-second interval. The largest gateway topology has
@@ -35,15 +29,14 @@ MAX_PORTS = 512
 
 class PortStats:
     def __init__(self):
-        self.count = self.ce = self.marked = self.latency_sum = self.depth_sum = 0
+        self.count = self.ce = self.latency_sum = self.depth_sum = 0
         self.depth_min = self.latency_min = None
         self.depth_max = self.latency_max = 0
-        self.histogram = [0] * 49  # BMv2 latency in microseconds (bit<48>)
+        self.histogram = [0] * 49  # by microseconds of hop latency
 
-    def observe(self, latency, depth, ce, marked):
+    def observe(self, latency, depth, ce):
         self.count += 1
         self.ce += ce
-        self.marked += marked
         self.latency_sum += latency
         self.depth_sum += depth
         self.latency_min = (
@@ -63,7 +56,6 @@ class PortStats:
         return dict(
             report_count=self.count,
             ce_reports=self.ce,
-            ecn_marks=self.marked,
             hop_latency_min=self.latency_min,
             hop_latency_avg=self.latency_sum / self.count,
             hop_latency_max=self.latency_max,
@@ -79,7 +71,6 @@ class History:
         self.directory = directory
         self.bucket = None
         self.ports = {}
-        self.paths = {}
         self.last_write = None
         self.dirty = False
 
@@ -88,37 +79,19 @@ class History:
         if bucket != self.bucket:
             self.flush()
             self.ports.clear()
-            self.paths.clear()
             self.bucket = bucket
 
-    def record_path(self, sequence):
-        delivered = any(hop["sink"] for hop in sequence)
-        hops = sequence if delivered else sequence[-1:]
-        for key in {
-            (hop["switch_id"], hop["switch"], hop["egress_port"], hop["dst"])
-            for hop in hops
-        }:
-            if key not in self.paths:
-                # Cover 16 service destinations per port on the largest topology.
-                if len(self.paths) >= MAX_PORTS * 16:
-                    continue
-                self.paths[key] = [0, 0]
-            self.paths[key][0 if delivered else 1] += 1
-            self.dirty = True
-
-    def observe(self, hop, second):
+    def observe(self, trace, second):
         self.advance(second)
-        key = hop["switch_id"], hop["switch"], hop["egress_port"]
-        if key not in self.ports:
-            if len(self.ports) >= MAX_PORTS:
-                return
-            self.ports[key] = PortStats()
-        self.ports[key].observe(
-            hop["hop_latency"],
-            hop["queue_occupancy"],
-            hop["ecn"] == 3,
-            hop.get("ecn_marked", False),
-        )
+        for hop in trace["hop_sequence"]:
+            key = hop["switch_id"], hop["switch"], hop["egress_port"]
+            if key not in self.ports:
+                if len(self.ports) >= MAX_PORTS:
+                    continue
+                self.ports[key] = PortStats()
+            self.ports[key].observe(
+                hop["hop_latency"], hop["queue_occupancy"], trace["ecn"] == 3
+            )
         self.dirty = True
         if second != self.last_write:
             self.flush()
@@ -142,14 +115,135 @@ class History:
                 )
                 handle.write(json.dumps(row, separators=(",", ":")) + "\n")
         tmp.replace(slot)
-        path_slot = slot.with_suffix(".paths")
-        with tmp.open("w") as handle:
-            json.dump(
-                [start, [[*key, *counts] for key, counts in self.paths.items()]],
-                handle,
-                separators=(",", ":"),
-            )
-        tmp.replace(path_slot)
+        self.dirty = False
+
+
+# Prometheus histogram bounds. BMv2 hop latency ranges from about 0.1 ms to a
+# few hundred milliseconds; the virtual queue holds at most 64 packets.
+LATENCY_BOUNDS_NS = (
+    100_000,
+    250_000,
+    500_000,
+    1_000_000,
+    2_500_000,
+    5_000_000,
+    10_000_000,
+    25_000_000,
+    50_000_000,
+    100_000_000,
+    250_000_000,
+)
+QUEUE_BOUNDS = (0, 1, 2, 4, 8, 16, 32, 64)
+
+
+class Histogram:
+    def __init__(self, bounds):
+        self.bounds = bounds
+        self.buckets = [0] * len(bounds)
+        self.count = self.total = 0
+
+    def observe(self, value):
+        self.count += 1
+        self.total += value
+        for index, bound in enumerate(self.bounds):
+            if value <= bound:
+                self.buckets[index] += 1
+                break
+
+    def lines(self, name, labels):
+        cumulative = 0
+        for bound, count in zip(self.bounds, self.buckets):
+            cumulative += count
+            yield f'{name}_bucket{{{labels},le="{bound}"}} {cumulative}'
+        yield f'{name}_bucket{{{labels},le="+Inf"}} {self.count}'
+        yield f"{name}_sum{{{labels}}} {self.total}"
+        yield f"{name}_count{{{labels}}} {self.count}"
+
+
+def _label(value):
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+
+
+class Metrics:
+    """Cumulative per-port hop and per-sink trace counters in Prometheus text."""
+
+    TRACES = (
+        ("int_traces_total", "INT packet traces exported by the sink switch."),
+        (
+            "int_complete_traces_total",
+            "INT traces in which every switch added its hop metadata.",
+        ),
+        (
+            "int_m_flag_traces_total",
+            "INT traces with the M flag: a switch had no INT MTU room for its hop.",
+        ),
+        (
+            "int_e_flag_traces_total",
+            "INT traces with the E flag: the hop budget ran out before a switch.",
+        ),
+    )
+
+    def __init__(self, path):
+        self.path = path
+        self.ports = {}
+        self.sinks = {}
+        self.dirty = True
+
+    def observe(self, trace, sink):
+        self.dirty = True
+        for hop in trace["hop_sequence"]:
+            key = hop["switch"], hop["egress_port"]
+            if key not in self.ports:
+                if len(self.ports) >= MAX_PORTS:
+                    continue
+                self.ports[key] = (
+                    Histogram(LATENCY_BOUNDS_NS),
+                    Histogram(QUEUE_BOUNDS),
+                )
+            latency, queue = self.ports[key]
+            latency.observe(hop["hop_latency"])
+            queue.observe(hop["queue_occupancy"])
+        if sink not in self.sinks:
+            if len(self.sinks) >= MAX_PORTS:
+                return
+            self.sinks[sink] = [0, 0, 0, 0]
+        counts = self.sinks[sink]
+        counts[0] += 1
+        counts[1] += trace["trace_complete"]
+        counts[2] += trace["m"]
+        counts[3] += trace["e"]
+
+    def text(self):
+        lines = []
+        for index, (name, help_text) in enumerate(self.TRACES):
+            lines += [f"# HELP {name} {help_text}", f"# TYPE {name} counter"]
+            for sink, counts in sorted(self.sinks.items()):
+                lines.append(f'{name}{{switch="{_label(sink)}"}} {counts[index]}')
+        for position, name, help_text in (
+            (
+                0,
+                "int_hop_latency_nanoseconds",
+                "INT hop latency reported by a switch, by egress port.",
+            ),
+            (
+                1,
+                "int_queue_occupancy_packets",
+                "INT queue occupancy reported by a switch, by egress port.",
+            ),
+        ):
+            lines += [f"# HELP {name} {help_text}", f"# TYPE {name} histogram"]
+            for (switch, port), histograms in sorted(self.ports.items()):
+                labels = f'switch="{_label(switch)}",port="{port}"'
+                lines += histograms[position].lines(name, labels)
+        return "\n".join(lines) + "\n"
+
+    def write(self):
+        """Replace the textfile atomically; node_exporter reads only ``*.prom``."""
+        if not self.dirty:
+            return
+        tmp = self.path.with_name(f".{self.path.name}.tmp")
+        tmp.write_text(self.text())
+        tmp.replace(self.path)
         self.dirty = False
 
 
@@ -161,39 +255,16 @@ def retained_buckets(start, end):
 
 
 def path_rows(directory, start, end, switch):
-    """Count finalized paths on a switch given by P4Runtime ID (int) or name (str)."""
-    # Each path belongs to the bucket in which the collector finalized its trace.
-    field = 0 if isinstance(switch, int) else 1
+    """Count traces per egress port of a switch given by P4Runtime ID or name."""
+    field = "switch_id" if isinstance(switch, int) else "switch"
     ports = {}
-    for bucket in retained_buckets(start, end):
-        path = directory / f"int-history-{bucket % HISTORY_SLOTS}.paths"
-        try:
-            with path.open() as handle:
-                timestamp, rows = json.load(handle)
-        except FileNotFoundError:
-            continue
-        if timestamp != bucket * BUCKET_SECONDS * 10**9:
-            continue
-        for row in rows:
-            if row[field] != switch:
-                continue
-            sid, name, port, dst, with_sink, ended_here = row
-            if port not in ports:
-                ports[port] = [sid, name, 0, 0, set()]
-            counts = ports[port]
-            counts[2] += with_sink
-            counts[3] += ended_here
-            if ended_here:
-                counts[4].add(dst)
-    for port, (sid, name, with_sink, ended_here, destinations) in sorted(ports.items()):
-        yield dict(
-            switch_id=sid,
-            switch=name,
-            egress_port=port,
-            with_sink=with_sink,
-            ended_here=ended_here,
-            ended_here_destinations=len(destinations),
-        )
+    for row in history_rows(directory, start, end):
+        if row[field] == switch:
+            key = row["egress_port"]
+            counts = ports.setdefault(key, [row["switch_id"], row["switch"], 0])
+            counts[2] += row["report_count"]
+    for port, (sid, name, count) in sorted(ports.items()):
+        yield dict(switch_id=sid, switch=name, egress_port=port, with_sink=count)
 
 
 def history_rows(directory, start, end):
@@ -211,11 +282,9 @@ def history_rows(directory, start, end):
 
 
 def trace_rows(output, start, end, filters):
-    """Scan newest updates first. Atomic compaction keeps the opened inode stable."""
+    """Scan newest traces first. Atomic compaction keeps the opened inode stable."""
     if not output.exists():
         return
-    now = time.time_ns()
-    newer_snapshot = set()
     with output.open("rb") as handle:
         size = handle.seek(0, 2)
         if not size:
@@ -231,20 +300,7 @@ def trace_rows(output, start, end, filters):
                 except ValueError:
                     # A collector restart can leave a torn append in the log.
                     continue
-                key = row["flow_id"], row["packet_id"]
-                # A one-hop snapshot starts a trace. Older rows with this
-                # key belong to a previous use of the same IPv4 packet ID.
-                superseded = key in newer_snapshot
-                if len(row["hop_sequence"]) == 1:
-                    newer_snapshot.discard(key)
-                else:
-                    newer_snapshot.add(key)
-                if superseded:
-                    continue
-                ts = row["packet_timestamp"]
-                if not start <= ts <= end:
-                    continue
-                if not row["trace_complete"] and now - ts < 2_000_000_000:
+                if not start <= row["packet_timestamp"] <= end:
                     continue
                 if all(str(row.get(k)) == str(v) for k, v in filters.items()):
                     yield row
@@ -279,78 +335,78 @@ def compact_output(path: Path, max_bytes: int, keep_bytes: int) -> None:
     tmp.replace(path)
 
 
-def _record(key: TraceKey, sequence: list[dict]) -> dict:
-    latest = sequence[-1]
-    sink_seen = any(bool(item.get("sink")) for item in sequence)
-    return {
-        "flow_id": key[0],
-        "packet_id": key[1],
-        "packet_timestamp": latest.get("packet_timestamp"),
-        "src": latest.get("src"),
-        "dst": latest.get("dst"),
-        "protocol": latest.get("protocol"),
-        "src_port": latest.get("src_port"),
-        "dst_port": latest.get("dst_port"),
-        "hop_sequence": list(sequence),
-        "sink_seen": sink_seen,
-        "trace_complete": sink_seen,
-    }
-
-
-class TraceBuffer:
-    """Merge late reports and count a path once when its trace leaves the buffer."""
-
-    def __init__(
-        self,
-        on_finalized,
-        max_traces=MAX_TRACES,
-        max_hops=MAX_HOPS,
-        max_buffered_hops=3 * MAX_TRACES,
+def validate(trace):
+    """Return the trace as a log record, or None when a field is malformed."""
+    if not isinstance(trace, dict) or not all(
+        isinstance(trace.get(field), str) and len(trace[field]) <= limit
+        for field, limit in (
+            ("flow_id", 16),
+            ("packet_id", 5),
+            ("src", 15),
+            ("dst", 15),
+        )
     ):
-        self.traces: OrderedDict[TraceKey, list[dict]] = OrderedDict()
-        self.deadlines: OrderedDict[TraceKey, float] = OrderedDict()
-        self.buffered_hops = 0
-        self.on_finalized = on_finalized
-        self.max_traces = max_traces
-        self.max_hops = max_hops
-        self.max_buffered_hops = max_buffered_hops
-
-    def finalize(self, key):
-        sequence = self.traces.pop(key)
-        self.deadlines.pop(key)
-        self.buffered_hops -= len(sequence)
-        self.on_finalized(sequence)
-
-    def expire(self, now):
-        while self.deadlines:
-            key, deadline = next(iter(self.deadlines.items()))
-            if now <= deadline:
-                break
-            self.finalize(key)
-
-    def append(self, hop, now):
-        self.expire(now)
-        key = hop["flow_id"], hop["packet_id"]
-        if key not in self.traces:
-            self.traces[key] = []
-            self.deadlines[key] = now + LATE_HOP_SECONDS
-        self.traces.move_to_end(key)
-        sequence = self.traces[key]
-        if hop["sink"] and not any(item["sink"] for item in sequence):
-            self.deadlines[key] = now + LATE_HOP_SECONDS
-            self.deadlines.move_to_end(key)
-        sequence.append(hop)
-        self.buffered_hops += 1
-        sequence.sort(key=lambda item: item["packet_timestamp"])
-        record = _record(key, sequence)
-        if len(sequence) >= self.max_hops:
-            self.finalize(key)
-        while (
-            len(self.traces) > self.max_traces
-            or self.buffered_hops > self.max_buffered_hops
+        return None
+    if not all(
+        type(trace.get(field)) is int and 0 <= trace[field] <= maximum
+        for field, maximum in (
+            ("protocol", 255),
+            ("src_port", 65535),
+            ("dst_port", 65535),
+            ("ecn", 3),
+            ("m", 1),
+            ("e", 1),
+            ("packet_timestamp", 2**63 - 1),
+        )
+    ):
+        return None
+    hops = trace.get("hop_sequence")
+    if not isinstance(hops, list) or len(hops) > MAX_HOPS:
+        return None
+    for hop in hops:
+        if (
+            not isinstance(hop, dict)
+            or not isinstance(hop.get("switch"), str)
+            or len(hop["switch"]) > 32
+            or type(hop.get("sink")) is not bool
+            or not all(
+                type(hop.get(field)) is int and 0 <= hop[field] <= maximum
+                for field, maximum in (
+                    ("switch_id", 2**32 - 1),
+                    ("ingress_port", 511),
+                    ("egress_port", 511),
+                    ("hop_latency", 2**32 - 1),
+                    ("queue_occupancy", 64),
+                )
+            )
         ):
-            self.finalize(next(iter(self.traces)))
-        return record
+            return None
+    fields = ("flow_id", "packet_id", "packet_timestamp", "src", "dst", "protocol")
+    record = {field: trace[field] for field in fields}
+    record.update(
+        src_port=trace["src_port"],
+        dst_port=trace["dst_port"],
+        ecn=trace["ecn"],
+        m=trace["m"],
+        e=trace["e"],
+        hop_sequence=[
+            {
+                field: hop[field]
+                for field in (
+                    "switch_id",
+                    "switch",
+                    "ingress_port",
+                    "egress_port",
+                    "hop_latency",
+                    "queue_occupancy",
+                    "sink",
+                )
+            }
+            for hop in hops
+        ],
+        trace_complete=not (trace["m"] or trace["e"]),
+    )
+    return record
 
 
 def main() -> None:
@@ -368,6 +424,7 @@ def main() -> None:
     parser.add_argument("--path-switch-id", type=int)
     parser.add_argument("--path-switch")
     parser.add_argument("--filters", type=json.loads)
+    parser.add_argument("--metrics", help="Prometheus textfile to keep up to date")
     args = parser.parse_args()
     output = Path(args.output)
     if args.page:
@@ -384,51 +441,44 @@ def main() -> None:
         return
     history = History(output.parent)
     output.parent.mkdir(parents=True, exist_ok=True)
-    traces = TraceBuffer(history.record_path)
+    metrics = None
+    if args.metrics:
+        metrics = Metrics(Path(args.metrics))
+        metrics.path.parent.mkdir(parents=True, exist_ok=True)
+        metrics.write()
+    last_metrics = int(time.time())
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((args.listen, args.port))
     sock.settimeout(1.0)
     while True:
         try:
-            raw, _peer = sock.recvfrom(1025)
+            raw, _peer = sock.recvfrom(MAX_DATAGRAM + 1)
         except socket.timeout:
             history.advance(int(time.time()))
-            traces.expire(time.monotonic())
             history.flush()
+            if metrics:
+                metrics.write()
             continue
-        if len(raw) > 1024:
+        if len(raw) > MAX_DATAGRAM:
             continue
         try:
-            hop = json.loads(raw)
-            if not isinstance(hop, dict) or not all(
-                isinstance(hop.get(field), str) for field in ("flow_id", "packet_id")
-            ):
-                continue
-            if (
-                not isinstance(hop.get("dst"), str)
-                or len(hop["dst"]) > 15
-                or not isinstance(hop.get("switch"), str)
-                or len(hop["switch"]) > 32
-                or type(hop.get("ecn_marked", False)) is not bool
-                or type(hop.get("sink")) is not bool
-            ):
-                continue
-            if not all(
-                type(hop.get(field)) is int and 0 <= hop[field] <= maximum
-                for field, maximum in (
-                    ("hop_latency", ((1 << 48) - 1) * 1000),
-                    ("queue_occupancy", 64),
-                    ("switch_id", 65535),
-                    ("egress_port", 511),
-                    ("ecn", 3),
-                    ("packet_timestamp", 2**63 - 1),
-                )
-            ):
-                continue
+            trace = json.loads(raw)
+            record = validate(trace)
         except (ValueError, TypeError, RecursionError):
             continue
-        history.observe(hop, int(time.time()))
-        record = traces.append(hop, time.monotonic())
+        if record is None:
+            continue
+        # The sink names itself even when it set E and added no hop.
+        sink = trace.get("sink_switch")
+        if not isinstance(sink, str) or len(sink) > 32:
+            sink = ""
+        now = int(time.time())
+        history.observe(record, now)
+        if metrics:
+            metrics.observe(record, sink)
+            if now != last_metrics:
+                metrics.write()
+                last_metrics = now
         with output.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, separators=(",", ":")) + "\n")
         compact_output(output, MAX_OUTPUT_BYTES, KEEP_OUTPUT_BYTES)

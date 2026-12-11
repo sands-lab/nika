@@ -28,15 +28,15 @@ def int_query_telemetry(
     view: Literal["traces", "delivery"] = "traces",
     egress_port: int | None = None,
 ) -> dict:
-    """Return a bounded page of INT-MX traces, newest page first.
+    """Return a bounded page of INT-MD packet traces, newest page first.
 
     Set summary=true to query ten-second per-port statistics over the last 15 minutes.
-    Summaries group received reports in whole buckets overlapping the requested interval.
-    Add egress_switch (switch name) or path_switch_id to summarize finalized
-    traces per egress port on that switch.
+    Summaries group received traces in whole buckets overlapping the requested interval.
+    Add egress_switch (switch name) or path_switch_id to count traces per
+    egress port on that switch.
     Follow next_offset with fixed absolute time bounds, mode and filters.
     Set view="delivery" with egress_switch or path_switch_id, and optionally
-    egress_port, to total those finalized-trace counts over every flow in one response.
+    egress_port, to total those per-port trace counts over every flow in one response.
     """
     api = KatharaTelemetryAPI(lab_name=get_lab_name())
     if view == "delivery":
@@ -69,7 +69,6 @@ def int_query_telemetry(
             "switch": path_switch_id if egress_switch is None else egress_switch,
             "egress_port": egress_port,
             "with_sink": sum(row["with_sink"] for row in ports),
-            "ended_here": sum(row["ended_here"] for row in ports),
             "ports": ports,
         }
     if egress_port is not None:
@@ -110,7 +109,8 @@ def int_query_telemetry(
                         "packet_id",
                         "src",
                         "dst",
-                        "sink_seen",
+                        "m",
+                        "e",
                         "trace_complete",
                     )
                 },
