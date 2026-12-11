@@ -26,6 +26,8 @@ from tests.benchmark.trial_helpers import ROW_A
 
 pytestmark = pytest.mark.unit
 
+AGENT_SESSION_ID = "20260101-120000-a-c0ffee"
+
 
 def _write_jsonl(path: Path, events: list[dict]) -> None:
     path.write_text(
@@ -687,6 +689,7 @@ def _run_case_with_failing_agent(tmp_path: Path, agent_effect) -> Path:
                 (),
                 {
                     "update_session": lambda self, key, value: None,
+                    "resolve_agent_session_id": lambda self: AGENT_SESSION_ID,
                     "task_description": "Diagnose the network.",
                 },
             )(),

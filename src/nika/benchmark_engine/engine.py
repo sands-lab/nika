@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+from contextlib import nullcontext
 from pathlib import Path
 
 from nika.config import BENCHMARK_VERSION
 from nika.firecracker.trial import active_trial_lab
 from nika.mcp.gateway.lifecycle import SANDBOX_GATEWAY_AGENT_HOST, GatewayLeases
 from nika.net_env.net_env_pool import scenario_requires_topo_size
+from nika.benchmark_engine import is_engine_server
 from nika.benchmark_engine.host import engine_host_info
 from nika.benchmark_engine.protocol import (
     API_VERSIONS,
@@ -32,8 +34,9 @@ from nika.benchmark_engine.protocol import (
     TrialRequest,
 )
 from nika.utils.logger import bind_session_dir
-from nika.utils.session import Session
+from nika.utils.session import Session, frontend_trial_record
 from nika.validation.presence import (
+    PresenceWatch,
     anomaly_expected,
     bound_injected_problem,
     log_presence_check,
@@ -53,6 +56,37 @@ ENV_ENGINE_COMMIT = "NIKA_ENGINE_COMMIT"
 # Task-row keys forwarded to ``start_net_env`` as deployment parameters.
 _DEPLOY_KEYS = ("topo", "igp", "bgp_mode", "rpki", "backend", "device_profile")
 
+# Session-document keys that describe the network as built; ``start_trial``
+# reports them in ``TrialHandle.environment``. ``validation_<verifier>`` file
+# names are added separately, except the fault check's.
+_ENVIRONMENT_KEYS = (
+    "lab_name",
+    "backend",
+    "scenario_params",
+    "topology_file",
+    "runtime_workdir",
+    "resource_metrics",
+    "metadata",
+)
+_FAULT_VALIDATION_KEY = "validation_failure_effect"
+
+
+def trial_environment(session_meta: dict) -> dict:
+    """The deployed network of a trial, from its session document."""
+    environment = {
+        key: session_meta[key]
+        for key in _ENVIRONMENT_KEYS
+        if session_meta.get(key) is not None
+    }
+    environment.update(
+        (key, value)
+        for key, value in session_meta.items()
+        if key.startswith("validation_")
+        and key != _FAULT_VALIDATION_KEY
+        and value is not None
+    )
+    return environment
+
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -66,6 +100,8 @@ class BenchmarkEngine:
         # Started trials: the request ``begin`` prepares, and whether the
         # environment came up with its failure already injected.
         self._started: dict[str, tuple[TrialRequest, bool]] = {}
+        # Fault-presence reads after the agent starts, by trial.
+        self._presence: dict[str, PresenceWatch] = {}
 
     def describe(self, release: str | None = None) -> EngineDescription:
         """Describe *release*; this engine serves every release NIKA ships."""
@@ -87,6 +123,7 @@ class BenchmarkEngine:
                 for meta in release.splits.values()
             },
             host=engine_host_info(),
+            presence_checks=is_engine_server(),
         )
 
     def list_tasks(self, release: str, split: str) -> TaskList:
@@ -117,37 +154,43 @@ class BenchmarkEngine:
             else None
         )
         image_lab = active_trial_lab()
-        if image_lab is not None:
-            # Firecracker execution: the lab was restored from a lab image.
-            session_id = image_lab.attach(
-                session_id=request.session_id,
-                result_dir=request.result_dir,
-                session_dir=request.trial_dir,
-            )
-        else:
-            session_id = start_net_env(
-                scenario,
-                size,
-                redeploy=True,
-                result_dir=request.result_dir,
-                session_tag=request.session_tag,
-                session_id=request.session_id,
-                session_dir=request.trial_dir,
-                telemetry=task.get("telemetry"),
-                traffic=task.get("traffic"),
-                **{key: task.get(key) for key in _DEPLOY_KEYS},
-            )
+        # A frontend that drives this engine as a service writes the trial's
+        # run.json; the release's own in-process frontend keeps the session's.
+        with frontend_trial_record() if is_engine_server() else nullcontext():
+            if image_lab is not None:
+                # Firecracker execution: the lab was restored from a lab image.
+                session_id = image_lab.attach(
+                    session_id=request.session_id,
+                    result_dir=request.result_dir,
+                    session_dir=request.trial_dir,
+                )
+            else:
+                session_id = start_net_env(
+                    scenario,
+                    size,
+                    redeploy=True,
+                    result_dir=request.result_dir,
+                    session_tag=request.session_tag,
+                    session_id=request.session_id,
+                    session_dir=request.trial_dir,
+                    telemetry=task.get("telemetry"),
+                    traffic=task.get("traffic"),
+                    **{key: task.get(key) for key in _DEPLOY_KEYS},
+                )
         trial_dir = request.trial_dir
         try:
             session = Session().load_running_session(session_id=session_id)
             if request.release:
                 # Injection resolves the release's failure variants from it.
                 session.update_session("benchmark_version", request.release)
-            session.update_session(
-                "benchmark_fingerprint", benchmark_row_fingerprint(task)
-            )
+            fingerprint = benchmark_row_fingerprint(task)
+            session.update_session("benchmark_fingerprint", fingerprint)
             if trial_dir is None:
                 trial_dir = str(load_session_meta_for_close(session_id)["session_dir"])
+            agent_session_id = session.resolve_agent_session_id()
+            environment = trial_environment(
+                {k: v for k, v in session.__dict__.items() if k != "store"}
+            )
         except BaseException:
             close_session(session_id=session_id, undeploy=True, status="error")
             raise
@@ -157,6 +200,9 @@ class BenchmarkEngine:
             session_id=session_id,
             trial_dir=trial_dir,
             resources=[Resource(kind="nika_session", id=session_id)],
+            agent_session_id=agent_session_id,
+            benchmark_fingerprint=fingerprint,
+            environment=environment,
         )
 
     def begin(self, handle: TrialHandle) -> AgentTask:
@@ -165,7 +211,9 @@ class BenchmarkEngine:
         Injects the task's failure and returns once it is verified in place. A
         healthy task gets its no-fault artifacts, and a lab restored with its
         failure already injected needs nothing. Logs the post-inject fault
-        read and returns the task the agent receives.
+        read and returns the task the agent receives. As a service, it also
+        starts the during-agent read, and ``stop_trial`` reads the fault again
+        before teardown; in process, the release's frontend runs those reads.
         """
         session_id = handle.session_id
         try:
@@ -192,6 +240,8 @@ class BenchmarkEngine:
         task_description = getattr(session, "task_description", None)
         if not task_description:
             raise EngineError(f"trial {session_id} has no task description")
+        if is_engine_server():
+            self._watch_presence(handle)
         return AgentTask(task_description=task_description)
 
     def agent_endpoints(
@@ -252,6 +302,25 @@ class BenchmarkEngine:
 
         RemoteClient().mcp_detach(handle.session_id)
 
+    def _watch_presence(self, handle: TrialHandle) -> None:
+        watch = PresenceWatch(
+            handle.session_id,
+            handle.trial_path,
+            check=lambda: self.fault_check(handle),
+        )
+        if self._presence.setdefault(handle.session_id, watch) is watch:
+            watch.start()
+
+    def _finish_presence(self, handle: TrialHandle, *, read: bool) -> None:
+        """Log the remaining reads before teardown, or skip them."""
+        watch = self._presence.pop(handle.session_id, None)
+        if watch is None:
+            return
+        if read:
+            watch.finish()
+        else:
+            watch.cancel()
+
     def fault_check(self, handle: TrialHandle) -> FaultCheck:
         session_id = handle.session_id
         anomaly = anomaly_expected(handle.trial_path)
@@ -290,6 +359,17 @@ class BenchmarkEngine:
         return grade_trial(handle.trial_path, infra_evidence=infra_evidence)
 
     def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None:
+        """Read the fault's presence, then tear down the lab.
+
+        An aborted trial (interrupt or worker timeout) skips the read, so
+        cleanup finishes within the worker's grace period.
+        """
+        try:
+            self._finish_presence(handle, read=status != "aborted")
+        finally:
+            self._stop_trial(handle, status=status)
+
+    def _stop_trial(self, handle: TrialHandle, *, status: str) -> None:
         self._started.pop(handle.session_id, None)
         self._gateways.close(handle.session_id)
         close_session(

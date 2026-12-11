@@ -216,7 +216,6 @@ def engine_operations(engine: LifecycleProtocol) -> dict[str, _Operation]:
         "close_agent_endpoints": lambda a: engine.close_agent_endpoints(
             TrialHandle(**a["handle"])
         ),
-        "fault_check": lambda a: engine.fault_check(TrialHandle(**a["handle"])),
         "score": lambda a: engine.score(
             TrialHandle(**a["handle"]),
             infra_evidence=bool(a.get("infra_evidence")),

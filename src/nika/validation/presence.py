@@ -17,10 +17,11 @@ import json
 import threading
 import time
 from datetime import UTC, datetime
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from nika.utils.logger import log_event
+from nika.utils.logger import bind_session_dir, log_event
 from nika.utils.session_artifacts import json_safe
 
 DURING_AGENT_DELAY_SEC = 2.0
@@ -199,14 +200,14 @@ def presence_record(check: Any, phase: str) -> dict[str, Any]:
     }
 
 
-def _check_record(session_id: str, session_dir: Path, phase: str) -> dict[str, Any]:
+def _engine_fault_check(session_id: str, session_dir: Path) -> Any:
+    """Ask an engine without its own presence checks for one artifact read."""
     from nika.benchmark_engine import benchmark_engine
     from nika.benchmark_engine.protocol import TrialHandle
 
-    check = benchmark_engine().fault_check(
+    return benchmark_engine().fault_check(
         TrialHandle(session_id=session_id, trial_dir=str(session_dir))
     )
-    return presence_record(check, phase)
 
 
 class PresenceWatch:
@@ -214,8 +215,9 @@ class PresenceWatch:
 
     The during-agent read waits ``delay_sec``, then runs once. If the agent
     returns first, ``finish`` performs that read before cleanup. Reads are
-    only logged; they do not change the trial outcome. The engine's ``begin``
-    logs the post-inject read.
+    only logged; they do not change the trial outcome. *check* returns a
+    ``FaultCheck``; the engine passes its own, and the frontend's default asks
+    an engine that does not run these checks itself through ``fault_check``.
     """
 
     def __init__(
@@ -224,11 +226,15 @@ class PresenceWatch:
         session_dir: str | Path,
         *,
         delay_sec: float | None = None,
+        check: Callable[[], Any] | None = None,
     ) -> None:
         self.session_id = session_id
         self.session_dir = Path(session_dir)
         self.delay_sec = (
             DURING_AGENT_DELAY_SEC if delay_sec is None else float(delay_sec)
+        )
+        self._check = check or (
+            lambda: _engine_fault_check(self.session_id, self.session_dir)
         )
         self._stop = threading.Event()
         self._claim_lock = threading.Lock()
@@ -255,7 +261,10 @@ class PresenceWatch:
         if not self._claim(phase):
             return
         with self._read_lock:
-            record = _check_record(self.session_id, self.session_dir, phase)
+            record = presence_record(self._check(), phase)
+            # The timer thread, and an engine serving several trials, must
+            # write to this trial's event log.
+            bind_session_dir(self.session_dir)
             log_presence_check(record)
 
     def _during(self) -> None:
@@ -264,8 +273,10 @@ class PresenceWatch:
         self._run_phase("during_agent")
 
     def cancel(self) -> None:
-        """Stop the timer without reading artifacts."""
+        """Stop the timer and skip the reads that have not run yet."""
         self._stop.set()
+        with self._claim_lock:
+            self._done.update(("during_agent", "before_cleanup"))
 
     def finish(self) -> None:
         """Stop the timer, then read artifacts that have not been read yet."""
