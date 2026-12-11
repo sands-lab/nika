@@ -17,19 +17,10 @@ from agent.llm.endpoints import (
     ENV_OPENAI_API_KEY,
     ENV_OPENAI_BASE_URL,
 )
+from agent.runtime.contract import REASONING_EFFORT_LEVELS
 
 ENV_DSH_HOME = "DSH_HOME"
 DSH_BIN = "dsh"
-
-# Run-config values accepted by the worker; mapped before they reach dsh.
-REASONING_EFFORT_LEVELS = (
-    "none",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-)
 
 
 def resolve_dsh_model(model: str | None) -> str:

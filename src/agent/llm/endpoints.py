@@ -4,30 +4,46 @@ An agent reaches its model only through the standard client variables:
 ``OPENAI_BASE_URL`` / ``OPENAI_API_KEY`` for OpenAI-compatible providers
 (``openai``, ``deepseek``, ``custom``) and ``ANTHROPIC_*`` for Anthropic-style
 clients. The host points them at the provider, or at its model proxy, and
-holds the real keys.
+holds the real keys. The variable names are part of the runtime contract
+(:mod:`agent.runtime.contract`).
 """
 
 from __future__ import annotations
 
 import os
 
-ENV_OPENAI_API_KEY = "OPENAI_API_KEY"
-ENV_OPENAI_BASE_URL = "OPENAI_BASE_URL"
-ENV_ANTHROPIC_API_KEY = "ANTHROPIC_API_KEY"
-ENV_ANTHROPIC_AUTH_TOKEN = "ANTHROPIC_AUTH_TOKEN"
-ENV_ANTHROPIC_BASE_URL = "ANTHROPIC_BASE_URL"
-ENV_DEEPSEEK_API_KEY = "DEEPSEEK_API_KEY"
-ENV_DEEPSEEK_BASE_URL = "DEEPSEEK_BASE_URL"
-# Claude subscription token (``claude setup-token``).
-ENV_CLAUDE_CODE_OAUTH_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+from agent.runtime.contract import (
+    DEEPSEEK_ANTHROPIC_BASE_URL,
+    DEEPSEEK_OPENAI_BASE_URL,
+    ENV_ANTHROPIC_API_KEY,
+    ENV_ANTHROPIC_AUTH_TOKEN,
+    ENV_ANTHROPIC_BASE_URL,
+    ENV_CLAUDE_CODE_OAUTH_TOKEN,
+    ENV_DEEPSEEK_API_KEY,
+    ENV_DEEPSEEK_BASE_URL,
+    ENV_OPENAI_API_KEY,
+    ENV_OPENAI_BASE_URL,
+    SUPPORTED_PROVIDERS,
+    UNAUTHENTICATED_API_KEY,
+)
 
-DEEPSEEK_OPENAI_BASE_URL = "https://api.deepseek.com"
-DEEPSEEK_ANTHROPIC_BASE_URL = "https://api.deepseek.com/anthropic"
-
-# Key for unauthenticated OpenAI-compatible servers (client libraries require one).
-UNAUTHENTICATED_API_KEY = "no-key"
-
-SUPPORTED_PROVIDERS = ("openai", "anthropic", "deepseek", "custom")
+__all__ = [
+    "DEEPSEEK_ANTHROPIC_BASE_URL",
+    "DEEPSEEK_OPENAI_BASE_URL",
+    "ENV_ANTHROPIC_API_KEY",
+    "ENV_ANTHROPIC_AUTH_TOKEN",
+    "ENV_ANTHROPIC_BASE_URL",
+    "ENV_CLAUDE_CODE_OAUTH_TOKEN",
+    "ENV_DEEPSEEK_API_KEY",
+    "ENV_DEEPSEEK_BASE_URL",
+    "ENV_OPENAI_API_KEY",
+    "ENV_OPENAI_BASE_URL",
+    "SUPPORTED_PROVIDERS",
+    "UNAUTHENTICATED_API_KEY",
+    "openai_api_key",
+    "openai_base_url",
+    "require_provider",
+]
 
 
 def require_provider(provider: str | None) -> str:

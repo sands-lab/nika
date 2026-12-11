@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from agent.cli.codex.codex_worker import REASONING_EFFORT_LEVELS
+from agent.runtime.contract import REASONING_EFFORT_LEVELS
 
 
 def validate_reasoning_effort(reasoning_effort: str | None) -> str | None:

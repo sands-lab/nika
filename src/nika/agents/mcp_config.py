@@ -17,8 +17,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from agent.protocols import SUBMISSION
-from agent.runtime.contract import SESSION_HEADER, SESSION_TOKEN_HEADER
-from agent.utils.mcp_client import filter_phase_servers
+from agent.runtime.contract import (
+    SESSION_HEADER,
+    SESSION_TOKEN_HEADER,
+    filter_phase_servers,
+)
 from nika.agents.sandbox.config import (
     ENV_GATEWAY_AGENT_URL,
     ENV_GATEWAY_SERVERS,
@@ -282,7 +285,7 @@ def load_session_mcp_config(
     """Session-scoped HTTP MCP config for a client on the host.
 
     With *phase*, only that phase's servers are returned (see
-    :func:`~agent.utils.mcp_client.filter_phase_servers`).
+    :func:`~agent.runtime.contract.filter_phase_servers`).
     Set *for_agent* when the client belongs to a host-run agent.
     """
     # ISP scenarios support both lab backends, and telemetry is chosen per

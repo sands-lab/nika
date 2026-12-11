@@ -85,7 +85,7 @@ def test_sandbox_mcp_servers_use_gateway_and_session_header(tmp_path) -> None:
 def test_prepare_workspace_excludes_test_skill_by_default(
     tmp_path, monkeypatch
 ) -> None:
-    from agent.utils.skills import TEST_SKILL_NAME
+    from agent.runtime.contract import TEST_SKILL_NAME
 
     monkeypatch.delenv(TEST_INCLUDE_SKILL_ENV, raising=False)
     session_dir = tmp_path / "session"
@@ -107,7 +107,7 @@ def test_prepare_workspace_excludes_test_skill_by_default(
 def test_prepare_workspace_stages_test_skill_when_requested(
     tmp_path, monkeypatch
 ) -> None:
-    from agent.utils.skills import TEST_SKILL_NAME
+    from agent.runtime.contract import TEST_SKILL_NAME
 
     monkeypatch.setenv(TEST_INCLUDE_SKILL_ENV, "1")
     session_dir = tmp_path / "session"

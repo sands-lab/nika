@@ -7,23 +7,8 @@ from collections.abc import Iterable
 from datetime import timedelta
 from typing import Any
 
-from agent.protocols import PHASES, SUBMISSION
-from agent.runtime.contract import SUBMISSION_SERVER
+from agent.runtime.contract import filter_phase_servers
 from agent.runtime.task import current_task
-
-
-def filter_phase_servers(servers: dict, phase: str) -> dict:
-    """Keep only the MCP servers an agent may use in *phase*.
-
-    The gateway enforces phase access too, but keeping the task server out of
-    the diagnosis config also keeps the fault catalog out of the agent's tool
-    inventory, and keeps diagnosis servers out of the submission config.
-    """
-    if phase not in PHASES:
-        raise ValueError(f"phase must be one of {PHASES}, got {phase!r}")
-    if phase == SUBMISSION:
-        return {name: cfg for name, cfg in servers.items() if name == SUBMISSION_SERVER}
-    return {name: cfg for name, cfg in servers.items() if name != SUBMISSION_SERVER}
 
 
 def session_mcp_config(phase: str | None = None) -> dict[str, dict[str, Any]]:

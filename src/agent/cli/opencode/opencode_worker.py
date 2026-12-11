@@ -43,6 +43,7 @@ from agent.llm.endpoints import (
     openai_base_url,
 )
 from agent.protocols import PHASES
+from agent.runtime.contract import REASONING_EFFORT_LEVELS
 from agent.utils.loggers import (
     MessageLogger,
     PendingToolCallTracker,
@@ -57,14 +58,6 @@ OPENCODE_NOT_FOUND = "ERROR: 'opencode' not found in PATH"
 SKILLS_DEST = Path(".opencode") / "skills"
 # OpenCode's default MCP fetch timeout is 5 s; diagnosis tools need longer.
 MCP_TIMEOUT_MS = 120_000
-REASONING_EFFORT_LEVELS = (
-    "none",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-)
 
 
 class OpenCodeMaxStepsReached(Exception):

@@ -13,7 +13,7 @@ import warnings
 from typing import TYPE_CHECKING, Mapping
 
 # Standard provider credentials and endpoints (shared with agent code).
-from agent.llm.endpoints import (
+from agent.runtime.contract import (
     DEEPSEEK_ANTHROPIC_BASE_URL,
     DEEPSEEK_OPENAI_BASE_URL,
     ENV_ANTHROPIC_API_KEY,

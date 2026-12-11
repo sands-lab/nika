@@ -572,7 +572,7 @@ class E2bBackend(SandboxBackend):
         llm_provider: str | None,
         call_log: ModelCallLog | None = None,
     ) -> dict[str, str]:
-        from agent.cli.model_budget import ENV_HOST_MODEL_BUDGET
+        from agent.runtime.contract import ENV_HOST_MODEL_BUDGET
         from nika.agents.sandbox.model_proxy import start_model_proxy
 
         if not llm_provider:

@@ -2,7 +2,7 @@
 
 import os
 
-ENV_HOST_MODEL_BUDGET = "AGENT_HOST_MODEL_BUDGET"
+from agent.runtime.contract import ENV_HOST_MODEL_BUDGET
 
 
 def host_enforces_model_budget() -> bool:

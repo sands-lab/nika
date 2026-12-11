@@ -15,18 +15,15 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import BinaryIO
 
+import agent
 from agent.protocols import DIAGNOSIS, PHASES
 from agent.runtime.contract import (
     MESSAGES_FILENAME,
     RUNTIME_ENV_FILENAME,
     SESSION_TOKEN_HEADER,
-    TASK_FILENAME,
-)
-from agent.utils.skills import (
-    DEFAULT_SKILLS_ROOT,
     SKILLS_DIRNAME,
+    TASK_FILENAME,
     TEST_SKILL_NAME,
-    resolve_test_skill_dir,
 )
 from nika.agents.sandbox.constants import MANIFEST_FILENAME
 
@@ -34,6 +31,20 @@ logger = logging.getLogger(__name__)
 
 # Host-only live-test override. Never copied into the sandbox.
 TEST_INCLUDE_SKILL_ENV = "NIKA_TEST_INCLUDE_SKILL"
+
+_AGENT_PACKAGE_DIR = Path(agent.__file__).resolve().parent
+# The agent package's skill library, copied into workspaces with skills enabled.
+_SKILLS_ROOT = _AGENT_PACKAGE_DIR / "skills"
+# The live-test skill sits under tests/, outside the skill library, so a
+# workspace copy of the library never ships it.
+_TEST_SKILL_DIR = (
+    _AGENT_PACKAGE_DIR.parents[1]
+    / "tests"
+    / "agent"
+    / "fixtures"
+    / "skills"
+    / TEST_SKILL_NAME
+)
 
 # Freeze events are host-written; a sandbox copy could replace the report that
 # ``submit()`` and the evaluator read.
@@ -246,10 +257,8 @@ def prepare_workspace(
         encoding="utf-8",
     )
 
-    if enable_skills and DEFAULT_SKILLS_ROOT.is_dir():
-        shutil.copytree(
-            DEFAULT_SKILLS_ROOT, workspace / SKILLS_DIRNAME, dirs_exist_ok=True
-        )
+    if enable_skills and _SKILLS_ROOT.is_dir():
+        shutil.copytree(_SKILLS_ROOT, workspace / SKILLS_DIRNAME, dirs_exist_ok=True)
         _stage_test_skill(workspace / SKILLS_DIRNAME)
 
     return SandboxWorkspace(session_dir=session_path, workspace_dir=workspace)
@@ -271,10 +280,7 @@ def _stage_test_skill(skills_root: Path) -> None:
     (a symlink in the package), so plant into both the canonical tree and
     that copied Claude discovery path.
     """
-    if not _include_test_skill():
-        return
-    src = resolve_test_skill_dir()
-    if src is None:
+    if not _include_test_skill() or not _TEST_SKILL_DIR.is_dir():
         return
     dests = [skills_root / "skills" / TEST_SKILL_NAME]
     claude_skills = skills_root / ".claude" / "skills"
@@ -283,7 +289,7 @@ def _stage_test_skill(skills_root: Path) -> None:
     for dest in dests:
         if dest.exists():
             continue
-        shutil.copytree(src, dest)
+        shutil.copytree(_TEST_SKILL_DIR, dest)
 
 
 def trace_mirror(workspace: SandboxWorkspace) -> TraceMirror:
