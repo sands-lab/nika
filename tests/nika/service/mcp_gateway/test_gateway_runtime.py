@@ -156,6 +156,40 @@ def test_unselected_diagnosis_server_is_denied(gateway: TestClient) -> None:
     assert body["error"]["message"] == ("Access denied: diagnosis_server_not_allowed")
 
 
+def test_native_router_shell_denial_names_its_cli(gateway, tmp_path) -> None:
+    register_session(
+        "sess-a",
+        scenario_name="routeros_simple_bgp",
+        session_dir=str(tmp_path),
+        access_policy=_OPEN,
+        node_roles={"r1": "router"},
+        native_cli_nodes={"r1": "routeros_exec"},
+    )
+    transport_id = _initialize(gateway, "sess-a")
+    response = gateway.post(
+        "/mcp/kathara_base_mcp_server/mcp",
+        headers=_headers("sess-a", **{"mcp-session-id": transport_id}),
+        json=_rpc(
+            {
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "exec_shell",
+                    "arguments": {"host_name": "r1", "command": "ip route"},
+                },
+            }
+        ),
+    )
+    message = _result(response)["error"]["message"]
+    assert message.startswith("Access denied: native_cli_required. r1 ")
+    assert "Use routeros_exec with router_name='r1'." in message
+    calls = [
+        json.loads(line)
+        for line in (tmp_path / "tool_calls.jsonl").read_text().splitlines()
+    ]
+    assert calls[-1]["denied"] == "native_cli_required"
+
+
 def test_unknown_session_is_an_error_not_an_empty_tool_list(
     gateway: TestClient,
 ) -> None:

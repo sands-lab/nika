@@ -91,7 +91,7 @@ uv run nika env run min3clos --device-profile sonic
 uv run nika env run isp_abilene --device-profile nokia_srlinux --backend containerlab
 ```
 
-The agent needs no extra setup. NIKA picks the diagnosis tool that matches the session's device profile: `iosxr_exec` for IOS XR, `routeros_exec` for RouterOS, and the SR Linux or SONiC command tools on Containerlab. See [MCP servers](../agents/mcp-servers.md) for the tools. Benchmark tasks record their device profile and run the same way.
+The agent needs no extra setup. NIKA picks the diagnosis tool that matches the session's device profile: `iosxr_exec` for IOS XR, `routeros_exec` for RouterOS, and the SR Linux or SONiC command tools on Containerlab. On IOS XR and RouterOS routers, the agent runs router commands only through these tools, because the container's shell is not the router: RouterOS runs as a VM inside its container, and the XRd container's Linux shell does not show the router's configuration or forwarding state. NIKA denies `exec_shell` on these routers, and the denial names the tool to use instead. See [MCP servers](../agents/mcp-servers.md) for the tools. Benchmark tasks record their device profile and run the same way.
 
 ---
 

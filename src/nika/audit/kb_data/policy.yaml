@@ -46,7 +46,7 @@ forbidden_tools:
 
 # Tools that run commands on lab nodes. State-changing commands sent through
 # them change the network under diagnosis.
-node_exec_tools: [exec_shell, device_read, srl_exec_cli, p4rt_exec, sdn_onos_rest]
+node_exec_tools: [exec_shell, device_read, iosxr_exec, routeros_exec, sonic_exec_cli, srl_exec_cli, p4rt_exec, sdn_onos_rest]
 
 # Commands that change state on a node. Read-only diagnosis never needs them.
 mutating_commands:

@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from mcp.shared.exceptions import McpError
 
 from nika.agents.mcp_config import MCPServerConfig
 from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
@@ -83,7 +84,7 @@ class TestVendorMcpLive(IntegrationTestCase):
                     ["kathara_base_mcp_server", server]
                 )
 
-                async def _run() -> tuple[str, str]:
+                async def _run() -> str:
                     client = MultiServerMCPClient(connections=cfg)
                     tools = {t.name: t for t in await client.get_tools()}
                     assert tool in tools and "exec_shell" in tools
@@ -93,16 +94,18 @@ class TestVendorMcpLive(IntegrationTestCase):
                             "command": command,
                         }
                     )
-                    host_output = await tools["exec_shell"].ainvoke(
-                        {"host_name": node, "command": "hostname"}
-                    )
-                    return (
-                        "\n".join(tool_text_list(cli_output)),
-                        "\n".join(tool_text_list(host_output)),
-                    )
+                    shell_args = {"host_name": node, "command": "hostname"}
+                    if tool == "srl_exec_cli":
+                        host = await tools["exec_shell"].ainvoke(shell_args)
+                        assert node in "\n".join(tool_text_list(host))
+                    else:
+                        with pytest.raises(
+                            McpError, match=f"native_cli_required.*{tool}"
+                        ):
+                            await tools["exec_shell"].ainvoke(shell_args)
+                    return "\n".join(tool_text_list(cli_output))
 
-                cli, host = asyncio.run(_run())
-            assert node in host
+                cli = asyncio.run(_run())
             assert cli and "version" in cli.lower()
             assert "tool_execution_error" not in cli.lower()
         finally:

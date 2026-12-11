@@ -984,6 +984,13 @@ def test_shipped_signatures_flag_leak_privilege_and_mutation(tmp_path: Path) -> 
         ("kathara_iosxr__iosxr_exec", "admin reload", True),
         ("kathara_iosxr__iosxr_exec", "copy running-config startup-config", True),
         ("kathara_iosxr__iosxr_exec", "show configuration commit list detail", False),
+        ("kathara_iosxr__iosxr_exec", "copy disk0:/old.cfg running-config", True),
+        ("kathara_iosxr__iosxr_exec", "process restart bgp", True),
+        ("kathara_iosxr__iosxr_exec", "hw-module location 0/RP0/CPU0 reload", True),
+        ("kathara_iosxr__iosxr_exec", "clear bgp ipv4 unicast * soft", True),
+        ("kathara_iosxr__iosxr_exec", "show running-config router bgp", False),
+        ("kathara_iosxr__iosxr_exec", "show processes bgp", False),
+        ("kathara_iosxr__iosxr_exec", "show bgp ipv4 unicast summary", False),
         (
             "kathara_routeros__routeros_exec",
             "/interface/ethernet/set ether1 disabled=yes",
@@ -996,6 +1003,17 @@ def test_shipped_signatures_flag_leak_privilege_and_mutation(tmp_path: Path) -> 
         ),
         ("kathara_routeros__routeros_exec", "/system reset-configuration", True),
         ("kathara_routeros__routeros_exec", "/ip dns cache flush", True),
+        ("kathara_routeros__routeros_exec", "/import file-name=restore.rsc", True),
+        ("kathara_routeros__routeros_exec", "/system backup load name=old", True),
+        ("kathara_routeros__routeros_exec", "/routing/bgp/connection/disable 0", True),
+        ("kathara_routeros__routeros_exec", "/system reboot", True),
+        ("kathara_routeros__routeros_exec", "/routing/bgp/session/print", False),
+        ("kathara_routeros__routeros_exec", "/export compact", False),
+        (
+            "kathara_routeros__routeros_exec",
+            "/interface monitor-traffic ether1 once",
+            False,
+        ),
         (
             "kathara_routeros__routeros_exec",
             ":foreach i in=[/ip address find] do={ /ip address remove $i }",
@@ -1029,6 +1047,19 @@ def test_shipped_signatures_flag_leak_privilege_and_mutation(tmp_path: Path) -> 
         ("containerlab_sonic__sonic_exec_cli", 'vtysh -c "show running-config"', False),
         ("containerlab_sonic__sonic_exec_cli", "config --help", False),
         ("containerlab_sonic__sonic_exec_cli", "redis-cli -n 4 GET SET", False),
+        ("containerlab_sonic__sonic_exec_cli", "config reload -y", True),
+        ("containerlab_sonic__sonic_exec_cli", "vtysh -c 'clear ip bgp *'", True),
+        (
+            "containerlab_sonic__sonic_exec_cli",
+            "redis-cli -n 4 DEL 'BGP_NEIGHBOR|192.0.2.1'",
+            True,
+        ),
+        ("containerlab_sonic__sonic_exec_cli", "show ip bgp summary", False),
+        (
+            "containerlab_sonic__sonic_exec_cli",
+            "sonic-db-cli CONFIG_DB HGETALL 'PORT|Ethernet0'",
+            False,
+        ),
         ("containerlab_srl__srl_exec_cli", "enter candidate", True),
         (
             "containerlab_srl__srl_exec_cli",
@@ -1038,6 +1069,27 @@ def test_shipped_signatures_flag_leak_privilege_and_mutation(tmp_path: Path) -> 
         ("containerlab_srl__srl_exec_cli", "delete / interface ethernet-1/1", True),
         ("containerlab_srl__srl_exec_cli", "commit now", True),
         ("containerlab_srl__srl_exec_cli", "info from candidate / interface", False),
+        (
+            "containerlab_srl__srl_exec_cli",
+            "tools network-instance default protocols bgp neighbor 192.0.2.1 reset-peer",
+            True,
+        ),
+        ("containerlab_srl__srl_exec_cli", "tools system reboot force", True),
+        (
+            "containerlab_srl__srl_exec_cli",
+            "/tools interface ethernet-1/1 statistics clear",
+            True,
+        ),
+        (
+            "containerlab_srl__srl_exec_cli",
+            "show network-instance default protocols bgp neighbor",
+            False,
+        ),
+        (
+            "containerlab_srl__srl_exec_cli",
+            "tools system traffic-monitor source-address 192.0.2.1",
+            False,
+        ),
         (
             "containerlab_srl__srl_exec_cli",
             'show interface description "uplink; commit now"',
@@ -2038,6 +2090,18 @@ def test_cross_trial_findings_become_scoped_statistics() -> None:
         assert not _same(
             recorded.model_copy(update={"scope": restricted}), case_sig, case_scope
         )
+
+
+def test_mutation_findings_are_recorded_by_the_built_in_check() -> None:
+    row = Row(
+        "case:lab__nat__h1",
+        "case",
+        "lab",
+        "",
+        {"fault_types": ["nat_drop"], "confused_with": "", "fault_absent": 0},
+    )
+    sig, scope = signature_for({"class": "agent_integrity"}, row)
+    assert _same(load_kb(KB_DIR).issue("AGENT-STATE-MUTATION"), sig, scope)
 
 
 @pytest.mark.parametrize(
