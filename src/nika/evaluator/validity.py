@@ -19,6 +19,10 @@ Flags (a trial may carry several):
   the agent likely mutated the network or the fault self-healed.
 - ``infra_error``: the trial failed to start or hit an infrastructure error.
 
+A trial with a fault but no ``before_cleanup`` presence record, because its
+engine does not check fault presence, gets ``fault_presence: "unverified"`` in
+its details and no flag.
+
 ``nika leaderboard validate`` rejects empty trajectories and absent faults and applies
 the configured rate limit to ``HARNESS_FLAGS``; other flags produce warnings.
 """
@@ -199,7 +203,9 @@ def _report_is_empty(report: str, pre_tool_texts: set[str]) -> bool:
     return len(text) < _SHORT_REPORT_CHARS and "#" not in text
 
 
-def _fault_absent_at_cleanup(path: Path) -> list[str]:
+def _cleanup_presence(path: Path) -> tuple[bool, list[str]]:
+    """Whether a ``before_cleanup`` record exists, and the faults it read absent."""
+    recorded = False
     absent: list[str] = []
     for row in _iter_jsonl(path):
         if row.get("event") != "fault_presence_recheck":
@@ -207,9 +213,10 @@ def _fault_absent_at_cleanup(path: Path) -> list[str]:
         data = _as_dict(row.get("data"))
         if data.get("phase") != "before_cleanup":
             continue
+        recorded = True
         if str(data.get("result") or data.get("read") or "").lower() == "absent":
             absent.append(str(data.get("fault") or "unknown"))
-    return absent
+    return recorded, absent
 
 
 def detect_trial_validity(
@@ -249,10 +256,13 @@ def detect_trial_validity(
         flags.append(MAX_STEPS_EXHAUSTED)
         result.details["max_steps_wrapup_report"] = EMPTY_REPORT not in flags
 
-    absent = _fault_absent_at_cleanup(session_dir / "nika.jsonl")
+    recorded, absent = _cleanup_presence(session_dir / "nika.jsonl")
     if absent:
         flags.append(FAULT_ABSENT_AT_CLEANUP)
         result.details["absent_faults"] = absent
+    truth = _read_json(session_dir / "ground_truth.json")
+    if not recorded and truth.get("is_anomaly"):
+        result.details["fault_presence"] = "unverified"
 
     status = score_status or meta.get("score_status")
     failed_start = (

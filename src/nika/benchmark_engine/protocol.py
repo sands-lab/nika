@@ -56,6 +56,9 @@ class EngineDescription(_Reply):
     # Task-file name → sha256, checked against the release manifest.
     task_file_sha256: dict[str, str] = Field(default_factory=dict)
     host: HostInfo | None = None
+    # The engine logs the trial's fault-presence reads itself. The frontend
+    # calls ``fault_check`` only on engines that omit this field.
+    presence_checks: bool = False
 
 
 class TaskInfo(_Reply):
@@ -202,6 +205,9 @@ class TrialStatus(_Reply):
 class FaultCheck(_Reply):
     """Whether the injected failure is still in place.
 
+    Engines that report ``presence_checks`` log these results themselves.
+    Only engines without it serve ``fault_check``.
+
     ``not_applicable`` means no failure was injected (a healthy task);
     ``error`` means the engine could not read the failure's artifact.
     """
@@ -320,8 +326,6 @@ class LifecycleProtocol(Protocol):
 
     def close_agent_endpoints(self, handle: TrialHandle) -> None: ...
 
-    def fault_check(self, handle: TrialHandle) -> FaultCheck: ...
-
     def score(self, handle: TrialHandle, *, infra_evidence: bool = False) -> Scores:
         """Grade the trial's submission against its ground truth.
 
@@ -330,4 +334,10 @@ class LifecycleProtocol(Protocol):
         """
         ...
 
-    def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None: ...
+    def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None:
+        """Close the trial's timeline and environment.
+
+        An engine with ``presence_checks`` first reads the fault's presence
+        unless *status* is ``aborted``.
+        """
+        ...

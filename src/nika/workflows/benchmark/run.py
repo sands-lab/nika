@@ -37,7 +37,11 @@ from nika.firecracker.trial import (
     reap_orphan_trials,
     release_trial,
 )
-from nika.benchmark_engine import benchmark_engine, release_engine
+from nika.benchmark_engine import (
+    benchmark_engine,
+    engine_checks_fault_presence,
+    release_engine,
+)
 from nika.benchmark_engine.protocol import (
     AgentAccess,
     EngineError,
@@ -859,13 +863,16 @@ def _close_and_eval_success(
     result_dir: str | None,
     trace: LifecycleTrace,
     agent_error: str | None = None,
+    closed: bool = False,
 ) -> None:
     """Close, stamp ``outcome=success`` ASAP, then write eval metrics.
 
     ``agent_error`` records a failure that happened after the submission.
+    ``closed`` means the caller already stopped the trial.
     """
-    # A teardown hiccup must not turn a valid submission into agent_failed.
-    _close_quietly(session_id, session_dir, trace=trace)
+    if not closed:
+        # A teardown hiccup must not turn a valid submission into agent_failed.
+        _close_quietly(session_id, session_dir, trace=trace)
     _ensure_messages_file(session_dir)
     _set_trial_outcome(
         session_dir, outcome="success", agent_error=agent_error, score_status="scored"
@@ -1135,7 +1142,10 @@ def _run_engine_trial(
                 # Bare single-case CLI streams agent output like session-mode
                 # ``nika agent run``; batch trials stay quiet.
                 stream_output=not trial_id,
-                check_fault_presence=True,
+                # Engines from before presence_checks need the frontend's reads.
+                check_fault_presence=not engine_checks_fault_presence(
+                    engine, request.release
+                ),
                 access=_release_access(release_meta),
                 diagnosis_ready=release_scheduled_agent
                 if scheduler is not None
@@ -1156,12 +1166,16 @@ def _run_engine_trial(
         _phase("eval")
         if trial_id:
             # Batch trials: close then stamp outcome before metrics so a kill
-            # mid-eval still leaves a counted success for --resume.
+            # mid-eval still leaves a counted success for --resume. Stopping
+            # recovers the timeline; a recovery error fails the trial below.
+            with trace.stage("teardown"):
+                engine.stop_trial(handle)
             _close_and_eval_success(
                 session_id=session_id,
                 session_dir=session_dir,
                 result_dir=result_dir,
                 trace=trace,
+                closed=True,
             )
         else:
             with trace.stage("teardown"):

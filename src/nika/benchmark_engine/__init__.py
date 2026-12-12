@@ -53,6 +53,20 @@ def _client(url: str, token: str) -> LifecycleProtocol:
     return EngineClient(url, token=token)
 
 
+@cache
+def engine_checks_fault_presence(
+    engine: LifecycleProtocol, release: str | None = None
+) -> bool:
+    """True when *engine* logs its trials' fault-presence reads itself.
+
+    The in-process engine always does. The frontend reads the fault through
+    ``fault_check`` for an engine container whose ``describe`` omits it.
+    """
+    if not isinstance(engine, EngineClient):
+        return True
+    return engine.describe(release).presence_checks
+
+
 @contextmanager
 def use_engine(engine: LifecycleProtocol) -> Iterator[LifecycleProtocol]:
     """Make *engine* the one ``benchmark_engine`` returns, for one run."""

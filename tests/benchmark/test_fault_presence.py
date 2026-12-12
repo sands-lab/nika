@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from nika.benchmark_engine.engine import BenchmarkEngine
+from nika.benchmark_engine.protocol import FaultCheck, TrialHandle
+from nika.evaluator.validity import detect_trial_validity
 from nika.validation import presence
 from nika.validation.presence import (
     PresenceWatch,
@@ -37,10 +40,25 @@ class _ArtifactFault:
         }
 
 
+def _engine_watch(
+    session_id: str, trial_dir: Path, *, delay_sec: float = 30
+) -> PresenceWatch:
+    """The watch the engine starts when the agent may begin."""
+    engine = BenchmarkEngine()
+    handle = TrialHandle(session_id=session_id, trial_dir=str(trial_dir))
+    return PresenceWatch(
+        session_id,
+        trial_dir,
+        delay_sec=delay_sec,
+        check=lambda: engine._fault_check(handle),
+    )
+
+
 @pytest.fixture
 def logged(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     checks: list[dict] = []
     monkeypatch.setattr(presence, "log_presence_check", checks.append)
+    monkeypatch.setattr(presence, "bind_session_dir", lambda _path: None)
     return checks
 
 
@@ -54,7 +72,7 @@ def test_fast_agent_records_one_final_read(tmp_path: Path, logged: list[dict]) -
     (tmp_path / "ground_truth.json").write_text(
         json.dumps({"is_anomaly": True}), encoding="utf-8"
     )
-    watch = PresenceWatch("s-fast", tmp_path, delay_sec=30)
+    watch = _engine_watch("s-fast", tmp_path)
     watch.start()
     watch.finish()
     clear_injected_problem("s-fast")
@@ -73,7 +91,7 @@ def test_absent_artifact_is_only_logged(tmp_path: Path, logged: list[dict]) -> N
     (tmp_path / "ground_truth.json").write_text(
         json.dumps({"is_anomaly": True}), encoding="utf-8"
     )
-    watch = PresenceWatch("s-absent", tmp_path, delay_sec=30)
+    watch = _engine_watch("s-absent", tmp_path)
     watch.start()
     assert watch.finish() is None
     clear_injected_problem("s-absent")
@@ -104,7 +122,7 @@ def test_remote_artifact_is_checked_during_and_before_cleanup(
         }
 
     monkeypatch.setattr(RemoteClient, "fault_artifact", remote_check)
-    watch = PresenceWatch("s-remote", tmp_path, delay_sec=0)
+    watch = _engine_watch("s-remote", tmp_path, delay_sec=0)
     watch.start()
     watch._thread.join(timeout=5)
     watch.finish()
@@ -112,6 +130,89 @@ def test_remote_artifact_is_checked_during_and_before_cleanup(
     assert len(calls) == 2
     assert [item["phase"] for item in logged] == ["during_agent", "before_cleanup"]
     assert logged[-1]["result"] == "absent"
+
+
+@pytest.mark.parametrize(
+    ("result", "phases", "details"),
+    [
+        # Release 0.1.0 answers every fault_check with an error.
+        ("error", [], {"fault_presence": "unverified"}),
+        (
+            "absent",
+            ["during_agent", "before_cleanup"],
+            {"absent_faults": ["link_down"]},
+        ),
+    ],
+)
+def test_frontend_fallback_logs_no_error_reads(
+    tmp_path: Path,
+    logged: list[dict],
+    monkeypatch: pytest.MonkeyPatch,
+    result: str,
+    phases: list[str],
+    details: dict,
+) -> None:
+    monkeypatch.setattr(
+        presence,
+        "_engine_fault_check",
+        lambda _session_id, _session_dir: FaultCheck(result=result, fault="link_down"),
+    )
+    watch = PresenceWatch("s-legacy", tmp_path, delay_sec=0)
+    watch.start()
+    watch._thread.join(timeout=5)
+    watch.finish()
+    assert [item["phase"] for item in logged] == phases
+
+    (tmp_path / "ground_truth.json").write_text(json.dumps({"is_anomaly": True}))
+    (tmp_path / "nika.jsonl").write_text(
+        "".join(
+            json.dumps({"event": "fault_presence_recheck", "data": item}) + "\n"
+            for item in logged
+        )
+    )
+    assert detect_trial_validity(tmp_path).details == details
+
+
+class _Timeline:
+    """Records when the engine recovers the timeline's failures."""
+
+    def __init__(self, order: list[str]) -> None:
+        self.order = order
+
+    def close(self) -> None:
+        self.order.append("recover")
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("finished", ["before_cleanup", "recover", "teardown"]),
+        ("aborted", ["recover", "teardown"]),
+    ],
+)
+def test_stop_trial_reads_presence_before_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str, expected: list[str]
+) -> None:
+    order: list[str] = []
+    engine = BenchmarkEngine()
+    handle = TrialHandle(session_id="s-stop", trial_dir=str(tmp_path))
+    monkeypatch.setattr(presence, "DURING_AGENT_DELAY_SEC", 30.0)
+    monkeypatch.setattr(presence, "bind_session_dir", lambda _path: None)
+    monkeypatch.setattr(
+        presence, "log_presence_check", lambda record: order.append(record["phase"])
+    )
+    monkeypatch.setattr(
+        engine,
+        "_fault_check",
+        lambda _handle: FaultCheck(result="present", fault="link_down"),
+    )
+    monkeypatch.setattr(
+        engine, "_stop_trial", lambda _handle, status: order.append("teardown")
+    )
+    engine._schedulers[handle.session_id] = _Timeline(order)
+    engine._watch_presence(handle)
+    engine.stop_trial(handle, status=status)
+    assert order == expected
 
 
 def test_recheck_uses_the_injected_instance() -> None:

@@ -219,7 +219,6 @@ def engine_operations(engine: LifecycleProtocol) -> dict[str, _Operation]:
         "schedule_operation": lambda a: engine.schedule_operation(
             TrialHandle(**a["handle"]), a["operation"]
         ),
-        "fault_check": lambda a: engine.fault_check(TrialHandle(**a["handle"])),
         "score": lambda a: engine.score(
             TrialHandle(**a["handle"]),
             infra_evidence=bool(a.get("infra_evidence")),

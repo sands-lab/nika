@@ -34,6 +34,7 @@ from nika.benchmark_engine.protocol import (
 from nika.utils.logger import bind_session_dir
 from nika.utils.session import Session
 from nika.validation.presence import (
+    PresenceWatch,
     anomaly_expected,
     bound_injected_problem,
     log_presence_check,
@@ -62,6 +63,8 @@ class BenchmarkEngine:
     def __init__(self) -> None:
         self._gateways = GatewayLeases()
         self._schedulers: dict[str, object] = {}
+        # Fault-presence reads after the agent starts, by trial.
+        self._presence: dict[str, PresenceWatch] = {}
         # Started trials: the request ``begin`` prepares, and whether the
         # environment came up with its failure already injected.
         self._started: dict[str, tuple[TrialRequest, bool]] = {}
@@ -88,6 +91,7 @@ class BenchmarkEngine:
                 for meta in release.splits.values()
             },
             host=engine_host_info(),
+            presence_checks=True,
         )
 
     def list_tasks(self, release: str, split: str) -> TaskList:
@@ -217,7 +221,11 @@ class BenchmarkEngine:
         return AgentTask(task_description=task_description, scheduled=True)
 
     def schedule_operation(self, handle: TrialHandle, operation: str) -> dict:
-        """Drive or observe the timeline on the engine's lab controller."""
+        """Drive or observe the timeline on the engine's lab controller.
+
+        Once the agent may start, the engine reads the fault's presence after
+        a short delay; ``stop_trial`` reads it again before recovery.
+        """
         scheduler = self._schedulers[handle.session_id]
         if operation == "start":
             scheduler.start()
@@ -229,10 +237,9 @@ class BenchmarkEngine:
             ):
                 bind_session_dir(handle.trial_path)
                 log_presence_check(
-                    presence_record(self.fault_check(handle), "post_inject")
+                    presence_record(self._fault_check(handle), "post_inject")
                 )
-        elif operation == "close":
-            scheduler.close()
+            self._watch_presence(handle)
         elif operation != "status":
             raise ValueError(f"Unknown schedule operation: {operation}")
         return scheduler.status()
@@ -307,7 +314,26 @@ class BenchmarkEngine:
 
         RemoteClient().mcp_detach(handle.session_id)
 
-    def fault_check(self, handle: TrialHandle) -> FaultCheck:
+    def _watch_presence(self, handle: TrialHandle) -> None:
+        watch = PresenceWatch(
+            handle.session_id,
+            handle.trial_path,
+            check=lambda: self._fault_check(handle),
+        )
+        if self._presence.setdefault(handle.session_id, watch) is watch:
+            watch.start()
+
+    def _finish_presence(self, handle: TrialHandle, *, read: bool) -> None:
+        """Log the remaining reads before recovery, or skip them."""
+        watch = self._presence.pop(handle.session_id, None)
+        if watch is None:
+            return
+        if read:
+            watch.finish()
+        else:
+            watch.cancel()
+
+    def _fault_check(self, handle: TrialHandle) -> FaultCheck:
         session_id = handle.session_id
         anomaly = anomaly_expected(handle.trial_path)
         bound = bound_injected_problem(session_id)
@@ -351,10 +377,18 @@ class BenchmarkEngine:
         )
 
     def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None:
+        """Read the fault's presence, recover the timeline, and tear down the lab.
+
+        An aborted trial (interrupt or worker timeout) skips the reads, so
+        cleanup finishes within the worker's grace period.
+        """
         scheduler = self._schedulers.pop(handle.session_id, None)
         try:
-            if scheduler is not None:
-                scheduler.close()
+            try:
+                self._finish_presence(handle, read=status != "aborted")
+            finally:
+                if scheduler is not None:
+                    scheduler.close()
         finally:
             self._stop_trial(handle, status=status)
 

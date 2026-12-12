@@ -54,26 +54,41 @@ Published releases do not change. Corrections follow the [versioning policy](../
 
 | Operation | Input | Result |
 | --- | --- | --- |
-| `describe` | Optional release version | API versions, release identity, engine commit, task-file hashes, host Docker and kernel versions |
+| `describe` | Optional release version | API versions, release identity, engine commit, task-file hashes, host Docker and kernel versions, and `presence_checks` when the engine records fault presence itself |
 | `list_tasks` | Release version and split | The split file's hash and, in file order, each task's ID, environment, topology size, resource class, failure names, and progress label |
 | `start_trial` | `TrialRequest`: task ID with release version and split, or a task row; session ID and result paths | `TrialHandle` identifying the session, trial directory, and resources |
 | `begin` | Trial handle | Agent task description after deployment and timeline preparation succeed; `scheduled` indicates that the frontend must release the timeline |
-| `schedule_operation` | Trial handle and `start`, `agent-ready`, `status`, or `close` | Starts or observes the engine-owned timeline, or drains its work and recovers its mutations |
+| `schedule_operation` | Trial handle and `start`, `agent-ready`, or `status` | `start` starts the engine-owned timeline. `agent-ready` returns once the agent may start and starts the engine's fault-presence checks. `status` reports progress |
 | `agent_endpoints` | Trial handle and gateway request | MCP gateway URLs, session and phase tokens, and MCP server selection |
 | `close_agent_endpoints` | Trial handle | Closes the trial's gateway |
-| `fault_check` | Trial handle | Failure-presence result or check error |
 | `score` | Trial handle and infrastructure evidence flag | `Scores`: score status, the release's scoring ID, its score metrics, and why grading failed. Metrics hold computed values for a scored trial, zeros for `no_submission`, and nulls for `grading_error` and `infra_error` |
-| `stop_trial` | Trial handle and final session status | Closes the environment |
+| `stop_trial` | Trial handle and final session status | Records fault presence before cleanup, under the conditions in [Fault presence](#fault-presence), drains the timeline and recovers its mutations, and closes the environment |
 
 For a release run, the frontend builds its trial grid from `list_tasks`: each task ID times the release's trial count. Before it lists the tasks, the engine checks that it can serve all of them: their environments, failures, MCP servers, and the Dev/Test split rules. It resolves `--task-id` against that list, admits trials by the resource class the engine reports, and starts each trial by task ID. The engine reads the task from its own split file, derives the failures, injection parameters, and expected root causes from it, and refuses an unknown task ID before deploying. The engine also records the task's fingerprint, `benchmark_fingerprint`, in the trial's `run.json`. Runs without a release, such as ad-hoc task matrices and single tasks, send the full task row to the in-process engine; an engine container refuses task rows. Published task IDs never change: [`test_release_tasks.py`](../../tests/benchmark/test_release_tasks.py) pins the task IDs, resource classes, and deployed tasks of every published release.
 
 The engine and frontend share trial directories: the engine writes `ground_truth.json` as it prepares or executes the timeline, and it records the validated answer, `submission.json`, there. `score` grades the trial from those two files and the frontend's infrastructure evidence flag alone, and returns the scores in its reply. The `Scores` fields are fixed in engine API version 1; metric names and values belong to the release, so a release can add or remove a metric without a new API version. The current protocol does not transfer all results as HTTP response data.
 
-For engines returning `scheduled: true`, the frontend opens the gateway before starting the timeline and waiting for its agent-start boundary. It observes completion and revisions through `schedule_operation`; the engine performs failure injection, traffic changes, and recovery on the lab controller. Engines that omit this field keep their existing immediate-start behavior. Explicit scheduled tasks require an engine that supports this operation.
-
-For a timed schedule, `fault_check` checks every currently active fault occurrence on its injecting instance. Planned recovery removes that occurrence from the presence requirement. With no active faults, the result is `not_applicable`; other active faults must still be present. A missing active artifact remains `absent`, and a scheduler failure remains an error. Checks hold the scheduler's mutation locks so injection and recovery cannot produce a partial observation. Agent observations of recovered faults remain valid evidence for the task's diagnosis.
+For engines returning `scheduled: true`, the frontend opens the gateway, sends `start`, and sends `agent-ready` before it launches the agent's diagnosis. It observes completion and revisions through `schedule_operation`; the engine performs failure injection, traffic changes, and recovery on the lab controller. Engines that omit this field keep their existing immediate-start behavior. Explicit scheduled tasks require an engine that supports this operation.
 
 The frontend records `ready: true` in the trial's `run.json` after `begin` returns. Failure handling and resume use that field to determine whether the agent received a valid task. The frontend asks the engine to score completed trials, including on resume when metrics are missing. It does not grade the answer itself. It sends an infrastructure failure it observed, or one recorded as the trial's `agent_error`, as the evidence flag. It then adds token, step, and tool-call counts and validity flags from the trial's traces, writes `eval_metrics.json`, and records `score_status` and `eval_metrics` in the trial's `run.json`.
+
+### Fault presence
+
+An engine that reports `presence_checks: true` checks whether the configuration or state change that injected the trial's failure still exists, and appends each result to the trial's `nika.jsonl` as a `fault_presence_recheck` event. Leaderboard validation reads the `before_cleanup` result to flag trials whose fault was gone before cleanup.
+
+| Phase | When the engine records it |
+| --- | --- |
+| `post_inject` | At `agent-ready`, for a static schedule: `agent_start` is unset or null and every event is a failure at offset `0s` whose `duration` and `repeat` are unset or null. A failure injected by the engine's own process is recorded with its injection-time verification (`check: verify_fault`). For a NIKA Remote lab, including a Firecracker case image, the engine reads the failure instead (`check: recheck_artifact`). A healthy task records `not_applicable` without a read |
+| `during_agent` | Two seconds after `agent-ready`. If `stop_trial` arrives earlier, the engine skips this check |
+| `before_cleanup` | At the start of a `stop_trial` that follows `agent-ready`, before the timeline recovers its failures. `stop_trial` with status `aborted` skips this and any pending check so an interrupted trial is torn down promptly |
+
+A trial stopped before `agent-ready`, for example after a failed injection, has no `during_agent` or `before_cleanup` event. A case-image trial's failure was injected when its image was built. In the trial's `schedule-events.jsonl`, a `restored` record followed by `verified` shows that the lab verified the restored failure; its `post_inject` event in `nika.jsonl` is a separate read by the engine, and its `result` gives that read's outcome. A non-static schedule has no `post_inject` event, and its `schedule-events.jsonl` records each successful verification as a `verified` record ([timing, isolation, and artifacts](../benchmarks/scheduling.md#timing-isolation-and-artifacts)).
+
+Each `fault_presence_recheck` event's `data` holds `phase`, `fault`, `result`, `scope`, `check`, `evidence`, and `error`. `result` is `present` when that change still exists, `absent`, `error` when the engine could not read the failure, or `not_applicable` when no failure is active, as in a healthy task or after a planned recovery.
+
+The frontend relies on these engine checks when `describe` returns `presence_checks: true`. If the field is missing or `false`, the engine serves a `fault_check` operation instead, and the frontend calls it during the agent run and after the agent returns. The frontend logs no `error` result from such an engine, because that result cannot distinguish a broken read from an engine that never rechecks faults, such as release 0.1.0. If a trial has a failure but no `before_cleanup` event, validity sets `validity_details.fault_presence` to `unverified` and adds no flag.
+
+For a timed schedule, a presence check reads every currently active fault occurrence on its injecting instance. Planned recovery removes that occurrence from the presence requirement. With no active faults, the result is `not_applicable`; other active faults must still be present. A missing active artifact remains `absent`, and a scheduler failure remains an error. Checks hold the scheduler's mutation locks so injection and recovery cannot produce a partial observation. Agent observations of recovered faults remain valid evidence for the task's diagnosis.
 
 ### Counted agent failures
 
@@ -174,7 +189,8 @@ The results schema distinguishes the frontend that ran the agent from the engine
 | --- | --- | --- |
 | Run-directory `run.json` | Frontend | Configuration, budgets, schema version, provenance |
 | Trial-directory `run.json` | Frontend and engine through shared session state | Trial identity, readiness, outcome, and score status |
-| `nika.jsonl`, `messages.jsonl`, `model_calls.jsonl` | Frontend and environment event collection | Lifecycle events, agent messages, model calls |
+| `nika.jsonl` | Frontend, engine, and environment event collection | Lifecycle, timeline, and fault-presence events |
+| `messages.jsonl`, `model_calls.jsonl` | Frontend | Agent messages, model calls |
 | `tool_calls.jsonl` | Engine gateway | Recorded MCP calls |
 | `submission.json`, `ground_truth.json` | Engine | Validated answer and injected failures |
 | `eval_metrics.json` | Frontend, with scores from the engine's `score` reply | Scores, token, step, and tool-call counts, and validity flags |
@@ -230,4 +246,4 @@ Backward-compatible additions retain the interface version. The frontend ignores
 
 ## Verify an integration
 
-Run the [engine container E2E tests](testing.md#verify-benchmark-engines) to exercise the normal release workflow. They check successful oracle diagnosis, ground truth, failure presence after injection and during the trial, tool calls, provenance, and removal of owned runtime resources. The manual release verification workflow also compares pinned-engine scores with the in-process engine. Keep changes to task data, injection, tool behavior, and scoring separate from frontend execution changes so reviewers can assess their effect on benchmark reproducibility.
+Run the [engine container E2E tests](testing.md#verify-benchmark-engines) to exercise the normal release workflow. They check successful oracle diagnosis, ground truth, failure presence after injection, during the trial, and before cleanup, tool calls, provenance, and removal of owned runtime resources. The manual release verification workflow also compares pinned-engine scores with the in-process engine. Keep changes to task data, injection, tool behavior, and scoring separate from frontend execution changes so reviewers can assess their effect on benchmark reproducibility.

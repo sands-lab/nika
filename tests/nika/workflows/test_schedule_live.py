@@ -217,7 +217,6 @@ def test_remote_schedule_defers_business_traffic_and_restores_the_link(
                     agent_type="mock",
                     session_id=sid,
                     diagnosis_ready=release,
-                    check_fault_presence=True,
                     stream_output=False,
                 )
                 scheduler.raise_if_failed()
