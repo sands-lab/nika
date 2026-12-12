@@ -324,7 +324,7 @@ def test_sonic_observations_require_a_supported_cli_command():
 
 
 @pytest.mark.unit
-def test_silent_egress_oracle_compares_complete_probe_captures() -> None:
+def test_silent_egress_oracle_compares_kernel_probe_counts() -> None:
     from nika.agents.oracle.plan import fault_plan
 
     plan = fault_plan(
@@ -335,14 +335,18 @@ def test_silent_egress_oracle_compares_complete_probe_captures() -> None:
         offline=True,
     )
 
-    def capture(packets: int, dropped: int = 0) -> str:
-        return f"{packets} packets captured\n{dropped} packets dropped by kernel"
+    def capture(received: int, unread: int = 0, dropped: int = 0) -> str:
+        return (
+            f"{received - unread} packets captured\n"
+            f"{received} packets received by filter\n"
+            f"{dropped} packets dropped by kernel"
+        )
 
     evidence = plan.playbook.steps[-1].expect
     observations = {
-        "port_loss:gateway_1:eth1:out": capture(1000),
-        "port_loss:gateway_1:eth2:out": capture(1000),
-        "port_loss:spine_2:eth0:in": capture(1000),
+        "port_loss:gateway_1:eth1:out": capture(1000, unread=15),
+        "port_loss:gateway_1:eth2:out": capture(1000, unread=11),
+        "port_loss:spine_2:eth0:in": capture(1000, unread=1),
     }
     assert evidence(capture(980), observations)
     assert not evidence(capture(1000), observations)
@@ -351,3 +355,5 @@ def test_silent_egress_oracle_compares_complete_probe_captures() -> None:
     )
     with pytest.raises(ValueError, match="incomplete packet capture"):
         evidence(capture(980, dropped=20), observations)
+    with pytest.raises(ValueError, match="incomplete packet capture"):
+        evidence("980 packets captured\n0 packets dropped by kernel", observations)
