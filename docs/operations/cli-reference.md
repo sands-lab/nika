@@ -297,7 +297,12 @@ nika benchmark run                              # defaults to benchmark/working/
 nika benchmark run --config benchmark/working/pool --batch-size 4
 ```
 
-**Release preflight**: `nika benchmark run --release …` checks the selected release. `nika benchmark releases` lists every release but checks only the default release (`0.2.0`); pass `--all` to check every release. Preflight checks case counts, scenario/problem registration, MCP allowlist, and required Docker images. Missing images are built or pulled through the ordinary deployment path. Deprecated releases are reported and skipped.
+**Release preflight** checks a release before it runs:
+
+- `nika benchmark run --release …` checks the selected release.
+- `nika benchmark releases` lists every release and checks the default one; pass `--all` to check every release.
+
+Preflight checks case counts, scenario/problem registration, and the MCP allowlist, and builds or pulls missing required Docker images. For a release that pins a benchmark engine, preflight lists the tasks on that engine and leaves the images to it, so a passing preflight does not mean the environment images are ready; the engine prepares them when it deploys each lab, as [Benchmark contracts](../development/benchmark-contracts.md#a-release-manifest) describes. Deprecated releases are reported and skipped.
 
 ### Task ids
 

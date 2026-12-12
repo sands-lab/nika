@@ -7,6 +7,7 @@ import json
 import pytest
 
 from nika.agents.oracle.agent import FaultVerdict, OracleAgent, StepResult
+from nika.agents.oracle.plan import oracle_can_plan
 from nika.problems.base import ProblemBase
 from nika.problems.registry import list_avail_problem_instances
 from nika.problems.support.oracle import healthy_playbook
@@ -38,6 +39,15 @@ def test_every_failure_defines_an_oracle_playbook() -> None:
         if cls.oracle_playbook is ProblemBase.oracle_playbook
     )
     assert not missing, f"failures without oracle_playbook(): {missing}"
+
+
+@pytest.mark.unit
+def test_oracle_plans_only_installed_environments_and_failures() -> None:
+    assert oracle_can_plan("dc_clos", ["link_down"])
+    assert oracle_can_plan("dc_clos", ["healthy"])
+    assert not oracle_can_plan("dc_clos", ["no_such_failure"])
+    # Release 0.1.0's environments run only on its pinned engine.
+    assert not oracle_can_plan("p4_bloom_filter", ["bmv2_switch_down"], release="0.1.0")
 
 
 @pytest.mark.unit

@@ -254,7 +254,7 @@ def test_resolve_release_commit_reads_the_tagged_commit(
 @pytest.mark.parametrize(
     ("version", "commit"),
     [
-        ("0.1.0", "ac4422d8a4a03be2b905e28edf72993d467e1b81"),
+        ("0.1.0", "af0c63f2bfbada4b3d0fccbbae74de8f0e17489b"),
         ("0.2.0", "543fcae713ea58f3c3021ac6a5f74333a180cad1"),
     ],
 )

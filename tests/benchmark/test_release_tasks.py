@@ -2,9 +2,11 @@
 
 ``tests/fixtures/benchmark/release_tasks.json`` was computed once from the
 frontend code that built release trials before the engine owned them. For
-every task of each published release split it records the task ID, the
-admission class, and the sha256 of the trial request the task deployed. A
-newly published release adds its entries, computed by its engine.
+every task of each published release split that this NIKA's engine serves, it
+records the task ID, the admission class, and the sha256 of the trial request
+the task deployed. A newly published release adds its entries, computed by its
+engine. A release whose scenarios only its pinned engine has, such as 0.1.0, is
+checked through that engine instead.
 """
 
 from __future__ import annotations
@@ -16,10 +18,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import yaml
 
 from nika.benchmark_engine.engine import BenchmarkEngine
 from nika.benchmark_engine.protocol import EngineError, TrialRequest
 from nika.benchmark_engine.tasks import resolve_trial
+from nika.net_env.net_env_pool import list_all_net_envs
 from nika.workflows.benchmark.release import ReleaseError, list_releases, load_release
 from nika.workflows.benchmark.run import run_benchmark_from_release
 
@@ -37,12 +41,20 @@ def _deployed_sha256(request: TrialRequest) -> str:
     ).hexdigest()
 
 
+def _served_in_process(version: str, split: str) -> bool:
+    """Whether this NIKA has every scenario of the release split."""
+    release = load_release(version, split=split, read_tasks=False)
+    rows = yaml.safe_load(release.cases_path.read_text(encoding="utf-8"))["cases"]
+    return {row["scenario"] for row in rows} <= set(list_all_net_envs())
+
+
 @pytest.mark.contract
 def test_every_published_release_split_is_pinned() -> None:
     assert sorted(PUBLISHED) == sorted(
         f"{version}/{split}"
         for version in list_releases()
         for split in load_release(version, read_tasks=False).splits
+        if _served_in_process(version, split)
     )
 
 

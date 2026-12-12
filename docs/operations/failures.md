@@ -285,7 +285,7 @@ Serve a direct authoritative `A` record for the name NIKA queries. NIKA selects 
 
 This checkout runs `dig` on the target server against `127.0.0.1`, with one try and a 5-second timeout per query. It queries one name three times with recursion enabled. All three answers must match the authoritative A record from `dig +norecurse`, and their median lookup time must reach the greater of 500 ms and half of `delay_ms`. This checkout accepts the legacy `intf_name` parameter (default `eth0`) and ignores it during injection.
 
-Releases `0.1.0` and pinned `0.2.0` apply a `netem` delay to packets leaving `intf_name` on the DNS server, including nonrecursive DNS replies. Release `0.1.0` leaves the engine unpinned, so this checkout runs its tasks with the [release `0.1.0` DNS injector](../../src/nika/problems/compat/v010/dns_latency.py). Their published tasks target dedicated DNS servers, so direct-IP HTTP responses come from separate web servers and bypass that interface. These verifiers check only whether `tc qdisc show` on that interface contains `delay`.
+The engines pinned by releases `0.1.0` and `0.2.0` apply a `netem` delay to packets leaving `intf_name` on the DNS server, including nonrecursive DNS replies. Their published tasks target dedicated DNS servers, so direct-IP HTTP responses come from separate web servers and bypass that interface. These verifiers check only whether `tc qdisc show` on that interface contains `delay`.
 
 ### Endpoint & Application
 
@@ -323,7 +323,7 @@ Injection defaults to `queue_limit=16kb`, `port_burst=2kb`, and `port_rate=20mbi
 
 **Incast oracle.** The current checkout and the pinned `0.2.0` engine both require a shaping rate of at least 5 Mbit/s and a TBF queueing-delay estimate below 20 ms (the `lat` field reported by `tc -s qdisc`). Both separately check that the queue has dropped at least one packet. That check reads the first `dropped` counter in the interface’s `tc -s qdisc` output, so on a port with a custom queue hierarchy, read the selected queue’s own counter. Only the current checkout also requires a queue limit below 256 KiB. The playbook adds a receiver ping only when both `observer_device` (source host) and `probe_dst_ip` (receiver address) are supplied.
 
-**Incast compatibility.** This checkout installs the standard profile on endpoint-facing BMv2 ports at startup and applies it to the selected port on recovery. Release `0.2.0` skips the startup profile and removes the injected queue on recovery. On recovery, the [release `0.1.0` injector](../../src/nika/problems/compat/v010/incast.py) deletes the root queue and stops its burst workload, including any `iperf3` processes on the participating hosts.
+**Incast compatibility.** This checkout installs the standard profile on endpoint-facing BMv2 ports at startup and applies it to the selected port on recovery. Release `0.2.0` skips the startup profile and removes the injected queue on recovery.
 
 ### Security
 
@@ -805,7 +805,7 @@ Source: [iproute2, tc-netem(8)](https://man7.org/linux/man-pages/man8/tc-netem.8
 
 > Delays the packets before sending.
 
-**Correspondence:** Releases 0.1.0 and pinned 0.2.0 install a netem egress delay on the resolver interface. The [release 0.1.0 DNS injector](../../src/nika/problems/compat/v010/dns_latency.py) and the [DNS injector pinned by release 0.2.0](https://github.com/sands-lab/nika/blob/543fcae713ea58f3c3021ac6a5f74333a180cad1/src/nika/problems/addressing_neighbor_naming/dns_latency.py#L76-L82) delay DNS replies and other packets leaving that interface.
+**Correspondence:** Releases 0.1.0 and 0.2.0 install a netem egress delay on the resolver interface. The [DNS injector pinned by release 0.1.0](https://github.com/sands-lab/nika/blob/af0c63f2bfbada4b3d0fccbbae74de8f0e17489b/src/nika/problems/resource_contention/service_issue.py#L39-L42) and the [DNS injector pinned by release 0.2.0](https://github.com/sands-lab/nika/blob/543fcae713ea58f3c3021ac6a5f74333a180cad1/src/nika/problems/addressing_neighbor_naming/dns_latency.py#L76-L82) delay DNS replies and other packets leaving that interface.
 
 **Evidence limits:** The manual establishes how netem delays outgoing packets. It gives no measurement of DNS lookup latency in NIKA.
 

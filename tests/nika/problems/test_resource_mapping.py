@@ -175,7 +175,7 @@ class ResourceMappingTest:
             scores = score_rca(submission, truth)
             assert scores["rca_f1"] == scores["localization_accuracy"] == expected
 
-    @pytest.mark.parametrize("release", ["0.1.0", "0.2.0"])
+    @pytest.mark.parametrize("release", ["0.2.0"])
     def test_published_forwarding_corruption_credits_the_target(self, release):
         env = _Env(("spine:eth1", "leaf:eth0"))
         env.routers, env.switches = ["spine", "leaf"], []
@@ -287,7 +287,7 @@ class ResourceMappingTest:
         assert resource.id == "node/n1"
 
     @pytest.mark.parametrize(
-        ("release", "owner"), [("0.1.0", "web1"), ("0.2.0", "web1"), ("0.3.0", "pc1")]
+        ("release", "owner"), [("0.2.0", "web1"), ("0.3.0", "pc1")]
     )
     def test_web_dos_attribution_by_release(self, release, owner) -> None:
         env = _Env(("web:eth0", "atk:eth0"))

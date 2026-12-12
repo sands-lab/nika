@@ -14,6 +14,8 @@ uv run nika benchmark run --release 0.2.0 --split test --agent oracle
 
 Every solvable fault task scores 1.0 for detection and RCA, and every healthy task scores 1.0 for detection. To run one trial, add `--task-id {task_id}__t01`. To run the oracle on a session where you injected a failure yourself, run `uv run nika agent run --agent oracle`.
 
+The oracle builds its playbooks from the failures and environments in the installed NIKA, so it cannot solve tasks of [release 0.1.0](../compat/release-0.1.0.md), which run only on that release's benchmark engine.
+
 Each trial directory also contains `oracle.json`. `solved` is true when the oracle confirmed every injected failure. Each entry in `faults` lists its steps (tool call, expected observation, whether it held, and an output excerpt) and `failed_evidence`, the numbers of the evidence steps that did not hold. A readable version of the same steps is the diagnosis report, which `nika inspect` shows.
 
 ## Read a task's reference diagnosis
