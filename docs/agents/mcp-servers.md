@@ -2,7 +2,7 @@
 
 Use this reference to find the tools available during an agent diagnosis session. The MCP gateway exposes session-scoped HTTP endpoints. Agents load their URLs with `DiagnosisAgent.diagnosis_mcp_config()`; see [Python MCP client](agent-reference.md#python-mcp-client) for a client example.
 
-The [server registry](../../src/nika/mcp/registry.py) selects diagnosis servers from the scenario name, tags, backend, and router platform. Every diagnosis session receives `kathara_base_mcp_server` and `packet_capture_mcp_server`. PingMesh comes in two forms: tasks of releases `0.1.0` and `0.2.0` receive `pingmesh_mcp_server` with its on-demand snapshot, and other sessions that start with [`pingmesh` telemetry](../operations/network-scenarios.md#telemetry) record continuous measurements that the agent reads with [`prometheus_query`](#prometheus-kathara_prometheus_mcp_server). The base server works with Kathara and Containerlab despite its name. The gateway exposes `task_mcp_server` only after the agent advances to submission.
+The [server registry](../../src/nika/mcp/registry.py) selects diagnosis servers from the scenario name, tags, backend, and router platform. Every diagnosis session receives `kathara_base_mcp_server`, and every session except those of release `0.1.0` also receives `packet_capture_mcp_server`. PingMesh comes in two forms: tasks of releases `0.1.0` and `0.2.0` receive `pingmesh_mcp_server` with its on-demand snapshot, and other sessions that start with [`pingmesh` telemetry](../operations/network-scenarios.md#telemetry) record continuous measurements that the agent reads with [`prometheus_query`](#prometheus-kathara_prometheus_mcp_server). The base server works with Kathara and Containerlab despite its name. The gateway exposes `task_mcp_server` only after the agent advances to submission.
 
 ## Run commands on environment nodes
 
@@ -26,7 +26,7 @@ Use `exec_shell(host_name, command, timeout=10)` for ordinary commands. Set `tim
 | Server | When selected | Tools and purpose |
 | --- | --- | --- |
 | `pingmesh_mcp_server` | Published releases `0.1.0` and `0.2.0` | `run_pingmesh_snapshot` probes endpoint pairs and returns the summary and anomalies first. Pairs are sampled evenly across sources, and the summary reports `candidate_pairs` and whether the probe was capped, by `max_pairs` or, at a high `count`, by the snapshot's time budget. Pairs a scenario isolates by design are probed separately and are anomalies (`policy_violation`) only when reachable. The latency threshold never drops below the scenario's design RTT. Healthy per-pair rows appear only with `include_healthy=true`. A pair that times out or fails is reported as that pair's `unknown` anomaly; the rest of the snapshot still returns. |
-| `packet_capture_mcp_server` | Every diagnosis | `packet_capture_start`, `packet_capture_stop`, and `packet_capture_inspect` collect bounded packet evidence on a node. |
+| `packet_capture_mcp_server` | Every diagnosis except release `0.1.0` | `packet_capture_start`, `packet_capture_stop`, and `packet_capture_inspect` collect bounded packet evidence on a node. |
 | `kathara_frr_mcp_server` | Kathara scenarios tagged `rpki` | `frr_get_rpki_status` gathers RTR cache state and optional prefix validation evidence. |
 | `kathara_iosxr_mcp_server` | Kathara IOS-XR scenarios | `iosxr_exec` runs commands through the XR CLI path. |
 | `kathara_routeros_mcp_server` | Kathara RouterOS scenarios | `routeros_exec` reaches RouterOS through its internal management hop. |
@@ -244,7 +244,7 @@ In sessions that use the installed NIKA code, capture uses `dumpcap` or `tcpdump
 
 Use `limit` and `offset` to page through `packets`, `protocol`, or `expert` results. Each page returns up to 50 items. The `protocol` view requires a protocol name and counts only matching packets. For example, call `packet_capture_inspect(capture_id, view="protocol", protocol="tcp", limit=10, offset=0)`. If `truncated` is true, use `offset=10` for the next page. The `expert` view groups findings and reports each group's `frequency`.
 
-Release `0.1.0` uses the installed NIKA code, so the same filtering and paging rules apply. The pinned benchmark engine for `0.2.0` returns up to 200 `expert` items in one response without `frequency` and ignores `limit` and `offset` for that view. In the `protocol` view, its `total_available` counts packets before applying the protocol name filter.
+The pinned benchmark engine for release `0.1.0` has no packet capture tools. The pinned benchmark engine for `0.2.0` returns up to 200 `expert` items in one response without `frequency` and ignores `limit` and `offset` for that view. In the `protocol` view, its `total_available` counts packets before applying the protocol name filter.
 
 Set bounded duration and packet limits. The capture and metadata remain on the node; the stop result includes the container path.
 

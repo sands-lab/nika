@@ -36,11 +36,17 @@ from nika.workflows.benchmark.trials import task_id_for_row
 
 OFFICIAL_REPO = "sands-lab/nika"
 RELEASE_TAG_PREFIX = "v"
-# These releases predate Git tags. The 0.2.0 reference includes the R1 repairs.
+# These releases predate Git tags; each reference is the engine commit on its
+# release/<version> branch that the release pins. The 0.2.0 reference includes
+# the R1 repairs.
 LEGACY_RELEASE_COMMITS = {
-    "0.1.0": "ac4422d8a4a03be2b905e28edf72993d467e1b81",
-    "0.2.0": "543fcae713ea58f3c3021ac6a5f74333a180cad1",
+    "0.1.0": "489acb5e74e4607f5c1bde180dd3431485a17509",
+    "0.2.0": "5abbbbc3d90f4f0a11f27e5c75cefe96338c0745",
 }
+# Release 0.2.0 first pinned this engine and moved in place to the reference
+# above with the same release files and scoring. A run recorded at it, or at a
+# commit that pins it, still runs the release.
+_PREVIOUS_RELEASE_COMMITS = {"0.2.0": "543fcae713ea58f3c3021ac6a5f74333a180cad1"}
 RELEASES_RELPATH = "benchmark/releases"
 MANIFEST_FILENAME = "RELEASE.yaml"
 
@@ -232,11 +238,9 @@ def load_release_at(
             (root / name).write_bytes(data)
         _MATERIALIZED[key] = holder
     root = Path(holder.name) / version
-    if (
-        repo == OFFICIAL_REPO
-        and version == "0.2.0"
-        and commit == LEGACY_RELEASE_COMMITS[version]
-    ):
+    reference = LEGACY_RELEASE_COMMITS.get(version) if repo == OFFICIAL_REPO else None
+    previous = _PREVIOUS_RELEASE_COMMITS.get(version, "") if reference else ""
+    if reference and commit in (reference, previous):
         # This published reference is itself the engine commit. Its manifest
         # predates the pin subsequently added to the distribution.
         release = load_release_from_dir(root, split=split, read_tasks=False)
@@ -244,9 +248,13 @@ def load_release_at(
             meta["sha256"] = hashlib.sha256(
                 (root / meta["cases_file"]).read_bytes()
             ).hexdigest()
-        release.manifest["engine"] = {"tag": commit[:12], "api": {"version": 1}}
+        release.manifest["engine"] = {"tag": reference[:12], "api": {"version": 1}}
         return release
-    return load_release_from_dir(root, split=split, read_tasks=None)
+    release = load_release_from_dir(root, split=split, read_tasks=None)
+    engine = release.manifest.get("engine")
+    if previous and isinstance(engine, dict) and engine.get("tag") == previous[:12]:
+        engine["tag"] = reference[:12]
+    return release
 
 
 def load_reference_release(

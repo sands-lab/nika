@@ -35,6 +35,31 @@ class FaultPlan:
     root_causes: list[dict[str, str]]
 
 
+def oracle_can_plan(
+    scenario: str, faults: list[str], *, release: str | None = None
+) -> bool:
+    """Whether the installed registry has *scenario* and a playbook for each fault.
+
+    The tasks of a release whose environments and failures run only on its
+    engine, such as 0.1.0, fail this check.
+    """
+    from nika.net_env.net_env_pool import resolve_scenario_id
+    from nika.problems.base import ProblemBase
+    from nika.problems.registry import get_problem_class
+
+    try:
+        resolve_scenario_id(scenario)
+    except ValueError:
+        return False
+    for fault in faults:
+        if fault == HEALTHY_PROBLEM:
+            continue
+        problem = get_problem_class(fault, scenario, release=release)
+        if problem is None or problem.oracle_playbook is ProblemBase.oracle_playbook:
+            return False
+    return True
+
+
 def fault_plan(
     problem_name: str,
     scenario: str,

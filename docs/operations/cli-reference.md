@@ -302,11 +302,11 @@ nika benchmark run --config benchmark/working/pool --batch-size 4
 - `nika benchmark run --release …` checks the selected release.
 - `nika benchmark releases` lists every release and checks the default one; pass `--all` to check every release.
 
-Preflight checks case counts, scenario/problem registration, and the MCP allowlist, and builds or pulls missing required Docker images. For a release that pins a benchmark engine, preflight lists the tasks on that engine and leaves the images to it, so a passing preflight does not mean the environment images are ready; the engine prepares them when it deploys each lab, and may report an image conflict while it lists tasks, as [Benchmark contracts](../development/benchmark-contracts.md#a-release-manifest) describes. Release 0.2.0's engine cannot build `nika/onos`, which its `sdn_l3_clos` tasks need; [prepare it](../development/benchmark-contracts.md#a-release-manifest) before running those tasks. Deprecated releases are reported and skipped.
+Preflight checks case counts, scenario/problem registration, and the MCP allowlist, and builds or pulls missing required Docker images. For a release that pins a benchmark engine, preflight lists the tasks on that engine and leaves the images to it, so a passing preflight does not mean the environment images are ready; the engine prepares them when it deploys each lab, and may report an image conflict while it lists tasks, as [Benchmark contracts](../development/benchmark-contracts.md#a-release-manifest) describes. Deprecated releases are reported and skipped.
 
 ### Task ids
 
-Each benchmark case has a public `task_id`. NIKA derives it from scenario, problem, deploy options, and inject params. The same string is the filesystem `case_key`. Long ids keep a readable prefix and a stable hash, so trial directory names stay within 48 characters after appending `__tNN` (`{task_id}__t01`). Use `nika benchmark describe` to see the full parameters.
+Each benchmark case has a public `task_id`, which is also its filesystem `case_key`. NIKA derives it from scenario, problem, deploy options, and inject params. Long ids keep a readable prefix and a stable hash, so trial directory names stay within 48 characters after appending `__tNN` (`{task_id}__t01`). A release that pins a benchmark engine uses the ids its engine derives, which can follow another format, so `nika benchmark list` and `describe` start that engine to read them. Use `nika benchmark describe` to see the full parameters.
 
 Use these commands when you need to look up a case or re-run one failed trial without rebuilding `--set` flags by hand:
 

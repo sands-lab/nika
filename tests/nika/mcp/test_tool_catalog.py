@@ -74,9 +74,7 @@ def test_frr_server_only_selected_for_rpki() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "version, expected", [("0.1.0", True), ("0.2.0", True), (None, False)]
-)
+@pytest.mark.parametrize("version, expected", [("0.2.0", True), (None, False)])
 def test_snapshot_server_requires_legacy_release(version, expected):
     servers = select_diagnosis_servers("dc_clos", benchmark_version=version)
     assert ("pingmesh_mcp_server" in servers) is expected

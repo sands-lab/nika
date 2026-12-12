@@ -42,34 +42,44 @@ jobs:
           set -eu
           mkdir -p "$ADMISSION_DIR"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            candidate=$DISPATCH_DIR
+            dirs=("$DISPATCH_DIR")
           elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             mapfile -t dirs < <(git diff --name-only "$BASE" HEAD -- benchmark/releases benchmark/candidates | cut -d/ -f1-3 | sort -u)
-            [[ ${#dirs[@]} == 1 ]]
-            candidate=${dirs[0]}
           else
-            candidate=benchmark/releases/${GITHUB_REF_NAME#benchmark-}
+            dirs=("benchmark/releases/${GITHUB_REF_NAME#benchmark-}")
           fi
-          [[ "$candidate" =~ ^benchmark/(releases|candidates)/[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
-          [[ -f "$candidate/dev.yaml" && -f "$candidate/test.yaml" ]]
           # A published release whose manifest pins a benchmark engine runs its
           # tasks on that engine, not on this checkout, so admission does not
-          # apply. Candidates are always admitted.
-          engine=$(uv run python -c '
+          # apply. Candidates are always admitted, one per run.
+          candidates=()
+          for dir in "${dirs[@]}"; do
+            [[ "$dir" =~ ^benchmark/(releases|candidates)/[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
+            engine=""
+            if [[ "$dir" == benchmark/releases/* ]]; then
+              engine=$(uv run python -c '
           import sys, yaml
           from pathlib import Path
           manifest = Path(sys.argv[1]) / "RELEASE.yaml"
           data = yaml.safe_load(manifest.read_text()) if manifest.is_file() else None
           engine = (data or {}).get("engine")
           print((engine.get("tag") or "declared") if isinstance(engine, dict) else "")
-          ' "$candidate")
-          if [[ "$candidate" == benchmark/releases/* && -n "$engine" ]]; then
-            message="$candidate pins benchmark engine $engine, so admission does not apply. Verify the release on its engine as docs/development/testing.md (Verify benchmark engines) describes."
+          ' "$dir")
+            fi
+            if [[ -z "$engine" ]]; then
+              candidates+=("$dir")
+              continue
+            fi
+            message="$dir pins benchmark engine $engine, so admission does not apply. Verify the release on its engine as docs/development/testing.md (Verify benchmark engines) describes."
             echo "::notice title=Release admission skipped::$message"
             echo "$message" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [[ ${#dirs[@]} -gt 0 && ${#candidates[@]} == 0 ]]; then
             echo "ADMISSION_SKIP=true" >> "$GITHUB_ENV"
             exit 0
           fi
+          [[ ${#candidates[@]} == 1 ]]
+          candidate=${candidates[0]}
+          [[ -f "$candidate/dev.yaml" && -f "$candidate/test.yaml" ]]
           echo "CANDIDATE=$candidate" >> "$GITHUB_ENV"
           echo "NIKA_ADMISSION_RESULTS_DIR=$ADMISSION_DIR/live" >> "$GITHUB_ENV"
           echo "NIKA_RESULT_DIR=$ADMISSION_DIR/sessions" >> "$GITHUB_ENV"

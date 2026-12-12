@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 from nika.net_env.contract import (
     VALIDATION_CONTRACT_FILENAME,
@@ -70,7 +71,11 @@ def _release_isp_variants() -> dict[str, set[tuple[str, str, str]]]:
         if is_deprecated_release(version):
             continue
         for split in ("dev", "test"):
-            for case in load_release(version, split=split).cases:
+            # Raw rows: a release served only by its pinned engine may name
+            # scenarios this NIKA does not have.
+            release = load_release(version, split=split, read_tasks=False)
+            rows = yaml.safe_load(release.cases_path.read_text(encoding="utf-8"))
+            for case in rows["cases"]:
                 topo = case["scenario"].removeprefix("isp_")
                 if topo not in topos:
                     continue

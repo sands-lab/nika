@@ -1,7 +1,7 @@
 id: nika-bench
 version: 0.2.0
 engine:
-  tag: 543fcae713ea
+  tag: 5abbbbc3d90f
   api:
     version: 1
 splits:

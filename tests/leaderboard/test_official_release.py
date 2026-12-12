@@ -254,8 +254,8 @@ def test_resolve_release_commit_reads_the_tagged_commit(
 @pytest.mark.parametrize(
     ("version", "commit"),
     [
-        ("0.1.0", "ac4422d8a4a03be2b905e28edf72993d467e1b81"),
-        ("0.2.0", "543fcae713ea58f3c3021ac6a5f74333a180cad1"),
+        ("0.1.0", "489acb5e74e4607f5c1bde180dd3431485a17509"),
+        ("0.2.0", "5abbbbc3d90f4f0a11f27e5c75cefe96338c0745"),
     ],
 )
 def test_legacy_release_reference_does_not_depend_on_a_missing_tag(
@@ -266,6 +266,48 @@ def test_legacy_release_reference_does_not_depend_on_a_missing_tag(
 
     monkeypatch.setattr(official_release.subprocess, "run", unexpected_network)
     assert resolve_release_commit(version) == commit
+
+
+def test_release_moved_in_place_still_matches_runs_on_its_first_engine(
+    mini_release_env,  # noqa: F811
+    official_releases: FakeOfficialRepo,
+    monkeypatch,
+) -> None:
+    """Runs at a legacy release's first engine, or pinning it, keep validating."""
+    release, _result_dir = mini_release_env
+    files = {p.name: p.read_bytes() for p in release.root.glob("*.yaml")}
+    manifest = yaml.safe_load(files["RELEASE.yaml"])
+    manifest.pop("engine", None)
+    engine_files = {**files, "RELEASE.yaml": yaml.safe_dump(manifest).encode()}
+    first = official_releases.publish(release.version, engine_files)
+    moved = official_releases.publish(
+        release.version, {**engine_files, "README.md": b"moved"}
+    )
+    monkeypatch.setitem(official_release.LEGACY_RELEASE_COMMITS, release.version, moved)
+    monkeypatch.setitem(
+        official_release._PREVIOUS_RELEASE_COMMITS, release.version, first
+    )
+
+    def pinning(tag: str) -> str:
+        pinned = {**manifest, "engine": {"tag": tag, "api": {"version": 1}}}
+        return official_releases.publish(
+            release.version, {**files, "RELEASE.yaml": yaml.safe_dump(pinned).encode()}
+        )
+
+    reference = official_release.load_release_at(
+        release.version, moved, split=release.split
+    )
+    for commit in (first, pinning(first[:12]), pinning(moved[:12])):
+        other = official_release.load_release_at(
+            release.version, commit, split=release.split
+        )
+        assert not official_release.release_drift(reference, other).drifted
+    other = official_release.load_release_at(
+        release.version, pinning("0123456789ab"), split=release.split
+    )
+    assert official_release.release_drift(reference, other).changed_settings == [
+        "engine"
+    ]
 
 
 def test_every_issue_code_has_a_guide_section() -> None:
