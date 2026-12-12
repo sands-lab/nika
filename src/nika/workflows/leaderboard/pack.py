@@ -16,6 +16,7 @@ import yaml
 from nika.config import REPO_ROOT, resolve_results_root
 from nika.benchmark_engine.protocol import UnsupportedContractVersion
 from nika.evaluator.validity import has_agent_trace
+from nika.utils.session_artifacts import trace_seal_problems
 from nika.workflows.benchmark.provenance import check_schema_version, schema_version_of
 from nika.workflows.benchmark.release import (
     load_run_config,
@@ -30,10 +31,12 @@ from nika.workflows.leaderboard.aggregate import (
     build_rca_confusion,
 )
 from nika.workflows.leaderboard.hf_remote import remote_trajectories_relpath
+from nika.workflows.leaderboard.contact import CONTACT_FILENAME, encrypt_contact
 from nika.workflows.leaderboard.issues import IssueCollector, ValidationReport
 from nika.workflows.leaderboard.meta_input import (
     MetaInputError,
     load_submission_dir,
+    public_metadata,
     submission_slug,
 )
 from nika.workflows.leaderboard.release_check import (
@@ -464,10 +467,38 @@ def pack_leaderboard_submission(
         trial_results.append(result)
         session_by_trial_id[trial.trial_id] = session_dir
 
+    seals = {
+        trial_id: trace_seal_problems(session_dir)
+        for trial_id, session_dir in session_by_trial_id.items()
+    }
+    # Runs recorded before sealing have no seal; within a sealed run, every
+    # trial must keep its seal.
+    if any(problems is not None for problems in seals.values()):
+        issues.extend(
+            "ERROR_TRACE_EDITED",
+            [
+                f"{trial_id}/{name}"
+                for trial_id, problems in seals.items()
+                for name in (["run.json trace_seal"] if problems is None else problems)
+            ],
+        )
+    if issues.has_errors:
+        raise LeaderboardPackError(
+            ValidationReport(issues=issues.issues, reference=reference).render_text()
+        )
+
     meta_model, readme_src = _resolve_metadata(
         submission_dir=submission_dir,
         metadata=metadata,
     )
+    email = meta_model.info.email
+    if not email:
+        raise LeaderboardPackError(
+            "info.email is required: give a contact address the NIKA maintainers "
+            "can use for this submission (it is encrypted so only they can read it)"
+        )
+    contact = encrypt_contact(email)
+    meta_model = public_metadata(meta_model)
 
     if readme_src is not None:
         readme_body = Path(readme_src).read_text(encoding="utf-8")
@@ -477,6 +508,12 @@ def pack_leaderboard_submission(
         raise LeaderboardPackError(
             f"{README_FILENAME} is required "
             "(pass --submission DIR containing README.md, or readme_text=...)"
+        )
+    public_text = readme_body + json.dumps(meta_model.model_dump(mode="json"))
+    if email.lower() in public_text.lower():
+        raise LeaderboardPackError(
+            "the contact email appears in README.md or metadata.yaml; keep it only "
+            "in info.email, which is encrypted"
         )
 
     scoring = release.scoring if isinstance(release.scoring, dict) else {}
@@ -584,6 +621,7 @@ def pack_leaderboard_submission(
 
     metadata_path = package_root / METADATA_FILENAME
     _write_yaml(metadata_path, meta_model)
+    (package_root / CONTACT_FILENAME).write_text(contact, encoding="utf-8")
     readme_path = package_root / README_FILENAME
     readme_path.write_text(readme_body, encoding="utf-8")
 

@@ -180,6 +180,7 @@ def _fill_staging(staging: Path, *, name: str, **agent_overrides: Any) -> None:
     data = yaml.safe_load((staging / METADATA_FILENAME).read_text(encoding="utf-8"))
     data["info"]["name"] = name
     data["info"]["authors"] = "NIKA CI"
+    data["info"]["email"] = "ci@example.com"
     data["info"]["org"] = "NIKA CI"
     data["info"]["site"] = "https://example.com/nika-e2e"
     data["agent"]["model"] = agent_overrides.get("model", "mock-v1")

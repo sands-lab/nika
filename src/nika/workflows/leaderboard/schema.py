@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -76,6 +77,9 @@ TRACE_METRIC_KEYS = (
 )
 
 
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+")
+
+
 class SubmissionInfo(BaseModel):
     """User-facing submission identity (leaderboard display)."""
 
@@ -90,6 +94,13 @@ class SubmissionInfo(BaseModel):
     email: str | None = None
     github: str | None = None
 
+    @field_validator("email")
+    @classmethod
+    def _email_format(cls, value: str | None) -> str | None:
+        if value is not None and not EMAIL_RE.fullmatch(value):
+            raise ValueError(f"info.email is not a valid email address: {value!r}")
+        return value
+
 
 class SubmissionAgent(BaseModel):
     """Required agent/system metadata for leaderboard submissions."""
@@ -98,6 +109,8 @@ class SubmissionAgent(BaseModel):
 
     model: str = Field(..., min_length=1)
     framework: str = Field(..., min_length=1)
+    # Answers the system produces per task before it picks the submitted one.
+    attempts: int = Field(1, ge=1)
     tools: list[str]
     skills: list[str]
     optimization_methods: list[str]

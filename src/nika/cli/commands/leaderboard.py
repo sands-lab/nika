@@ -158,12 +158,18 @@ def leaderboard_submit(
     name: Optional[str] = typer.Option(
         None,
         "--name",
-        help="Entry name; use with --authors instead of --submission.",
+        help="Entry name; use with --authors and --email instead of --submission.",
     ),
     authors: Optional[str] = typer.Option(
         None,
         "--authors",
         help="Authors for an automatically generated submission.",
+    ),
+    email: Optional[str] = typer.Option(
+        None,
+        "--email",
+        help="Contact email for maintainers; use with --name and --authors. "
+        "Encrypted so only the NIKA maintainers can read it.",
     ),
     dry_run: bool = typer.Option(
         False,
@@ -266,6 +272,7 @@ def leaderboard_submit(
             submission_dir=submission,
             name=name,
             authors=authors,
+            email=email,
             dry_run=dry_run,
             hf_model=hf_model,
             hf_revision=hf_revision,

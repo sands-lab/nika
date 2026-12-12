@@ -44,6 +44,7 @@ dependencies = [
     "zstandard>=0.25.0,<0.26",
     "prometheus-client>=0.26.0,<1",
     "scipy>=1.13,<2",
+    "pyrage>=1.4.0,<2",
 ]
 
 [project.optional-dependencies]

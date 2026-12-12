@@ -21,6 +21,7 @@ for the full package contract.
 * Never invent facts: revisions, serving precision, budgets, or links you have
   not read from the run, the user, or a public page. Write "not recorded" instead.
 * Never print or commit tokens, `.env` contents, or absolute machine paths.
+* Check the run against the [submission rules](../../../docs/benchmarks/leaderboard-submission.md#submission-rules); stop and ask the user if it may break one.
 * Show the user the dry-run summary and get explicit approval before the real
   submit; it opens public PRs. Never merge either PR.
 
@@ -73,6 +74,9 @@ Fill `metadata.yaml`:
 * `agent.framework`: the public harness, not the NIKA agent ID: `cli.claude` →
   `Claude Code`, `cli.codex` → `Codex`, `cli.opencode` → `OpenCode`,
   `cli.dsh` → `DeepSeek Harness`, `byo.langgraph` → `ReAct`.
+* `info.email`: required contact address for maintainers. Ask the user for it; do not guess one. `submit` encrypts it for the maintainers; no package shows it in plain text. Keep it out of the README.
+* `info.org`, `info.report`: optional affiliation and paper or report link.
+* `agent.attempts`: answers the system produces per task before choosing one; 1 unless it samples or retries answers.
 * `info.github`: the agent implementation (`https://github.com/sands-lab/nika`
   for built-in agents), not a personal profile.
 * `agent.tools`, `agent.skills`, `agent.optimization_methods`: what the run

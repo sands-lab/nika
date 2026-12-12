@@ -16,6 +16,7 @@ from nika.workflows.benchmark.release import load_run_config
 from nika.workflows.leaderboard import github_cli as gh
 from nika.workflows.leaderboard import hf_cli as hf
 from nika.workflows.leaderboard.hf_model import HfModelError, resolve_hf_model
+from nika.workflows.leaderboard.issues import GUIDE_URL
 from nika.workflows.leaderboard.hf_remote import (
     DEFAULT_TRAJECTORIES_REPO,
     remote_trajectories_relpath,
@@ -118,9 +119,8 @@ def _default_pr_body(
         f"- Entry: **{name}**\n"
         f"- Package path: `{remote_path}`\n"
         f"{traj_line}\n"
-        f"Opened by `nika leaderboard submit`.\n\n"
-        f"Please follow the PR checklist in "
-        f"https://github.com/sands-lab/nika/blob/main/docs/benchmarks/leaderboard-submission.md\n"
+        f"Opened by `nika leaderboard submit`. By submitting, the authors accept "
+        f"the [submission rules]({GUIDE_URL}#submission-rules).\n"
     )
 
 
@@ -458,6 +458,7 @@ def submit_leaderboard_package(
     submission_dir: str | Path | None = None,
     name: str | None = None,
     authors: str | None = None,
+    email: str | None = None,
     out_dir: str | Path | None = None,
     repo: str = DEFAULT_LEADERBOARD_REPO,
     draft: bool = False,
@@ -486,17 +487,21 @@ def submit_leaderboard_package(
     try:
         metadata = None
         readme_text = None
-        if submission_dir is not None and (name is not None or authors is not None):
-            raise MetaInputError("Use either --submission DIR or --name/--authors.")
+        if submission_dir is not None and (
+            name is not None or authors is not None or email is not None
+        ):
+            raise MetaInputError(
+                "Use either --submission DIR or --name/--authors/--email."
+            )
         run_cfg = load_run_config(resolve_results_root(result_dir)) or {}
         if submission_dir is None:
-            if not name or not name.strip() or not authors or not authors.strip():
+            if not all(v and v.strip() for v in (name, authors, email)):
                 raise MetaInputError(
-                    "Pass --name and --authors, or --submission DIR with "
+                    "Pass --name, --authors and --email, or --submission DIR with "
                     "metadata.yaml + README.md."
                 )
             payload = default_meta_template()
-            payload["info"].update(name=name, authors=authors)
+            payload["info"].update(name=name, authors=authors, email=email)
             payload["agent"].update(
                 model=run_cfg.get("model") or "none",
                 framework=run_cfg.get("agent_type") or "",
