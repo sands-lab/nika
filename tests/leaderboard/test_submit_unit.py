@@ -174,6 +174,7 @@ def test_submit_hf_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     def fake_upload(**kwargs):
         from nika.workflows.leaderboard.hf_cli import HfPullRequestResult
 
+        assert "#submission-rules" in kwargs["commit_description"]
         return HfPullRequestResult(
             repo_id=kwargs["repo_id"],
             remote_path=kwargs["path_in_repo"],
@@ -219,8 +220,9 @@ def test_submit_validate_failure(tmp_path: Path) -> None:
         _submit_packed_package(pkg, skip_validate=False, skip_trajectories=True)
 
 
+@pytest.mark.parametrize("body", [None, "Custom summary"])
 def test_submit_direct_push_opens_pr(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str | None
 ) -> None:
     pkg = _write_minimal_package(tmp_path / "20260101_unit_agent", version="0.2.0")
 
@@ -288,6 +290,7 @@ def test_submit_direct_push_opens_pr(
         skip_validate=True,
         skip_trajectories=True,
         draft=True,
+        body=body,
         work_dir=tmp_path / "work",
     )
     assert result.used_fork is False
@@ -297,6 +300,8 @@ def test_submit_direct_push_opens_pr(
     assert result.pr_url.endswith("/pull/1")
     assert branches == ["submission/20260101_unit_agent"]
     assert pushes == ["submission/20260101_unit_agent"]
+    assert prs[0]["body"].startswith(body or "## Leaderboard submission")
+    assert prs[0]["body"].count("#submission-rules") == 1
     assert prs[0]["draft"] is True
     assert prs[0]["labels"] == ("leaderboard-submit",)
     assert prs[0]["head"] == "submission/20260101_unit_agent"

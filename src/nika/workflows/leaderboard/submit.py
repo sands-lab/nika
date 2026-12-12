@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from nika.config import resolve_results_root
+from nika.config import REPO_ROOT, resolve_results_root
 from nika.workflows.benchmark.official_release import ReleaseSource
 from nika.workflows.benchmark.release import load_run_config
 from nika.workflows.leaderboard import github_cli as gh
@@ -48,6 +48,9 @@ from nika.workflows.leaderboard.validate import validate_leaderboard_submission
 from nika.workflows.leaderboard.validate_trajectories import (
     sibling_trajectories_dir,
 )
+
+
+_RULES_NOTICE = f"By submitting, the authors accept the [submission rules]({GUIDE_URL}#submission-rules)."
 
 
 class LeaderboardSubmitError(RuntimeError):
@@ -119,8 +122,7 @@ def _default_pr_body(
         f"- Entry: **{name}**\n"
         f"- Package path: `{remote_path}`\n"
         f"{traj_line}\n"
-        f"Opened by `nika leaderboard submit`. By submitting, the authors accept "
-        f"the [submission rules]({GUIDE_URL}#submission-rules).\n"
+        "Opened by `nika leaderboard submit`."
     )
 
 
@@ -151,7 +153,7 @@ def _default_hf_pr_description(
         f"- Entry: **{name}**\n"
         f"- Path: `{remote_path}`\n"
         f"{scores_line}\n"
-        f"Opened by `nika leaderboard submit`.\n"
+        f"Opened by `nika leaderboard submit`. {_RULES_NOTICE}\n"
     )
 
 
@@ -244,7 +246,7 @@ def _submit_github(
             head=head,
             base=base,
             title=pr_title,
-            body=pr_body,
+            body=f"{pr_body}\n\n{_RULES_NOTICE}\n",
             draft=draft,
             labels=(SUBMISSION_LABEL,),
         )
@@ -345,7 +347,10 @@ def _submit_packed_package(
 
     if not skip_validate:
         report = validate_leaderboard_submission(
-            root, release_source=release_source, trajectories_dir=traj_root
+            root,
+            release_source=release_source,
+            trajectories_dir=traj_root,
+            audit_repo=REPO_ROOT,
         )
         if report.audit is not None:
             from nika.audit.runner import write_report
