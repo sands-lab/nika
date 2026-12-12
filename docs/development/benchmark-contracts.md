@@ -12,9 +12,36 @@ The **frontend** is the NIKA CLI and its agent orchestration code. The **benchma
 | Frontend | Select tasks, schedule trials, launch agent sandboxes, enforce agent budgets, record provenance, evaluate validity, write trial metrics, and package results |
 | Benchmark engine | Read the release's task files and compute task IDs, deploy and close environments, inject and check failures, provide task descriptions and MCP gateways, validate submissions, and compute scores |
 
-The frontend also maps unstructured diagnosis reports through [`ReportMapper`](../../src/nika/evaluator/report_mapper.py), which owns the mapping prompt, the model client, and the submission traces. The engine's task tool validates and records the resulting answer. Moving the mapper into the release's engine remains follow-up work under [#292](https://github.com/sands-lab/nika/issues/292).
+In both modes, the frontend starts submission with [one request](../../src/nika/agents/mcp_config.py) containing `phase: submission` and the agent's final `diagnosis_report`. The [MCP gateway](../../src/nika/mcp/gateway/app.py) freezes the report, switches to submission so only the task server is available, and returns `submission_context` to the frontend. This response contains the frozen report, fault ontology and resource catalog.
+
+In structured mode, the agent calls `submit`. In unstructured mode, the frontend uses [`ReportMapper`](../../src/nika/evaluator/report_mapper.py) to map the report to a structured answer and calls `submit` with that answer. The task server validates and records the submission. Moving the mapper into the release's engine remains follow-up work under [#292](https://github.com/sands-lab/nika/issues/292).
 
 A manifest with an `engine` block selects a separate engine container. A manifest without one uses the current NIKA's engine in process. Ad-hoc task matrices also use the in-process engine. An emulation backend, such as Kathará or Containerlab, runs the engine's environments; it is distinct from the benchmark engine.
+
+```mermaid
+flowchart TB
+    accTitle: The four contracts for a release with a pinned engine
+    accDescr: The frontend selects the pinned engine and sends its gateway one submission phase request with the agent's report. The gateway freezes the report, limits access to the task server and returns the frozen report, fault ontology and resource catalog. The agent calls submit in structured mode. In unstructured mode the frontend maps the report with ReportMapper and calls submit. The engine returns scores to the frontend.
+    Manifest["A. Release manifest"] -->|Engine reference and policy| Frontend["Current NIKA frontend"]
+    Frontend -->|B. Lifecycle requests| Engine["Pinned benchmark engine"]
+    Engine -->|Tasks and scores| Frontend
+    Frontend -->|Task| Agent["Agent"]
+    Engine -->|Serves| Gateway["C. MCP gateway"]
+    Agent -->|Diagnosis tools| Gateway
+    Agent -->|Final report| Frontend
+    Frontend -->|One request with submission phase and report| Freeze["Gateway freezes the report"]
+    Freeze --> Phase["Gateway switches to submission<br/>Only the task server is available"]
+    Phase -->|One response| Context["Frontend receives the frozen report,<br/>fault ontology and resource catalog"]
+    Context -->|Structured| Direct["Agent calls submit"]
+    Context -->|Unstructured| Map["Frontend maps the report with ReportMapper"]
+    Map --> Mapped["Frontend calls submit"]
+    Direct --> Task["Task server validates and records the answer"]
+    Mapped --> Task
+    Task -->|submission.json| Results["D. Trial results"]
+    Frontend -->|Provenance, agent traces and metrics| Results
+    Engine -->|Ground truth| Results
+    Gateway -->|MCP tool calls| Results
+```
 
 ## A. Release manifest
 
