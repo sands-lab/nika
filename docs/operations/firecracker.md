@@ -176,14 +176,9 @@ the runner schedules for that:
 
 ### Huge pages
 
-Firecracker execution needs huge pages (`huge_pages: true`, the default). VM
-memory uses the 2 MiB huge pages reserved in
-[host setup](#set-up-the-host-once), and a page server
-(`nika.firecracker.uffd`) copies the memory the lab uses into each copy right after
-the restore (well under a second for a small lab). Restored labs run at full
-speed at once: `dc_clos -s s` passes its verification again 4 s after a restore,
-against 25–44 s without huge pages, and image builds are about twice as fast.
-Every running copy needs its own huge pages for the memory its lab uses.
+Firecracker execution uses the 2 MiB huge pages reserved during [host setup](#set-up-the-host-once). NIKA loads each page into the restored microVM on first access. The first commands can take longer when the host has to read those pages from disk.
+
+The scheduler budgets the full `vm_memory` for each running copy, even if the microVM touches only part of its memory. For [case images](#case-images-optional), NIKA first reads the lab image into the host page cache and applies the saved memory changes in a private mapping.
 
 `huge_pages: false` remains for experiments only. Copies then run on 4 KiB
 pages, and every page a lab touches after a restore costs a separate fault,

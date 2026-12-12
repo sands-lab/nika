@@ -2,11 +2,9 @@
 
 The copy runs in ``<root>/trials/<digest>/`` with a copy-on-write clone of the
 lab image disk and, through the relative paths the image was built with, its own
-vsock socket. Its memory comes from the lab image's memory file: mapped privately
-(pages load on first access), or, with huge pages, served by the
-``nika.firecracker.uffd`` page server, which also prefetches all of it. A copy
-of a case image (``nika.firecracker.case``) always uses the page server, which
-overlays the case's memory diff on the lab image memory. The host
+vsock socket. Memory loads on first access from a private mapping of the lab
+image. Huge pages and case images use the ``nika.firecracker.uffd`` page server,
+which overlays any case diff before serving faults. The host
 reaches the copy only through vsock forwarders for the NIKA remote daemon and
 the MCP gateway, which ``remote_override`` routes this process's lab
 operations to.
