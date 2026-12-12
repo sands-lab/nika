@@ -203,6 +203,8 @@ def vm_memory_mib(params: dict[str, Any]) -> int:
     """
     from nika.run_config.schema import DEFAULT_VM_MEMORY_OVERRIDES
 
+    if "engine" in params:
+        return params["memory_mib"]
     settings = firecracker_settings()
     scenario = str(params.get("scenario"))
     profile = params.get("device_profile")
@@ -230,6 +232,8 @@ def vm_cpus(params: dict[str, Any]) -> int:
     """
     from nika.run_config.schema import DEFAULT_VM_CPU_OVERRIDES
 
+    if "engine" in params:
+        return params["cpus"]
     settings = firecracker_settings()
     scenario = str(params.get("scenario"))
     profile = params.get("device_profile")
@@ -285,10 +289,10 @@ def _platform_cpus(params_json: str) -> int:
     return max(1, -(-total // 1000))
 
 
-def base_manifest() -> dict[str, Any]:
+def base_manifest(name: str = "base") -> dict[str, Any]:
     """The current base image's manifest, or ``{}`` before the first build."""
     try:
-        return json.loads((root() / "base" / "base.json").read_text())
+        return json.loads((root() / name / "base.json").read_text())
     except (OSError, ValueError):
         return {}
 
@@ -299,7 +303,9 @@ def image_key(params: dict[str, Any]) -> str:
         "variant": params,
         "lab_settings": lab_settings(),
         "code": code_fingerprint(),
-        "base": base_manifest().get("id"),
+        "base": (
+            base_manifest("system") if "engine" in params else base_manifest()
+        ).get("id"),
         "cpus": vm_cpus(params),
         "memory_mib": vm_memory_mib(params),
         "huge_pages": settings.huge_pages,
@@ -344,7 +350,7 @@ def ensure_image(params: dict[str, Any]) -> LabImage:
     image = _ready(image_key(params))
     if image is not None:
         return image
-    ensure_base()  # first run, or the runtime images changed: (re)build the base
+    ensure_base(system_only="engine" in params)
     key = image_key(params)
     image = _ready(key)
     if image is not None:
@@ -407,10 +413,29 @@ def _clone(src: Path, dst: Path) -> None:
         )
 
 
+def _engine_disk(engine: dict[str, Any], base_id: str) -> Path | None:
+    """Reuse an engine's prepared Docker store across VM sizes and code syncs."""
+    for path in images_dir().iterdir():
+        if path.name.endswith(".build"):
+            continue
+        try:
+            meta = json.loads((path / META).read_text())
+        except (OSError, ValueError):
+            continue
+        if (
+            meta.get("base") == base_id
+            and not meta.get("session_id")
+            and meta.get("variant", {}).get("engine") == engine
+            and (path / DISK).is_file()
+        ):
+            return path / DISK
+    return None
+
+
 def _build(build: Path, key: str, params: dict[str, Any]) -> None:
     settings = firecracker_settings()
-    base = root() / "base"
-    manifest = base_manifest()
+    base = root() / ("system" if "engine" in params else "base")
+    manifest = base_manifest(base.name)
     if build.exists():
         # An interrupted build (we hold its lock): stop its VM before deleting it.
         kill_pid_file(build / "firecracker.pid")
@@ -422,7 +447,9 @@ def _build(build: Path, key: str, params: dict[str, Any]) -> None:
             {"pid": os.getpid(), "host": socket.gethostname(), "variant": params}
         )
     )
-    _clone(base / manifest["rootfs"], build / DISK)
+    engine = params.get("engine")
+    prepared = _engine_disk(engine, manifest["id"]) if engine else None
+    _clone(prepared or base / manifest["rootfs"], build / DISK)
     vm = Firecracker(build, firecracker_binary())
     vm.start()
     vm.boot(
@@ -439,42 +466,21 @@ def _build(build: Path, key: str, params: dict[str, Any]) -> None:
     write_guest_lab_settings(uds)
     sync_code(uds)
     wait_http_ok(uds, DAEMON_PORT)
-    native_hub = json.loads(
-        guest_exec(
-            uds,
-            f"cd {GUEST_REPO} && PYTHONPATH=src .venv/bin/python -c "
-            "'import json; from nika.runtime.kathara.native_hub import "
-            "prepare_guest_native_hub; print(json.dumps(prepare_guest_native_hub()))'",
-        )
-    )
+    if engine:
+        if not prepared:
+            from nika.firecracker.engine import prepare_engine
 
-    from nika.remote.client import RemoteClient
-    from nika.remote.config import RemoteConfig
-    from nika.remote.protocol import EnvStartRequest
-
-    session_id = f"image-{key}"
-    forwarder = VsockForwarder(uds, DAEMON_PORT)
-    try:
-        client = RemoteClient(
-            RemoteConfig(
-                enabled=True,
-                url=f"http://127.0.0.1:{forwarder.port}",
-                artifact_root="",
-                token=guest_remote_token(uds),
-            )
-        )
-        client.env_start(  # deploys and runs the startup verification
-            EnvStartRequest(
-                **params,
-                session_id=session_id,
-                static_validation=lab_settings()["static_validation"]["enabled"],
-            ),
-            timeout=BUILD_DEPLOY_TIMEOUT_SEC,
-        )
-    finally:
-        forwarder.close()
+            prepare_engine(uds, **engine)
+        guest_exec(uds, "sync")
+        session_id, native_hub = "", None
+    else:
+        session_id = f"image-{key}"
+        native_hub = _deploy_lab(uds, session_id, params)
     guest_memory = _guest_memory_mib(uds)
-    if guest_memory["available"] < guest_memory["total"] * LOW_MEMORY_FRACTION:
+    if (
+        session_id
+        and guest_memory["available"] < guest_memory["total"] * LOW_MEMORY_FRACTION
+    ):
         _log(
             f"[firecracker] warning: {params['scenario']} leaves only "
             f"{guest_memory['available']} of {guest_memory['total']} MiB free in its VM; "
@@ -503,6 +509,43 @@ def _build(build: Path, key: str, params: dict[str, Any]) -> None:
             }
         )
     )
+
+
+def _deploy_lab(uds: Path, session_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    native_hub = json.loads(
+        guest_exec(
+            uds,
+            f"cd {GUEST_REPO} && PYTHONPATH=src .venv/bin/python -c "
+            "'import json; from nika.runtime.kathara.native_hub import "
+            "prepare_guest_native_hub; print(json.dumps(prepare_guest_native_hub()))'",
+        )
+    )
+
+    from nika.remote.client import RemoteClient
+    from nika.remote.config import RemoteConfig
+    from nika.remote.protocol import EnvStartRequest
+
+    forwarder = VsockForwarder(uds, DAEMON_PORT)
+    try:
+        client = RemoteClient(
+            RemoteConfig(
+                enabled=True,
+                url=f"http://127.0.0.1:{forwarder.port}",
+                artifact_root="",
+                token=guest_remote_token(uds),
+            )
+        )
+        client.env_start(  # deploys and runs the startup verification
+            EnvStartRequest(
+                **params,
+                session_id=session_id,
+                static_validation=lab_settings()["static_validation"]["enabled"],
+            ),
+            timeout=BUILD_DEPLOY_TIMEOUT_SEC,
+        )
+    finally:
+        forwarder.close()
+    return native_hub
 
 
 def _guest_memory_mib(uds: Path) -> dict[str, int]:

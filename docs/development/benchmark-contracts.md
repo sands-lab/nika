@@ -70,7 +70,7 @@ Published releases do not change. Corrections follow the [versioning policy](../
 
 For a release run, the frontend builds its trial grid from `list_tasks`: each task ID times the release's trial count. Before it lists the tasks, the engine checks that it can serve all of them: their environments, failures, MCP servers, and the Dev/Test split rules. It resolves `--task-id` against that list, admits trials by the resource class the engine reports, and starts each trial by task ID. The engine reads the task from its own split file, derives the failures, injection parameters, and expected root causes from it, and refuses an unknown task ID before deploying. The engine returns the task's fingerprint, `benchmark_fingerprint`, in the trial handle, and the frontend records it in the trial's `run.json`. Runs without a release, such as ad-hoc task matrices and single tasks, send the full task row to the in-process engine; an engine container refuses task rows. Published task IDs never change: [`test_release_tasks.py`](../../tests/benchmark/test_release_tasks.py) pins the task IDs, resource classes, and deployed tasks of every published release.
 
-The engine and frontend share trial directories (on a NIKA Remote lab host, the frontend copies them; see [supported execution modes](#container-sessions-and-supported-execution-modes)): the engine writes `ground_truth.json` as it prepares or executes the timeline, and it records the validated answer, `submission.json`, there. `score` grades the trial from those two files and the frontend's infrastructure evidence flag alone, and returns the scores in its reply. The `Scores` fields are fixed in engine API version 1; metric names and values belong to the release, so a release can add or remove a metric without a new API version. The current protocol does not transfer all results as HTTP response data.
+When the engine runs on the frontend host, the frontend and engine share trial directories. With a pinned engine on NIKA Remote or in Firecracker, the frontend copies the trial files from the lab host or VM. See [supported execution modes](#container-sessions-and-supported-execution-modes). The engine writes `ground_truth.json` as it prepares or executes the timeline, and it records the validated answer, `submission.json`, there. `score` grades the trial from those two files and the frontend's infrastructure evidence flag alone, and returns the scores in its reply. The `Scores` fields are fixed in engine API version 1; metric names and values belong to the release, so a release can add or remove a metric without a new API version. The current protocol does not transfer all results as HTTP response data.
 
 For engines returning `scheduled: true`, the frontend opens the gateway, sends `start`, and sends `agent-ready` before it launches the agent's diagnosis. It observes completion and revisions through `schedule_operation`; the engine performs failure injection, traffic changes, and recovery on the lab controller. Engines that omit this field keep their existing immediate-start behavior. Explicit scheduled tasks require an engine that supports this operation.
 
@@ -82,7 +82,20 @@ The frontend alone writes a trial's `run.json`. The engine keeps its own record 
 
 A release's pinned engine must support this split. An engine built before it, such as `543fcae713ea`, release 0.2.0's first pin, returns no `agent_session_id` from `start_trial`. The frontend omits unset optional `TrialHandle` fields from its requests, so such an engine still accepts `begin` and `stop_trial`, but the trial fails before the agent starts because the frontend has no agent session ID to give it. Such an engine also writes the trial's `run.json` itself and overwrites fields the frontend recorded, such as `ready` and `task_description`.
 
-Releases 0.1.0 and 0.2.0 pin engines with this split on their release branches ([Versioning](../../VERSIONING.md#releases-and-reproducibility)). To rerun a 0.2.0 trial on its first pin, check out `543fcae713ea`. That checkout's own manifest has no `engine` block, so it runs 0.2.0 with its engine in process: on a host that runs the environments itself, set `nika.remote.enabled: false`, and run `uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-run`. That checkout's client sends no NIKA Remote token, so a current lab host refuses it. `nika session close` from the current frontend still tears down trials that such an engine created, because its stop request carries only fields that engine knows. The example below is illustrative and shows a trial that an engine with this split deployed.
+Releases 0.1.0 and 0.2.0 pin engines with this split on their release branches ([Versioning](../../VERSIONING.md#releases-and-reproducibility)).
+
+To rerun one 0.2.0 Test trial on the first pin, use a separate checkout of `543fcae713ea` on a dedicated Docker host. That checkout's manifest has no `engine` block, so it runs the engine in process. Its client sends no NIKA Remote token, so a current lab host refuses it.
+
+1. Follow the [installation and agent setup instructions for that commit](https://github.com/sands-lab/nika/blob/543fcae713ea/README.md#prerequisites). Use the original agent, provider and model. Set `nika.execution.mode: native` and `nika.remote.enabled: false` in that checkout's `config/nika.yaml`. Run `source .venv/bin/activate` in the checkout, so `uv` is on `PATH` even when that commit's installer installed it.
+2. In that checkout, run `uv run nika benchmark list --release 0.2.0 --split test` to find the original task ID. Match it to the directory under the original run's `trials/` and keep the trial suffix, such as `__t02` for the second trial. The task ID alone selects every trial of that task.
+3. Replace `<task_id>__tNN` below with the full trial directory name and use a new results directory.
+
+```shell
+uv run nika benchmark run --release 0.2.0 --split test \
+  --task-id '<task_id>__tNN' --result_dir results/one-trial
+```
+
+`nika session close` from the current frontend still tears down trials that such an engine created, because its stop request carries only fields that engine knows. The example below is illustrative and shows a trial that an engine with this split deployed.
 
 The frontend copies these typed reply fields into `run.json` under the key names older records use:
 
@@ -184,13 +197,13 @@ A `failed` state includes an error and an outcome class: `agent_failed`, `endpoi
 
 ### Container, sessions, and supported execution modes
 
-The frontend starts one engine container for the run and closes it when the run ends. The service also watches the frontend process. It binds to host loopback and requires the run token on lifecycle requests. Each trial's MCP gateway has its own session token; the frontend keeps the phase token from the agent.
+Native and NIKA Remote runs use one pinned engine container per run. Firecracker starts a pinned engine container in each disposable VM. In native execution the service watches the frontend process. It binds to host loopback and requires the run token on lifecycle requests. Each trial's MCP gateway has its own session token; the frontend keeps the phase token from the agent.
 
-The container shares the host's Docker daemon, network and process namespaces, and NIKA state directories. It mounts the Docker socket, network namespace directory, results, runtime state, cache, Containerlab working directory, and, when it exists, the Kathará settings file of the account that starts it. It uses that account's UID, GID, and username, the frontend user's or, on a lab host, the NIKA Remote daemon's, so host CLI commands can find the engine's sessions. Environments run as sibling containers on the host.
+The host here is the machine or VM running the engine. The container shares that host's Docker daemon, network and process namespaces, and NIKA state directories. It mounts the Docker socket, network namespace directory, results, runtime state, cache, Containerlab working directory, and, when it exists, the Kathará settings file of the account that starts it. It uses that account's UID, GID, and username, the frontend user's or, on a lab host, the NIKA Remote daemon's, so host CLI commands can find the engine's sessions. Environments run as sibling containers on the host.
 
 The engine container runs with `--privileged` and passwordless `sudo`, which give its code root-equivalent access to the host. Run engine images and Git references you trust. Agent isolation uses the separate [agent sandbox](../operations/agent-sandbox.md).
 
-Use `nika session ps`, `nika exec`, and `nika session close` to inspect and close sessions. Cleanup of a pinned trial restarts its recorded engine image when needed, so the engine that deployed the environment also tears it down. The engine's session documents and the trial artifacts it writes remain shared through the mounted folders; [Trial records](#trial-records) lists which side writes each file.
+For native execution, use `nika session ps`, `nika exec`, and `nika session close` to inspect and close sessions. Cleanup of a native pinned trial restarts its recorded engine image when needed, so the engine that deployed the environment also tears it down. The engine's session documents and the trial artifacts it writes remain shared through the mounted folders; [Trial records](#trial-records) lists which side writes each file.
 
 An engine container's first request for a trial can be `stop_trial`, for example when the frontend cleans up a trial from an earlier run. It must serve several trials concurrently.
 
@@ -200,9 +213,13 @@ In every execution mode, a pinned engine must return the agent session ID descri
 | --- | --- | --- |
 | Native | Supported | Supported through an engine container |
 | NIKA Remote | Supported | Supported through an engine container on the lab host ([Run a benchmark release](../operations/remote.md#run-a-benchmark-release)) |
-| Firecracker | Supported | Rejected before deployment |
+| Firecracker | Restores a deployed lab or case image | Starts the engine container in a disposable VM for each trial |
 
 With NIKA Remote, the engine and the frontend do not share folders or session documents. The lab host's daemon starts the engine container there, under the daemon's account, and forwards the frontend's lifecycle requests to it. The container mounts a lab-host folder at the agent host's results path, and the frontend copies the engine's trial files from it into the agent host's trial folders. If the frontend sends no request for five minutes, the daemon aborts the run's open trials and stops the engine.
+
+With Firecracker, the VM's daemon provides the same lifecycle interface as a NIKA Remote lab host. The frontend verifies the engine image ID, forwards the trial's MCP gateway over vsock and copies trial files back to the host. The run records `provenance.engine.firecracker: true`. Discarding the VM removes the engine's sessions. Keep the recorded engine image on the host for rescoring.
+
+The snapshot contains the system and Docker images. The engine deploys and verifies the network for each trial.
 
 See [Remote execution](../operations/remote.md) and [Firecracker execution](../operations/firecracker.md) for configuration.
 
@@ -266,10 +283,10 @@ To measure how long a trial spends on environment setup, injection, the agent, t
 
 | Stage | What it covers |
 | --- | --- |
-| `setup` | `start_trial`: deploying the environment. With Firecracker execution, restoring the trial's VM from its lab image or [case image](../operations/firecracker.md#case-images-optional), plus any image build the trial still has to do; the batch runner builds missing required images before trials start, outside every stage |
+| `setup` | `start_trial`: deploying the environment. Firecracker setup includes VM restore. A pinned engine starts and deploys the network inside that VM. The in-process engine attaches to the restored lab or [case image](../operations/firecracker.md#case-images-optional). Prebuilt images cost no stage time. A build retried during a trial counts toward setup |
 | `prepare` | `begin`: the engine prepares the task. The current engine only prepares the fault timeline here. An engine that injects at startup, such as a release 0.2.0 engine with the [trial-record split](#trial-records), injects and verifies the fault here; the `duration_ms` of its `failure_injected` and `failure_verified` events in `nika.jsonl` times each successful injection and verification step, including in a run without stage rows; a multi-fault injection repeats one shared duration on every `failure_injected` row, so count it once |
-| `agent` | The agent run, including opening and closing its agent gateway. With the current engine it also covers the fault timeline: an ordinary trial's fault is injected and verified inside this stage, and a Firecracker case-image trial's already injected fault is checked again here. With NIKA Remote, closing the gateway also copies the trial files from the lab host |
-| `teardown` | `stop_trial`: closing the trial's environment and any trial resources still open. With a pinned engine on a NIKA Remote lab host, it includes the final copy of the trial files |
+| `agent` | The agent run, including opening and closing its agent gateway. With the current engine it also covers the fault timeline: an ordinary trial's fault is injected and verified inside this stage, and a Firecracker case-image trial's already injected fault is checked again here. For a pinned engine on NIKA Remote or in Firecracker, closing the gateway also copies the trial files from the lab host or VM |
+| `teardown` | `stop_trial`: closing the trial's environment and any trial resources still open. With a pinned engine on NIKA Remote or in Firecracker, it includes the final copy of the trial files |
 | `grade` | `score`: the engine scores the submission, and the frontend writes `eval_metrics.json` |
 
 A healthy task has no fault to inject, so neither stage includes injection, and a case-image trial's fault was injected when its image was built. Stage durations cannot isolate injection. For a fault injected during the trial on the current engine, use the trial's `schedule-events.jsonl` ([timing, isolation, and artifacts](../benchmarks/scheduling.md#timing-isolation-and-artifacts)): among the records with the same `event_index` and `occurrence_index` and `operation: start`, the `elapsed` of `applied` minus that of `executing` is the time in seconds from the start of the scheduled operation, which includes the scheduler's own preparation before the fault, to its `applied` record. A later `verified` record marks the presence check. A packaged leaderboard trajectory omits `schedule-events.jsonl`; its `nika.jsonl` has the same fields under `data` on `schedule_event` rows. The earlier `dispatched` record also counts queueing. A case-image trial records `restored` instead of `applied`, because its injection happened when the image was built. That build-time injection, including its verification, is `inject_sec` (seconds) in `cases/<key>/case.json` under the Firecracker root on the host that built the image, while the image is kept; `<key>` is `data.case` of the trial's `lab_image_restore` row in `nika.jsonl`.
@@ -281,7 +298,7 @@ Both rows keep the usual `nika.jsonl` fields (`timestamp`, `level`, `event`, `me
 | `stage` | both | One of the stages above |
 | `span_id` | both | Pairs a `stage_end` with its `stage_start` |
 | `trial_id`, `run_id` | both | The trial (`{task_id}__tNN`) and the benchmark run it belongs to; null for a single task run outside a batch |
-| `setup_mode` | both | `fresh` for a newly deployed environment, `restore` for a Firecracker lab image or case image |
+| `setup_mode` | both | `fresh` outside Firecracker, `restore` for any Firecracker VM, including one in which a pinned engine deploys a new network |
 | `status` | `stage_end` | How the timed operation ended: `ok`, `error`, `timeout` (an agent timeout, a Python `TimeoutError`, or `--case-timeout`), or `aborted` (Ctrl+C, or a trial worker that was stopped). It is not the trial's result: read `outcome` and `score_status` in the trial's `run.json` for that |
 | `error` | `stage_end` | Diagnostic text for a failed stage, such as the exception or the case timeout; may be absent |
 | `duration_ms` | `stage_end`, top level | Stage wall-clock time in milliseconds |
@@ -307,7 +324,7 @@ Backward-compatible additions retain the interface version. The frontend ignores
 
 ## Verify an integration
 
-Run the [engine container E2E tests](testing.md#verify-benchmark-engines) to exercise the normal release workflow. This runs them on an engine built from the current commit:
+For Firecracker, [run one trial with a sandboxed agent](../operations/firecracker.md#run-a-release-with-a-pinned-engine). The [engine container E2E tests](testing.md#verify-benchmark-engines) use the host's oracle or mock agent. Use a working Docker daemon and set `nika.execution.mode: native` and `nika.remote.enabled: false` in `config/nika.yaml`. By default the command below tests an engine built from the current commit. Check the skip summary to confirm that the trials ran.
 
 ```shell
 uv run pytest tests/benchmark/test_engine_container_e2e.py -q -ra
