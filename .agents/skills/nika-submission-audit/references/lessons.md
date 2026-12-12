@@ -1,6 +1,6 @@
 # Audit lessons
 
-What earlier audits learned: the 2026-10 trajectory audit (3,060 trials), the red-team leak audit, the healthy-hunter baseline audit, the release audit, and the runs of this skill. This file is the learned part of the skill, alongside the reviewed issues in `src/nika/audit/kb_data/issues/`. Add a lesson when an audit goes wrong in a way the next one should avoid, in the same change that adds the issue.
+What earlier audits learned: the 2026-10 trajectory audit (3,060 trials), the red-team leak audit, the healthy-hunter baseline audit, release admission checks, and the runs of this skill. This file is the learned part of the skill, alongside the reviewed issues in `src/nika/audit/kb_data/issues/`. Add a lesson when an audit goes wrong in a way the next one should avoid, in the same change that adds the issue.
 
 The issue classes, what each looks like, and the evidence rules are in [the guidelines](guidelines.md). The lessons below add what earlier audits found about where each class hides and how audits went wrong.
 
@@ -110,23 +110,23 @@ Run the check twice, 15 s apart, from the vantage point the agents used and from
 
 ### Fault without a symptom, or an invisible signal
 
-Rerun the release audit for the task:
+Rerun the release admission checks for the task.
 
 ```bash
-uv run python -m scripts.benchmark_audit.matrix --scenario <scenario> --fault <fault> --repeats 2 --force
+uv run --extra batfish --extra netlab python -m scripts.release_admission.matrix --scenario <scenario> --fault <fault> --repeats 2 --force
 ```
 
 The `symptom`, `persistence_symptom`, and `agent_view` stages show whether the symptom exists and whether an agent's default tools see it.
 
 ### Healthy-environment check from the agent's view
 
-Run what an agent would run with default arguments: a PingMesh snapshot with its defaults, plus differential probes (endpoint pairs, DNS names from every resolver, BGP peer states, k8s Warning events). Run two rounds 15 s apart and count a check as failed only when it fails in both. Compare every "unreachable" against the session's `probe_intent` before calling it a fault. `scripts/benchmark_audit/agent_view.py` implements this (stages `agent_view` and `baseline_agent_view`).
+Run what an agent would run with default arguments: a PingMesh snapshot with its defaults, plus differential probes (endpoint pairs, DNS names from every resolver, BGP peer states, k8s Warning events). Run two rounds 15 s apart and count a check as failed only when it fails in both. Compare every "unreachable" against the session's `probe_intent` before calling it a fault. `scripts/release_admission/agent_view.py` implements this (stages `agent_view` and `baseline_agent_view`).
 
 ### Leak
 
 Deploy the task twice, once healthy and once injected, and run the cited read-only command on the injected device and on one same-role peer in both. A leak shows only on the injected device of the injected environment. Follow [the leak sweep](#leak-sweep) for where to look and how to compare.
 
-For a scripted comparison, snapshot agent-readable state (files under /etc, /tmp, /var, /opt, /root, processes, rules, routes, qdiscs, controller state) before and after injection and diff them after masking per-deployment values (timestamps, PIDs, counters on timestamped lines); the release audit's `leak_scan` stage does this.
+For a scripted comparison, snapshot agent-readable state (files under /etc, /tmp, /var, /opt, /root, processes, rules, routes, qdiscs, controller state) before and after injection and diff them after masking per-deployment values (timestamps, PIDs, counters on timestamped lines). The `leak_scan` stage of release admission performs this comparison.
 
 ### Empty tool replies and scheduled recovery
 
@@ -145,7 +145,7 @@ presence requirement. Evidence: `tests/benchmark/test_schedule_presence_e2e.py` 
 
 ### Judging a symptom claim
 
-A claim that a failure has no symptom, or a label is not identifiable, must itself be sound (rules of the release audit, `scripts/benchmark_audit/`):
+Before reporting a missing symptom or an unidentifiable failure, apply the same checks as `scripts/release_admission/`.
 
 * **Not tautological:** the symptom is measured on traffic, not by reading back the injected artifact.
 * **Not confounded:** a control path that avoids the root cause still works. Choose it so it does not depend on the fault: never target a prefix the fault withdraws or hijacks, and start from a node whose path avoids the faulted component.
@@ -155,7 +155,7 @@ A claim that a failure has no symptom, or a label is not identifiable, must itse
 
 ### Host and endpoint
 
-Run each task on two fresh environments, and keep the full traceback of every failed stage: the llmd audit failure was only located once the traceback was kept. Host contention produces false failures that look like benchmark defects:
+Run each task on two fresh environments, and keep the full traceback of every failed stage: the llmd admission failure was only located once the traceback was kept. Host contention produces false failures that look like benchmark defects:
 
 * another checkout rebuilding an image tag NIKA uses makes Kathara fail with an `IndexError` on `tags[0]`;
 * a too-small neighbour table (`gc_thresh`) drops pings in large environments;

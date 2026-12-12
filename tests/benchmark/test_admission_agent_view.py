@@ -1,12 +1,14 @@
-"""Agent-view audit: round classification, masking, leak tokens, and snapshot diff."""
+"""Agent-view admission checks: round classification, masking, leak tokens, and snapshot diff."""
 
 from __future__ import annotations
 
 import re
+import subprocess
+from unittest.mock import MagicMock
 
 import pytest
 
-from scripts.benchmark_audit.agent_view import (
+from scripts.release_admission.agent_view import (
     SNAPSHOT_MARK,
     bgp_peer_states,
     classify_rounds,
@@ -22,9 +24,52 @@ from scripts.benchmark_audit.agent_view import (
     token_pattern,
     zone_names,
 )
-from scripts.benchmark_audit.environment import CaseAudit, CaseIdentity, StageResult
+from scripts.release_admission.environment import CaseResult, CaseIdentity, StageResult
 
 pytestmark = pytest.mark.unit
+
+
+def test_missing_declared_pingmesh_baseline_prevents_healthy_admission(
+    tmp_path, monkeypatch
+):
+    from scripts.release_admission import agent_view
+    from scripts.release_admission.live import _agent_view_stage
+
+    meta = {
+        "session_dir": str(tmp_path),
+        "scenario_params": {"telemetry": ["pingmesh"]},
+    }
+    monkeypatch.setattr(agent_view, "session_host_api", lambda _sid: (object(), meta))
+    stage = _agent_view_stage(
+        "agent_view",
+        lambda: agent_view.run_agent_view("owned", MagicMock(), "dc_clos", "s"),
+    )
+    assert stage.status == "no_evidence"
+    assert "pingmesh-latency-baseline.json" in stage.reason
+
+
+def test_unverified_latency_does_not_produce_a_healthy_agent_view():
+    from scripts.release_admission.agent_view import AgentViewProbe
+
+    probe = AgentViewProbe(
+        lambda *_args, **_kwargs: "",
+        machines={},
+        endpoints=[],
+        backend="kathara",
+        isolated=lambda _a, _b: False,
+        zone_files={},
+        pingmesh=lambda: {
+            "anomalies": [],
+            "unverified": [
+                {"type": "latency_unverified", "source": "a", "target": "b"}
+            ],
+            "summary": {"latency_status": "unverified"},
+        },
+    )
+    flags, _summary = probe._pingmesh_round()
+    result = summarize_agent_view([{"pingmesh": flags}, {"pingmesh": flags}], [{}, {}])
+    assert result["error_count"] == 1
+    assert result["violated_count"] == 0
 
 
 def test_classify_rounds_separates_stable_from_flaky_and_unmeasured() -> None:
@@ -231,8 +276,8 @@ def test_diff_flags_names_tokens_and_prefault_copies_only() -> None:
     assert diff["lines_added"] == {"processes": 3, "routes": 1}
 
 
-def _audit(fault: str, stages: list[tuple[str, str]]) -> CaseAudit:
-    return CaseAudit(
+def _case_result(fault: str, stages: list[tuple[str, str]]) -> CaseResult:
+    return CaseResult(
         identity=CaseIdentity(scenario="dc_clos", fault=fault),
         stages=[StageResult(stage=name, status=status) for name, status in stages],
     )
@@ -241,16 +286,19 @@ def _audit(fault: str, stages: list[tuple[str, str]]) -> CaseAudit:
 def test_agent_view_stages_are_required_for_admission() -> None:
     healthy = [("baseline_lab", "pass"), ("final_lab", "pass")]
     full = [*healthy, ("agent_view", "pass"), ("oracle", "pass")]
-    assert _audit("healthy", full).admission() == "pass"
-    assert _audit("healthy", healthy).admission() == "no_evidence"
+    assert _case_result("healthy", full).admission() == "pass"
+    assert _case_result("healthy", healthy).admission() == "no_evidence"
     for status in ("no_evidence", "fail"):
         stages = [*healthy, ("agent_view", status)]
-        assert _audit("healthy", stages).admission() == status
+        assert _case_result("healthy", stages).admission() == status
 
     fault = [
         "baseline_lab",
         "baseline_path",
         "sham_symptom",
+        "sham_oracle",
+        "deployed_effect",
+        "neighbor_oracle",
         "baseline_agent_view",
         "inject_artifact",
         "leak_scan",
@@ -262,9 +310,12 @@ def test_agent_view_stages_are_required_for_admission() -> None:
         "final_artifact",
         "final_symptom",
     ]
-    assert _audit("link_down", [(name, "pass") for name in fault]).admission() == "pass"
+    assert (
+        _case_result("link_down", [(name, "pass") for name in fault]).admission()
+        == "pass"
+    )
     without_scan = [(name, "pass") for name in fault if name != "leak_scan"]
-    assert _audit("link_down", without_scan).admission() == "no_evidence"
+    assert _case_result("link_down", without_scan).admission() == "no_evidence"
     for fault_name, complete in (
         ("healthy", full),
         ("link_down", [(name, "pass") for name in fault]),
@@ -272,10 +323,12 @@ def test_agent_view_stages_are_required_for_admission() -> None:
         without_oracle = [
             (name, status) for name, status in complete if name != "oracle"
         ]
-        assert _audit(fault_name, without_oracle).admission() == "no_evidence"
+        assert _case_result(fault_name, without_oracle).admission() == "no_evidence"
         for status in ("fail", "not_run", "no_evidence", "unsupported"):
             assert (
-                _audit(fault_name, [*without_oracle, ("oracle", status)]).admission()
+                _case_result(
+                    fault_name, [*without_oracle, ("oracle", status)]
+                ).admission()
                 == status
             )
 
@@ -302,7 +355,7 @@ def test_file_times_keep_nanosecond_precision_and_ignore_malformed_records():
 
 def test_file_time_leads_compare_same_platform_peers_and_keep_metadata_only_changes():
     from nika.runtime.spec import NodeIdentity, NodeRole
-    from scripts.benchmark_audit.live import _leak_stage
+    from scripts.release_admission.live import _leak_stage
 
     router = NodeIdentity(NodeRole.ROUTER, ("linux", "frr"))
     machines = {
@@ -352,11 +405,12 @@ def test_file_time_leads_do_not_mix_distinct_services():
     )
 
 
-def test_cached_audit_requires_current_clean_source(tmp_path, monkeypatch):
+def test_cached_result_requires_current_clean_source(tmp_path, monkeypatch):
     import json
-    from scripts.benchmark_audit import matrix
-    from scripts.benchmark_audit.environment import identity_from_row
-    from scripts.benchmark_audit.provenance import AuditProvenance
+
+    from scripts.release_admission import matrix
+    from scripts.release_admission.environment import identity_from_row
+    from scripts.release_admission.provenance import AdmissionProvenance
 
     row = {
         "scenario": "simple_bgp",
@@ -364,19 +418,20 @@ def test_cached_audit_requires_current_clean_source(tmp_path, monkeypatch):
         "inject": {"host_name": "pc1", "intf_name": "eth0"},
     }
     monkeypatch.setattr(
-        "scripts.benchmark_audit.provenance.read_git_commit", lambda: ("fixture", False)
+        "scripts.release_admission.provenance.read_git_commit",
+        lambda: ("fixture", False),
     )
-    path = tmp_path / "audit.json"
+    path = tmp_path / "result.json"
     monkeypatch.setattr(matrix, "result_path", lambda row, repeat: path)
     stages = [
         StageResult(stage=name, status="pass")
         for name in ("baseline_agent_view", "inject_artifact", "leak_scan", "oracle")
     ]
-    audit = CaseAudit(
+    case_result = CaseResult(
         identity=identity_from_row(row),
         stages=stages,
         symptom_probe=matrix.declared_probe("link_down"),
-        provenance=AuditProvenance(
+        provenance=AdmissionProvenance(
             git_commit="fixture",
             git_dirty=False,
             started_at="2026-11-10T00:00:00Z",
@@ -387,37 +442,39 @@ def test_cached_audit_requires_current_clean_source(tmp_path, monkeypatch):
     )
 
     def save():
-        path.write_text(json.dumps({"audit": audit.model_dump()}))
+        path.write_text(json.dumps({"result": case_result.model_dump()}))
 
     save()
     assert matrix.result_current(row)
-    oracle = audit.stages.pop()
+    oracle = case_result.stages.pop()
     save()
     assert not matrix.result_current(row)
-    audit.stages.append(oracle)
-    audit.provenance.git_commit = "older"
+    case_result.stages.append(oracle)
+    case_result.provenance.git_commit = "older"
     save()
     assert not matrix.result_current(row)
-    audit.provenance.git_commit = "fixture"
-    audit.provenance.git_dirty = True
+    case_result.provenance.git_commit = "fixture"
+    case_result.provenance.git_dirty = True
     save()
     assert not matrix.result_current(row)
-    audit.provenance.git_dirty = False
+    case_result.provenance.git_dirty = False
     save()
     monkeypatch.setattr(
-        "scripts.benchmark_audit.provenance.read_git_commit", lambda: ("fixture", True)
+        "scripts.release_admission.provenance.read_git_commit",
+        lambda: ("fixture", True),
     )
     assert not matrix.result_current(row)
     monkeypatch.setattr(
-        "scripts.benchmark_audit.provenance.read_git_commit", lambda: ("fixture", False)
+        "scripts.release_admission.provenance.read_git_commit",
+        lambda: ("fixture", False),
     )
-    audit.provenance.completed_at = None
+    case_result.provenance.completed_at = None
     save()
     assert not matrix.result_current(row)
-    audit.provenance.completed_at = "2026-11-10T00:01:00Z"
-    old = audit.model_dump()
+    case_result.provenance.completed_at = "2026-11-10T00:01:00Z"
+    old = case_result.model_dump()
     old["provenance"]["source_sha256"] = "unused historical field"
-    path.write_text(json.dumps({"audit": old}))
+    path.write_text(json.dumps({"result": old}))
     assert not matrix.result_current(row)
     path.write_text("{")
     assert not matrix.result_current(row)
@@ -425,7 +482,7 @@ def test_cached_audit_requires_current_clean_source(tmp_path, monkeypatch):
 
 def test_scan_reports_missing_metadata_without_inventing_time_leads():
     from nika.runtime.spec import NodeIdentity, NodeRole
-    from scripts.benchmark_audit.agent_view import LeakScan
+    from scripts.release_admission.agent_view import LeakScan
 
     router = NodeIdentity(NodeRole.ROUTER, ("linux", "frr"))
     raw = "@@@files\n" + "a" * 32 + "  /etc/config\n@@@file_times\n"
@@ -442,3 +499,103 @@ def test_scan_reports_missing_metadata_without_inventing_time_leads():
         "files_before": 1,
         "files_after": 1,
     }
+
+
+def test_leak_scan_reads_shell_and_vendor_history_in_user_homes(tmp_path, monkeypatch):
+    from scripts.release_admission import agent_view
+
+    home = tmp_path / "home"
+    user = home / "admin"
+    user.mkdir(parents=True)
+    regular = tmp_path / "etc"
+    regular.mkdir()
+    monkeypatch.setattr(agent_view, "SCAN_DIRS", (str(regular),))
+    monkeypatch.setattr(agent_view, "HOME_HISTORY_DIR", str(home))
+
+    def shell_exec(_node, command, timeout):
+        return subprocess.run(
+            ["/bin/sh", "-c", command.partition("echo '@@@processes'")[0]],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=True,
+        ).stdout
+
+    scan = agent_view.LeakScan(shell_exec, machines={"r": None}, fault="link_down")
+    scan.capture_before()
+    filenames = (".bash_history", ".ash_history", ".history_frr", ".srlinux_history")
+    for name in (*filenames, "unrelated.txt"):
+        (user / name).write_text("configure # nika inject\n", encoding="utf-8")
+
+    result = scan.capture_after_and_diff()
+    assert {item["path"] for item in result["flagged"]} == {
+        str(user / name) for name in filenames
+    }
+    assert all("content_token" in item["why"] for item in result["flagged"])
+
+
+@pytest.mark.parametrize(
+    ("capability", "section", "command"),
+    [
+        (
+            "nokia_srlinux",
+            "srl_checkpoints",
+            "show system configuration checkpoint",
+        ),
+        ("sonic", "sonic_config", "show runningconfiguration all"),
+        ("iosxr", "iosxr_commits", "show configuration commit list detail"),
+        ("routeros", "routeros_history", "/system history print detail"),
+    ],
+)
+def test_vendor_snapshot_sections_report_new_leak_tokens(capability, section, command):
+    from nika.runtime.spec import NodeIdentity, NodeRole
+    from scripts.release_admission.agent_view import LeakScan
+
+    state = "operator baseline"
+
+    def exec_cmd(_node, script, _timeout):
+        assert f"@@@{section}" in script
+        assert command in script
+        assert ("@@@files" in script) == (capability not in {"iosxr", "routeros"})
+        return f"@@@{section}\n{state}\n"
+
+    scan = LeakScan(
+        exec_cmd,
+        machines={"r": NodeIdentity(NodeRole.ROUTER, (capability,))},
+        fault="link_down",
+    )
+    scan.capture_before()
+    state += "\nnika injection"
+    result = scan.capture_after_and_diff()
+    assert result["flagged"] == [
+        {
+            "section": section,
+            "line": "nika injection",
+            "change": "added",
+            "why": ["line_token"],
+            "node": "r",
+        }
+    ]
+
+
+@pytest.mark.parametrize("confirmed,expected", [(False, "pass"), (True, "fail")])
+def test_sham_oracle_observes_one_planned_fault(monkeypatch, confirmed, expected):
+    from pathlib import Path
+
+    from scripts.release_admission import live
+
+    def run(session_id, planned):
+        assert planned == {"link_down": {"host_name": "r1"}}
+        return Path("oracle.json"), {
+            "faults": [
+                {
+                    "fault_type": "link_down",
+                    "confirmed": confirmed,
+                    "steps": [{"passed": confirmed, "attempts": 1, "evidence": True}],
+                }
+            ]
+        }
+
+    monkeypatch.setattr(live, "_run_oracle", run)
+    stage = live._sham_oracle_stage("session", "link_down", {"host_name": "r1"})
+    assert stage.status == expected

@@ -4559,15 +4559,17 @@ Published releases retain their original split rules. Passing the new candidate 
 
 Vendor twins in a candidate must match their core task: the twin's `base_task_id` names a core task on FRR routers, and the twin differs from it only in backend and router platform (`router_platform` equals `device_profile`, with `vendor_tier` `A` or `C`). The Test healthy ratio counts only core and healthy tasks.
 
-For unaudited splits, request a candidate audit from the NIKA release maintainers in the [NIKA issue tracker](https://github.com/sands-lab/nika/issues). Include the proposed version, the clean Git commit, and both candidate files (`dev.yaml` and `test.yaml`). Ask for the admission receipt covering both splits on that commit and the image IDs used for the audit. The maintainer supplies the per-task check results and evidence digests in the [admission receipt format](../../src/nika/workflows/benchmark/admission_receipt.py). This checkout provides the receipt validator only. A candidate with split files alone still needs the audit and its receipt before freeze.
+Release admission supports unscheduled tasks with one failure or no failure. Revise scheduled or multi-failure tasks before submitting the splits for admission. Healthy candidate tasks need `telemetry: [pingmesh]` so the Oracle solver can check endpoint reachability.
 
-Keep the supplied `admission.json` outside the checkout so the working tree stays clean—freeze checks `git status --porcelain` and rejects untracked files even when `HEAD` matches the receipt. Run freeze at the recorded commit with the audited images available locally, either pointing `--source` at a directory outside the checkout that holds `dev.yaml`, `test.yaml`, and `admission.json`:
+[Run release admission](release-admission.md#run-release-admission) on both splits to produce the [admission receipt](../../GLOSSARY.md#benchmarks) required by `nika benchmark freeze`. The [Release admission workflow](../../.github/workflows/release-admission.yml) runs the admission checks on tracked candidates and uploads the results.
+
+Keep `admission.json` outside the checkout so the working tree stays clean. Freeze checks the Git commit and rejects untracked files. Run freeze with the commit and local images recorded in the admission receipt. If an external directory contains `dev.yaml`, `test.yaml` and `admission.json`, pass it as `--source`:
 
 ```shell
 nika benchmark freeze --version VERSION --source /path/to/candidate
 ```
 
-or, if the candidate split files are already tracked at the audited commit, passing `--admission` with the external receipt path:
+If the split files are tracked at that commit, pass `--admission` with the external receipt path:
 
 ```shell
 nika benchmark freeze --version VERSION --source benchmark/candidates/VERSION --admission /path/to/admission.json

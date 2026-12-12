@@ -1,4 +1,4 @@
-"""Status rules for a full environment audit of one benchmark case.
+"""Status rules for the admission checks for one task.
 
 ``pass`` is the only status that admits a case. ``skipped``, ``unsupported``,
 ``no_evidence``, ``not_run``, and ``fail`` stay distinct and do not admit.
@@ -10,12 +10,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from scripts.benchmark_audit.provenance import AuditProvenance
+from nika.workflows.benchmark.admission_receipt import required_stages
 from nika.workflows.benchmark.resume import benchmark_row_fingerprint
+from scripts.release_admission.provenance import AdmissionProvenance
 
-AuditStatus = Literal[
+AdmissionStatus = Literal[
     "pass",
     "fail",
+    "not_applicable",
     "skipped",
     "unsupported",
     "no_evidence",
@@ -25,6 +27,7 @@ AuditStatus = Literal[
 # Higher rank wins when several stage statuses are combined.
 _STATUS_RANK: dict[str, int] = {
     "pass": 0,
+    "not_applicable": 2,
     "not_run": 1,
     "skipped": 2,
     "unsupported": 3,
@@ -32,7 +35,7 @@ _STATUS_RANK: dict[str, int] = {
     "fail": 5,
 }
 
-_REASON_STATUS: dict[str, AuditStatus] = {
+_REASON_STATUS: dict[str, AdmissionStatus] = {
     "no_verify_lab": "unsupported",
     "no_probe_path": "no_evidence",
     "custom_requires_problem_instance": "no_evidence",
@@ -42,6 +45,24 @@ _REASON_STATUS: dict[str, AuditStatus] = {
 }
 
 
+DEPLOYMENT_FIELDS = (
+    "topo_size",
+    "topo",
+    "igp",
+    "bgp_mode",
+    "rpki",
+    "backend",
+    "device_profile",
+)
+
+
+def deployment_options(row):
+    options = {key: row[key] for key in DEPLOYMENT_FIELDS if row.get(key) is not None}
+    if release := row.get("_release"):
+        options["release"] = release
+    return options
+
+
 class CaseIdentity(BaseModel):
     """The fields that name one benchmark case."""
 
@@ -49,6 +70,8 @@ class CaseIdentity(BaseModel):
 
     scenario: str
     topo_size: str = ""
+    telemetry: list[str] = Field(default_factory=list)
+    topo: str = ""
     backend: str = ""
     igp: str = ""
     bgp_mode: str = ""
@@ -70,6 +93,8 @@ class CaseIdentity(BaseModel):
                 "bgp_mode": self.bgp_mode,
                 "rpki": self.rpki.lower() == "true",
                 "backend": self.backend,
+                "topo": self.topo,
+                "telemetry": self.telemetry,
                 "device_profile": self.device_profile,
                 "inject": self.inject,
                 "traffic": self.traffic or None,
@@ -81,75 +106,72 @@ class StageResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     stage: str
-    status: AuditStatus
+    status: AdmissionStatus
     reason: str | None = None
     evidence: dict[str, Any] = Field(default_factory=dict)
     started_at: str | None = None
     duration_sec: float | None = None
 
 
-class CaseAudit(BaseModel):
+class CaseResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     identity: CaseIdentity
     stages: list[StageResult] = Field(default_factory=list)
     symptom_probe: str = ""
-    provenance: AuditProvenance | None = None
+    provenance: AdmissionProvenance | None = None
 
-    def admission(self) -> AuditStatus:
-        required_stages = (
-            {"baseline_lab", "agent_view", "oracle", "final_lab"}
-            if self.identity.fault == "healthy"
-            else {
-                "baseline_lab",
-                "baseline_path",
-                "sham_symptom",
-                "baseline_agent_view",
-                "inject_artifact",
-                "leak_scan",
-                "symptom",
-                "oracle",
-                "persistence_artifact",
-                "persistence_symptom",
-                "final_artifact",
-                "final_symptom",
-            }
+    cross_checks: dict[str, StageResult] = Field(default_factory=dict)
+
+    def admission(self) -> AdmissionStatus:
+        required = required_stages(
+            self.identity.fault == "healthy", self.identity.traffic
         )
+        if self.identity.fault != "healthy":
+            required.add("deployed_effect")
         # A control path is required when the topology has one. When every
         # peer path crosses the root cause, the stage records no_control_path
         # with the reason, and the baseline, negative control, and repeated
         # symptom reads still establish the effect.
-        required = [
-            stage.status
-            for stage in self.stages
-            if not (
+        statuses = []
+        for stage in self.stages:
+            if (
                 stage.stage == "control_path"
                 and stage.status == "unsupported"
                 and stage.reason == "no_control_path"
-            )
-        ]
+            ):
+                continue
+            if stage.status == "not_applicable" and (
+                (stage.stage == "deployed_effect" and stage.reason)
+                or (
+                    stage.stage == "neighbor_oracle"
+                    and stage.reason == "no_confusable_on_scenario"
+                )
+            ):
+                continue
+            statuses.append(stage.status)
         if (
-            required_stages - {stage.stage for stage in self.stages}
-            and admission_status(required) == "pass"
+            required - {stage.stage for stage in self.stages}
+            and admission_status(statuses) == "pass"
         ):
-            required.append("no_evidence")
-        return admission_status(required)
+            statuses.append("no_evidence")
+        return admission_status(statuses)
 
 
-def admission_status(statuses: list[str]) -> AuditStatus:
+def admission_status(statuses: list[str]) -> AdmissionStatus:
     """Combine stage statuses. An empty list is ``not_run``."""
     if not statuses:
         return "not_run"
     unknown = [item for item in statuses if item not in _STATUS_RANK]
     if unknown:
-        raise ValueError(f"unknown audit status: {unknown[0]}")
+        raise ValueError(f"unknown admission status: {unknown[0]}")
     return max(statuses, key=lambda item: _STATUS_RANK[item])  # type: ignore[return-value]
 
 
 def classify_observation(
     payload: dict[str, Any] | None, *, ok: bool | None = None
-) -> tuple[AuditStatus, str | None]:
-    """Map a probe payload to an audit status.
+) -> tuple[AdmissionStatus, str | None]:
+    """Map a probe payload to an admission status.
 
     ``skipped``, ``unsupported``, and a missing payload
     do not become ``pass``, even when a caller also passes ``ok=True``.
@@ -191,6 +213,8 @@ def identity_from_row(row: dict[str, Any]) -> CaseIdentity:
     return CaseIdentity(
         scenario=str(row.get("scenario") or ""),
         topo_size=str(row.get("topo_size") or ""),
+        topo=str(row.get("topo") or ""),
+        telemetry=list(row.get("telemetry") or []),
         backend=str(row.get("backend") or ""),
         igp=str(row.get("igp") or ""),
         bgp_mode=str(row.get("bgp_mode") or ""),

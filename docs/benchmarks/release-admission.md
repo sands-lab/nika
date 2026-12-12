@@ -1,0 +1,102 @@
+# Release admission
+
+Before freezing a benchmark release, check that each candidate task starts healthy and that any injected failure produces a lasting, observable symptom. Release admission checks stored configurations and runs tasks in real NIKA environments to produce the [admission receipt](../../GLOSSARY.md#benchmarks) required by `nika benchmark freeze`.
+
+## Prepare the host
+
+Install [NIKA](../operations/installation.md) with Docker and the [backends and images](../operations/network-scenarios.md#backend-requirements) for the selected environments. Run the checks from the root of a clean checkout. For diagnostic runs only, `--allow-dirty` lets the matrix collect measurements with local changes.
+
+NIKA prepares Batfish on demand. For routing designs that use [NetComplete](../development/scenario-verification.md), build its image from the pinned source.
+
+```shell
+source_dir=$(mktemp -d)
+git clone https://github.com/nsg-ethz/synet-plus.git "$source_dir"
+git -C "$source_dir" checkout 6b7816fdeb1ffa3f41c3954b2102651b120cf4d5
+docker build -f scripts/netcomplete/Dockerfile -t nika/netcomplete:experiment "$source_dir"
+```
+
+For OpenFlow or P4 forwarding designs, pull the pinned KATch image.
+
+```shell
+docker pull "$(uv run python -c 'from nika.validation.netkat.verifier import KATCH_IMAGE; print(KATCH_IMAGE)')"
+```
+
+## Run release admission
+
+[Prepare the Dev and Test splits](benchmark-configuration.md#prepare-dev-and-test-splits) as `dev.yaml` and `test.yaml` in `benchmark/candidates/VERSION/`. Commit the split files before running the checks.
+
+1. Replace `VERSION` with the candidate version and run the static checks. They compare stored router configurations with their designs and verify supported network requirements.
+
+   ```shell
+   version=VERSION
+   candidate="benchmark/candidates/$version"
+   out=$(mktemp -d)
+   export NIKA_ADMISSION_RESULTS_DIR="$out/live"
+   uv run --extra batfish --extra netlab python -m scripts.release_admission.static_gate \
+     --cases-file "$candidate/dev.yaml" --cases-file "$candidate/test.yaml" \
+     --output "$out/static"
+   ```
+
+2. After the static checks succeed, run the live checks on the same commit.
+
+   ```shell
+   uv run --extra batfish python -m scripts.release_admission.matrix \
+     --cases-file "$candidate/dev.yaml" --cases-file "$candidate/test.yaml" \
+     --static "$out/static/static.json" --output "$out/admission.json"
+   ```
+
+3. If the live checks pass, [freeze the splits](benchmark-configuration.md#prepare-dev-and-test-splits) before the temporary directory is removed.
+
+   ```shell
+   uv run nika benchmark freeze --version "$version" --source "$candidate" --admission "$out/admission.json"
+   ```
+
+The [Release admission workflow](../../.github/workflows/release-admission.yml) runs both checks on a self-hosted runner and tests the freeze in its own workspace. For a manual run, supply a tracked candidate directory. A pull request from the same repository must change exactly one version directory under `benchmark/candidates/` or `benchmark/releases/` to run the checks successfully. A `benchmark-<version>` tag selects the matching release directory. Download the `release-admission` artifact for the receipt or failure record.
+
+---
+
+## Check individual tasks
+
+To investigate individual tasks, filter the default benchmark release by environment and failure. The matrix runs static checks when you omit `--static`.
+
+```shell
+uv run --extra batfish --extra netlab python -m scripts.release_admission.matrix --scenario campus_lan --fault dhcp_missing_subnet
+```
+
+Use `--release` to select a published release. NIKA checks its tasks against the current implementation and leaves published tasks and scores unchanged. A filtered run cannot provide the full candidate receipt.
+
+The default is two workers. Host admission checks available memory and load, and Containerlab environments share a serial slot. Other classes retain their declared concurrency limits. Protocol convergence and persistence checks can make a task take several minutes. Each worker closes the session it created when it finishes or raises an exception.
+
+| Option | Effect |
+| --- | --- |
+| `--scenario NAME`, `--fault NAME` | Select tasks to check. |
+| `--repeats N` | Run each selected task on N fresh deployments. Every repeat must pass. |
+| `--force` | Replace the selected tasks' stored measurements. |
+| `--retry-failed` | Rerun selected tasks whose current result did not pass. |
+| `--allow-dirty` | Collect diagnostic measurements while editing. These results do not count toward admission. |
+
+## Review the evidence
+
+By default, NIKA writes a JSON record for each task to `runtime/release-admission-results/`. The example above sets `NIKA_ADMISSION_RESULTS_DIR` to `"$out/live"` to keep those records with the receipt. Each record contains the task parameters, stage results, observations, Git commit, working-tree state, timestamps, session ID, and container image identities.
+
+For a task with a failure, review the evidence from each stage.
+
+1. The environment and target path are healthy before injection.
+2. The Oracle playbook and symptom checks stay negative on the healthy environment, and the default agent tools show no stable anomaly.
+3. The standard NIKA injection workflow verifies the fault, aligns saved configurations, and writes the injection record and ground truth.
+4. A scan compares agent-readable files and network state before and after injection.
+5. The declared symptom appears while an independent control path stays healthy, where the topology provides one.
+6. The Oracle solver confirms the fault through the session’s MCP tools and records the result in `oracle.json`. Its playbook must reject declared look-alike failures that the environment supports.
+7. The fault artifact and symptom persist through two further observation windows.
+
+Healthy tasks run the environment, agent-view, and Oracle checks without injection. The Oracle runs on the same deployed environment. Its evidence and failed steps remain in the session artifacts. A missing or unsolved Oracle result prevents admission. Only `pass` admits a task. Missing, unsupported, skipped, and failed checks stay distinct. When no independent control path exists, NIKA records that limitation and relies on the baseline, negative control, and repeated symptom checks.
+
+A stored result counts only for the current clean commit, with completed provenance and the required agent-view and Oracle stages. Old or incompatible records require another run. The receipt records the reason for each check that does not apply.
+
+### Injection traces
+
+The leak scan checks files, processes, sockets, links, addresses, routes, firewall rules, queueing state, and supported device tables. It flags new fault-revealing names or content, backup files, and copies of pre-fault state. It masks volatile values in text before comparison and lists ordinary process changes for review.
+
+File times are separate evidence. `file_time_asymmetries` records mtime/ctime changes relative to unchanged peers with the same declared role, platform capabilities, and service type. `file_time_coverage` and `file_time_unreadable_nodes` show where metadata was available. Review time differences manually. Native protocol and management logs can change during normal operation.
+
+The scan does not establish that an agent exploited a trace. Use the [submission audit skill](../../.agents/skills/nika-submission-audit/SKILL.md) to review recorded agent behavior.

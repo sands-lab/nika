@@ -6,7 +6,7 @@ severity: warn
 status: open
 summary: Every trial of a fault case scores 0 across this submission and earlier ones.
 guideline: 'Triage into B (no symptom during the run), C (symptom hidden from tools), D (label indistinguishable),
-  or A (genuinely hard). Use the case''s audit record (docs/benchmarks/benchmark-audit.md) and the trials''
+  or A (genuinely hard). Use the case''s release admission record (docs/benchmarks/release-admission.md) and the trials''
   tool outputs: did any output show the symptom? A case near 0 for every model is a benchmark lead, not
   a capability result. For B, check that always-on business traffic crosses the fault (the same traffic
   in healthy and faulted cases) and that the fault has a real victim: a hijack must take a prefix someone

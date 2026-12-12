@@ -295,6 +295,7 @@ class IsisMetricStyleMismatch(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name = "isis_metric_style_mismatch"
+    CONFUSABLE_WITH = ("isis_circuit_level_mismatch",)
     description = "IS-IS metric style is inconsistent with neighboring routers."
     effect_protocol = "isis"
     TAGS = ["isis"]
@@ -581,6 +582,7 @@ class IsisAuthenticationMismatch(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name = "isis_authentication_mismatch"
+    CONFUSABLE_WITH = ("isis_circuit_level_mismatch",)
     description = "IS-IS hello authentication is inconsistent with neighboring routers."
     effect_protocol = "isis"
     TAGS = ["isis"]

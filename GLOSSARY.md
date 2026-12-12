@@ -19,6 +19,7 @@ A NIKA benchmark is a set of **tasks**. Each task combines a **network environme
 | <a name="int-mx"></a>**INT-MX** | In-band Network Telemetry in export mode, used by the engine of benchmark release `0.2.0`. Each switch on a monitored packet’s path exports its own hop report, and the collector groups reports with the same flow and packet identifiers into a packet trace. |
 | **Trial** | One scored run of a task. A task can be repeated across multiple trials. |
 | **Benchmark release** | A published version of the benchmark tasks, such as `0.2.0`, split into Dev and Test sets. Published releases do not change; the [versioning policy](VERSIONING.md) defines how versions are numbered. |
+| **Release admission** | The [checks on candidate tasks](docs/benchmarks/release-admission.md) before a benchmark release is frozen. NIKA verifies the configurations and live behavior of the Dev and Test tasks and records the results in an admission receipt. |
 | **Admission receipt** | The `admission.json` file that records, for every Dev and Test task of a candidate release, its admission verdict and checks, with the commit and image IDs they ran on. `nika benchmark freeze` validates it before it creates the release. |
 | **Benchmark engine** | The code of one benchmark release that deploys its environments, injects its failures, serves its MCP tools through its MCP gateway, and scores answers, selected by the release manifest's Git reference (tag or commit). The current NIKA CLI drives it through the [benchmark release contracts](docs/development/benchmark-contracts.md). It runs environments on an emulation backend such as Kathará, Containerlab, or Kubernetes, and is not one itself. |
 | **Benchmark revision** | The first two components of a release version, such as `1.0` in `1.0.3`. It identifies the tasks and evaluation that results were scored against, and the leaderboard shows it. |
@@ -37,7 +38,8 @@ A NIKA benchmark is a set of **tasks**. Each task combines a **network environme
 | **Oracle solver** | The `oracle` agent. It knows the ground truth and submits it only after the failure's playbook confirms the fault through the agent's MCP tools. See [Oracle solver](docs/benchmarks/oracle-solver.md). |
 | **Playbook** | A failure's reference diagnosis: the MCP tool calls an operator would make, the observation each must show, and which observations are evidence for the root cause. |
 | **Leaderboard submission** | One result package submitted to the leaderboard: the scores of one agent and model on a benchmark release, with its trajectories. Not the *Submission* run phase. |
-| **Audit issue** | A confirmed defect in the benchmark, its harness, or the runs of a leaderboard submission, such as a shortcut or a tool that always fails. The [submission audit](.agents/skills/nika-submission-audit/SKILL.md) records it; it is not an injected failure. |
+| **Submission audit** | A [review of a leaderboard submission](.agents/skills/nika-submission-audit/SKILL.md) after the trials finish. Reviewers use trajectories and scores to identify audit issues. |
+| **Audit issue** | A confirmed defect in the benchmark, its harness, or the runs of a leaderboard submission, such as a shortcut or a tool that always fails. Reviewers record these issues separately from the failures NIKA injects. |
 
 ## Agents
 

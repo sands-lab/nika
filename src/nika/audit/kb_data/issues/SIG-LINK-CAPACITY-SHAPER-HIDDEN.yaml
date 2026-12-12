@@ -10,7 +10,7 @@ scope:
   fault_types:
   - link_capacity_bottleneck
 guideline: After the fix this case should no longer fail for every configuration. If it still does on
-  a post-fix commit, reproduce it in a live lab (nika benchmark audit stages symptom and persistence).
+  a post-fix commit, rerun the symptom and persistence checks in release admission.
 detect:
 - kind: metric
   metric: case_fail_rate

@@ -313,6 +313,11 @@ class BGPAsnMisconfig(ProblemBase):
         )
         for name in ("sr_cli", "trace_events_gnmi")
     )
+    CONFUSABLE_WITH = (
+        "bgp_address_family_not_activated",
+        "bgp_acl_block",
+        "bgp_missing_route_advertisement",
+    )
     description = "BGP local ASN is misconfigured relative to peer expectation."
     effect_protocol = "bgp"
     TAGS: str = ["bgp"]
@@ -1123,6 +1128,12 @@ class BGPMissingAdvertise(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name: str = "bgp_missing_route_advertisement"
+    CONFUSABLE_WITH = (
+        "bgp_prefix_list_length_mismatch",
+        "lb_advertisement_missing",
+        "rib_fib_inconsistency",
+        "bgp_asn_misconfig",
+    )
     description = "An expected BGP route advertisement is missing."
     effect_property = "reachability"
     TAGS: str = ["bgp"]
@@ -3591,6 +3602,7 @@ class BGPTtlSecurityMismatch(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name = "bgp_ttl_security_mismatch"
+    CONFUSABLE_WITH = ("bgp_acl_block", "bgp_md5_password_mismatch")
     description = "BGP TTL security is configured on one side of the sessions only."
     effect_protocol = "bgp"
     TAGS = ["bgp"]
@@ -3879,6 +3891,11 @@ class BGPSessionPolicyMissing(ProblemBase):
     root_cause_name = "bgp_session_policy_missing"
     root_cause_owner = "node_or_interface"
 
+    CONFUSABLE_WITH = (
+        "bgp_address_family_not_activated",
+        "bgp_prefix_list_length_mismatch",
+        "bgp_route_leak",
+    )
     description = (
         "BGP sessions have no usable route policy, so the router drops their routes."
     )
@@ -4175,6 +4192,7 @@ class BGPMd5PasswordMismatch(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name = "bgp_md5_password_mismatch"
+    CONFUSABLE_WITH = ("bgp_acl_block", "bgp_ttl_security_mismatch")
     description = (
         "A BGP neighbor requires a TCP MD5 password configured on one side only."
     )
