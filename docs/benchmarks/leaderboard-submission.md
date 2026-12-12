@@ -32,10 +32,10 @@ The network environments run on your machine, next to their ground truth, so val
 - **Use only what the harness provides.** During a trial, the agent may use only the task description and the tools the harness exposes. It must not read release files, ground truth, failure-injection parameters, or other run artifacts, and no person may help it.
 - **Submit the logs recorded during the run.** The transcripts and NIKA events must be the ones NIKA wrote while the trials ran. Do not edit, filter, or regenerate them. `submit` removes host paths and private keys, and validation rejects recognized credential patterns; check the logs yourself for anything else you cannot publish, and rerun rather than edit. `submit` refuses logs that changed after their trial ended.
 - **Report the whole run.** Submit every trial of one official release run. Do not select the best of several runs or attempts by score. If your system produces several answers per task, set `agent.attempts` and describe in the README how it chooses its final answer without the ground truth.
-- **Disclose the system.** Name the model and harness, list custom tools, skills, and harness optimizations in `metadata.yaml` (`agent.tools`, `agent.skills`, `agent.optimization_methods`), and describe custom prompts and answer selection in the README. If your system has any of these, fill these fields with `nika leaderboard template` and `--submission`, as in "Submit with custom metadata" below; the default command records only the model and harness. A report (`info.report`) and an affiliation (`info.org`) are optional but help readers judge the entry.
-- **Support verification.** Maintainers read trajectories and may ask for what they need to rerun a sample of trials.
+- **Disclose the system.** The default command fills in the model and harness and includes the provider when the run records it. If you customize the harness, use `nika leaderboard template` and `--submission`. List custom tools, skills, and harness optimizations in `metadata.yaml` (`agent.tools`, `agent.skills`, `agent.optimization_methods`). Describe custom prompts and answer selection in the README. A report (`info.report`) and an affiliation (`info.org`) are optional but help readers judge the entry.
+- **Support verification.** Maintainers may ask for what they need to rerun a sample of trials. If you dispute an [audit finding](#automatic-trajectory-review), cite the rule, trial and relevant steps in the scores PR.
 
-Maintainers do not merge an entry that breaks these rules, and they remove a published one with a public note.
+A blocking audit finding requires a maintainer to decide whether to merge the entry. A finding alone does not establish a violation. Maintainers reject confirmed violations and remove published entries that violate the rules with a public note.
 
 ## 🚀 Submit
 
@@ -78,7 +78,7 @@ nika leaderboard submit --result_dir results/my-run \
 | `--hf-model org/name`, `--hf-revision <commit\|branch\|tag>`, `--proprietary` | Identify the model; see [Record the open-weight model](#record-the-open-weight-model) |
 | `--draft` | Open the GitHub PR as a draft |
 | `--skip-github`, `--skip-trajectories` | Skip one of the two PRs |
-| `--title`, `--body` | Set the GitHub PR title and body |
+| `--title`, `--body` | Set the GitHub PR title and summary. NIKA appends the [submission rules](#submission-rules) notice. |
 | `--repo`, `--traj-repo` | Target another scores repository or trajectories dataset |
 | `--release-source local` | Check against this checkout's release files when offline; leaderboard CI still uses the official release |
 | `--skip-validate` | Skip local checks only; GitHub CI still validates scores |
@@ -184,7 +184,9 @@ Both land under `<release_version>/{YYYYMMDD}_{slug}/`, in `submissions/` on Git
 
 ### Audit recorded evidence
 
-`submit` audits its paired trajectories during validation and includes `audit.json` in the scores package. A blocking verdict stops submission; warnings require review. You can repeat the same checks against a scores package and downloaded trajectories:
+The original RCA F1 remains the official score and determines rank. The audit report provides a separate **audited RCA F1**. It uses the same aggregation, with each trial that triggered a blocking rule counted as zero. Warnings and model review findings leave both scores unchanged.
+
+`submit` includes the audit report in the scores package. To repeat the checks against a scores package and downloaded trajectories, run:
 
 ```shell
 uv run nika leaderboard validate <scores-package> \
@@ -193,15 +195,17 @@ uv run nika leaderboard validate <scores-package> \
 
 The download selects the merged trajectories or their open Hub PR, pins its commit, and records that revision in the audit report. For local paired data, use `--trajectories <dir>`. Validation also discovers an existing sibling directory. If no trajectories are available, scores-only validation reports that the audit did not run.
 
-The [reviewed knowledge base](../../src/nika/audit/kb_data/) defines blocking and warning findings.
+In `audit.json`, `flagged_trials` lists each trial with a blocking hit, the [reviewed rules](../../src/nika/audit/kb_data/) it triggered and any cited steps. `trials` holds per-trial detector evidence, including warnings; findings from aggregate metrics or harness drift appear under `known_issues` or `leads` instead. Step numbers are zero-based positions in the parsed transcript, not model generations; the matching hit under `trials` gives the transcript line when available.
+
+Compare audited scores only between entries from the same split and benchmark revision whose reports have the same `kb_revision`. Check `unsupported_checks` first: a rule that needs the run's recorded source commit is skipped when the auditing checkout lacks it. To recompute entries under one set of rules, run the command above from the same NIKA checkout for each entry.
 
 ### Automatic trajectory review
 
 Leaderboard CI validates each changed entry against its paired trajectories and reviews the recorded agent behavior. New audits use the latest merged knowledge base. Model review requires a completed trajectory audit and no detected secrets in the scores package. Validation errors still fail the entry check even when model review runs.
 
-Open the pull request's validation check to inspect the audit summary and download its evidence artifacts. The `audit.json` report lists known issues with trial and step references. Review the cited observations when addressing warnings or blocking findings; a successful CI job does not dismiss reported warnings.
+Follow the audit comment on the scores PR to download `audit.json` from the validation run. If the verdict is `block`, a maintainer must decide whether to accept the entry and merge it manually.
 
-Newly proposed audit rules require maintainer review before adoption. For reviewer setup and workflow maintenance, see [Run leaderboard submission audits](../development/testing.md#run-leaderboard-submission-audits).
+Maintainers review proposed rules before adoption and resolve appeals. Individual trials do not require manual review. For reviewer setup and workflow maintenance, see [Run leaderboard submission audits](../development/testing.md#run-leaderboard-submission-audits).
 
 
 `submit` runs the same checks as leaderboard CI. You need the details below only when a check fails. It verifies that:
@@ -291,11 +295,11 @@ Package text contains a possible credential or an absolute host path. If it is i
 
 ### `ERROR_TRAJECTORY_AUDIT`
 
-Recorded trajectory evidence triggered a blocking audit rule. Inspect the audit report's cited trials and steps, repair the cause, and rerun affected trials.
+The packaged `audit.json` omits a blocking hit that the CI audit found, or claims a higher audited RCA F1. A blocking hit alone does not cause this error, and an audit made with an older rule set passes as long as it hides no CI finding. Download the validation run’s `audit.json` for your entry. Check that `trajectory_source.path` and `trajectory_source.revision` identify the trajectories you submitted. If they match, replace only the scores package’s `audit.json` with that report and update the PR. If they differ, ask a maintainer to check the pairing.
 
 ### `WARNING_TRAJECTORY_AUDIT`
 
-Review the report's cited observations in `audit.json`. Warnings do not block submission.
+Inspect the rule, trial and steps in `audit.json`. You can submit the entry. A blocking finding affects only audited RCA F1 and requires a maintainer to merge the PR.
 
 ### `WARNING_TRAJECTORY_AUDIT_NOT_RUN`
 

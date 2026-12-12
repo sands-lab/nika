@@ -199,6 +199,7 @@ def validate_leaderboard_submission(
         )
         confusion = None
 
+    recomputed = None
     trial_results: list[TrialResult] = []
     seen_ids: set[str] = set()
     for trial_dir_path in sorted(p for p in trials_root.iterdir() if p.is_dir()):
@@ -358,6 +359,24 @@ def validate_leaderboard_submission(
         for issue in paired.issues:
             issues.append(issue)
         audit = paired.audit
+        if audit is not None and recomputed is not None and not issues.has_errors:
+            # Preserve release-specific task weights, objectives and slice exclusions.
+            flagged = audit["flagged_trials"]
+            audited = recomputed
+            if flagged:
+                audited = aggregate_trial_results(
+                    [
+                        t.model_copy(update={"metrics": {**t.metrics, "rca_f1": 0.0}})
+                        if t.trial_id in flagged
+                        else t
+                        for t in trial_results
+                    ],
+                    n_trials_expected=len(expected_trials),
+                    task_rows=aggregation_rows(release, expected_trials),
+                    trials_per_task=release.n_trials,
+                )
+            audit["scores"]["rca_f1_submitted"] = recomputed.mean_rca_f1
+            audit["scores"]["rca_f1_audited"] = audited.mean_rca_f1
     else:
         issues.add(
             "WARNING_TRAJECTORY_AUDIT_NOT_RUN",

@@ -333,9 +333,7 @@ def validate_trajectory_package(
         if verdict in {"block", "warn"}:
             issues.append(
                 ValidationIssue(
-                    "ERROR_TRAJECTORY_AUDIT"
-                    if verdict == "block"
-                    else "WARNING_TRAJECTORY_AUDIT",
+                    "WARNING_TRAJECTORY_AUDIT",
                     summary=summary,
                 )
             )

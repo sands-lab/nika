@@ -240,7 +240,7 @@ def leaderboard_submit(
     body: Optional[str] = typer.Option(
         None,
         "--body",
-        help="GitHub pull request body (default: short auto-generated summary).",
+        help="Replace the GitHub PR summary. The submission rules link is appended.",
     ),
     release_source: Literal["official", "local"] = typer.Option(
         "official", "--release-source", help=_RELEASE_SOURCE_HELP

@@ -34,14 +34,14 @@ _REPACK = (
 
 ISSUE_SPECS: dict[str, IssueSpec] = {
     "ERROR_TRAJECTORY_AUDIT": IssueSpec(
-        "trajectory audit blocks submission",
-        "Recorded evidence triggered a blocking audit rule.",
-        "Inspect the audit report's cited trials and steps, repair the cause, and rerun affected trials.",
+        "published audit details understate the CI audit",
+        "The packaged audit omits a blocking hit that CI found or claims a higher audited score.",
+        "Check the trajectory revision in the CI report before replacing the packaged audit.json with it.",
     ),
     "WARNING_TRAJECTORY_AUDIT": IssueSpec(
-        "trajectory audit needs review",
-        "Recorded trajectories match known audit findings that require review.",
-        "Inspect audit.json and address or explain the cited findings.",
+        "trajectory audit findings",
+        "The reviewed rules matched recorded trajectories.",
+        "Inspect audit.json. Blocking hits require a maintainer to merge. Cite the rule, trial and steps to appeal.",
     ),
     "WARNING_TRAJECTORY_AUDIT_NOT_RUN": IssueSpec(
         "trajectory audit did not run",

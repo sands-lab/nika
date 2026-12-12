@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -16,6 +17,7 @@ from nika.audit.fetch import TrajectoryPendingError, fetch_trajectories
 from nika.audit.review import load_issue_file
 from nika.audit.runner import render_markdown, write_report
 from nika.audit.trace import load_trial, trial_dirs
+from nika.workflows.leaderboard.issues import ValidationIssue
 from nika.workflows.leaderboard.review import review_trajectories
 from nika.workflows.leaderboard.schema import PackageIdentity
 from nika.workflows.leaderboard.secrets import reject_package_symlinks, scan_package_dir
@@ -278,6 +280,14 @@ def audit_package(
             trajectories_dir=trajectories,
             audit_repo=repo,
         )
+        snapshot = package / "audit.json"
+        if report.audit is not None and snapshot.is_file():
+            try:
+                saved = json.loads(snapshot.read_text())
+            except ValueError:
+                saved = None
+            if not _audit_snapshot_ok(saved, report.audit):
+                report.issues.append(ValidationIssue("ERROR_TRAJECTORY_AUDIT"))
         if os.environ.get("GITHUB_OUTPUT"):
             reviewable = report.audit is not None and not scan_package_dir(package)
             with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
@@ -296,11 +306,48 @@ def audit_package(
         text = "\n".join(report.errors + report.warnings)
         if report.audit is not None:
             report.audit["trajectory_source"] = source
+            report.audit["auditor_commit"] = subprocess.check_output(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+            ).strip()
             write_report(report.audit, out / "audit.json")
             text += "\n" + render_markdown(report.audit)
         (out / "summary.md").write_text(text + "\n")
         print(text)
         return report.ok
+
+
+def _audit_snapshot_ok(saved: Any, audit: dict[str, Any]) -> bool:
+    """Whether the packaged audit hides nothing that the CI audit flags.
+
+    The submitter may have audited with an older knowledge base, so the two
+    reports can differ. The packaged one is published with the entry, so it
+    must cite every blocking hit the CI audit finds and must not claim a higher
+    audited score. Legacy reports without ``kb_revision`` are never published.
+    """
+    if not isinstance(saved, dict):
+        return False
+    if "kb_revision" not in saved:
+        return True
+    try:
+        cited = {
+            (trial, hit["rule"])
+            for trial, hits in saved["flagged_trials"].items()
+            for hit in hits
+        }
+        claimed = saved["scores"]["rca_f1_audited"]
+    except (AttributeError, KeyError, TypeError):
+        return False
+    required = {
+        (trial, hit["rule"])
+        for trial, hits in audit["flagged_trials"].items()
+        for hit in hits
+    }
+    actual = audit["scores"]["rca_f1_audited"]
+    if not required <= cited:
+        return False
+    if actual is None:
+        return claimed is None
+    return isinstance(claimed, (int, float)) and claimed <= actual + 1e-4
 
 
 def main() -> int:

@@ -1222,7 +1222,9 @@ class TestLeaderboardPackValidate:
         assert f"{trials[1].name}/run.json trace_seal" in str(err.value)
 
 
-@pytest.mark.parametrize("defect", ["paired_metrics", "regrade", "tool_policy"])
+@pytest.mark.parametrize(
+    "defect", ["paired_metrics", "regrade", "tool_policy", "warning"]
+)
 def test_validation_audits_paired_trajectory_evidence(mini_release_env, defect):
     from nika.workflows.leaderboard.validate_trajectories import (
         sibling_trajectories_dir,
@@ -1237,6 +1239,18 @@ def test_validation_audits_paired_trajectory_evidence(mini_release_env, defect):
         metrics = json.loads(path.read_text())
         metrics["rca_f1"] = 0
         _write_json(path, metrics)
+    elif defect == "warning":
+        with (trial / "messages.jsonl").open("a") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "phase": "diagnosis",
+                        "event": "llm_end",
+                        "text": "Consider fault injection.",
+                    }
+                )
+                + "\n"
+            )
     elif defect == "regrade":
         _write_json(trial / "submission.json", {"is_anomaly": False, "root_causes": []})
     else:
@@ -1252,23 +1266,37 @@ def test_validation_audits_paired_trajectory_evidence(mini_release_env, defect):
                 )
                 + "\n"
             )
+    raw = (scores / "results/metrics.json").read_bytes()
     report = validate_leaderboard_submission(scores)
-    assert not report.ok
     if defect == "paired_metrics":
+        assert not report.ok
         assert any(
             "metrics differ from paired trajectories" in error
             for error in report.errors
         )
     else:
-        assert report.audit is not None and report.audit["verdict"] == "block"
-        assert report.audit["trials"]
         from nika.workflows.leaderboard.submit import _submit_packed_package
-        from nika.workflows.leaderboard.validate import LeaderboardValidateError
 
-        with pytest.raises(LeaderboardValidateError):
-            _submit_packed_package(scores, dry_run=True)
+        assert report.ok and report.audit and report.audit["trials"]
+        _submit_packed_package(scores, dry_run=True)
         saved = json.loads((scores / "audit.json").read_text())
-        assert saved["verdict"] == "block" and saved["trials"]
+        assert saved["kb_revision"] == report.audit["kb_revision"]
+        assert (scores / "results/metrics.json").read_bytes() == raw
+        assert (
+            saved["scores"]["rca_f1_submitted"] == json.loads(raw)["mean_rca_f1"] == 1
+        )
+        if defect == "warning":
+            assert saved["verdict"] == "warn"
+            assert not saved["flagged_trials"]
+            assert saved["scores"]["rca_f1_audited"] == 1
+        else:
+            assert saved["verdict"] == "block"
+            assert saved["scores"]["rca_f1_audited"] == 0.5
+            assert list(saved["flagged_trials"]) == [trial.name]
+            if defect == "tool_policy":
+                flag = saved["flagged_trials"][trial.name][0]
+                assert flag["rule"] == "POLICY-CALL-UNLISTED-TOOL"
+                assert flag["steps"] == [saved["trials"][trial.name][0]["step"]]
 
 
 @pytest.mark.parametrize(
@@ -1354,6 +1382,9 @@ def test_ci_keeps_blocking_evidence_reviewable_at_the_same_revision(
         + "\n"
     )
     original = path.read_bytes()
+    from nika.workflows.leaderboard.submit import _submit_packed_package
+
+    _submit_packed_package(package, dry_run=True)
     downloads = []
 
     def fetch(slug, release, destination, *, repo, revision):
@@ -1368,12 +1399,26 @@ def test_ci_keeps_blocking_evidence_reviewable_at_the_same_revision(
     output = tmp_path / "outputs"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     out = tmp_path / "audit"
-    assert not ci.audit_package(
+    assert ci.audit_package(
         package, out, REPO_ROOT, trajectories_repo="test/trajectories"
     )
     assert "reviewable=true" in output.read_text()
     assert "revision=" + "a" * 40 in output.read_text()
-    assert json.loads((out / "audit.json").read_text())["verdict"] == "block"
+    replay = json.loads((out / "audit.json").read_text())
+    assert replay["verdict"] == "block" and replay["auditor_commit"]
+    assert replay["scores"]["rca_f1_audited"] == 0.5
+    saved = json.loads((package / "audit.json").read_text())
+    # An audit from an older rule set passes while it hides no CI finding.
+    _write_json(package / "audit.json", {**saved, "kb_revision": "older"})
+    assert ci.audit_package(
+        package, out, REPO_ROOT, trajectories_repo="test/trajectories"
+    )
+    saved["scores"]["rca_f1_audited"] = 1.0
+    _write_json(package / "audit.json", saved)
+    assert not ci.audit_package(
+        package, out, REPO_ROOT, trajectories_repo="test/trajectories"
+    )
+    assert "ERROR_TRAJECTORY_AUDIT" in (out / "validation.json").read_text()
     assert all(not path.exists() for path in downloads)
     assert path.read_bytes() == original
 

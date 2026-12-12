@@ -152,6 +152,16 @@ Field meanings belong in the user guide's [metadata reference](../benchmarks/lea
 
 `hf_model.py` records the resolved repository, commit, and revision source in `agent.extra`. See [Record the open-weight model](../benchmarks/leaderboard-submission.md#record-the-open-weight-model) for discovery rules and required overrides.
 
+## Trajectory audit and ranking
+
+The leaderboard ranks entries by the original `mean_rca_f1`. Paired validation computes `scores.rca_f1_audited` in `audit.json` with the same release tasks, objectives, slices and trial counts. It passes copies of flagged trials with zero RCA F1 to `aggregate_trial_results`. The original trial results and `metrics.json` stay unchanged.
+
+The deterministic auditor uses the [reviewed knowledge base](../../src/nika/audit/kb_data/). An open blocking rule or a confirmed regression of a fixed blocking rule contributes every matching trial to `flagged_trials`, keyed by trial ID. Each match records the rule ID, title and cited steps. A trial can match multiple rules and counts only once. Trial-level findings can have no step. Warnings, model findings and proposed rules have no effect on either score.
+
+The report identifies the loaded rules by `kb_revision`, the SHA-256 digest of the serialized knowledge base. To compare entries within a benchmark revision, [repeat paired validation](../benchmarks/leaderboard-submission.md#audit-recorded-evidence) from one auditor commit and check that the digests match. CI records its NIKA commit in `auditor_commit` and replays the audit. The packaged `audit.json` is published with the entry in the scores package, and the CI report is the validation artifact linked from the scores PR. The packaged report may come from an older rule set, but it must cite every blocking hit CI finds and must not claim a higher audited score. Older reports without the revision cannot supply a comparable audited score.
+
+A blocking verdict raises `WARNING_TRAJECTORY_AUDIT`. A maintainer must decide whether to merge a flagged PR. See [automatic trajectory review](../benchmarks/leaderboard-submission.md#automatic-trajectory-review) for appeals and rule adoption.
+
 ## Leaderboard-side processing
 
 The leaderboard repository maintains the model catalog and prices usage after scores merge. NIKA supplies packed token counts and model metadata. Display names and price calculations are documented in [How the website prices runs](../benchmarks/leaderboard-submission.md#how-the-website-prices-runs).

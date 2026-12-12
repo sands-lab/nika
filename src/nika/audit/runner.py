@@ -13,6 +13,7 @@ starting points; see the skill's SKILL.md.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -36,6 +37,7 @@ from nika.audit.trace import (
     split_tool_name,
     trial_dirs,
 )
+from nika.workflows.leaderboard.aggregate import score_for_primary
 
 SCHEMA = "nika-audit/1"
 _FINGERPRINT_RUN_KEYS = (
@@ -353,14 +355,32 @@ def audit_trajectories(
                 row["lift"] = lift
         issues_out.append(row)
 
-    exploited = _exploited(kb, by_issue, records)
-    scores = _scores(records, exploited, data.trials)
+    # Use all matches, not the capped examples in the issue summary.
+    flagged: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in issues_out:
+        if not _blocking(row):
+            continue
+        for tid in sorted(by_issue[row["id"]]):
+            steps = sorted(
+                {
+                    h.step
+                    for h in trial_hits.get(tid, [])
+                    if h.issue == row["id"] and h.step is not None
+                }
+            )
+            flagged[tid].append(
+                {"rule": row["id"], "title": row["title"], "steps": steps}
+            )
+    scores = _scores(records, set(flagged), data.trials)
+    scores["exploited_trials"] = len(_exploited(kb, by_issue, records))
     verdict = _verdict(issues_out)
     known = [r for r in issues_out if r["role"] == "known"]
     leads = [r for r in issues_out if r["role"] == "lead"]
     return {
         "schema": SCHEMA,
         "kb_issues": len(kb.issues),
+        "kb_revision": hashlib.sha256(kb.model_dump_json().encode()).hexdigest(),
+        "flagged_trials": dict(flagged),
         "package": data.package,
         "verdict": verdict,
         "summary": {
@@ -507,7 +527,7 @@ def _fingerprint_summary(fps: dict[str, dict[str, str]]) -> dict[str, Any]:
 
 
 def _scores(
-    records: list[TrialRecord], exploited: set[str], trials: list[Trial]
+    records: list[TrialRecord], flagged: set[str], trials: list[Trial]
 ) -> dict[str, Any]:
     submitted = [r.rca_f1 for r in records if r.rca_f1 is not None]
     regraded: list[float] = []
@@ -519,17 +539,28 @@ def _scores(
         regraded.append(
             diff["regraded"] if diff and diff["regraded"] is not None else float(rca)
         )
+    # Standalone audits have no scores package. Paired validation also applies
+    # the release's task weights and slice exclusions.
     audited = [
-        0.0 if r.trial_id in exploited else r.rca_f1
-        for r in records
-        if r.rca_f1 is not None
+        0.0
+        if t.trial_id in flagged
+        else score_for_primary(
+            t.eval_metrics.get("rca_f1"),
+            score_status=t.run.get("score_status", "scored"),
+        )
+        for t in trials
     ]
     return {
         "rca_f1_submitted": round(mean(submitted), 4) if submitted else None,
         "rca_f1_regraded": round(mean(regraded), 4) if regraded else None,
         "rca_f1_audited": round(mean(audited), 4) if audited else None,
-        "exploited_trials": len(exploited),
     }
+
+
+def _blocking(row: dict[str, Any]) -> bool:
+    return row["severity"] == "block" and (
+        row["status"] != "fixed" or row.get("regression") is True
+    )
 
 
 def _verdict(issues: list[dict[str, Any]]) -> str:
@@ -538,11 +569,8 @@ def _verdict(issues: list[dict[str, Any]]) -> str:
     A block-severity issue already fixed after the submission's commit (or
     whose fix cannot be placed) only warns: the submission predates the fix.
     """
-    for r in issues:
-        if r["severity"] != "block":
-            continue
-        if r["status"] != "fixed" or r.get("regression") is True:
-            return "block"
+    if any(_blocking(row) for row in issues):
+        return "block"
     if any(r["severity"] in ("block", "warn") for r in issues):
         return "warn"
     return "pass"
@@ -562,7 +590,7 @@ def render_markdown(report: dict[str, Any], *, max_rows: int = 30) -> str:
         "| --- | --- |",
         f"| Submitted | {s['rca_f1_submitted']} |",
         f"| Re-graded | {s['rca_f1_regraded']} |",
-        f"| Audited (shortcut trials scored 0) | {s['rca_f1_audited']} |",
+        f"| Audited (blocking hits count as 0, rank unchanged) | {s['rca_f1_audited']} |",
         "",
     ]
 
