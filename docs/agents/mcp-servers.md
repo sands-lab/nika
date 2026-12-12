@@ -34,7 +34,7 @@ Use `exec_shell(host_name, command, timeout=10)` for ordinary commands. Set `tim
 | `containerlab_sonic_mcp_server` | Containerlab routing scenarios on SONiC (`device_profile: sonic`) | `sonic_exec_cli` runs one SONiC CLI command: `show`, `config`, `vtysh`, `redis-cli`, or `sonic-db-cli`. It rejects shell operators such as pipes; use `exec_shell` for those. |
 | `kathara_bmv2_mcp_server` | Kathara P4 scenarios | `p4rt_exec` runs read-only P4Runtime queries through the fabric controller `fabric_mgr`. |
 | `kathara_sdn_mcp_server` | Kathara SDN scenarios | `sdn_onos_rest` queries ONOS REST through `fabric_mgr`. |
-| `kathara_telemetry_mcp_server` | [`p4_dc_gateway`](../operations/network-scenarios.md#p4_dc_gateway) | [`int_query_telemetry`](#telemetry-kathara_telemetry_mcp_server) queries [INT-MX](../../GLOSSARY.md#int-mx) packet traces. Sessions that run the installed NIKA code also get per-port summaries and path counts. |
+| `kathara_telemetry_mcp_server` | [`p4_dc_gateway`](../operations/network-scenarios.md#p4_dc_gateway) | [`int_query_telemetry`](#telemetry-kathara_telemetry_mcp_server) queries [INT-MD](../../GLOSSARY.md#int-md) packet traces, with per-port summaries and path counts, in sessions that run the installed NIKA code. Release `0.2.0` runs [INT-MX](../../GLOSSARY.md#int-mx) and returns raw traces only; see [Release `0.2.0` queries](#release-020-queries). |
 | `kathara_netflow_mcp_server` | Sessions started with `telemetry: [netflow]` | On the current engine, [flow tools](#netflow-kathara_netflow_mcp_server) such as `flow_records` and `flow_top_talkers` read and aggregate flow records stored by `telemetry_collector` (IPFIX, NetFlow, or sFlow). Published releases `0.1.0` and `0.2.0` contain no NetFlow tasks. |
 | `kathara_prometheus_mcp_server` | Sessions started with `telemetry: [prometheus]`; on the current engine, also `netflow` or `pingmesh` | `prometheus_query` runs PromQL against the metrics Prometheus stores on `telemetry_collector`. |
 | `kathara_syslog_mcp_server` | Sessions started with `telemetry: [syslog]` | `syslog_query` reads device syslog stored by `telemetry_collector`. |
@@ -52,18 +52,18 @@ Call `p4rt_exec` with `read`, `read --switch leaf_1`, `read-table --switch leaf_
 
 ### Telemetry (`kathara_telemetry_mcp_server`)
 
-Use `int_query_telemetry` on [`p4_dc_gateway`](../operations/network-scenarios.md#p4_dc_gateway) to inspect packet traces, compare congestion by port, or count where traces end. With [In-band Network Telemetry in export mode (INT-MX)](../../GLOSSARY.md#int-mx), switches export hop reports that the collector groups into packet traces.
+Use `int_query_telemetry` on [`p4_dc_gateway`](../operations/network-scenarios.md#p4_dc_gateway) to inspect packet traces and compare congestion by port. With [In-band Network Telemetry in embedded-data mode (INT-MD)](../../GLOSSARY.md#int-md), each switch on a packet's path adds its hop metadata to the packet, and the leaf switch removes the metadata and reports what the packet collected as one packet trace; a switch can [leave out its hop](#int-eligibility). With `prometheus` telemetry, the collector also exports per-port and per-leaf [INT metrics](#int-metrics) to Prometheus.
 
 The examples and reference below apply to sessions that run the installed NIKA code, such as ad hoc tasks; there `-N` means N seconds ago. Release `0.2.0` runs on its pinned [benchmark engine](../benchmarks/benchmark-configuration.md) even from a newer checkout, and that engine supports only raw traces and needs an absolute `start_time`; see [Release `0.2.0` queries](#release-020-queries).
 
-Traces exist only for packets whose destination address is in `10.0.0.0/8`, the service range, such as HTTP requests from a client to a service's own address; see [which packets carry INT-MX](#int-eligibility).
+Traces exist only for packets whose destination address is in `10.0.0.0/8`, the service range, such as HTTP requests from a client to a service's own address, and only for packets that reach a leaf switch; see [which packets carry INT-MD](#int-eligibility).
 
 - **Raw traces.** `{"start_time":"-60"}` returns one page of traces from the last minute.
 - **Port summaries.** `{"start_time":"-70","end_time":"-10","summary":true}` returns the first page of ten-second hop statistics per switch and egress port. See [how summaries select buckets](#port-summary-buckets).
-- **Trace endings by port.** `{"start_time":"-180","summary":true,"egress_switch":"gateway_1"}` returns, per egress port on `gateway_1`, the `with_sink` and [`ended_here`](#compare-finalized-traces-by-egress-port) counts of finalized traces.
-- **Trace endings for one switch.** `{"start_time":"-180","view":"delivery","egress_switch":"gateway_1"}` returns the same per-port counts and their totals across the switch in a single unpaginated response covering the overlapping retained ten-second buckets (see [choosing aligned, fully retained windows](#compare-finalized-traces-by-egress-port)); add `egress_port` to keep one port.
+- **Traces by egress port.** `{"start_time":"-180","summary":true,"egress_switch":"gateway_1"}` returns, per egress port on `gateway_1`, the number of [traces that include that port's hop](#count-traces-by-egress-port).
+- **Traces by egress port for one switch.** `{"start_time":"-180","view":"delivery","egress_switch":"gateway_1"}` returns the same per-port counts and their total across the switch in a single unpaginated response covering the overlapping retained ten-second buckets; add `egress_port` to keep one port.
 
-These previews use relative bounds that move with each request. To read every page of raw traces or summaries, restart at `offset=0` with fixed UTC bounds and follow the [pagination steps](#telemetry-query-reference); raw pages still rescan the live log, so late reports and log eviction can make pages skip or repeat traces.
+These previews use relative bounds that move with each request. To read every page of raw traces or summaries, restart at `offset=0` with fixed UTC bounds and follow the [pagination steps](#telemetry-query-reference); raw pages still rescan the live log, so log eviction can make pages skip or repeat traces.
 
 ---
 
@@ -77,13 +77,21 @@ Raw and summary queries return pages. `limit` defaults to 20 rows per page. The 
 2. Keep the bounds, the query mode, the filters, and any `egress_switch` or `path_switch_id` fixed across pages.
 3. Pass each `next_offset` as the next request's `offset`. Stop when `records` is empty and `next_offset` is `null`.
 
-Raw pages start from the most recently updated traces in the collector log, and each page lists its rows in reverse, so the last row of the first page is the most recently updated match. A late report can update an older trace, so that row's `packet_timestamp` can be earlier than other rows'. Each raw page rescans the live trace log, so late reports and log eviction can shift rows between pages and make an offset skip or repeat a trace.
+Raw pages start from the most recently received traces in the collector log, and each page lists its rows in reverse, so the last row of the first page is the most recent match. Each raw page rescans the live trace log, so log eviction can shift rows between pages and make an offset skip or repeat a trace.
 
 If a raw trace alone exceeds the 7,000-character page limit, the response returns an `error` starting with `Trace exceeds the output budget`, the trace's identifiers in `trace.flow_id` and `trace.packet_id`, and a top-level `offset`. Continue from that `offset` plus one.
 
-<a name="int-eligibility"></a>A gateway adds INT-MX to packets whose destination is in `10.0.0.0/8`, which covers the service addresses and unassigned addresses in the service subnets. When the gateway egress port the packet leaves on has a positive INT MTU, the gateway adds the header only if the Ethernet frame plus the 7-byte telemetry header fits within it; an INT MTU of 0 disables the check. The INT MTU is 1500 bytes by default, and an incident that lowers it leaves larger packets on that port without traces. Other switches only report on packets that already carry INT-MX. Traffic through the virtual IP (VIP) carries no INT-MX.
+<a name="int-eligibility"></a>A gateway adds INT-MD to packets whose destination is in `10.0.0.0/8`, which covers the service addresses and unassigned addresses in the service subnets. Traffic through the virtual IP (VIP) carries no INT-MD. Each gateway, spine, and leaf switch on the path adds 16 bytes of hop metadata: its P4Runtime device ID, ingress and egress ports, hop latency, and queue occupancy. Each switch port has an INT MTU, 1500 bytes by default, that limits how far INT may grow an IPv4 packet on that port; 0 disables the check. The INT MTU affects packets even on a healthy fabric:
 
-**Raw traces (default).** The collector groups hop reports by `flow_id` and `packet_id` (the 16-bit IPv4 Identification field) and orders them by export timestamp. Reports from packets that reuse an IPv4 ID while a trace is open can merge into one trace. The leaf switch's report is the sink report; `trace_complete=true` means the collector received it; reports from intermediate hops can still be missing or arrive later. Raw queries accept these exact-match filters:
+- The gateway adds the 16 bytes of INT headers only if the packet still fits within the INT MTU of its egress port. A larger packet carries no INT and produces no trace.
+- A gateway or spine that cannot add its 16-byte hop within the INT MTU of its egress port sets the M flag and adds nothing, so the trace lacks that hop. The leaf removes the metadata before delivery, so it does not check the INT MTU.
+- A switch that receives a packet with no hops left in its budget sets the E flag and adds nothing.
+
+A lower INT MTU on a port has the same effects on smaller packets that leave through that port.
+
+<a name="find-link-loss"></a>A packet dropped before it reaches a leaf also produces no trace. The P4 port counters still count it: [`p4rt_exec`](#p4--bmv2-kathara_bmv2_mcp_server) `counters` shows, for each switch port, the packets the pipeline received (`ingress`) and sent (`egress`), so comparing the two ends of a link can point to where packets disappear. The command reads the switches one after another, so traffic that crosses the link between the two reads also shifts the comparison.
+
+**Raw traces (default).** Each record is the report of one packet that reached a leaf switch. `hop_sequence` lists the hops in path order, from the gateway to the leaf; the leaf's hop, when present, has `sink=true`. A leaf that sets the E flag adds no hop, so a trace without a `sink=true` entry still reached a leaf. `m` and `e` repeat the packet's M and E flags, and `trace_complete=true` means both are 0, so every switch added its hop. `packet_id` is the 16-bit IPv4 Identification field, so different packets of a flow can share it. Raw queries accept these exact-match filters:
 
 | Parameter | Accepted value |
 | --- | --- |
@@ -92,9 +100,9 @@ If a raw trace alone exceeds the 7,000-character page limit, the response return
 | `protocol` | IP protocol number as a string, such as `"6"` for TCP or `"17"` for UDP. |
 | `flow_id`, `packet_id` | The corresponding identifier string from a trace row. |
 
-Time bounds apply to `packet_timestamp`, the latest hop export timestamp in the trace, in Unix nanoseconds. For an exact edge, pass Unix nanoseconds, such as `"1767268859999999999"` for the last nanosecond before `2026-01-01T12:01:00Z`. A trace without a sink report appears only after its latest hop export is two seconds old, so wait until a fixed `end_time` is two seconds old before reading the first page. A late report can move a trace past the original `end_time`; extend `end_time` to follow that trace, but keep the original bounds when comparing incident windows. The raw log is size-limited, so heavy traffic can evict traces whose interval is still covered by summaries and path counts.
+Time bounds apply to `packet_timestamp`, the time the leaf exported the report, in Unix nanoseconds. For an exact edge, pass Unix nanoseconds, such as `"1767268859999999999"` for the last nanosecond before `2026-01-01T12:01:00Z`. The raw log is size-limited, so heavy traffic can evict traces whose interval is still covered by summaries and path counts.
 
-<a name="port-summary-buckets"></a>**Port summaries (`summary=true`).** The collector groups hop reports by receipt time into ten-second buckets, keeps about 15 minutes of them, and returns one row per port and bucket that received reports. A query selects every whole bucket that overlaps its inclusive bounds and silently omits expired buckets. Summary mode rejects flow and packet filters.
+<a name="port-summary-buckets"></a>**Port summaries (`summary=true`).** The collector groups the hops of received traces by receipt time into ten-second buckets, keeps about 15 minutes of them, and returns one row per port and bucket that received traces. A query selects every whole bucket that overlaps its inclusive bounds and silently omits expired buckets. Summary mode rejects flow and packet filters.
 
 1. Choose fixed UTC bounds whose buckets are all still retained, and set `end_time` before the next bucket boundary, such as `2026-01-01T12:00:59Z`.
 2. Wait about two seconds after the last selected bucket closes, so the collector has published its final counts. An open bucket holds a partial snapshot that can gain ports and shift rows between pages. The [collector implementation](../../src/nika/net_env/p4_dc_gateway/collector.py) describes when it publishes.
@@ -106,32 +114,20 @@ Each entry in a raw trace's `hop_sequence` and each summary row names the switch
 
 | Location | Field | Meaning |
 | --- | --- | --- |
-| Raw hop | `queue_occupancy` | Modeled virtual-queue depth in packets that the hop used for its Explicit Congestion Notification (ECN) decision, capped at 64. |
+| Raw hop | `queue_occupancy` | Modeled virtual-queue depth of the egress port in packets, capped at 64. A gateway or spine reports the depth it used for its Explicit Congestion Notification (ECN) decision. |
 | Raw hop | `hop_latency` | BMv2 ingress-to-egress interval, converted to nanoseconds. The virtual queue adds no queueing delay. |
-| Raw hop | `ingress_timestamp` | Estimated wall-clock ingress time in Unix nanoseconds. |
-| Summary row | `report_count` | Hop reports received for the port and bucket. |
+| Raw trace | `ecn` | ECN codepoint of the packet when it reached the leaf. |
+| Summary row | `report_count` | Traces received in the bucket that include this port's hop. |
 | Summary row | `queue_occupancy_min`, `queue_occupancy_avg`, `queue_occupancy_max` | Minimum, average, and maximum reported queue depth in packets. |
 | Summary row | `hop_latency_min`, `hop_latency_avg`, `hop_latency_max` | Minimum, average, and maximum reported hop latency in nanoseconds. |
 | Summary row | `hop_latency_p95_upper` | Upper bound on the 95th percentile of hop latency, in nanoseconds. |
-| Summary row | `ce_reports`, `ecn_marks` | `ce_reports` counts reports that carried Congestion Experienced (CE) at egress; `ecn_marks` counts the CE marks this port applied. Their difference counts reports that arrived already marked. `ecn_marks / report_count` is the share of reported hops that this port marked; its denominator also counts reports for packets that arrived already marked or were not ECN-capable, so compare queue buildup with the `queue_occupancy` statistics. |
+| Summary row | `ce_reports` | Traces counted in `report_count` whose packet already carried Congestion Experienced (CE) when it reached the leaf. If the packet entered the fabric without CE, a gateway or spine on the path marked it; the `queue_occupancy` statistics of the ports along the path can support that. |
 
-##### Compare finalized traces by egress port
+##### Count traces by egress port
 
-Add exactly one switch selector to a `summary=true` query: `egress_switch` (a switch name string such as `"gateway_1"`) or `path_switch_id` (its P4Runtime device ID as a JSON integer). Pass numeric IDs through `path_switch_id`; a quoted ID such as `"1"` in `egress_switch` is treated as a switch name and returns no rows. The server rejects a query that passes both. A trace enters the path counts when the collector closes it, which can happen after a sink report or without one. The time bounds select the ten-second buckets in which the collector closed each trace, not when its hops were received, so a packet seen inside an incident window can be counted in a later bucket. Each row names the port by `switch`, `switch_id`, and `egress_port` and sums counts across the selected buckets:
+Add exactly one switch selector to a `summary=true` query: `egress_switch` (a switch name string such as `"gateway_1"`) or `path_switch_id` (its P4Runtime device ID as a JSON integer). Pass numeric IDs through `path_switch_id`; a quoted ID such as `"1"` in `egress_switch` is treated as a switch name and returns no rows. The server rejects a query that passes both. Each row names the port by `switch`, `switch_id`, and `egress_port`, and `with_sink` counts the traces in the selected [summary buckets](#port-summary-buckets) that crossed the port with that switch's hop. A port appears only when its count is positive. A switch that set the M or E flag added no hop, so its traces count for no port of that switch.
 
-| Field | Meaning |
-| --- | --- |
-| `with_sink` | Finalized traces that contain a hop report for the port and a sink report. |
-| `ended_here` | Finalized traces without a sink report whose latest exported hop was on the port. Switches export independently, so the latest export is not always the furthest hop. A missing sink report can also come from a lost telemetry report, so this count marks where the observed trace ends, not where the packet was dropped. |
-| `ended_here_destinations` | Number of distinct destination addresses among the traces counted in `ended_here`. |
-
-To read a whole switch in one response, set `view="delivery"` with the same switch selector instead of `summary=true`. The response lists each port's row under `ports` without `switch` and `switch_id`, and sums `with_sink` and `ended_here` across those ports. Add `egress_port` to keep a single BMv2 port. The delivery view ignores `limit` and `offset`, and, like summary mode, it rejects flow and packet filters.
-
-To compare a sustained incident, query the same switch over disjoint windows with equal numbers of [whole buckets](#port-summary-buckets), each fully retained and old enough to be final. The windows select when the collector closed each trace. A trace normally stays open for 10 seconds after the collector receives its first report, and the timer restarts when its first sink report arrives, so a trace usually closes within about 20 seconds of its first report. The two-second wait for raw queries does not apply here. As a rule of thumb for a sustained incident, start the post-onset window at the first ten-second bucket boundary at or after onset plus 25 seconds; delayed reports can still place pre-onset traces in a later bucket, so use raw traces near the onset. For an onset at 12:00:15 UTC, compare 11:59:40–12:00:09 with 12:00:40–12:01:09.
-
-A port appears only when one of its counts is positive. A late sink report can count one packet in both columns, and under heavy load counts can understate trace volume; the [collector implementation](../../src/nika/net_env/p4_dc_gateway/collector.py) describes the trace lifecycle and its limits.
-
-A bucket mixes every trace closed in its ten seconds, so use raw traces to examine the onset itself or a short burst. Query a raw window wider than the burst, because a later hop can move a trace's `packet_timestamp` outside a tight window, and treat each hop's `ingress_timestamp` as an estimate, since export and scheduling delays can shift it across an incident boundary.
+To read a whole switch in one response, set `view="delivery"` with the same switch selector instead of `summary=true`. The response lists each port's row under `ports` without `switch` and `switch_id`, and sums `with_sink` across those ports. Add `egress_port` to keep a single BMv2 port. The delivery view ignores `limit` and `offset`, and, like summary mode, it rejects flow and packet filters.
 
 ##### Release `0.2.0` queries
 
@@ -145,6 +141,7 @@ The result is a flat list of up to `limit` traces (default 100, clamped to 1–1
 
 This engine differs from the reference above:
 
+- It runs [INT-MX](../../GLOSSARY.md#int-mx) instead of INT-MD: every switch on the path exports its own hop report, and the collector groups reports with the same `flow_id` and `packet_id` into a trace. A trace with `sink_seen=false` lacks a report from the leaf; its last hop is the most recently timestamped report, which need not be the last switch the packet reached. Its hops also carry `ingress_timestamp`, `egress_timestamp`, and per-hop `ecn`, `m`, and `e`, and its gateways never set M; a packet that would exceed the INT MTU carries no INT.
 - It searches only the latest 10,000 collector log entries, so under heavy traffic an older window can return few or no traces.
 - It has no summaries or path counts, and its hop reports omit `switch`.
 - Its exporter hard-codes `queue_occupancy` to 0, so the value says nothing about queue depth.
@@ -189,6 +186,8 @@ For device metrics, `node` identifies the device, `device` names an interface, a
 | `frr_bgp_peer_up{node="leaf_1"}` | FRR BGP session |
 | `openflow_port_rx_bytes{node="leaf_1"}` | OVS port counters |
 | `p4_ingress_packets{node="spine_1"}` | BMv2 pipeline counters |
+| `histogram_quantile(0.95, sum by (node, port, le) (rate(int_queue_occupancy_packets_bucket[1m])))` | Estimated 95th percentile of the queue occupancy each `p4_dc_gateway` switch port reported over the last minute |
+| `rate(int_m_flag_traces_total[1m])` | Average INT traces per second, per leaf over the last minute, that lack a hop because a switch had no INT MTU room |
 | `srl_interface_in_packets{node="leaf1"}` | SR Linux interface packets |
 | `srl_bgp_peer_up{node="leaf1"}` | SR Linux BGP session |
 | `sonic_interface_in_packets{node="leaf1"}` | SONiC port packets |
@@ -198,7 +197,22 @@ For device metrics, `node` identifies the device, `device` names an interface, a
 | `probe_success{expected="reachable"} == 0` | Failed PingMesh endpoint probes among the targets probed recently; rotated targets can be missing |
 | `probe_success{expected="isolated"} == 1` | Endpoint pairs that the design isolates but that answer, among the targets probed recently |
 
-Linux nodes export the network stack: `node_network_*`, `node_netstat_*`, `node_sockstat_*`, `node_nf_conntrack_*`, and `node_arp_*`. FRR also exports `frr_bgp_peer_up` and `frr_bgp_peer_prefixes`. OVS exports `openflow_port_*`. P4 fabrics export `p4_ingress_*` and `p4_egress_*`, and on the gateway pipeline SYN and non-SYN flow totals. SR Linux exports `srl_interface_*` and `srl_bgp_peer_up`. SONiC exports `sonic_interface_*` port counters from COUNTERS_DB, which `show interfaces counters` also reads, plus `frr_bgp_peer_up` and `frr_bgp_peer_prefixes`. XRd exports `xr_interface_*` and `xr_bgp_peer_*`. RouterOS exports `routeros_interface_*` and `routeros_bgp_peer_up`.
+Linux nodes export the network stack: `node_network_*`, `node_netstat_*`, `node_sockstat_*`, `node_nf_conntrack_*`, and `node_arp_*`. FRR also exports `frr_bgp_peer_up` and `frr_bgp_peer_prefixes`. OVS exports `openflow_port_*`. P4 fabrics export `p4_ingress_*` and `p4_egress_*`, and on the gateway pipeline SYN and non-SYN flow totals. The `p4_dc_gateway` INT collector exports the [INT metrics](#int-metrics) `int_*`. SR Linux exports `srl_interface_*` and `srl_bgp_peer_up`. SONiC exports `sonic_interface_*` port counters from COUNTERS_DB, which `show interfaces counters` also reads, plus `frr_bgp_peer_up` and `frr_bgp_peer_prefixes`. XRd exports `xr_interface_*` and `xr_bgp_peer_*`. RouterOS exports `routeros_interface_*` and `routeros_bgp_peer_up`.
+
+<a name="int-metrics"></a>On `p4_dc_gateway`, the INT collector summarizes the [INT-MD packet traces](#telemetry-kathara_telemetry_mcp_server) it receives as Prometheus metrics. Hop metrics carry the reporting switch in `node` and its BMv2 egress port in `port`, the same labels as `p4_egress_packets`; trace counters carry the leaf that exported the trace in `node`.
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `int_hop_latency_nanoseconds` | Histogram | Hop latency each switch reported, by egress port. |
+| `int_queue_occupancy_packets` | Histogram | Virtual-queue depth each switch reported, by egress port. |
+| `int_traces_total` | Counter | Packet traces the collector received, by the leaf that exported them. |
+| `int_complete_traces_total` | Counter | Traces in which every switch added its hop. |
+| `int_m_flag_traces_total` | Counter | Traces with the M flag: a switch had no INT MTU room for its hop. |
+| `int_e_flag_traces_total` | Counter | Traces with the E flag: the hop budget ran out. |
+
+The metrics count only packets that reached a leaf, so a packet dropped on the way adds nothing. A switch that set the M or E flag added no hop, so its port metrics leave that packet out. Use `int_query_telemetry` to inspect individual traces.
+
+To look for a link that drops packets, graph the difference between the sending port's egress count and the receiving port's ingress count over the incident window, such as `p4_egress_packets{node="gateway_1",port="2"} - on() p4_ingress_packets{node="spine_1",port="1"}`. The P4 exporter lists only ports with nonzero counts, and a restarted switch starts its counters from zero, so a missing series does not show a count of zero; while either series is missing, the difference is unknown. Before you rely on the graph, query the two counters separately, check that the two ports are the ends of one link, and check that `time() - node_textfile_mtime_seconds{node="fabric_mgr",file=~".*p4.prom"}`, the age of the counter file `fabric_mgr` rewrites every few seconds, stayed small over the window. If the counter file was missing or stale, the counts are unknown. Leave out any window in which either counter decreased, as after a switch restart: for a five-minute window, evaluate `resets(p4_egress_packets{node="gateway_1",port="2"}[5m])` and `resets(p4_ingress_packets{node="spine_1",port="1"}[5m])` at the window end and require both to be zero. Use the graph to screen for suspect links. The two switches' counters are read one after another, so traffic between the reads, and a change in traffic, can widen the gap on a healthy link; a gap that keeps rising while traffic stays steady points to loss.
 
 With `netflow` telemetry, the collector exports `netflow_flows_total`, `netflow_packets_total`, and `netflow_bytes_total`, labeled with `node`, `proto`, and `in_if`. Each exporter counts the traffic it sees, so a sum across nodes adds the bytes and packets observed at every hop; it does not count unique end-to-end flows.
 

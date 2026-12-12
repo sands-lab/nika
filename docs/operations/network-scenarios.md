@@ -47,7 +47,7 @@ Why heavy labs need a separate cap:
 | `enterprise_branch` | Kathara | `-s s\|m\|l` | `--device-profile iosxr` | Hub-and-spoke enterprise WAN: provider underlay + WireGuard + eBGP overlay with per-role VRFs |
 | `sdn_l3_clos` | Kathara | `-s s\|m\|l` |  | ONOS + OVS L3 Clos with SELECT ECMP |
 | `p4_dc_fabric` | Kathara | `-s s\|m\|l` |  | BMv2 `simple_switch_grpc` L3 Clos under P4Runtime; ActionSelector ECMP |
-| `p4_dc_gateway` | Kathara | `-s s\|m\|l` |  | Gateway-spine-leaf BMv2 fabric with ECMP, [INT-MX](../../GLOSSARY.md#int-mx), Explicit Congestion Notification (ECN), queues, and flow tracking |
+| `p4_dc_gateway` | Kathara | `-s s\|m\|l` |  | Gateway-spine-leaf BMv2 fabric with ECMP, [INT-MD](../../GLOSSARY.md#int-md), Explicit Congestion Notification (ECN), queues, and flow tracking |
 | `iosxr_simple_bgp` | Kathara | Fixed |  | Two Cisco XRd routers with eBGP and two PCs |
 | `routeros_simple_bgp` | Kathara | Fixed |  | Two MikroTik RouterOS routers with eBGP and two PCs |
 | `isp_<topology>` | Kathara or Containerlab | Fixed metadata `s`/`m`/`l` | Protocol options | One SNDlib graph per scenario ID, compiled to FRR, SR Linux, SONiC, IOS XR or RouterOS |
@@ -231,9 +231,16 @@ This benchmark scenario connects one external client to each gateway, fully mesh
 | `m` | 4 | 4 | 4 | 4 | 8 |
 | `l` | 8 | 8 | 8 | 8 | 16 |
 
-The shared v1model pipeline provides IPv4 LPM, five-tuple ActionSelector ECMP, packet and byte counters, fixed INT-MX source and sink processing, four-position SYN and non-SYN counting Bloom filters, per-port ECN thresholds, and queue occupancy.
+The shared v1model pipeline provides IPv4 LPM, five-tuple ActionSelector ECMP, packet and byte counters, INT-MD source, transit, and sink processing, four-position SYN and non-SYN counting Bloom filters, per-port ECN thresholds, and queue occupancy.
 
-Each BMv2 egress port models congestion with a virtual queue capped at 64 packets that drains at about 61 packets per second. With a positive ECN threshold, the switch changes either ECN-Capable Transport (ECT) codepoint, ECT(0) or ECT(1), to Congestion Experienced (CE) when the virtual queue depth reaches or exceeds that threshold. A threshold of zero disables marking on the port. The virtual queue itself never drops packets. See the [INT-MX query examples](../agents/mcp-servers.md#telemetry-kathara_telemetry_mcp_server) to interpret hop reports and per-port summaries.
+Sessions that run the installed NIKA code use INT-MD as described here; release `0.2.0` runs [INT-MX](../../GLOSSARY.md#int-mx), see [Release `0.2.0` queries](../agents/mcp-servers.md#release-020-queries). Gateways are the INT sources and add INT to packets toward the service range; gateways and spines are transit hops, and leaves are the sinks. INT-MD follows the header, instruction bitmap, metadata stack, and M and E flag rules of the [INT Dataplane Specification 2.1](https://github.com/p4lang/p4-applications/blob/master/docs/INT_v2_1.pdf), with these differences:
+
+- INT follows the IPv4 header and is marked by the experimental IPv4 protocol number 253 instead of the specification's INT over TCP/UDP indicators. Its shim has the layout of the INT over TCP/UDP shim with next-protocol type (NPT) 2, which carries the original IP protocol number, so INT changes no TCP or UDP checksum.
+- The leaf exports each packet's metadata stack as JSON over UDP to the INT collector instead of a Telemetry Report.
+- Instruction bits 0 to 8 are supported. BMv2 has no transmit utilization or shared buffer, so bits 7 and 8 report the all-ones invalid value, and bits 9 to 15 add nothing.
+- Queue occupancy is the depth of the modeled virtual queue below, and hop latency is the BMv2 ingress-to-egress interval in nanoseconds at microsecond resolution.
+
+Each BMv2 egress port models congestion with a virtual queue capped at 64 packets that drains at about 61 packets per second. With a positive ECN threshold, the switch changes either ECN-Capable Transport (ECT) codepoint, ECT(0) or ECT(1), to Congestion Experienced (CE) when the virtual queue depth reaches or exceeds that threshold. A threshold of zero disables marking on the port. The virtual queue itself never drops packets. See the [INT-MD query examples](../agents/mcp-servers.md#telemetry-kathara_telemetry_mcp_server) to interpret packet traces and per-port summaries.
 
 Each gateway serves the TCP VIP `20.0.0.1:80` as a SilkRoad-style stateful L4 load balancer. A versioned 64-bucket DIP pool picks a backend for a new connection, and a gateway-local agent (`lb_agent.py`) learns the connection about 5 ms after its SYN by pinning the five-tuple to that DIP in the 256-entry `lb_conn_table` (RST, FIN, and idleness remove it). The agent reads its learning delay and connection limit (`max_connections`, 256) from `/etc/lb-agent/config.json`. A connection it cannot pin because the table is full stays mapped by the pool hash alone. The two backends of the VIP (`service_1_1`, `service_1_2`) are meant to be reached through `20.0.0.1:80`. The gateway rewrites the source of a reply to the VIP only for connections it translated, so a client that connects to a backend address directly talks to an ordinary host.
 
@@ -777,7 +784,7 @@ NIKA enables node_exporter's network collectors, which report the device's own n
 
 ### Which devices export Prometheus metrics
 
-NIKA collects Prometheus metrics only from the devices an operator would monitor: its own infrastructure, not the machines of its users or customers. A device declared with role `host` is eligible only when it also declares the `node_metrics` capability. Every other scenario device is eligible, except the INT collector, which exports no telemetry; the telemetry collector is not a scenario device. The table shows how the roles map onto the environments; the platform table above lists what each image exports.
+NIKA collects Prometheus metrics only from the devices an operator would monitor: its own infrastructure, not the machines of its users or customers. A device declared with role `host` is eligible only when it also declares the `node_metrics` capability. Every other scenario device is eligible. The INT collector of `p4_dc_gateway` exports only Prometheus metrics, which include its INT metrics; the telemetry collector is not a scenario device. The table shows how the roles map onto the environments; the platform table above lists what each image exports.
 
 | Device | Eligible | Reason |
 | --- | --- | --- |
@@ -786,11 +793,12 @@ NIKA collects Prometheus metrics only from the devices an operator would monitor
 | Servers and services: web servers, load balancers, DNS, DHCP, Kubernetes workers | yes | The operator runs a node agent on the servers it manages. |
 | Hosts that declare `node_metrics`, such as the data center rack hosts of `dc_clos`, `min3clos`, `sdn_l3_clos`, and `p4_dc_fabric` | yes | Machines in the operator's racks are its servers. |
 | Other hosts: user PCs, ISP customer hosts, and external clients | no | They are outside the operator's administrative domain. |
-| Telemetry and INT collectors | no | They are monitoring infrastructure, not devices the agent diagnoses. |
+| INT collector of `p4_dc_gateway` | yes, `prometheus` only | It summarizes the INT packet traces as [INT metrics](../agents/mcp-servers.md#int-metrics). |
+| Telemetry collector | no | It is monitoring infrastructure, not a device the agent diagnoses. |
 
 This rule does not affect flow records, PingMesh, or syslog.
 
-`p4_dc_gateway` also records INT-MX hop reports; query those with [`int_query_telemetry`](../agents/mcp-servers.md#telemetry-kathara_telemetry_mcp_server). The INT collector is not a NIKA exporter.
+`p4_dc_gateway` also records INT-MD packet traces; query those with [`int_query_telemetry`](../agents/mcp-servers.md#telemetry-kathara_telemetry_mcp_server). With `prometheus` telemetry, its INT collector exports [INT metrics](../agents/mcp-servers.md#int-metrics) that summarize those traces per switch port and per leaf, alongside its own node metrics.
 
 ### Management network
 

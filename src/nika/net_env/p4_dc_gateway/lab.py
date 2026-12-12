@@ -15,6 +15,8 @@ from nika.net_env.base import NetworkEnvBase, ProbePath
 from nika.net_env.probe_intent import ProbeIntent
 from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER, MANAGER_DIR
 from nika.net_env.p4_dc_fabric.lab import _switch_startup
+from nika.telemetry import PROMETHEUS
+from nika.telemetry.prometheus import TEXTFILE_DIR
 from nika.net_env.p4_dc_gateway.topology_model import (
     BASE_IMAGE,
     CLIENT_ACCESS_MTU,
@@ -83,7 +85,7 @@ class P4DcGateway(NetworkEnvBase):
         self.web_urls = self.model.web_urls
         self.desc = textwrap.dedent(
             f"""\
-            P4Runtime gateway-spine-leaf fabric with 5-tuple ECMP, INT-MX,
+            P4Runtime gateway-spine-leaf fabric with 5-tuple ECMP, INT-MD,
             per-port ECN configuration, gateway flow tracking, and a minimal
             stateful L4 VIP load balancer.
             External clients attach to their gateway over a provider access
@@ -160,10 +162,12 @@ class P4DcGateway(NetworkEnvBase):
         self.declare_machine(
             "fabric_mgr", role=NodeRole.CONTROLLER, capabilities=("linux", "p4runtime")
         )
+        # The INT collector exports INT metrics only when a session enables
+        # Prometheus telemetry.
         self.declare_machine(
             "collector",
             role=NodeRole.INFRASTRUCTURE,
-            capabilities=("linux", "telemetry"),
+            capabilities=("linux", "telemetry", PROMETHEUS),
         )
         for name in self.model.fabric_switches():
             self.lab.connect_machine_to_link(name, "oob_control")
@@ -171,6 +175,9 @@ class P4DcGateway(NetworkEnvBase):
         self.lab.connect_machine_to_link("fabric_mgr", "oob_control")
         self.lab.connect_machine_to_link("collector", "telemetry_lan")
 
+        switch_names = {
+            self.model.switch_info[name].device_id: name for name in switches
+        }
         for name, machine in switches.items():
             info = self.model.switch_info[name]
             ports = self.model.ports[name]
@@ -191,15 +198,18 @@ class P4DcGateway(NetworkEnvBase):
                 -2, f"ip addr add {info.telemetry_ip}/24 dev eth{telemetry_eth}"
             )
             cmds.insert(-2, f"ip link set eth{telemetry_eth} up")
-            machine.create_file_from_path(
-                str(_PKG / "hop_exporter.py"), "hop_exporter.py"
-            )
-            cmds.append(
-                "python3 hop_exporter.py "
-                f"--switch-id {info.device_id} --switch-name {name} --role {info.role} "
-                f"--collector {COLLECTOR_TELEMETRY_IP} "
-                ">/tmp/hop-exporter.log 2>&1 &"
-            )
+            if info.role == "leaf":
+                # INT sinks export one report per packet.
+                machine.create_file_from_path(
+                    str(_PKG / "hop_exporter.py"), "hop_exporter.py"
+                )
+                cmds.append(
+                    "python3 hop_exporter.py "
+                    f"--switch-id {info.device_id} "
+                    f"--switch-names '{json.dumps(switch_names)}' "
+                    f"--collector {COLLECTOR_TELEMETRY_IP} "
+                    ">/tmp/hop-exporter.log 2>&1 &"
+                )
             if info.role == "gateway":
                 port_names = sorted(port.name for port in ports)
                 machine.create_file_from_path(str(_PKG / "lb_agent.py"), "lb_agent.py")
@@ -256,7 +266,8 @@ class P4DcGateway(NetworkEnvBase):
                 f"ip addr add {COLLECTOR_TELEMETRY_IP}/24 dev eth0",
                 "ip link set eth0 up",
                 f"mkdir -p {os.path.dirname(INT_REPORTS)}",
-                f"python3 collector.py --output {INT_REPORTS} >/tmp/collector.log 2>&1 &",
+                f"python3 collector.py --output {INT_REPORTS} "
+                f"--metrics {TEXTFILE_DIR}/int.prom >/tmp/collector.log 2>&1 &",
             ],
             "collector.startup",
         )

@@ -21,6 +21,13 @@ from nika.net_env.p4_dc_gateway.topology_model import (
 
 DEFAULT_ECN_THRESHOLD = 32
 DEFAULT_INT_MTU = 1500
+# INT-MD instruction bitmap, bit 0 first: node ID, level-1 ingress and egress
+# ports, hop latency, and queue ID and occupancy, one 4-byte word each.
+INT_INSTRUCTIONS = 0xF000
+INT_HOP_ML = 4
+# Gateway, spine, and leaf push one hop each; the budget leaves room for
+# longer paths.
+INT_REMAINING_HOP_CNT = 8
 
 
 def _member(
@@ -100,10 +107,12 @@ def build_gateway_intent(model: GatewayFabricModel) -> dict[str, Any]:
             "ipv4_lpm": routes,
             "ecn": {str(port): DEFAULT_ECN_THRESHOLD for port in ports},
             "int": {
-                "enabled": info.role in {"gateway", "leaf"},
                 "source": info.role == "gateway",
                 "sink": info.role == "leaf",
                 "mtu": DEFAULT_INT_MTU,
+                "instructions": INT_INSTRUCTIONS,
+                "hop_ml": INT_HOP_ML,
+                "remaining_hop_cnt": INT_REMAINING_HOP_CNT,
             },
         }
         if info.role == "gateway":

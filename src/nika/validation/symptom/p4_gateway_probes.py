@@ -17,9 +17,10 @@ _REPORTS = INT_REPORTS
 _QUIET_SETTLE_SEC = 8.0
 _INT_PORT = 19600
 _SMALL_PAYLOAD = 200
-# 1448 B UDP payload is a 1490 B frame: it fits the default 1500 B INT MTU
-# with the 7 B INT-MX header and exceeds an INT MTU of 1480.
-_LARGE_PAYLOAD = 1448
+# A 1424 B UDP payload is a 1452 B IPv4 packet. Under the default 1500 B INT
+# MTU it carries the 16 B INT headers and the gateway's and spine's 16 B hops;
+# under an INT MTU of 1480 the gateway fits the headers but not its own hop.
+_LARGE_PAYLOAD = 1424
 
 _SEND = r"""
 import socket, sys, time
@@ -99,13 +100,22 @@ def _int_ends(problem: Any, params: Any) -> dict:
     }
 
 
-def _large_reports(problem: Any, ends: dict, ports: list[int]) -> int:
-    records = _send(problem, ends, _LARGE_PAYLOAD, ports)
-    return sum(1 for record in records if int(record["src_port"]) in ports)
+def _reports(problem: Any, ends: dict, size: int, ports: list[int]) -> dict:
+    """Count traces from ``ports`` with and without the source gateway's hop."""
+    counts = {"full": 0, "m_without_source": 0}
+    for record in _send(problem, ends, size, ports):
+        if int(record["src_port"]) not in ports:
+            continue
+        ids = {int(hop["switch_id"]) for hop in record["hop_sequence"]}
+        if not record["m"] and ends["device_id"] in ids:
+            counts["full"] += 1
+        elif record["m"] and ends["device_id"] not in ids:
+            counts["m_without_source"] += 1
+    return counts
 
 
 def int_headroom_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    """Find flows that leave on the faulted port; near-MTU packets carry INT."""
+    """Find flows that leave on the faulted port; near-MTU packets get full traces."""
     ends = _int_ends(problem, params)
     sources = [20000 + 397 * index for index in range(96)]
     egress = _egress_by_source(
@@ -114,23 +124,27 @@ def int_headroom_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, An
     selected = sorted(p for p, port in egress.items() if port == params.bmv2_port)[:8]
     others = sorted(p for p, port in egress.items() if port != params.bmv2_port)[:8]
     problem._audit_int = {**ends, "selected": selected, "others": others}
-    large = _large_reports(problem, ends, selected) if selected else 0
-    ok = bool(selected) and bool(others) and large > 0
+    large = _reports(problem, ends, _LARGE_PAYLOAD, selected) if selected else {}
+    ok = bool(selected) and bool(others) and large.get("full", 0) > 0
     return ok, {**problem._audit_int, "large_reports_on_port": large}
 
 
 def int_headroom(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    """Near-MTU packets on the faulted port lose INT; small packets keep it."""
+    """Near-MTU packets on the faulted port carry M without the gateway's hop."""
     state = getattr(problem, "_audit_int", None) or {}
     selected, others = state.get("selected") or [], state.get("others") or []
     if not selected or not others:
         return False, {"error": "no_flow_selected_the_faulted_port_and_another"}
-    large_on_port = _large_reports(problem, state, selected)
-    small = _send(problem, state, _SMALL_PAYLOAD, selected)
-    small_on_port = sum(1 for record in small if int(record["src_port"]) in selected)
-    large_elsewhere = _large_reports(problem, state, others)
+    large_on_port = _reports(problem, state, _LARGE_PAYLOAD, selected)
+    small_on_port = _reports(problem, state, _SMALL_PAYLOAD, selected)["full"]
+    large_elsewhere = _reports(problem, state, _LARGE_PAYLOAD, others)["full"]
     control_ok = large_elsewhere > 0
-    verified = large_on_port == 0 and small_on_port > 0 and control_ok
+    verified = (
+        large_on_port["full"] == 0
+        and large_on_port["m_without_source"] > 0
+        and small_on_port > 0
+        and control_ok
+    )
     return verified, build_verify_result(
         fault_type=problem.root_cause_name,
         verified=verified,
@@ -473,7 +487,8 @@ def silent_loss(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
 
 
 def _sink_ports(records: list[dict]) -> set[int]:
-    return {int(r["src_port"]) for r in records if r.get("sink_seen")}
+    """Source ports of packets the sink reported; INT-MD reports only at the sink."""
+    return {int(r["src_port"]) for r in records}
 
 
 def tcam_drop_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:

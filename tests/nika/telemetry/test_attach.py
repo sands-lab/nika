@@ -104,6 +104,15 @@ def test_unmonitored_hosts_get_no_management_link_for_metrics_alone() -> None:
     assert "web_server_0" in plan["devices"]
 
 
+def test_int_collector_exports_only_its_declared_kinds() -> None:
+    net_env = get_net_env_instance("p4_dc_gateway", backend="kathara", topo_size="s")
+    plan = management.attach(net_env, ("prometheus", "syslog"))
+    assert plan["devices"]["collector"]["kinds"] == ["prometheus"]
+    assert {"prometheus", "syslog"} <= set(plan["devices"]["spine_1"]["kinds"])
+    net_env = get_net_env_instance("p4_dc_gateway", backend="kathara", topo_size="s")
+    assert "collector" not in management.attach(net_env, ("syslog",))["devices"]
+
+
 def test_dc_clos_template_topology_hides_collector() -> None:
     net_env = get_net_env_instance("dc_clos", backend="containerlab")
     topology = str(net_env.get_topology())

@@ -599,13 +599,30 @@ def apply_switch(
                 params={"mtu": int(mtu)},
             )
         )
+    if "int_node" in index.tables:
+        runtime_updates.append(
+            table_entity(
+                index,
+                "int_node",
+                action="set_int_node",
+                params={"node_id": int(switch["device_id"])},
+                default=True,
+                kind="MODIFY",
+            )
+        )
     if switch.get("role") == "gateway":
+        source = switch["int"]
         runtime_updates.append(
             table_entity(
                 index,
                 "int_watchlist",
                 match={"dstAddr": "10.0.0.0/8"},
-                action="watch_int",
+                action="int_source",
+                params={
+                    "hop_ml": int(source["hop_ml"]),
+                    "remaining_hop_cnt": int(source["remaining_hop_cnt"]),
+                    "instructions": int(source["instructions"]),
+                },
             )
         )
         # Edge ICMP hardening: drop timestamp and address-mask requests

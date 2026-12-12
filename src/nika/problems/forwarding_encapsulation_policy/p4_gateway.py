@@ -636,7 +636,10 @@ class IntInsufficientMtuHeadroom(ProblemBase):
     root_cause_name = "int_insufficient_mtu_headroom"
     root_cause_owner = "interface"
     description = "INT encapsulation lacks sufficient MTU headroom."
-    symptom_desc = "Near-MTU watched packets cannot carry the fixed INT-MX header."
+    symptom_desc = (
+        "Near-MTU watched packets leave the gateway without its INT-MD hop "
+        "metadata and with the M flag set."
+    )
     TAGS = ["p4_runtime", "int", "telemetry", "http"]
     COMPATIBLE_COLUMNS = frozenset({"p4_dc_gateway"})
     Params = IntInsufficientMtuHeadroomParams
@@ -714,7 +717,8 @@ class IntInsufficientMtuHeadroom(ProblemBase):
             finding=(
                 f"The INT MTU of {switch}:{intf} (BMv2 port {port}) is "
                 f"{params.int_mtu}, below the link MTU, so near-MTU watched packets "
-                "leave without the INT-MX header and drop out of telemetry."
+                "leave without the gateway's INT-MD hop metadata and with the M flag "
+                "set."
             ),
             steps=[
                 bmv2_ports(

@@ -185,15 +185,12 @@ class _CollectorRuntime:
 def _hop(switch_id: int) -> dict:
     return {
         "switch_id": switch_id,
+        "switch": f"switch_{switch_id}",
         "ingress_port": 1,
         "egress_port": 2,
-        "ingress_timestamp": 100,
-        "egress_timestamp": 120,
         "hop_latency": 20,
         "queue_occupancy": 0,
-        "ecn": 0,
-        "m": 0,
-        "e": 0,
+        "sink": False,
     }
 
 
@@ -211,7 +208,8 @@ def test_collector_verification_requires_complete_expected_trace() -> None:
         "dst": model.services[0].ip,
         "protocol": 6,
         "dst_port": 80,
-        "sink_seen": True,
+        "m": 0,
+        "e": 0,
         "trace_complete": True,
         "hop_sequence": [
             _hop(model.switch_info[model.gateways[0]].device_id),

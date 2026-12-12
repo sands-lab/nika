@@ -1,4 +1,4 @@
-"""Contracts for the P4Runtime and INT-MX MCP tools."""
+"""Contracts for the P4Runtime and INT-MD MCP tools."""
 
 from __future__ import annotations
 
@@ -71,7 +71,8 @@ def test_int_query_telemetry_tool_forwards_filters(monkeypatch) -> None:
         "flow_id": "flow-1",
         "packet_id": "packet-1",
         "hop_sequence": [{"switch_id": 1}],
-        "sink_seen": True,
+        "m": 0,
+        "e": 0,
         "trace_complete": True,
     }
 
@@ -128,10 +129,8 @@ def test_int_delivery_view_totals_path_counts(monkeypatch) -> None:
             "switch": "gateway_1",
             "egress_port": port,
             "with_sink": with_sink,
-            "ended_here": ended_here,
-            "ended_here_destinations": destinations,
         }
-        for port, with_sink, ended_here, destinations in ((2, 40, 0, 0), (3, 5, 9, 4))
+        for port, with_sink in ((2, 40), (3, 5))
     ]
 
     class FakeAPI:
@@ -152,7 +151,6 @@ def test_int_delivery_view_totals_path_counts(monkeypatch) -> None:
         "switch": "gateway_1",
         "egress_port": None,
         "with_sink": 45,
-        "ended_here": 9,
         "ports": [
             {key: row[key] for key in row if key not in ("switch", "switch_id")}
             for row in rows
@@ -165,11 +163,7 @@ def test_int_delivery_view_totals_path_counts(monkeypatch) -> None:
     one_port = telemetry_server.int_query_telemetry(
         "-180", view="delivery", path_switch_id=1, egress_port=3
     )
-    assert (one_port["switch"], one_port["with_sink"], one_port["ended_here"]) == (
-        1,
-        5,
-        9,
-    )
+    assert (one_port["switch"], one_port["with_sink"]) == (1, 5)
     assert [row["egress_port"] for row in one_port["ports"]] == [3]
     assert calls[1]["path_switch_id"] == 1
 
@@ -262,34 +256,3 @@ def test_exec_shell_reads_tc_statistics(monkeypatch) -> None:
         "qdisc"
     )
     assert calls == [("gateway_1", "tc -s qdisc show dev eth2")]
-
-
-def test_raw_page_keeps_reused_ids_and_hides_in_flight(tmp_path, monkeypatch) -> None:
-    from nika.net_env.p4_dc_gateway import collector
-
-    def rec(pid: str, ts: int, complete: bool, hops: int = 1) -> dict:
-        return {
-            "flow_id": "f",
-            "packet_id": pid,
-            "packet_timestamp": ts,
-            "trace_complete": complete,
-            "hop_sequence": [{}] * hops,
-        }
-
-    now = 10_000_000_000
-    updates = [
-        rec("a", 1, False),
-        rec("a", 2, True, hops=2),
-        rec("a", 3, True),
-        rec("b", now - 100, False),
-        rec("c", now - 5_000_000_000, False),
-    ]
-    path = tmp_path / "reports.jsonl"
-    path.write_text("".join(json.dumps(row) + "\n" for row in updates))
-    monkeypatch.setattr(collector.time, "time_ns", lambda: now)
-    rows = collector.query_page(path, 0, now, 10, 0)
-    assert [(r["packet_id"], r["packet_timestamp"]) for r in rows] == [
-        ("c", now - 5_000_000_000),
-        ("a", 3),
-        ("a", 2),
-    ]

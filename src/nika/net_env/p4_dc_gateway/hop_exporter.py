@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export observed per-hop metadata from BMv2 dataplane interfaces."""
+"""Export the INT-MD stack of each sink report as one JSON packet trace."""
 
 from __future__ import annotations
 
@@ -11,78 +11,103 @@ import struct
 import time
 
 REPORT_ETHERTYPE = 0x88B5
-PROTO_INT_MX = 253
+PROTO_INT = 253
+INT_TYPE_MD = 1
+# Words per instruction bit, bit 0 (most significant) first. Bits 9-15 add
+# nothing in this pipeline.
+INSTRUCTION_WORDS = (1, 1, 1, 1, 2, 2, 2, 1, 1)
 
 
-def parse_packet(frame: bytes) -> dict | None:
-    if len(frame) < 46 or frame[12:14] != b"\x88\xb5":
+def _hop(words: bytes, instructions: int) -> dict:
+    """Decode one hop's metadata in bitmap order."""
+    hop: dict = {}
+    offset = 0
+    for bit, size in enumerate(INSTRUCTION_WORDS):
+        if not instructions & (0x8000 >> bit):
+            continue
+        field = words[offset : offset + size * 4]
+        offset += size * 4
+        if bit == 0:
+            hop["switch_id"] = struct.unpack("!I", field)[0]
+        elif bit == 1:
+            hop["ingress_port"], hop["egress_port"] = struct.unpack("!HH", field)
+        elif bit == 2:
+            hop["hop_latency"] = struct.unpack("!I", field)[0]
+        elif bit == 3:
+            hop["queue_occupancy"] = int.from_bytes(field[1:], "big")
+    return hop
+
+
+def parse_report(frame: bytes) -> dict | None:
+    """Parse a sink report: Ethernet, IPv4, INT shim, INT-MD header, stack, L4."""
+    if len(frame) < 34 or frame[12:14] != b"\x88\xb5":
         return None
-    ingress, egress, flags, depth = struct.unpack_from("!HHBB", frame, 14)
-    latency_ns = int.from_bytes(frame[20:26], "big") * 1000
-    ip = 26
+    ip = 14
     ihl = (frame[ip] & 0x0F) * 4
-    if frame[ip] >> 4 != 4 or ihl < 20 or len(frame) < ip + ihl:
+    if frame[ip] >> 4 != 4 or ihl < 20 or frame[ip + 9] != PROTO_INT:
         return None
-    protocol = frame[ip + 9]
-    packet_id = struct.unpack("!H", frame[ip + 4 : ip + 6])[0]
+    shim = ip + ihl
+    if len(frame) < shim + 16 or frame[shim] >> 4 != INT_TYPE_MD:
+        return None
+    length, protocol = frame[shim + 1], frame[shim + 3]
+    md = shim + 4
+    flags = frame[md]
+    hop_ml = struct.unpack("!H", frame[md + 2 : md + 4])[0] >> 8 & 0x1F
+    instructions = struct.unpack("!H", frame[md + 4 : md + 6])[0]
+    stack = frame[md + 12 : shim + 4 + length * 4]
+    l4 = shim + 4 + length * 4
+    if length < 3 or not hop_ml or len(stack) != (length - 3) * 4:
+        return None
+    stride = hop_ml * 4
+    # Each hop prepends its metadata, so the stack lists the newest hop first.
+    hops = [
+        _hop(stack[start : start + stride], instructions)
+        for start in range(0, len(stack) - stride + 1, stride)
+    ][::-1]
+    src_port = dst_port = 0
+    if protocol in (6, 17) and len(frame) >= l4 + 4:
+        src_port, dst_port = struct.unpack("!HH", frame[l4 : l4 + 4])
     src = socket.inet_ntoa(frame[ip + 12 : ip + 16])
     dst = socket.inet_ntoa(frame[ip + 16 : ip + 20])
-    offset = ip + ihl
-    if protocol == PROTO_INT_MX:
-        if len(frame) < offset + 7:
-            return None
-        protocol = frame[offset + 2]
-        offset += 7
-    src_port = dst_port = 0
-    if protocol in (6, 17) and len(frame) >= offset + 4:
-        src_port, dst_port = struct.unpack("!HH", frame[offset : offset + 4])
     identity = f"{src}|{dst}|{protocol}|{src_port}|{dst_port}".encode()
     return {
         "flow_id": hashlib.blake2b(identity, digest_size=8).hexdigest(),
-        "packet_id": str(packet_id),
+        "packet_id": str(struct.unpack("!H", frame[ip + 4 : ip + 6])[0]),
         "src": src,
         "dst": dst,
         "protocol": protocol,
         "src_port": src_port,
         "dst_port": dst_port,
         "ecn": frame[ip + 1] & 0x03,
-        "ecn_marked": bool(flags & 1),
-        "m": (flags >> 7) & 1,
-        "e": (flags >> 6) & 1,
-        "ingress_port": ingress,
-        "egress_port": egress,
-        "queue_occupancy": depth,
-        "hop_latency": latency_ns,
+        "m": flags >> 1 & 1,
+        "e": flags >> 2 & 1,
+        "hop_sequence": hops,
     }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--switch-id", type=int, required=True)
-    parser.add_argument("--switch-name", required=True)
-    parser.add_argument("--role", required=True)
+    parser.add_argument("--switch-names", type=json.loads, required=True)
     parser.add_argument("--collector", required=True)
     args = parser.parse_args()
+    names = {int(key): value for key, value in args.switch_names.items()}
     capture = socket.socket(
         socket.AF_PACKET, socket.SOCK_RAW, socket.htons(REPORT_ETHERTYPE)
     )
     capture.bind(("int-reports", REPORT_ETHERTYPE))
     export = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     while True:
-        report = parse_packet(capture.recv(65535))
-        if report is None:
+        trace = parse_report(capture.recv(65535))
+        if trace is None:
             continue
-        now = time.time_ns()
-        report.update(
-            packet_timestamp=now,
-            switch_id=args.switch_id,
-            switch=args.switch_name,
-            ingress_timestamp=now - report["hop_latency"],
-            egress_timestamp=now,
-            sink=args.role == "leaf",
-        )
+        for hop in trace["hop_sequence"]:
+            hop["switch"] = names.get(hop.get("switch_id"), "")
+            hop["sink"] = hop.get("switch_id") == args.switch_id
+        trace["sink_switch"] = names.get(args.switch_id, "")
+        trace["packet_timestamp"] = time.time_ns()
         export.sendto(
-            json.dumps(report, separators=(",", ":")).encode(), (args.collector, 32766)
+            json.dumps(trace, separators=(",", ":")).encode(), (args.collector, 32766)
         )
 
 

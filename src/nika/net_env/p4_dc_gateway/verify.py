@@ -56,15 +56,11 @@ def _valid_hop(hop: object) -> bool:
         return False
     required = {
         "switch_id",
+        "switch",
         "ingress_port",
         "egress_port",
-        "ingress_timestamp",
-        "egress_timestamp",
         "hop_latency",
         "queue_occupancy",
-        "ecn",
-        "m",
-        "e",
     }
     return required <= hop.keys()
 
@@ -113,8 +109,7 @@ def _collector_telemetry(
         "leaf": bool(observed_ids & leaf_ids),
     }
     complete = (
-        bool(best.get("sink_seen"))
-        and bool(best.get("trace_complete"))
+        bool(best.get("trace_complete"))
         and len(hops) >= 3
         and all(_valid_hop(hop) for hop in hops)
         and all(roles_seen.values())
@@ -129,7 +124,6 @@ def _collector_telemetry(
         "hop_count": len(hops),
         "switch_ids": sorted(observed_ids),
         "roles_seen": roles_seen,
-        "sink_seen": bool(best.get("sink_seen")),
         "trace_complete": bool(best.get("trace_complete")),
     }
 

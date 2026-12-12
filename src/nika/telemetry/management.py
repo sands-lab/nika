@@ -114,12 +114,12 @@ def attach(net_env: NetworkEnvBase, kinds: tuple[str, ...]) -> dict[str, Any]:
         f"{TELEMETRY_COLLECTOR}.startup",
     )
     plan_devices = {}
-    for name in devices:
+    for name, device_kinds in devices.items():
         data_ifaces = [f"eth{num}" for num in sorted(lab.machines[name].interfaces)]
         plan_devices[name] = {
             "mgmt_iface": _connect_last(lab, name),
             "data_ifaces": data_ifaces,
-            "kinds": list(devices[name]),
+            "kinds": list(device_kinds),
         }
         if (getattr(net_env, "native_routers", None) or {}).get(name) == "routeros":
             from nika.net_env.utils.routeros.common import (
@@ -163,20 +163,23 @@ def _exporting_devices(
 ) -> dict[str, tuple[str, ...]]:
     """Devices that export telemetry, each with the requested kinds it may export.
 
-    A node whose capabilities are only ``linux`` and ``telemetry`` receives
-    INT-MX hop reports; it does not export NetFlow, Prometheus, or syslog.
+    A node whose capabilities are only ``linux``, ``telemetry``, and telemetry
+    kinds is an INT collector. It receives INT reports and exports only the
+    kinds it declares, such as Prometheus metrics summarizing those reports.
     Prometheus node metrics follow ``prometheus.exports_node_metrics``.
     """
     devices: dict[str, tuple[str, ...]] = {}
     for name in sorted(net_env.lab.machines):
         identity = net_env.machine_identities.get(name)
         caps = set(identity.capabilities) if identity else set()
-        if caps <= {"linux", "telemetry"} and "telemetry" in caps:
-            continue
+        allowed = set(KINDS)
+        if "telemetry" in caps and caps <= {"linux", "telemetry", *KINDS}:
+            allowed = caps
         own = tuple(
             kind
             for kind in kinds
-            if kind != PROMETHEUS or prometheus.exports_node_metrics(identity)
+            if kind in allowed
+            and (kind != PROMETHEUS or prometheus.exports_node_metrics(identity))
         )
         if own:
             devices[name] = own

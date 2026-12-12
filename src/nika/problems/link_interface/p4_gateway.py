@@ -18,7 +18,6 @@ from nika.problems.support.oracle import (
     p4rt,
     Check,
     OraclePlaybook,
-    OracleStep,
     all_of,
     contains,
     shell,
@@ -146,30 +145,36 @@ class SilentEgressPacketLoss(ProblemBase):
             for src in sources
         ]
 
+        # Each fabric link from the switch, as (port, peer, peer port).
+        links = [
+            (item.bmv2_port, item.peer, model.port_to_peer(item.peer, switch))
+            for item in model.ports[switch]
+            if item.role in {"spine", "leaf"}
+        ]
+
         def gray_loss_on_port(output: str) -> bool:
-            rows = json.loads(output)["records"]
-            here = next((row for row in rows if row["egress_port"] == port), None)
-            if not here:
-                return False
-            lost = here["ended_here"]
-            rate = lost / max(1, here["with_sink"] + lost)
-            others = [row for row in rows if row["egress_port"] != port]
-            other_ok = sum(row["with_sink"] for row in others)
-            other_lost = sum(row["ended_here"] for row in others)
+            counters = json.loads(output)["counters"]
+
+            def deficit(out_port, peer, peer_port) -> int:
+                sent = counters[switch]["egress"].get(str(out_port), {})
+                got = counters[peer]["ingress"].get(str(peer_port.bmv2_port), {})
+                return sent.get("packets", 0) - got.get("packets", 0)
+
+            lost = {out: deficit(out, peer, back) for out, peer, back in links}
+            here = lost.pop(port, 0)
+            sent = counters[switch]["egress"].get(str(port), {}).get("packets", 0)
             return (
-                lost >= 3
-                and here["ended_here_destinations"] >= 2
-                and rate <= 0.2
-                and other_ok > 0
-                and other_lost < rate * (other_ok + other_lost) / 2
+                here >= 10
+                and here <= 0.2 * sent
+                and all(other <= here / 4 for other in lost.values())
             )
 
         return OraclePlaybook(
             finding=(
                 f"{switch}:{intf} (BMv2 port {port}) silently drops a small "
                 "fraction of the packets it transmits: the link is up, the "
-                "switch state is intact, and INT traces of flows to several "
-                "destinations end at that egress port."
+                "switch state is intact, and the peer receives fewer packets "
+                "than the port sends."
             ),
             steps=[
                 shell(
@@ -198,18 +203,14 @@ class SilentEgressPacketLoss(ProblemBase):
                     ),
                 ),
                 *traffic,
-                OracleStep(
-                    f"Compare INT trace endings across the egress ports of {switch}.",
-                    "int_query_telemetry",
-                    {
-                        "start_time": "-180",
-                        "summary": True,
-                        "egress_switch": switch,
-                    },
+                p4rt(
+                    "counters",
+                    f"Compare the packets each fabric port of {switch} sent with "
+                    "the packets its peer received.",
                     Check(
-                        f"a few percent of INT traces to several destinations end "
-                        f"at {switch} port {port}, at over twice the "
-                        "loss rate of the switch's other ports",
+                        f"the peer of {switch} port {port} received fewer packets "
+                        "than the port sent, a few percent at most, while the "
+                        "switch's other fabric links lost far fewer",
                         gray_loss_on_port,
                     ),
                     evidence=True,

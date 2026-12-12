@@ -17,7 +17,7 @@ def time_bound_seconds(value: str) -> float:
 
 
 class TelemetryAPIMixin:
-    """Query observed INT-MX telemetry from a Kathara collector."""
+    """Query observed INT-MD telemetry from a Kathara collector."""
 
     @staticmethod
     def _time_bound_ns(value: str) -> int:
@@ -53,7 +53,7 @@ class TelemetryAPIMixin:
         path_switch_id: int | None = None,
         egress_switch: str | None = None,
     ) -> list[dict]:
-        """Query observed INT-MX traces from the scenario collector."""
+        """Query observed INT-MD traces from the scenario collector."""
         start_ns = self._time_bound_ns(start_time)
         end_ns = self._time_bound_ns(end_time) if end_time is not None else None
         if offset < 0:
@@ -97,6 +97,6 @@ class TelemetryAPIMixin:
 
 
 class KatharaTelemetryAPI(KatharaBaseAPI, TelemetryAPIMixin):
-    """Kathara API for observed INT-MX telemetry."""
+    """Kathara API for observed INT-MD telemetry."""
 
     pass

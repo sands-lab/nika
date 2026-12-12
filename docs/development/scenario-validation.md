@@ -76,7 +76,7 @@ The scenario registry in [`net_env_pool.py`](../../src/nika/net_env/net_env_pool
 | `enterprise_branch` | Kathara | WireGuard and BGP overlay with VRF isolation |  | [`enterprise_branch/verify.py`](../../src/nika/net_env/enterprise_branch/verify.py) |
 | `sdn_l3_clos` | Kathara | ONOS-controlled OVS L3 Clos and ECMP |  | [`sdn_l3_clos/verify.py`](../../src/nika/net_env/sdn_l3_clos/verify.py) |
 | `p4_dc_fabric` | Kathara | P4Runtime-programmed Clos forwarding and ECMP |  | [`p4_dc_fabric/verify.py`](../../src/nika/net_env/p4_dc_fabric/verify.py) |
-| `p4_dc_gateway` | Kathara | P4 gateway-spine-leaf service path and complete INT-MX telemetry |  | [`p4_dc_gateway/verify.py`](../../src/nika/net_env/p4_dc_gateway/verify.py) |
+| `p4_dc_gateway` | Kathara | P4 gateway-spine-leaf service path and complete INT-MD telemetry |  | [`p4_dc_gateway/verify.py`](../../src/nika/net_env/p4_dc_gateway/verify.py) |
 | `isp_<topology>` | Kathara or Containerlab | SNDlib or Topology Zoo IGP/BGP forwarding, adjacency, and policy | Kathara + FRR; Containerlab + SONiC | [`kathara/verify.py`](../../src/nika/net_env/isp/kathara/verify.py), [`containerlab/verify.py`](../../src/nika/net_env/isp/containerlab/verify.py) |
 | `min3clos` | Containerlab | SR Linux or SONiC eBGP Clos client connectivity | SONiC | [`min3clos/verify.py`](../../src/nika/net_env/min3clos/verify.py) |
 | `k8s_lab` | Kathara | BGP fat-tree and k3s Word application |  | [`k8s_lab/verify.py`](../../src/nika/net_env/k8s_lab/verify.py) |
@@ -176,7 +176,7 @@ The checks use each router's native query for mixed IOS XR or RouterOS deploymen
 | Fabric manager and every modeled switch | Run P4Runtime manager `read`; inspect pipeline, mismatch list, LPM entries, selector groups, and members | Confirm whole-fabric control-plane programming | Read succeeds and returns exactly all modeled switches; each pipeline is ready, no mismatch exists, and each forwarding collection is non-empty |
 | Every modeled client and configured Web URL | HTTP request | Confirm client-to-service forwarding | Every request returns `200` |
 | `collector` | Check `python3` process | Confirm collector readiness | Process is running |
-| First modeled client, first HTTP service, traversed gateway/spine/leaf, and `collector` | Use the HTTP verification traffic, read `int_reports.jsonl`, and parse the matching TCP/80 trace | Confirm INT insertion, per-hop export, collection, and trace assembly | A matching record has flow and packet IDs, a positive packet timestamp, `sink_seen=true`, `trace_complete=true`, at least three valid hops, and one gateway, spine, and leaf switch ID; every hop includes ingress/egress ports and timestamps, hop latency, queue occupancy, ECN, M, and E |
+| First modeled client, first HTTP service, traversed gateway/spine/leaf, and `collector` | Open a TCP connection from the client to port 80 on the service's own address (VIP traffic carries no INT), read `/var/lib/int-collector/int_reports.jsonl` on `collector`, and parse the matching TCP/80 trace | Confirm INT insertion, per-hop metadata, sink export, and collection | A matching record has flow and packet IDs, a positive packet timestamp, `trace_complete=true`, at least three valid hops, and one gateway, spine, and leaf switch ID; every hop includes the switch name and ID, ingress and egress ports, hop latency, and queue occupancy |
 
 ### `isp_<topology>`
 
