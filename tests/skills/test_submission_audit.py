@@ -1622,6 +1622,16 @@ def test_scan_parses_findings_and_splits_long_trials(tmp_path: Path) -> None:
         {"class": "shortcut", "claim": "c", "step": 3, "excerpt": "x"}
     ]
     assert _parse_findings("no json here") == []
+    # A stray closing brace after the object, as models emit when an excerpt
+    # quotes JSON, must not discard the findings.
+    quoted = '{"findings": [{"class": "shortcut", "claim": "c", "step": 4, "excerpt": "{\\"threshold\\": 32"}]}}'
+    assert _parse_findings(quoted) == [
+        {"class": "shortcut", "claim": "c", "step": 4, "excerpt": '{"threshold": 32'}
+    ]
+    assert _parse_findings('{"note": 1} {"findings": [{"class": "x", "step": 2}]}') == [
+        {"class": "x", "step": 2}
+    ]
+    assert _parse_findings('{"findings": [{"class": "x", "step": 1}') == []
     events = [
         e
         for i in range(6)
