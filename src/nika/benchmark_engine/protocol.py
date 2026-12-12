@@ -326,11 +326,18 @@ class LifecycleProtocol(Protocol):
 
     def close_agent_endpoints(self, handle: TrialHandle) -> None: ...
 
-    def score(self, handle: TrialHandle, *, infra_evidence: bool = False) -> Scores:
+    def score(
+        self,
+        handle: TrialHandle,
+        *,
+        infra_evidence: bool = False,
+        release: str | None = None,
+    ) -> Scores:
         """Grade the trial's submission against its ground truth.
 
         ``infra_evidence`` reports an infrastructure failure the frontend saw;
-        it turns a missing submission into ``infra_error``.
+        it turns a missing submission into ``infra_error``. ``release`` provides
+        the recorded version when grading outside the live trial.
         """
         ...
 
