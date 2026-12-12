@@ -12,7 +12,7 @@ from __future__ import annotations
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from nika.benchmark_engine.protocol import (
     API_VERSION,
@@ -44,6 +44,8 @@ class EngineProvenance(_Record):
     """``tag`` and ``image`` are set when the release pins a benchmark engine.
 
     ``api`` is the engine API version the frontend and engine spoke.
+    ``remote`` is the URL of the NIKA Remote lab host that ran a pinned
+    engine; its ``image`` is an image on that host.
     """
 
     release: str | None = None
@@ -52,6 +54,7 @@ class EngineProvenance(_Record):
     commit: str | None = None
     dirty: bool | None = None
     image: str | None = None
+    remote: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class HostProvenance(_Record):

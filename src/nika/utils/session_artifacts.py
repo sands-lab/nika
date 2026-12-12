@@ -69,24 +69,58 @@ _RUN_JSON_KEY_ORDER: tuple[str, ...] = (
 )
 
 
+# Key of the engine's record in a benchmark trial's ``run.json``. The frontend
+# writes that file; it stores the engine's identity and the ``environment`` map
+# from the engine's trial handle under this key, verbatim.
+ENGINE_RECORD_KEY = "engine"
+
+# Keys written last because they hold bulky inventories.
+_RUN_JSON_TRAILING_KEYS: tuple[str, ...] = ("metadata", ENGINE_RECORD_KEY)
+
+
 def order_run_json(payload: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of ``payload`` with preferred ``run.json`` key order.
 
     Keys listed in ``_RUN_JSON_KEY_ORDER`` are emitted first (when present).
-    Remaining keys keep insertion order, except ``metadata`` which is always
-    last so bulky machine inventory does not bury agent fields.
+    Remaining keys keep insertion order, except ``metadata`` and ``engine``,
+    which are always last so bulky machine inventory does not bury agent fields.
     """
     ordered: dict[str, Any] = {}
     for key in _RUN_JSON_KEY_ORDER:
         if key in payload:
             ordered[key] = payload[key]
     for key, value in payload.items():
-        if key in ordered or key == "metadata":
+        if key in ordered or key in _RUN_JSON_TRAILING_KEYS:
             continue
         ordered[key] = value
-    if "metadata" in payload:
-        ordered["metadata"] = payload["metadata"]
+    for key in _RUN_JSON_TRAILING_KEYS:
+        if key in payload:
+            ordered[key] = payload[key]
     return ordered
+
+
+def trial_environment(run_meta: dict[str, Any]) -> dict[str, Any]:
+    """The deployed network's facts in a trial's ``run.json``.
+
+    Benchmark trials store them under ``engine.environment``. Older trial
+    records and hands-on sessions keep the same keys at the top level.
+    """
+    engine = run_meta.get(ENGINE_RECORD_KEY)
+    if isinstance(engine, dict) and isinstance(engine.get("environment"), dict):
+        return engine["environment"]
+    return run_meta
+
+
+def flat_trial_record(run_meta: dict[str, Any]) -> dict[str, Any]:
+    """*run_meta* with its environment keys at the top level, for display.
+
+    Readers that look up ``lab_name``, ``backend``, ``scenario_params`` or
+    ``metadata`` use this view so they read both record layouts.
+    """
+    environment = trial_environment(run_meta)
+    if environment is run_meta:
+        return run_meta
+    return {**environment, **run_meta}
 
 
 def json_safe(value: Any) -> Any:

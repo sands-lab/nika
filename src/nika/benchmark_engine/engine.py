@@ -32,7 +32,7 @@ from nika.benchmark_engine.protocol import (
     TrialRequest,
 )
 from nika.utils.logger import bind_session_dir
-from nika.utils.session import Session
+from nika.utils.session import Session, frontend_trial_record
 from nika.validation.presence import (
     PresenceWatch,
     anomaly_expected,
@@ -51,6 +51,37 @@ ENV_ENGINE_COMMIT = "NIKA_ENGINE_COMMIT"
 
 # Task-row keys forwarded to ``start_net_env`` as deployment parameters.
 _DEPLOY_KEYS = ("topo", "igp", "bgp_mode", "rpki", "backend", "device_profile")
+
+# Session-document keys that describe the network as built; ``start_trial``
+# reports them in ``TrialHandle.environment``. ``validation_<verifier>`` file
+# names are added separately, except the fault check's.
+_ENVIRONMENT_KEYS = (
+    "lab_name",
+    "backend",
+    "scenario_params",
+    "topology_file",
+    "runtime_workdir",
+    "resource_metrics",
+    "metadata",
+)
+_FAULT_VALIDATION_KEY = "validation_failure_effect"
+
+
+def deployed_environment(session_meta: dict) -> dict:
+    """The deployed network of a trial, from its session document."""
+    environment = {
+        key: session_meta[key]
+        for key in _ENVIRONMENT_KEYS
+        if session_meta.get(key) is not None
+    }
+    environment.update(
+        (key, value)
+        for key, value in session_meta.items()
+        if key.startswith("validation_")
+        and key != _FAULT_VALIDATION_KEY
+        and value is not None
+    )
+    return environment
 
 
 def _sha256(path: Path) -> str:
@@ -128,48 +159,22 @@ class BenchmarkEngine:
 
         plan = schedule_for_task(task, request.release)
         image_lab = active_trial_lab()
-        if image_lab is not None:
-            # Firecracker execution: the lab was restored from a lab image.
-            session_id = image_lab.attach(
-                session_id=request.session_id,
-                result_dir=request.result_dir,
-                session_dir=request.trial_dir,
-            )
-        else:
-            session_id = start_net_env(
-                scenario,
-                size,
-                redeploy=True,
-                result_dir=request.result_dir,
-                session_tag=request.session_tag,
-                session_id=request.session_id,
-                session_dir=request.trial_dir,
-                release=request.release,
-                telemetry=task.get("telemetry"),
-                traffic=task.get("traffic"),
-                **{key: task.get(key) for key in _DEPLOY_KEYS},
-                **(
-                    {"defer_background_traffic": True}
-                    if plan.activates("background")
-                    else {}
-                ),
-                **(
-                    {"defer_business_traffic": True}
-                    if plan.activates("business")
-                    else {}
-                ),
-            )
+        with frontend_trial_record():
+            session_id = self._deploy(request, task, scenario, size, plan, image_lab)
         trial_dir = request.trial_dir
         try:
             session = Session().load_running_session(session_id=session_id)
             if request.release:
                 # Injection resolves the release's failure variants from it.
                 session.update_session("benchmark_version", request.release)
-            session.update_session(
-                "benchmark_fingerprint", benchmark_row_fingerprint(task)
-            )
+            fingerprint = benchmark_row_fingerprint(task)
+            session.update_session("benchmark_fingerprint", fingerprint)
             if trial_dir is None:
                 trial_dir = str(load_session_meta_for_close(session_id)["session_dir"])
+            agent_session_id = session.resolve_agent_session_id()
+            environment = deployed_environment(
+                {k: v for k, v in session.__dict__.items() if k != "store"}
+            )
         except BaseException:
             close_session(session_id=session_id, undeploy=True, status="error")
             raise
@@ -180,6 +185,38 @@ class BenchmarkEngine:
             session_id=session_id,
             trial_dir=trial_dir,
             resources=[Resource(kind="nika_session", id=session_id)],
+            agent_session_id=agent_session_id,
+            benchmark_fingerprint=fingerprint,
+            environment=environment,
+        )
+
+    def _deploy(self, request, task, scenario, size, plan, image_lab) -> str:
+        """Deploy the trial's environment and return its session ID."""
+        if image_lab is not None:
+            # Firecracker execution: the lab was restored from a lab image.
+            return image_lab.attach(
+                session_id=request.session_id,
+                result_dir=request.result_dir,
+                session_dir=request.trial_dir,
+            )
+        return start_net_env(
+            scenario,
+            size,
+            redeploy=True,
+            result_dir=request.result_dir,
+            session_tag=request.session_tag,
+            session_id=request.session_id,
+            session_dir=request.trial_dir,
+            release=request.release,
+            telemetry=task.get("telemetry"),
+            traffic=task.get("traffic"),
+            **{key: task.get(key) for key in _DEPLOY_KEYS},
+            **(
+                {"defer_background_traffic": True}
+                if plan.activates("background")
+                else {}
+            ),
+            **({"defer_business_traffic": True} if plan.activates("business") else {}),
         )
 
     def begin(self, handle: TrialHandle) -> AgentTask:

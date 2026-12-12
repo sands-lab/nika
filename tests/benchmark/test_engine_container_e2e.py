@@ -26,6 +26,7 @@ from nika.config import SESSIONS_DIR
 from nika.benchmark_engine import benchmark_engine
 from nika.benchmark_engine.protocol import TaskInfo
 from nika.runtime.factory import runtime_for_session
+from nika.utils.session_artifacts import flat_trial_record
 from nika.workflows.benchmark.release import load_release, pinned_release_tasks
 from nika.workflows.benchmark.run import run_benchmark_from_release
 from nika.workflows.benchmark.trials import is_valid_trial
@@ -90,7 +91,7 @@ def _run_task(result_dir: Path, release_ref: str, split: str, task: TaskInfo) ->
         )
     finally:
         for run_path in (result_dir / "trials").glob("*/run.json"):
-            run_meta = json.loads(run_path.read_text())
+            run_meta = flat_trial_record(json.loads(run_path.read_text()))
             assert not (SESSIONS_DIR / f"{run_meta['session_id']}.json").exists()
             if run_meta.get("lab_name"):
                 # The frontend needs no host Containerlab installation to run a
@@ -129,9 +130,25 @@ def _run_task(result_dir: Path, release_ref: str, split: str, task: TaskInfo) ->
     return trials[0]
 
 
+def _assert_trial_record(run: dict, task: TaskInfo) -> None:
+    """The frontend's run.json: its own keys on top, the engine's under ``engine``."""
+    assert run["ready"] is True
+    assert run["scenario_name"] == task.scenario
+    assert run["problem_names"] == task.faults
+    assert run["task_description"] and run["benchmark_fingerprint"]
+    assert run["agent_session_id"] not in (None, "", run["session_id"])
+    engine = run["engine"]
+    assert engine["api_version"] == 1 and engine["release_version"]
+    assert engine["environment"]["lab_name"]
+    # Environment facts live only in the engine's record.
+    assert not {"lab_name", "backend", "metadata", "scenario_params"} & set(run)
+
+
 def _assert_trial(trial: Path, task: TaskInfo) -> dict:
     assert is_valid_trial(trial)
-    assert json.loads((trial / "run.json").read_text())["outcome"] == "success"
+    run = json.loads((trial / "run.json").read_text())
+    assert run["outcome"] == "success"
+    _assert_trial_record(run, task)
     metrics = json.loads((trial / "eval_metrics.json").read_text())
     assert metrics["rca_f1"] == 1.0
     ground_truth = json.loads((trial / "ground_truth.json").read_text())
@@ -285,7 +302,7 @@ def test_legacy_release_keeps_its_published_topology(tmp_path: Path) -> None:
     )
     trial = _run_task(tmp_path / "legacy-run", release_ref, "dev", task)
     _assert_trial(trial, task)
-    meta = json.loads((trial / "run.json").read_text())
+    meta = flat_trial_record(json.loads((trial / "run.json").read_text()))
     nodes = set(meta["metadata"]["machine_identities"])
     assert {"client_0", "webserver0_pod0", "super_spine_router_0"} <= nodes
 

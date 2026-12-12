@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from nika.benchmark_engine.protocol import AgentAccess
 
@@ -125,6 +125,32 @@ class SessionContainersResponse(BaseModel):
     session_id: str
     lab_name: str
     containers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class EngineStartRequest(BaseModel):
+    """Start a release's benchmark engine container on the lab host."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    release: str
+    # The manifest's ``engine`` block (``tag``, ``image``), or the ``image`` a
+    # run recorded.
+    engine: dict[str, Any]
+    # Absolute results folder of the run on the agent host. The engine sees a
+    # lab-host folder at this path, so trial paths need no translation.
+    results_root: str
+    # Lab images the release requires (``images.required``).
+    images: list[str] = Field(default_factory=list)
+
+
+class EngineStartResponse(BaseModel):
+    engine_id: str
+    # The engine's own token; the daemon forwards it with each lifecycle call.
+    token: str
+    image_id: str
+    # The daemon aborts the engine's trials and stops it this long after the
+    # agent host's last request.
+    lease_sec: float
 
 
 class ErrorBody(BaseModel):

@@ -5,13 +5,20 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
+from collections.abc import Collection
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 from nika.benchmark_engine.protocol import AgentAccess
 from nika.remote.artifacts import unpack_session_dir
-from nika.remote.config import RemoteConfig, load_remote_config
+from nika.remote.config import (
+    REMOTE_TOKEN_HEADER,
+    RemoteConfig,
+    load_remote_config,
+)
 from nika.remote.protocol import (
+    EngineStartRequest,
+    EngineStartResponse,
     EnvStartRequest,
     EnvStartResponse,
     FailureInjectRequest,
@@ -46,6 +53,8 @@ class RemoteClient:
         self, *, content_type: str | None = "application/json"
     ) -> dict[str, str]:
         headers: dict[str, str] = {}
+        if self.config.token:
+            headers[REMOTE_TOKEN_HEADER] = self.config.token
         if content_type:
             headers["Content-Type"] = content_type
         return headers
@@ -86,6 +95,12 @@ class RemoteClient:
                 message = payload.get("error") or detail
             except json.JSONDecodeError:
                 message = detail or str(exc)
+            if exc.code == 401:
+                message += (
+                    "; set NIKA_REMOTE_TOKEN on this host to the lab host's token "
+                    "(its NIKA_REMOTE_TOKEN, or the `remote_token` file in its "
+                    "NIKA state folder)"
+                )
             raise RemoteError(
                 f"Remote {method} {path} failed ({exc.code}): {message}",
                 status=exc.code,
@@ -242,3 +257,44 @@ class RemoteClient:
         if not isinstance(raw, (bytes, bytearray)):
             raise RemoteError("Artifact response was not binary")
         unpack_session_dir(bytes(raw), dest_dir)
+
+    # Benchmark engines on the lab host (``/v1/engines``).
+    def start_engine(self, request: EngineStartRequest) -> EngineStartResponse:
+        # Building the engine image or lab images can take a while.
+        return EngineStartResponse.model_validate(
+            self._request(
+                "POST", "/v1/engines", body=request.model_dump(), timeout=None
+            )
+        )
+
+    def renew_engine(self, engine_id: str) -> None:
+        self._request("POST", f"/v1/engines/{engine_id}/lease", body={}, timeout=30.0)
+
+    def stop_engine(self, engine_id: str) -> None:
+        self._request("POST", f"/v1/engines/{engine_id}/stop", body={}, timeout=None)
+
+    def pull_trial_files(
+        self, engine_id: str, trial_dir: str, *, skip: Collection[str] = ()
+    ) -> None:
+        """Copy the lab host's files of *trial_dir* into the same local folder."""
+        raw = self._request(
+            "GET",
+            f"/v1/engines/{engine_id}/files?trial_dir={quote(trial_dir)}",
+            expect_json=False,
+            timeout=600.0,
+        )
+        if not isinstance(raw, (bytes, bytearray)):
+            raise RemoteError("Trial files response was not binary")
+        unpack_session_dir(bytes(raw), trial_dir, skip=skip)
+
+    def read_trial_log(
+        self, engine_id: str, trial_dir: str, name: str, offset: int
+    ) -> SessionLogResponse:
+        return SessionLogResponse.model_validate(
+            self._request(
+                "GET",
+                f"/v1/engines/{engine_id}/logs/{name}"
+                f"?trial_dir={quote(trial_dir)}&offset={int(offset)}",
+                timeout=30.0,
+            )
+        )

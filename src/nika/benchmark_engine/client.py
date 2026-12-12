@@ -42,6 +42,8 @@ _POLL_MIN_SEC = 0.05
 _POLL_MAX_SEC = 2.0
 # The states a trial passes through on its way to the agent.
 _PROGRESS: tuple[TrialState, ...] = ("deploying", "deployed", "preparing", "ready")
+# A proxy in front of the engine answers these when the engine did not.
+_GATEWAY_ERRORS = frozenset({502, 503, 504})
 
 
 class _Unreachable(EngineError):
@@ -77,9 +79,13 @@ class EngineClient:
     repeated request.
     """
 
-    def __init__(self, base_url: str, *, token: str) -> None:
+    def __init__(
+        self, base_url: str, *, token: str, headers: dict[str, str] | None = None
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
+        # Sent with every request, e.g. to the lab host that forwards it.
+        self.headers = dict(headers or {})
 
     def _call(
         self,
@@ -93,6 +99,7 @@ class EngineClient:
             data=json.dumps(payload).encode(),
             method="POST",
             headers={
+                **self.headers,
                 "Content-Type": "application/json",
                 ENGINE_TOKEN_HEADER: self.token,
             },
@@ -101,6 +108,10 @@ class EngineClient:
             with urllib.request.urlopen(request, timeout=timeout) as resp:
                 return json.loads(resp.read().decode() or "{}").get("result")
         except urllib.error.HTTPError as exc:
+            if exc.code in _GATEWAY_ERRORS:
+                raise _Unreachable(
+                    f"benchmark engine at {self.base_url} is unreachable: {exc}"
+                ) from exc
             try:
                 body = json.loads(exc.read().decode() or "{}")
             except json.JSONDecodeError:
@@ -246,7 +257,13 @@ class EngineClient:
 
     def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None:
         # The agent sandbox runs on the frontend's host, outside the engine.
-        _cleanup_sandbox(handle.session_id)
+        _cleanup_sandbox(handle)
+        self.stop_engine_trial(handle, status=status)
+
+    def stop_engine_trial(
+        self, handle: TrialHandle, *, status: str = "finished"
+    ) -> None:
+        """Tear the trial down on the engine, without its agent sandbox."""
         self._await(
             "stop_trial",
             {"handle": handle.model_dump(mode="json"), "status": status},
@@ -254,13 +271,21 @@ class EngineClient:
         )
 
 
-def _cleanup_sandbox(session_id: str) -> None:
-    """Remove the trial's agent sandbox if a hard-killed agent left it behind."""
+def _cleanup_sandbox(handle: TrialHandle) -> None:
+    """Remove the trial's agent sandbox if a hard-killed agent left it behind.
+
+    The frontend records the sandbox in the trial's ``run.json``.
+    """
+    import json
+
+    from nika.utils.session_artifacts import RUN_FILENAME
     from nika.workflows.session.close import cleanup_session_sandbox
-    from nika.utils.session_store import SessionStore
 
     try:
-        row = SessionStore().get_session(session_id)
-    except FileNotFoundError:
+        record = json.loads(
+            (handle.trial_path / RUN_FILENAME).read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
         return
-    cleanup_session_sandbox(row, session_id=session_id)
+    if isinstance(record, dict):
+        cleanup_session_sandbox(record, session_id=handle.session_id)

@@ -480,6 +480,17 @@ def check_run_settings(release: BenchmarkRelease, *, agent_type: str | None) -> 
         )
     # Host-run agents (mock, oracle) answer from the ground truth themselves.
     spec = find_agent_spec(resolve_agent_type(agent_type))
+    if spec is not None and spec.template is None and release.manifest.get("engine"):
+        from nika.remote.config import is_remote_enabled
+
+        if is_remote_enabled():
+            raise ReleaseError(
+                f"Agent {spec.id!r} runs in the NIKA process and reads the "
+                "trial's session and ground truth on this host. With NIKA Remote, "
+                f"release {release.ref}'s benchmark engine keeps them on the lab "
+                "host, so use an agent that runs in a sandbox, or run the release "
+                "without NIKA Remote."
+            )
     if spec is not None and spec.template is not None:
         mode = resolve_submission_settings().mode
         if mode not in release.submission_modes:
