@@ -365,8 +365,8 @@ def test_guest_exec_frames_stdin_and_reports_status(tmp_path) -> None:
         vmm.guest_exec(uds, "false")
 
 
-def test_page_server_prefetches_only_data_extents(tmp_path) -> None:
-    """Holes in a sparse lab image memory file are not copied into the guest."""
+def test_case_read_ahead_skips_sparse_holes(tmp_path) -> None:
+    """Only base file data needs warming before applying a case diff."""
     import os
 
     from nika.firecracker.uffd import _data_extents
@@ -386,6 +386,69 @@ def test_page_server_prefetches_only_data_extents(tmp_path) -> None:
     assert extents[1][0] <= 32 * mib < extents[1][1] < 64 * mib
     assert sum(end - start for start, end in extents) < 8 * mib
     assert os.path.getsize(path) == 64 * mib
+
+
+@pytest.mark.parametrize("with_diff", [False, True])
+def test_demand_restore_copies_only_faulted_pages(tmp_path, with_diff):
+    """A single fault in a sparse block must see the overlay, even after a retry."""
+    import array
+    import ctypes
+    import errno
+    import socket
+    import struct
+
+    from nika.firecracker import memdiff, uffd
+
+    size = memdiff.BLOCK
+    base, case, diff = (tmp_path / name for name in ("base", "case", "diff"))
+    with base.open("wb") as stream:
+        stream.write(b"base")
+        stream.truncate(size * 2)
+    if with_diff:
+        case.write_bytes(base.read_bytes())
+        with case.open("r+b") as stream:
+            stream.seek(size)
+            stream.write(b"case")
+        memdiff.encode(base, case, diff)
+
+    # Feed one userfaultfd event, then EOF. Only the second region faults.
+    events = tmp_path / "events"
+    events.write_bytes(struct.pack("B15xQ8x", uffd.UFFD_EVENT_PAGEFAULT, 3 * size + 17))
+    layout = [
+        {"base_host_virt_addr": size, "offset": 0, "size": size, "page_size": size},
+        {
+            "base_host_virt_addr": 3 * size,
+            "offset": size,
+            "size": size,
+            "page_size": size,
+        },
+    ]
+    attempts = []
+
+    def copy_page(fd, request, buf, mutate):
+        assert request == uffd.UFFDIO_COPY
+        dst, src, length = struct.unpack_from("QQQ", buf)
+        attempts.append((dst, length, ctypes.string_at(src, 4)))
+        if len(attempts) == 1:
+            raise BlockingIOError(errno.EAGAIN, "retry")
+
+    with (
+        events.open("rb") as stream,
+        patch.object(socket, "socket") as server,
+        patch.object(uffd.fcntl, "ioctl", copy_page),
+    ):
+        rights = array.array("i", [stream.fileno()]).tobytes()
+        conn = MagicMock()
+        server.return_value.accept.return_value = conn, None
+        conn.recvmsg.return_value = (
+            json.dumps(layout).encode(),
+            [(socket.SOL_SOCKET, socket.SCM_RIGHTS, rights)],
+            0,
+            None,
+        )
+        uffd.serve(str(tmp_path / "sock"), str(base), str(diff) if with_diff else None)
+    assert attempts == [(3 * size, size, b"case" if with_diff else bytes(4))] * 2
+    assert base.read_bytes()[size : size + 4] == bytes(4)
 
 
 def test_scheduler_groups_trials_by_variant() -> None:
@@ -468,7 +531,7 @@ def test_memory_diff_round_trips_changed_pages(tmp_path) -> None:
 
     sizes = memdiff.encode(base, case, diff)
     assert sizes["pages"] == 3
-    assert memdiff.read_index(diff) == [0, 1, memdiff.BLOCK // page + 5]
+    assert [p for p, _ in memdiff.pages(diff)] == [0, 1, memdiff.BLOCK // page + 5]
     with open(base, "rb") as fh:
         mm = mmap.mmap(
             fh.fileno(),

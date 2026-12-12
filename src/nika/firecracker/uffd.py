@@ -4,9 +4,8 @@
 
 Firecracker restores 2 MiB huge-page memory only through a page server: it
 connects to ``socket`` and passes the userfaultfd plus the guest memory
-layout. This server answers page faults from ``memory_file`` and, in the
-background, copies the file's data into guest memory, so the guest stops
-faulting shortly after it resumes. Holes in the (sparse) file are skipped.
+layout. The server copies one page from ``memory_file`` into guest memory on
+first access. Reads from holes in the sparse file return zeros.
 
 With ``memory_diff`` (a case image, see ``nika.firecracker.memdiff``), the
 server first reads ``memory_file`` sequentially and writes the diff's pages
@@ -26,18 +25,17 @@ import select
 import socket
 import struct
 import sys
-import threading
 import time
 
 UFFDIO_COPY = 0xC028AA03  # _IOWR(0xAA, 0x03, struct uffdio_copy)
 UFFD_EVENT_PAGEFAULT = 0x12
 CHUNK = 64 << 20
-# How long to wait for free huge pages before giving up on a page.
-ENOMEM_WAIT_SEC = 600
+# Maximum time to retry a page if memory is scarce or the mapping is changing.
+COPY_TIMEOUT_SEC = 600
 
 
-def _copy(fd: int, dst: int, src: int, length: int) -> int:
-    """UFFDIO_COPY; return bytes copied (0 when the first page already exists).
+def _copy(fd: int, dst: int, src: int, length: int) -> None:
+    """Resolve one fault, including duplicate faults from other vCPUs.
 
     ENOMEM means the huge-page pool is empty for now. Exiting would freeze the
     guest on its next fault for good, so wait for other VMs to release pages.
@@ -48,16 +46,20 @@ def _copy(fd: int, dst: int, src: int, length: int) -> int:
         try:
             fcntl.ioctl(fd, UFFDIO_COPY, buf, True)
         except OSError as exc:
-            if exc.errno == errno.ENOMEM:
-                if deadline is None:
-                    deadline = time.monotonic() + ENOMEM_WAIT_SEC
-                    print("huge pages exhausted; waiting", file=sys.stderr, flush=True)
-                if time.monotonic() < deadline:
-                    time.sleep(0.5)
-                    continue
-            if exc.errno not in (errno.EEXIST, errno.EAGAIN):
+            if exc.errno == errno.EEXIST:
+                return
+            if exc.errno not in (errno.ENOMEM, errno.EAGAIN):
                 raise
-        return max(struct.unpack_from("q", buf, 32)[0], 0)
+            # Reading the event consumed it. Retry the same page before polling.
+            if deadline is None:
+                deadline = time.monotonic() + COPY_TIMEOUT_SEC
+                if exc.errno == errno.ENOMEM:
+                    print("huge pages exhausted; waiting", file=sys.stderr, flush=True)
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5 if exc.errno == errno.ENOMEM else 0.001)
+        else:
+            return
 
 
 def _data_extents(fd: int):
@@ -74,13 +76,13 @@ def _data_extents(fd: int):
         pos = end
 
 
-def _read_ahead(fd: int, extents: list[tuple[int, int]]) -> None:
-    """Read ``extents`` sequentially into the page cache.
+def _read_ahead(fd: int) -> None:
+    """Read the base file's data extents sequentially into the page cache.
 
     Writing diff pages into the private mapping faults each base page in first;
     from a cold cache those are random reads, many times slower than this.
     """
-    for start, end in extents:
+    for start, end in _data_extents(fd):
         os.posix_fadvise(fd, start, end - start, os.POSIX_FADV_SEQUENTIAL)
         pos = start
         while pos < end:
@@ -88,27 +90,6 @@ def _read_ahead(fd: int, extents: list[tuple[int, int]]) -> None:
             if not n:
                 break
             pos += n
-
-
-def _with_diff_blocks(
-    extents: list[tuple[int, int]], diff_pages: list[int]
-) -> list[tuple[int, int]]:
-    """``extents`` plus the 2 MiB blocks holding diff pages, merged."""
-    block = 2 << 20
-    ranges = sorted(
-        extents
-        + [
-            (p * 4096 // block * block, (p * 4096 // block + 1) * block)
-            for p in diff_pages
-        ]
-    )
-    merged: list[tuple[int, int]] = []
-    for start, end in ranges:
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
 
 
 def serve(socket_path: str, memory_file: str, memory_diff: str | None = None) -> None:
@@ -128,13 +109,11 @@ def serve(socket_path: str, memory_file: str, memory_diff: str | None = None) ->
             flags=mmap.MAP_PRIVATE,
             prot=mmap.PROT_READ | mmap.PROT_WRITE,
         )
-        extents = list(_data_extents(fh.fileno()))
         if memory_diff:
             from nika.firecracker import memdiff
 
-            _read_ahead(fh.fileno(), extents)
+            _read_ahead(fh.fileno())
             memdiff.apply(source, memory_diff)
-            extents = _with_diff_blocks(extents, memdiff.read_index(memory_diff))
     conn, _ = server.accept()
     fds = array.array("i")
     msg, ancillary, _, _ = conn.recvmsg(4096, socket.CMSG_LEN(4))
@@ -156,28 +135,6 @@ def serve(socket_path: str, memory_file: str, memory_diff: str | None = None) ->
         # Unanswered, the vCPU would wait forever; exiting stops the VM.
         raise SystemExit(f"page fault at {addr:#x} outside guest memory")
 
-    def prefetch() -> None:
-        # Only the file's data: holes are memory the guest never used (or
-        # reported free); those pages are served on first access, if ever.
-        for region in regions:
-            size, offset = region["page_size"], region["offset"]
-            for data_start, data_end in extents:
-                lo = max(data_start, offset) - offset
-                hi = min(data_end, offset + region["size"]) - offset
-                if lo >= hi:
-                    continue
-                pos, end = lo & ~(size - 1), (hi + size - 1) & ~(size - 1)
-                while pos < end:
-                    n = min(CHUNK, end - pos)
-                    done = _copy(
-                        uffd,
-                        region["base_host_virt_addr"] + pos,
-                        base + offset + pos,
-                        n,
-                    )
-                    pos += done or size  # a fault filled that page first
-
-    threading.Thread(target=prefetch, daemon=True).start()
     poller = select.poll()
     poller.register(uffd, select.POLLIN)
     while True:
