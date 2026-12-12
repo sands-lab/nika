@@ -35,7 +35,12 @@ def _tool_rows(name: str, raw: object) -> list[dict]:
         lowered = text.lower()
         for bad in ("traceback", "tool_execution_error", "nika_session_id is not set"):
             assert bad not in lowered, f"{name} looks like an error:\n{text[:800]}"
-        rows.append(json.loads(text))
+        item = json.loads(text)
+        # Flow tools return {"command", "rows", "truncated"}; Prometheus rows
+        # arrive one per text item.
+        rows.extend(
+            item["rows"] if isinstance(item, dict) and "rows" in item else [item]
+        )
     return rows
 
 
