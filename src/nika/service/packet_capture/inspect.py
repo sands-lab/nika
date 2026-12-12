@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-import io
 import shlex
 import subprocess
-import tarfile
 from typing import Any
 
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
 from nika.runtime.base import LabRuntime
+from nika.service.lab.checked_exec import checked_exec
 from nika.service.packet_capture.limits import clamp_inspect_limit, default_limits
 from nika.service.packet_capture.models import InspectView
 from nika.service.packet_capture.protocol_fields import extract_protocol_fields
@@ -36,13 +35,23 @@ def require_tshark(runtime: LabRuntime, device: str) -> str:
 
 
 def _read_pcap(runtime: LabRuntime, device: str, remote_path: str) -> bytes:
-    """Copy one capture file out of a lab node (Docker archive stream)."""
-    stream, _stat = runtime.get_container(device).get_archive(remote_path)
-    with tarfile.open(fileobj=io.BytesIO(b"".join(stream))) as archive:
-        member = next(m for m in archive.getmembers() if m.isfile())
-        extracted = archive.extractfile(member)
-        assert extracted is not None
-        return extracted.read()
+    """Read binary capture data from the node's live mount namespace.
+
+    Vendor init processes can mount /tmp after Docker creates the container.
+    Docker's archive endpoint cannot see those private mounts.
+    """
+    result = runtime.get_container(device).exec_run(
+        ["cat", "--", remote_path], demux=True
+    )
+    stdout, stderr = result.output
+    if result.exit_code != 0:
+        message = (stderr or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"Cannot read capture on {device!r} (rc={result.exit_code}): {message}"
+        )
+    if not stdout:
+        raise ValueError(f"Capture file is empty on {device!r}: {remote_path}")
+    return stdout
 
 
 def _host_tshark(
@@ -56,12 +65,17 @@ def _host_tshark(
             cmd,
             input=stdin or b"",
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             timeout=timeout,
             check=False,
         )
-    except subprocess.TimeoutExpired:
-        return "[TIMEOUT]"
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("tshark timed out during capture inspection") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"tshark failed (rc={proc.returncode}): "
+            f"{proc.stderr.decode('utf-8', errors='replace').strip()}"
+        )
     return proc.stdout.decode("utf-8", errors="replace")
 
 
@@ -84,17 +98,19 @@ def _run_tshark(
     timeout: float = 60.0,
 ) -> str:
     """Run tshark on the node, or host-side on a streamed copy if it lacks tshark."""
+    if any(
+        flag in ("-Y", "-z") and "tcp.checksum" in value
+        for flag, value in zip(args, args[1:])
+    ):
+        args = ["-o", "tcp.check_checksum:TRUE", *args]
     if has_tshark(runtime, device):
         quoted = " ".join(shlex.quote(part) for part in args)
-        output = runtime.exec(device, f"tshark {quoted} 2>/dev/null", timeout=timeout)
-    else:
-        stdin_args = ["-" if part == remote_path else part for part in args]
-        output = _host_tshark(
-            stdin_args, stdin=_read_pcap(runtime, device, remote_path), timeout=timeout
-        )
-    if output.startswith("[TIMEOUT]"):
-        raise RuntimeError("tshark timed out during capture inspection")
-    return output
+        return checked_exec(runtime.exec, device, f"tshark {quoted}", timeout=timeout)
+    stdin_args = args.copy()
+    stdin_args[args.index("-r") + 1] = "-"
+    return _host_tshark(
+        stdin_args, stdin=_read_pcap(runtime, device, remote_path), timeout=timeout
+    )
 
 
 def count_packets(
@@ -129,8 +145,8 @@ def inspect_capture(
     if view_name is InspectView.PROTOCOL and not protocol:
         raise ValueError("protocol is required for protocol view")
 
-    total = count_packets(runtime, device, remote_path, display_filter)
     if view_name is InspectView.SUMMARY:
+        total = count_packets(runtime, device, remote_path, display_filter)
         data = _inspect_summary(runtime, device, remote_path, display_filter)
         return _envelope(
             view=view_name.value,
@@ -142,19 +158,19 @@ def inspect_capture(
         )
 
     if view_name is InspectView.EXPERT:
-        data = _inspect_expert(runtime, device, remote_path, display_filter)
-        items = data.get("items", [])
+        items = _inspect_expert(runtime, device, remote_path, display_filter)
+        page = items[offset : offset + page_size]
         return _envelope(
             view=view_name.value,
-            data=data,
-            returned=len(items),
+            data={"items": page},
+            returned=len(page),
             total_available=len(items),
-            offset=0,
-            truncated=False,
+            offset=offset,
+            truncated=offset + page_size < len(items),
         )
 
     if view_name is InspectView.PROTOCOL:
-        items, returned, truncated = _inspect_protocol(
+        items, total = _inspect_protocol(
             runtime,
             device,
             remote_path,
@@ -166,12 +182,13 @@ def inspect_capture(
         return _envelope(
             view=view_name.value,
             data={"protocol": protocol, "packets": items},
-            returned=returned,
+            returned=len(items),
             total_available=total,
             offset=offset,
-            truncated=truncated,
+            truncated=offset + page_size < total,
         )
 
+    total = count_packets(runtime, device, remote_path, display_filter)
     items, returned, truncated = _inspect_packets(
         runtime,
         device,
@@ -277,7 +294,7 @@ def _parse_endpoints(output: str) -> list[dict[str, Any]]:
                 {
                     "address": parts[0],
                     "frames": int(parts[1]),
-                    "bytes": int(parts[2]),
+                    "bytes": _stat_bytes(parts[2], parts[3]),
                 }
             )
         except ValueError:
@@ -286,6 +303,10 @@ def _parse_endpoints(output: str) -> list[dict[str, Any]]:
 
 
 _BYTE_UNITS = {"bytes": 1, "kB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000**4}
+
+
+def _stat_bytes(value: str, unit: str | None) -> int:
+    return int(float(value) * _BYTE_UNITS.get(unit, 1))
 
 
 def _parse_conversations(output: str) -> list[dict[str, Any]]:
@@ -305,7 +326,7 @@ def _parse_conversations(output: str) -> list[dict[str, Any]]:
                 "address_a": match[1],
                 "address_b": match[2],
                 "frames": int(match[7]),
-                "bytes": int(float(match[8]) * _BYTE_UNITS.get(match[9], 1)),
+                "bytes": _stat_bytes(match[8], match[9]),
             }
         )
     return rows[:50]
@@ -381,19 +402,16 @@ def _inspect_protocol(
     display_filter: str | None,
     limit: int,
     offset: int,
-) -> tuple[list[dict[str, Any]], int, bool]:
+) -> tuple[list[dict[str, Any]], int]:
     filter_expr = (
         protocol if not display_filter else f"({display_filter}) and {protocol}"
     )
-    args = ["-r", remote_path, "-T", "json"]
-    if filter_expr:
-        args.extend(["-Y", filter_expr])
+    args = ["-r", remote_path, "-T", "json", "-Y", filter_expr]
     raw = _run_tshark(runtime, device, remote_path, args, timeout=90.0)
     packets = json.loads(raw or "[]")
     page = packets[offset : offset + limit]
     normalized = [extract_protocol_fields(protocol, packet) for packet in page]
-    truncated = offset + limit < len(packets)
-    return normalized, len(normalized), truncated
+    return normalized, len(packets)
 
 
 def _inspect_expert(
@@ -401,32 +419,34 @@ def _inspect_expert(
     device: str,
     remote_path: str,
     display_filter: str | None,
-) -> dict[str, Any]:
-    args = ["-r", remote_path, "-q", "-z", "expert"]
-    if display_filter:
-        args.extend(["-Y", display_filter])
+) -> list[dict[str, Any]]:
+    tap = f"expert,comment,{display_filter}" if display_filter else "expert"
+    args = ["-r", remote_path, "-q", "-z", tap]
     output = _run_tshark(runtime, device, remote_path, args)
-    items: list[dict[str, str]] = []
+    items: list[dict[str, Any]] = []
+    severity = None
     for line in output.splitlines():
         line = line.strip()
         if not line or line.startswith("="):
             continue
-        if "Expert Info" in line:
+        heading = re.match(r"(Error|Warn(?:ing)?|Note|Chat|Comment)s?\s*\(", line, re.I)
+        if heading:
+            severity = heading.group(1).lower()
+            if severity == "warn":
+                severity = "warning"
             continue
         match = re.match(
             r"^\s*(\d+)\s+(\S+)\s+(\S+)\s+(.+)$",
             line,
         )
-        if match:
+        if match and severity:
             items.append(
                 {
-                    "frame": match.group(1),
-                    "severity": match.group(2),
-                    "group": match.group(3),
+                    "frequency": int(match.group(1)),
+                    "severity": severity,
+                    "group": match.group(2),
+                    "protocol": match.group(3),
                     "summary": match.group(4).strip(),
                 }
             )
-            continue
-        if len(line) > 10:
-            items.append({"summary": line})
-    return {"items": items[:200]}
+    return items
