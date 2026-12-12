@@ -59,7 +59,7 @@ Reply with JSON only:
 {{"findings": [{{"class": "<class id>", "claim": "<one sentence>", \
 "step": <int>, "excerpt": "<verbatim>"}}]}}"""
 
-_JSON = re.compile(r"\{.*\}", re.S)
+_DECODER = json.JSONDecoder()
 _NO_STRUCTURED: set[tuple[str, str]] = set()
 _NO_STREAM: set[tuple[str, str]] = set()
 FINDINGS_FORMAT = {
@@ -138,15 +138,28 @@ def chunks(trial: Trial, hits: list[dict[str, Any]], limit: int) -> list[str]:
     return [f"{head}<trace>\n{piece}</trace>" for piece in out]
 
 
+def _findings_object(text: str) -> dict[str, Any] | None:
+    """Return the first JSON object in *text* that holds a ``findings`` list.
+
+    Models sometimes append a stray brace or prose after the object, most
+    often when an excerpt quotes JSON, so decode one object at a time instead
+    of the span from the first to the last brace.
+    """
+    start = text.find("{")
+    while start != -1:
+        try:
+            data, _end = _DECODER.raw_decode(text, start)
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("findings"), list):
+            return data
+        start = text.find("{", start + 1)
+    return None
+
+
 def _parse(text: str) -> list[dict[str, Any]]:
-    match = _JSON.search(text or "")
-    if not match:
-        return []
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return []
-    findings = data.get("findings") if isinstance(data, dict) else None
+    data = _findings_object(text or "")
+    findings = data.get("findings") if data else None
     if not isinstance(findings, list):
         return []
     out = []
@@ -459,16 +472,9 @@ def scan_trials(
                 call["format_unsupported"] = True
             if call.get("error"):
                 return call
-            match = _JSON.search(call.get("content") or "")
-            try:
-                data = json.loads(match.group(0)) if match else None
-            except json.JSONDecodeError:
-                data = None
             if call.get("finish") != "stop":
                 call["error"] = "incomplete scan response"
-            elif not isinstance(data, dict) or not isinstance(
-                data.get("findings"), list
-            ):
+            elif _findings_object(call.get("content") or "") is None:
                 call["error"] = "invalid scan response"
             return call
 
