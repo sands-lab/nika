@@ -221,18 +221,24 @@ Call `k8s_list_events(namespace=..., limit=...)` for event evidence. It returns 
 
 ## Capture packets
 
-Capture needs `dumpcap` or `tcpdump` on the node. Inspection uses the node's `tshark` when available; otherwise NIKA runs it in a temporary container using its base image. No host `tshark` installation is needed. Capture files and metadata stay on the node.
+In sessions that use the installed NIKA code, capture uses `dumpcap` or `tcpdump` on the node and leaves the interface's promiscuous mode unchanged. Inspection uses the node's `tshark` when available; otherwise NIKA runs it in a temporary container using its base image. No host `tshark` installation is needed.
 
 1. Call `packet_capture_start(device, interface, capture_filter=..., max_duration_sec=..., max_packets=...)`. It returns a `capture_id`.
 2. Run traffic with `exec_shell`, `active_tcp_probe`, or the scenario's traffic workflow.
 3. Call `packet_capture_stop(capture_id)`.
-4. Call `packet_capture_inspect(capture_id, view="summary", limit=...)` or use the `packets`, `protocol`, or `expert` view. Pass a Wireshark display filter when needed.
+4. Call `packet_capture_inspect(capture_id, view="summary")` for an overview. Use `display_filter` with Wireshark syntax to narrow any view.
+
+Use `limit` and `offset` to page through `packets`, `protocol`, or `expert` results. Each page returns up to 50 items. The `protocol` view requires a protocol name and counts only matching packets. For example, call `packet_capture_inspect(capture_id, view="protocol", protocol="tcp", limit=10, offset=0)`. If `truncated` is true, use `offset=10` for the next page. The `expert` view groups findings and reports each group's `frequency`.
+
+Release `0.1.0` uses the installed NIKA code, so the same paging rules apply. The pinned benchmark engine for `0.2.0` returns `expert` results in one response without `frequency` and ignores `limit` and `offset` for that view. In the `protocol` view, its `total_available` counts packets before applying the protocol name filter.
 
 Set bounded duration and packet limits. The capture and metadata remain on the node; the stop result includes the container path.
 
 A valid capture with zero packets still returns an artifact. If no nonempty capture file exists, stopping fails and marks the capture as failed; start a new capture rather than inspecting the failed one.
 
 `interface` must exist on the node; otherwise `packet_capture_start` fails and lists the node's interfaces. On SR Linux nodes, `ethernet-1/N`, `ethernet-1/N.0`, `e1-N`, and the plan name `eth{N-1}` all capture on data port `e1-N`, which carries both transit and control-plane traffic. On SONiC nodes, port `EthernetN` captures on the container data interface `eth{N/4+1}` that carries it, the same interface the topology names.
+
+With the installed NIKA code, IOS XR port names `GigabitEthernet0/0/0/N` and `Gi0/0/0/N` both select `ethN`. On RouterOS, use the physical data port name (such as `ether2`). NIKA maps it to the container interface for that environment.
 
 ## Tool output limit
 
