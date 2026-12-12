@@ -85,14 +85,6 @@ def encode(base: Path, case: Path, out: Path) -> dict[str, int]:
     return {"pages": len(index), "bytes": out.stat().st_size}
 
 
-def read_index(path: Path) -> list[int]:
-    """Page numbers a diff holds."""
-    with open(path, "rb") as fh:
-        header = json.loads(fh.readline())
-        raw = fh.read(header["index_bytes"])
-    return list(struct.unpack(f"<{header['pages']}Q", raw))
-
-
 def pages(path: Path) -> Iterator[tuple[int, bytes]]:
     """Yield ``(page_number, data)`` for every page in a diff."""
     dctx = zstandard.ZstdDecompressor()
