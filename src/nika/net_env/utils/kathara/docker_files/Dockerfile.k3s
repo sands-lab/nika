@@ -2,10 +2,12 @@ FROM alpine:3.22@sha256:2e0b81d60597f449baa56dc25d355367869d2dca4cd57e866f1e2b52
 
 # The k3s image has no libc, so the tools are copied with the musl loader and
 # the shared libraries they link against.
-RUN apk add --no-cache curl iperf3 python3 tcpdump && \
+RUN apk add --no-cache curl iperf3 python3 tcpdump \
+        prometheus-node-exporter=1.9.1-r2 socat=1.8.1.3-r0 && \
     mkdir -p /out && \
     stdlib="$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" && \
-    for bin in /usr/bin/curl /usr/bin/iperf3 /usr/bin/python3 /usr/bin/tcpdump; do \
+    for bin in /usr/bin/curl /usr/bin/iperf3 /usr/bin/python3 /usr/bin/tcpdump \
+        /usr/bin/node_exporter /usr/bin/socat; do \
         cp -L --parents "$bin" /out && \
         ldd "$bin" | awk '/=>/ {print $3} !/=>/ {print $1}' | grep '^/' | \
             xargs -r -I{} cp -L --parents {} /out; \
@@ -14,6 +16,7 @@ RUN apk add --no-cache curl iperf3 python3 tcpdump && \
         ldd "$ext" 2>/dev/null | awk '/=>/ {print $3}' | grep '^/' | \
             xargs -r -I{} cp -L --parents {} /out; \
     done && \
+    ln -s node_exporter /out/usr/bin/prometheus-node-exporter && \
     cp -a --parents "$stdlib" /etc/ssl/cert.pem /etc/ssl/certs/ca-certificates.crt /out && \
     rm -rf "/out$stdlib/test" "/out$stdlib/idlelib" "/out$stdlib/tkinter" \
         "/out$stdlib/ensurepip" && \
@@ -22,5 +25,6 @@ RUN apk add --no-cache curl iperf3 python3 tcpdump && \
 FROM rancher/k3s:v1.34.1-k3s1@sha256:5e0707cfd1239b358ef73f3254bc3eadc027dd30cd5ec6ca41e29e47652a1b8c
 
 # Diagnosis tools for k3s nodes: HTTP probes, packet capture, throughput tests,
-# and the python3 runtime used by active TCP probes.
+# and the python3 runtime used by active TCP probes. node_exporter and socat
+# serve Prometheus telemetry and stay idle unless a case enables it.
 COPY --from=tools /out/ /

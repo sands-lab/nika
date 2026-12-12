@@ -66,6 +66,44 @@ def test_management_nodes_stay_off_the_topology(scenario: str) -> None:
     assert "nika_telemetry_" not in topology
 
 
+@pytest.mark.parametrize(
+    ("scenario", "monitored", "unmonitored"),
+    (
+        # Data center rack hosts are servers the operator monitors.
+        ("dc_clos", ("client_1_1", "web_1", "leaf_1"), ()),
+        # User PCs are not; the infrastructure serving them is.
+        (
+            "campus_lan",
+            ("web_server_0", "load_balancer", "dns_server", "switch_access_1_1_1"),
+            ("pc_1_1_1_1",),
+        ),
+        # External clients are not; services, BMv2 switches, and the
+        # controller are.
+        (
+            "p4_dc_gateway",
+            ("service_1_1", "gateway_1", "leaf_1", "fabric_mgr"),
+            ("client_1",),
+        ),
+    ),
+)
+def test_node_metrics_follow_the_operator_domain(
+    scenario: str, monitored: tuple[str, ...], unmonitored: tuple[str, ...]
+) -> None:
+    net_env = get_net_env_instance(scenario, backend="kathara", topo_size="s")
+    plan = management.attach(net_env, ("prometheus", "syslog"))
+    for name in monitored:
+        assert "prometheus" in plan["devices"][name]["kinds"], name
+    for name in unmonitored:
+        assert plan["devices"][name]["kinds"] == ["syslog"], name
+
+
+def test_unmonitored_hosts_get_no_management_link_for_metrics_alone() -> None:
+    net_env = get_net_env_instance("campus_lan", backend="kathara", topo_size="s")
+    plan = management.attach(net_env, ("prometheus",))
+    assert "pc_1_1_1_1" not in plan["devices"]
+    assert "web_server_0" in plan["devices"]
+
+
 def test_dc_clos_template_topology_hides_collector() -> None:
     net_env = get_net_env_instance("dc_clos", backend="containerlab")
     topology = str(net_env.get_topology())
@@ -298,3 +336,110 @@ def test_inject_collector_runs_sonic_flow_probes_in_router_netns() -> None:
     # SONiC exports over the management network, not over extra links.
     assert plan["collector_ifaces"] == []
     assert len(doc["topology"]["links"]) == 2
+
+
+class _ClabLinuxRuntime:
+    """Linux nodes with node_exporter and PingMesh tools; records written files."""
+
+    def __init__(self) -> None:
+        self.files: dict[tuple[str, str], str] = {}
+
+    def exec(self, node: str, command: str, *, timeout: float = 10.0) -> str:
+        import json
+
+        if "prometheus-node-exporter --version" in command:
+            return "node_exporter, version 1.5.0\n/usr/bin/socat\n"
+        if "prometheus-blackbox-exporter" in command:
+            return "/usr/bin/prometheus-blackbox-exporter\nresponder\n"
+        if "ip -j -4 addr show" in command:
+            address = {"rack": "10.0.1.10", "server": "10.0.1.11", "pc": "10.0.2.10"}
+            return json.dumps(
+                [
+                    {
+                        "ifname": "eth1",
+                        "addr_info": [{"scope": "global", "local": address[node]}],
+                    }
+                ]
+            )
+        return ""
+
+    def write_file(self, node: str, path: str, content: str) -> None:
+        self.files[(node, path)] = content
+
+
+def test_clab_linux_node_metrics_follow_the_operator_domain() -> None:
+    """Monitored hosts export over a VRF link or eth0; unmonitored hosts only probe."""
+    import json
+
+    from nika.telemetry import prometheus
+
+    doc = {
+        "name": "lab",
+        "mgmt": {"ipv4-subnet": "172.100.1.0/24"},
+        "topology": {
+            # rack takes its kind from the topology defaults.
+            "defaults": {"kind": "linux"},
+            "nodes": {
+                "rack": {"network-mode": "none"},
+                "server": {"kind": "linux", "mgmt-ipv4": "172.100.1.5"},
+                "pc": {"kind": "linux", "mgmt-ipv4": "172.100.1.6"},
+            },
+            "links": [
+                {"endpoints": ["rack:eth0", "leaf1:e1-1"]},
+                {"endpoints": ["server:eth1", "leaf1:e1-2"]},
+                {"endpoints": ["pc:eth1", "leaf2:e1-1"]},
+            ],
+        },
+    }
+    plan = containerlab.inject_collector(
+        doc,
+        ("pingmesh", "prometheus"),
+        gnmic=None,
+        node_metrics={"rack", "server"},
+    )
+    assert "prometheus" not in plan["devices"]["pc"]["kinds"]
+    plan["probe_plan"] = {
+        "endpoints": {
+            name: {"group": "leaf1", "interfaces": ["eth1"], "service": None}
+            for name in ("rack", "server", "pc")
+        }
+    }
+    runtime = _ClabLinuxRuntime()
+    configured = containerlab.configure(runtime, plan)
+
+    versions = configured["kinds"]
+    assert set(versions["prometheus"]["versions"]) == {"rack", "server"}
+    assert set(versions["pingmesh"]["versions"]) == {"rack", "server", "pc"}
+    rack = runtime.files[("rack", management.SCRIPT)]
+    # One start script per host: VRF setup, PingMesh, and node_exporter.
+    assert "master mgmt" in rack
+    assert "tcp_responder.py" in rack
+    assert "so-bindtodevice=mgmt" in rack
+    assert "prometheus-node-exporter" in rack
+    server = runtime.files[("server", management.SCRIPT)]
+    assert "master mgmt" not in server
+    assert "so-bindtodevice" not in server
+    for flag in (
+        "netdev.device-exclude",
+        "netclass.ignored-devices",
+        "arp.device-exclude",
+    ):
+        assert f"--collector.{flag}='^(eth0|lo)$'" in server
+    assert "bind=172.100.1.5," in server
+    pc = runtime.files[("pc", management.SCRIPT)]
+    assert "tcp_responder.py" in pc
+    assert "prometheus-node-exporter" not in pc
+
+    config = json.loads(
+        runtime.files[(management.TELEMETRY_COLLECTOR, prometheus.PROMETHEUS_CONFIG)]
+    )
+    node_job = next(
+        job for job in config["scrape_configs"] if job["job_name"] == "node"
+    )
+    assert {
+        config["labels"]["node"]: config["targets"][0]
+        for config in node_job["static_configs"]
+    } == {
+        "rack": f"{plan['devices']['rack']['mgmt_ip']}:9100",
+        "server": "172.100.1.5:9100",
+    }

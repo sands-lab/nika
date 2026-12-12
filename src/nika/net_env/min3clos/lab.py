@@ -101,7 +101,10 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
                 name,
                 role=NodeRole.SERVICE if name == "client2" else NodeRole.HOST,
                 service_type="web" if name == "client2" else None,
-                capabilities=("linux",),
+                # client1 is a server in a leaf's rack, which the operator monitors.
+                capabilities=("linux",)
+                if name == "client2"
+                else ("linux", "node_metrics"),
                 reachability_target=True,
             )
 

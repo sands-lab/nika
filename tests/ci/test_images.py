@@ -90,6 +90,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 subprocess.run(["curl", "--version"], check=True)
+subprocess.run(["prometheus-node-exporter", "--version"], check=True)
+subprocess.run(["socat", "-V"], check=True, capture_output=True)
 assert ssl.create_default_context().get_ca_certs(), "HTTPS trust store is empty"
 server = HTTPServer(("127.0.0.1", 8000), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()

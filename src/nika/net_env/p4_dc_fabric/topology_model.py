@@ -20,12 +20,11 @@ from nika.net_env.clos.design import (  # noqa: F401
     mac_for_switch_port,
 )
 from nika.net_env.utils.kathara.docker_files.docker_images import (
-    KATHARA_P4_IMAGE,
     nika_image,
 )
 
 
-SWITCH_IMAGE = KATHARA_P4_IMAGE
+SWITCH_IMAGE = nika_image("p4")
 BASE_IMAGE = nika_image("base")
 NGINX_IMAGE = nika_image("nginx")
 FABRIC_CONTROLLER_IMAGE = nika_image("fabric-controller")

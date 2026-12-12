@@ -190,7 +190,8 @@ class P4DcFabric(NetworkEnvBase):
                 self.declare_machine(
                     ep.name,
                     role=NodeRole.HOST,
-                    capabilities=("linux",),
+                    # Rack hosts are data center servers the operator monitors.
+                    capabilities=("linux", "node_metrics"),
                     reachability_target=True,
                 )
             host_metas.append(

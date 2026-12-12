@@ -86,7 +86,7 @@ def attach(net_env: NetworkEnvBase, kinds: tuple[str, ...]) -> dict[str, Any]:
     its scenario interfaces; none is configured yet.
     """
     lab = net_env.lab
-    devices = _exporting_devices(net_env)
+    devices = _exporting_devices(net_env, kinds)
     link_peers = netflow.topology_peers(net_env)
     probe_plan = pingmesh.topology_plan(net_env)
     _add_node(net_env, TELEMETRY_SWITCH, nika_image("base"), capabilities=("linux",))
@@ -119,6 +119,7 @@ def attach(net_env: NetworkEnvBase, kinds: tuple[str, ...]) -> dict[str, Any]:
         plan_devices[name] = {
             "mgmt_iface": _connect_last(lab, name),
             "data_ifaces": data_ifaces,
+            "kinds": list(devices[name]),
         }
         if (getattr(net_env, "native_routers", None) or {}).get(name) == "routeros":
             from nika.net_env.utils.routeros.common import (
@@ -157,20 +158,29 @@ def attach(net_env: NetworkEnvBase, kinds: tuple[str, ...]) -> dict[str, Any]:
     }
 
 
-def _exporting_devices(net_env: NetworkEnvBase) -> list[str]:
-    """Devices that export telemetry. Skip INT-MX sinks.
+def _exporting_devices(
+    net_env: NetworkEnvBase, kinds: tuple[str, ...]
+) -> dict[str, tuple[str, ...]]:
+    """Devices that export telemetry, each with the requested kinds it may export.
 
     A node whose capabilities are only ``linux`` and ``telemetry`` receives
-    hop reports; it does not export NetFlow, Prometheus, or syslog.
+    INT-MX hop reports; it does not export NetFlow, Prometheus, or syslog.
+    Prometheus node metrics follow ``prometheus.exports_node_metrics``.
     """
-    names: list[str] = []
+    devices: dict[str, tuple[str, ...]] = {}
     for name in sorted(net_env.lab.machines):
         identity = net_env.machine_identities.get(name)
         caps = set(identity.capabilities) if identity else set()
         if caps <= {"linux", "telemetry"} and "telemetry" in caps:
             continue
-        names.append(name)
-    return names
+        own = tuple(
+            kind
+            for kind in kinds
+            if kind != PROMETHEUS or prometheus.exports_node_metrics(identity)
+        )
+        if own:
+            devices[name] = own
+    return devices
 
 
 def _add_node(
@@ -233,7 +243,12 @@ def setup_lines(
 def configure(runtime: LabRuntime, plan: dict[str, Any]) -> dict[str, Any]:
     """Configure every requested kind on the devices whose container supports it."""
     kinds = sorted(plan["kinds"])
-    pairs = [(name, kind) for name in sorted(plan["devices"]) for kind in kinds]
+    pairs = [
+        (name, kind)
+        for name, device in sorted(plan["devices"].items())
+        for kind in kinds
+        if kind in device.get("kinds", kinds)
+    ]
     found = bounded_parallel_map(
         lambda pair: KINDS[pair[1]].probe(runtime, pair[0]),
         pairs,

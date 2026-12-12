@@ -276,15 +276,22 @@ def _configure_telemetry(net_env: Any, session: Session, *, scenario: str) -> No
     net_env.metadata["telemetry"] = plan
     session.update_session("metadata", dict(net_env.metadata))
     for kind, info in plan["kinds"].items():
+        # Devices the kind applies to; Prometheus skips hosts outside the
+        # operator's domain.
+        eligible = {
+            name
+            for name, device in plan["devices"].items()
+            if kind in device.get("kinds", plan["kinds"])
+        }
         log_event(
             "telemetry_configured",
             f"Telemetry {kind} configured on {len(info['versions'])} of "
-            f"{len(plan['devices'])} devices ({net_env.name})",
+            f"{len(eligible)} devices ({net_env.name})",
             scenario=scenario,
             lab_name=net_env.name,
             kind=kind,
             versions=info["versions"],
-            unconfigured=sorted(set(plan["devices"]) - set(info["versions"])),
+            unconfigured=sorted(eligible - set(info["versions"])),
         )
     timeout = telemetry_ready_timeout(plan)
     if not wait_until(lambda: telemetry_running(runtime, plan), timeout, interval_s=5):

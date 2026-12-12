@@ -5,6 +5,11 @@ sFlow cannot use that network, so when ``netflow`` is on, each SR Linux node
 gets one extra ethernet in an ip-vrf toward the collector. Those links are not
 scenario topology. SONiC routers export over the management network; their
 flow probes run in a helper node that shares the router's network namespace.
+
+Linux nodes that ``prometheus.exports_node_metrics`` selects run node_exporter.
+A node on the Containerlab management network exports over its ``eth0``; a
+node without one (``network-mode: none``) gets a link to the collector whose
+interface sits in a management VRF, as on Kathara. PingMesh uses the same link.
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ import posixpath
 import re
 import shlex
 import shutil
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +45,8 @@ _E1 = re.compile(r"^e1-(\d+)$")
 SRL_EXPORTER = f"{CONFIG_DIR}/srl_exporter.py"
 SRL_EXPORTER_PORT = 9100
 _SRL_KINDS = frozenset({"nokia_srlinux", "srl_nokia", "srl"})
+# Containerlab connects every node that has a management network on eth0.
+CLAB_MGMT_IFACE = "eth0"
 IPFIX_DIR = f"{netflow.FLOW_DIR}/ipfix"
 
 
@@ -72,6 +80,12 @@ def _next_mgmt_ip(
     raise ValueError(f"Telemetry collector has no free address in {network}")
 
 
+def _linux_kind(topology: dict[str, Any], cfg: dict[str, Any] | None) -> bool:
+    """Whether a node is ``kind: linux``, set on the node or in topology defaults."""
+    defaults = topology.get("defaults") or {}
+    return str((cfg or {}).get("kind") or defaults.get("kind") or "linux") == "linux"
+
+
 def _srl_node_names(nodes: dict[str, Any]) -> list[str]:
     names = []
     for name, cfg in nodes.items():
@@ -88,8 +102,12 @@ def inject_collector(
     kinds: tuple[str, ...],
     *,
     gnmic: str | None,
+    node_metrics: Collection[str] | None = None,
 ) -> dict[str, Any]:
-    """Add the collector (and sFlow links when ``netflow`` is requested) to ``doc``."""
+    """Add the collector (and sFlow links when ``netflow`` is requested) to ``doc``.
+
+    ``node_metrics`` names the nodes Prometheus may scrape; ``None`` means all.
+    """
     topology = doc.setdefault("topology", {})
     nodes = topology.setdefault("nodes", {})
     links = topology.setdefault("links", [])
@@ -127,14 +145,21 @@ def inject_collector(
         )
     nodes[TELEMETRY_COLLECTOR] = node_cfg
 
+    def applies(name: str) -> list[str]:
+        return [
+            kind
+            for kind in kinds
+            if kind != PROMETHEUS or node_metrics is None or name in node_metrics
+        ]
+
     srl_names = _srl_node_names(nodes)
     isolated_hosts = sorted(
         name
         for name, cfg in nodes.items()
-        if PINGMESH in kinds
-        and cfg.get("kind") == "linux"
+        if _linux_kind(topology, cfg)
         and cfg.get("network-mode") == "none"
         and name != TELEMETRY_COLLECTOR
+        and {PINGMESH, PROMETHEUS} & set(applies(name))
     )
     devices: dict[str, Any] = {}
     collector_ifaces: list[str] = []
@@ -192,6 +217,7 @@ def inject_collector(
                 "srl_e1": None,
                 "data_e1": [],
                 "collector_iface": collector_iface,
+                "kinds": applies(name),
             }
             eth_index += 1
     for name in sorted(nodes):
@@ -231,12 +257,17 @@ def inject_collector(
         if name == TELEMETRY_COLLECTOR or name in devices or name in probes:
             continue
         devices[name] = {
-            "kind": str((cfg or {}).get("kind") or "linux"),
+            "kind": "linux"
+            if _linux_kind(topology, cfg)
+            else str((cfg or {}).get("kind") or ""),
             "mgmt_ip": str((cfg or {}).get("mgmt-ipv4") or ""),
             "srl_e1": None,
             "data_e1": [],
             "collector_iface": "",
+            "kinds": applies(name),
         }
+        if devices[name]["kind"] == "linux" and devices[name]["mgmt_ip"]:
+            devices[name]["mgmt_net_iface"] = CLAB_MGMT_IFACE
     return {
         "backend": "containerlab",
         "collector": TELEMETRY_COLLECTOR,
@@ -265,7 +296,14 @@ def attach(net_env: Any, kinds: tuple[str, ...]) -> dict[str, Any]:
         raise ValueError(f"Invalid Containerlab topology at {path}")
     peers = netflow.topology_peers(net_env)
     probe_plan = pingmesh.topology_plan(net_env)
-    plan = inject_collector(doc, kinds, gnmic=shutil.which("gnmic"))
+    node_metrics = {
+        name
+        for name in (doc.get("topology") or {}).get("nodes") or {}
+        if prometheus.exports_node_metrics(net_env.machine_identities.get(name))
+    }
+    plan = inject_collector(
+        doc, kinds, gnmic=shutil.which("gnmic"), node_metrics=node_metrics
+    )
     plan["link_peers"] = peers
     plan["probe_plan"] = probe_plan
     path.write_text(
@@ -288,9 +326,14 @@ def attach(net_env: Any, kinds: tuple[str, ...]) -> dict[str, Any]:
 
 
 def configure(runtime: Any, plan: dict[str, Any]) -> dict[str, Any]:
-    """Enable exporters on the SR Linux and SONiC nodes that support them."""
+    """Enable exporters on the SR Linux, SONiC, and Linux nodes that support them."""
     kinds = sorted(plan["kinds"])
-    pairs = [(name, kind) for name in sorted(plan["devices"]) for kind in kinds]
+    pairs = [
+        (name, kind)
+        for name, device in sorted(plan["devices"].items())
+        for kind in kinds
+        if kind in device.get("kinds", kinds)
+    ]
     found = bounded_parallel_map(
         lambda pair: _probe(runtime, plan["devices"][pair[0]], pair[0], pair[1]),
         pairs,
@@ -318,24 +361,12 @@ def configure(runtime: Any, plan: dict[str, Any]) -> dict[str, Any]:
                 }
             else:
                 del versions[PINGMESH][name]
-        for name, endpoint in probe_endpoints.items():
-            device = {**plan["devices"][name], "probe_address": endpoint["address"]}
-            setup = (
-                management.setup_lines(
-                    mgmt_iface=device["mgmt_iface"],
-                    address=endpoint["management"],
-                    prefixlen=plan["flow_prefixlen"],
-                    collector=plan["collector_flow_ip"],
-                )
-                if device.get("mgmt_iface")
-                else []
-            )
-            _run(
-                runtime,
-                name,
-                pingmesh.device_files(device, endpoint["management"], ""),
-                setup + pingmesh.device_lines(device, endpoint["management"]),
-            )
+    node_versions = {
+        name: version
+        for name, version in versions.get(PROMETHEUS, {}).items()
+        if plan["devices"][name].get("kind") == "linux"
+    }
+    _start_linux(runtime, plan, probe_endpoints, node_versions)
     flow_addresses = dict(plan.get("flow_addresses") or {})
     addresses = {
         name: flow_addresses.get(name)
@@ -402,13 +433,16 @@ def configure(runtime: Any, plan: dict[str, Any]) -> dict[str, Any]:
         mgmt_targets = {
             name: str(plan["devices"][name]["mgmt_ip"])
             for name in versions.get(PROMETHEUS, {})
-            if not is_sonic(name)
+            if not is_sonic(name) and name not in node_versions
         }
         sonic_targets = {
             name: str(plan["devices"][name]["mgmt_ip"])
             for name in sonic_versions[PROMETHEUS]
         }
-        files.update(_prometheus_config(bool(mgmt_targets), sonic_targets))
+        node_targets = {name: addresses[name] for name in node_versions}
+        files.update(
+            _prometheus_config(bool(mgmt_targets), sonic_targets, node_targets)
+        )
         lines += prometheus.collector_lines()
         if mgmt_targets:
             files[SRL_EXPORTER] = srl.exporter_script()
@@ -460,6 +494,40 @@ def configure(runtime: Any, plan: dict[str, Any]) -> dict[str, Any]:
         "addresses": addresses,
         "kinds": {kind: {"versions": versions[kind]} for kind in kinds},
     }
+
+
+def _start_linux(
+    runtime: Any,
+    plan: dict[str, Any],
+    probe_endpoints: dict[str, dict[str, Any]],
+    node_versions: dict[str, str],
+) -> None:
+    """Start PingMesh and node_exporter on Linux nodes, in one script per node."""
+    jobs: list[tuple[str, dict[str, str], list[str]]] = []
+    for name in sorted({*probe_endpoints, *node_versions}):
+        device = dict(plan["devices"][name])
+        address = str(device["mgmt_ip"])
+        files: dict[str, str] = {}
+        lines: list[str] = []
+        if device.get("mgmt_iface"):
+            lines += management.setup_lines(
+                mgmt_iface=device["mgmt_iface"],
+                address=address,
+                prefixlen=plan["flow_prefixlen"],
+                collector=plan["collector_flow_ip"],
+            )
+        if name in probe_endpoints:
+            device["probe_address"] = probe_endpoints[name]["address"]
+            files.update(pingmesh.device_files(device, address, ""))
+            lines += pingmesh.device_lines(device, address)
+        if name in node_versions:
+            version = node_versions[name]
+            files.update(prometheus.device_files(device, address, "", version=version))
+            lines += prometheus.device_lines(device, address, version=version)
+        jobs.append((name, files, lines))
+    bounded_parallel_map(
+        lambda job: _run(runtime, *job), jobs, max_workers=DEVICE_EXEC_WORKERS
+    )
 
 
 def _start_sonic(
@@ -545,8 +613,11 @@ def _probe(runtime: Any, device: dict[str, Any], name: str, kind: str) -> str | 
             probe = str(device.get("flow_probe") or "")
             return netflow.probe(runtime, probe) if probe else None
         return sonic.probe(runtime, name)
-    # Linux end hosts carry node_exporter for Kathara, but Containerlab
-    # exports from its routers only.
+    if device.get("kind") == "linux":
+        reachable = device.get("mgmt_iface") or device.get("mgmt_net_iface")
+        if kind != PROMETHEUS or not reachable:
+            return None
+        return prometheus.probe(runtime, name)
     if device.get("kind") != "nokia_srlinux":
         return None
     if kind == NETFLOW:
@@ -591,7 +662,9 @@ def _ipfix_collector_lines() -> list[str]:
     ]
 
 
-def _prometheus_config(srl_job: bool, sonic_targets: dict[str, str]) -> dict[str, str]:
+def _prometheus_config(
+    srl_job: bool, sonic_targets: dict[str, str], node_targets: dict[str, str]
+) -> dict[str, str]:
     jobs: list[dict[str, Any]] = []
     if srl_job:
         jobs.append(
@@ -614,6 +687,8 @@ def _prometheus_config(srl_job: bool, sonic_targets: dict[str, str]) -> dict[str
                 ],
             }
         )
+    if node_targets:
+        jobs.append(prometheus.node_job(node_targets))
     config = {"global": {"scrape_interval": "15s"}, "scrape_configs": jobs}
     return {prometheus.PROMETHEUS_CONFIG: json.dumps(config, indent=1) + "\n"}
 
