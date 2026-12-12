@@ -222,6 +222,7 @@ def engine_operations(engine: LifecycleProtocol) -> dict[str, _Operation]:
         "score": lambda a: engine.score(
             TrialHandle(**a["handle"]),
             infra_evidence=bool(a.get("infra_evidence")),
+            release=a.get("release"),
         ),
         "stop_trial": trials.stop,
     }

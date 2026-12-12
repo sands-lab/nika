@@ -86,13 +86,23 @@ def row_plans(row: dict[str, Any], *, release: str | None = None) -> list[FaultP
 
 
 def triaged_steps(playbooks: list[OraclePlaybook | None]) -> list[list[OracleStep]]:
-    """Steps to run per playbook; the first fault playbook starts with triage."""
+    """Start the first fault playbook with the declared or default triage."""
+    first_triage = next(
+        (
+            playbook.triage_step
+            for playbook in playbooks
+            if playbook is not None
+            and playbook.anomaly
+            and playbook.triage_step is not None
+        ),
+        None,
+    )
     step_lists: list[list[OracleStep]] = []
     triaged = False
     for playbook in playbooks:
         steps = list(playbook.steps) if playbook is not None else []
         if playbook is not None and playbook.anomaly and not triaged:
-            steps.insert(0, triage())
+            steps.insert(0, first_triage or triage())
             triaged = True
         step_lists.append(steps)
     return step_lists

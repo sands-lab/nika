@@ -182,12 +182,18 @@ def test_offline_metrics_require_recorded_image(tmp_path, monkeypatch, availabil
     )
     if availability == "available":
         second, _ = _trial(tmp_path, "no_submission")
+        trial_run = handle.trial_path / "run.json"
+        trial_run.write_text(
+            json.dumps(
+                {**json.loads(trial_run.read_text()), "benchmark_version": "0.2.0"}
+            )
+        )
         run_eval_metrics(result_dir=tmp_path)
         container.assert_called_once()
-        assert {call.args[0].trial_dir for call in client.score.call_args_list} == {
-            handle.trial_dir,
-            second.trial_dir,
-        }
+        assert {
+            call.args[0].trial_dir: call.kwargs["release"]
+            for call in client.score.call_args_list
+        } == {handle.trial_dir: "0.2.0", second.trial_dir: None}
         assert (
             json.loads((second.trial_path / "eval_metrics.json").read_text())[
                 "legacy_grade"

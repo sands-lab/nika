@@ -234,13 +234,20 @@ class EngineClient:
             FaultCheck, "fault_check", {"handle": handle.model_dump(mode="json")}
         )
 
-    def score(self, handle: TrialHandle, *, infra_evidence: bool = False) -> Scores:
+    def score(
+        self,
+        handle: TrialHandle,
+        *,
+        infra_evidence: bool = False,
+        release: str | None = None,
+    ) -> Scores:
         return self._model(
             Scores,
             "score",
             {
                 "handle": handle.model_dump(mode="json"),
                 "infra_evidence": infra_evidence,
+                "release": release,
             },
         )
 

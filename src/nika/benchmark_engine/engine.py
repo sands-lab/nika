@@ -368,12 +368,18 @@ class BenchmarkEngine:
             error=raw.get("error"),
         )
 
-    def score(self, handle: TrialHandle, *, infra_evidence: bool = False) -> Scores:
+    def score(
+        self,
+        handle: TrialHandle,
+        *,
+        infra_evidence: bool = False,
+        release: str | None = None,
+    ) -> Scores:
         """Grade the trial's submission; the frontend writes the results file."""
         return grade_trial(
             handle.trial_path,
             infra_evidence=infra_evidence,
-            release=self._releases.get(handle.session_id),
+            release=self._releases.get(handle.session_id) or release,
         )
 
     def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None:

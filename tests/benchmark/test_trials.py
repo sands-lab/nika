@@ -260,7 +260,7 @@ class TestTrialHelpers:
         scored: list[str] = []
 
         class _Engine:
-            def score(self, handle, *, infra_evidence=False):
+            def score(self, handle, *, infra_evidence=False, release=None):
                 scored.append(handle.session_id)
                 return Scores(
                     status="scored", scoring_id="rule-based", metrics={"rca_f1": 0.5}

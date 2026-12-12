@@ -352,16 +352,13 @@ def _score_closed_session(
     engine: LifecycleProtocol,
     infra_evidence: bool,
 ) -> Scores:
-    from nika.benchmark_engine.engine import BenchmarkEngine
-
     session_dir = Path(session.session_dir)
     evidence = frontend_infra_evidence(session_dir, infra_evidence)
-    release = getattr(session, "benchmark_version", None)
-    if isinstance(engine, BenchmarkEngine) and release:
-        # The session records its release; the ground truth does not.
-        scores = grade_trial(session_dir, infra_evidence=evidence, release=release)
-    else:
-        scores = engine.score(handle, infra_evidence=evidence)
+    scores = engine.score(
+        handle,
+        infra_evidence=evidence,
+        release=getattr(session, "benchmark_version", None),
+    )
     _write_eval_metrics(session, scores)
     return scores
 

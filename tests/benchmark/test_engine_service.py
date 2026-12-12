@@ -160,8 +160,8 @@ class _StubEngine:
     def close_agent_endpoints(self, handle):
         self.calls.append(("close_agent_endpoints", handle))
 
-    def score(self, handle, *, infra_evidence=False):
-        self.calls.append(("score", handle, infra_evidence))
+    def score(self, handle, *, infra_evidence=False, release=None):
+        self.calls.append(("score", handle, infra_evidence, release))
         return SCORES
 
     def stop_trial(self, handle, *, status="finished"):
@@ -200,7 +200,7 @@ def test_client_drives_every_operation_over_http() -> None:
         assert client.begin(HANDLE) == TASK
         assert client.agent_endpoints(HANDLE, GATEWAY) == ENDPOINTS
         client.close_agent_endpoints(HANDLE)
-        assert client.score(HANDLE, infra_evidence=True) == SCORES
+        assert client.score(HANDLE, infra_evidence=True, release="0.2.0") == SCORES
         client.stop_trial(HANDLE, status="aborted")
 
         with pytest.raises(FileNotFoundError):
@@ -218,7 +218,7 @@ def test_client_drives_every_operation_over_http() -> None:
     # The release's access policy reaches the engine that runs the gateway.
     assert ("agent_endpoints", HANDLE, GATEWAY) in engine.calls
     assert ("close_agent_endpoints", HANDLE) in engine.calls
-    assert ("score", HANDLE, True) in engine.calls
+    assert ("score", HANDLE, True, "0.2.0") in engine.calls
     assert ("stop_trial", HANDLE, "aborted") in engine.calls
 
 
