@@ -24,7 +24,8 @@ concurrency:
 jobs:
   admission:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, nika-audit]
+    # Audit runners register only the nika-audit label (docs/development/testing.md).
+    runs-on: nika-audit
     timeout-minutes: 1440
     env:
       ADMISSION_DIR: /workspace/nika-admission/${{ github.run_id }}-${{ github.run_attempt }}
@@ -51,22 +52,43 @@ jobs:
           fi
           [[ "$candidate" =~ ^benchmark/(releases|candidates)/[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
           [[ -f "$candidate/dev.yaml" && -f "$candidate/test.yaml" ]]
+          # A published release whose manifest pins a benchmark engine runs its
+          # tasks on that engine, not on this checkout, so admission does not
+          # apply. Candidates are always admitted.
+          engine=$(uv run python -c '
+          import sys, yaml
+          from pathlib import Path
+          manifest = Path(sys.argv[1]) / "RELEASE.yaml"
+          data = yaml.safe_load(manifest.read_text()) if manifest.is_file() else None
+          engine = (data or {}).get("engine")
+          print((engine.get("tag") or "declared") if isinstance(engine, dict) else "")
+          ' "$candidate")
+          if [[ "$candidate" == benchmark/releases/* && -n "$engine" ]]; then
+            message="$candidate pins benchmark engine $engine, so admission does not apply. Verify the release on its engine as docs/development/testing.md (Verify benchmark engines) describes."
+            echo "::notice title=Release admission skipped::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            echo "ADMISSION_SKIP=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
           echo "CANDIDATE=$candidate" >> "$GITHUB_ENV"
           echo "NIKA_ADMISSION_RESULTS_DIR=$ADMISSION_DIR/live" >> "$GITHUB_ENV"
           echo "NIKA_RESULT_DIR=$ADMISSION_DIR/sessions" >> "$GITHUB_ENV"
           echo "NIKA_STATE_DIR=$ADMISSION_DIR/state" >> "$GITHUB_ENV"
       - name: Verify stored configurations and static contracts
+        if: env.ADMISSION_SKIP != 'true'
         run: |
           docker pull "$(uv run python -c 'from nika.validation.netkat.verifier import KATCH_IMAGE; print(KATCH_IMAGE)')" > "$ADMISSION_DIR/katch.log" 2>&1
           uv run --extra batfish --extra netlab python -m scripts.release_admission.static_gate \
             --cases-file "$CANDIDATE/dev.yaml" --cases-file "$CANDIDATE/test.yaml" \
             --output "$ADMISSION_DIR/static" > "$ADMISSION_DIR/static.log" 2>&1
       - name: Run live admission
+        if: env.ADMISSION_SKIP != 'true'
         run: |
           uv run --extra batfish python -m scripts.release_admission.matrix \
             --cases-file "$CANDIDATE/dev.yaml" --cases-file "$CANDIDATE/test.yaml" \
             --static "$ADMISSION_DIR/static/static.json" --output "$ADMISSION_DIR/admission.json" > "$ADMISSION_DIR/live.log" 2>&1
       - name: Validate receipt and freeze candidate
+        if: env.ADMISSION_SKIP != 'true'
         run: |
           uv run python - > "$ADMISSION_DIR/freeze.log" 2>&1 <<'PY'
           import os
@@ -90,7 +112,7 @@ jobs:
           (root / "failure.json").write_text(json.dumps({"verdict":"fail","logs_sha256":logs}))
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: always() && env.ADMISSION_SKIP != 'true'
         with:
           name: release-admission
           path: |

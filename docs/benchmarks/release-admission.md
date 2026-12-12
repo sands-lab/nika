@@ -2,6 +2,8 @@
 
 Before freezing a benchmark release, check that each candidate task starts healthy and that any injected failure produces a lasting, observable symptom. Release admission checks stored configurations and runs tasks in real NIKA environments to produce the [admission receipt](../../GLOSSARY.md#benchmarks) required by `nika benchmark freeze`.
 
+Admission applies to candidates and to releases that the installed NIKA runs itself. A release under `benchmark/releases/` whose `RELEASE.yaml` pins a benchmark engine runs its tasks on that engine instead, so the [Release admission workflow](../../.github/workflows/release-admission.yml) skips it: the run reports a notice, freezes nothing, and uploads no artifact. To verify such a release, run its tasks on the pinned engine as [Verify benchmark engines](../development/testing.md#verify-benchmark-engines) describes.
+
 ## Prepare the host
 
 Install [NIKA](../operations/installation.md) with Docker and the [backends and images](../operations/network-scenarios.md#backend-requirements) for the selected environments. Run the checks from the root of a clean checkout. For diagnostic runs only, `--allow-dirty` lets the matrix collect measurements with local changes.
