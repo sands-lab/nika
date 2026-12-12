@@ -283,7 +283,7 @@ For other targets, substitute the receiving repository and branch in the fetch c
 
 To check the frontend/engine boundary, run [`test_engine_container_e2e.py`](../../tests/benchmark/test_engine_container_e2e.py). It runs an oracle through the normal release workflow and checks the outcome, ground truth, diagnosis score, tool-call errors, and failure presence at `post_inject`, `during_agent`, and `before_cleanup`. It also checks engine provenance and verifies removal of the session's owned containers and runtime resources. A passing process exit code alone is insufficient.
 
-When the planner selects engine runtimes, PR CI builds the engine from the tested commit and runs those runtimes; pushes run all of them. Separately, when the planner selects the published-engine checks, CI runs one selected Kathará task for each published release that has a release tag and declares an engine, against that pinned engine, unlike the all-task Nightly verification below; the discovery step in [`ci.yml`](../../.github/workflows/ci.yml) selects each task.
+When the planner selects engine runtimes, PR CI builds the engine from the tested commit and runs those runtimes; pushes run all of them. Separately, when the planner selects the published-engine checks, CI runs one task from the Test split of each release whose manifest pins an engine, on that pinned engine. The test lists the split's tasks from the engine and runs the first light-lab task with a failure, by task ID, so the check also covers a release whose environments this checkout no longer has. The pin can name a commit, so CI checks a release before it is tagged; discovery fails when the pinned commit is not in the clone.
 
 Nightly selects the latest benchmark release by version and runs every task in its dev and test splits. It builds the current engine once and reuses the release verification workflow. Eight amd64 shards run on at most eight separate runners, with one trial at a time per runner. Nightly compares each engine trial with an in-process oracle trial. The other Nightly suites retain artifact verification depth; neither suite asserts failure recovery.
 
@@ -294,7 +294,7 @@ NIKA_CI_ENGINE_PINNED=1 \
   uv run pytest tests/benchmark/test_engine_container_e2e.py -q -ra
 ```
 
-The test defaults to one `dc_clos` task from release 0.2.0's test split. Set `NIKA_CI_ENGINE_RELEASE`, `NIKA_CI_ENGINE_SPLIT`, and `NIKA_CI_ENGINE_TASK_ID` to select another task. Without `NIKA_CI_ENGINE_PINNED=1`, the test prepares a release using the current commit's engine. Set `NIKA_CI_ENGINE_COMPARE=1` to run the same task in process and compare scores.
+The test defaults to one `dc_clos` task from release 0.2.0's test split. Set `NIKA_CI_ENGINE_RELEASE`, `NIKA_CI_ENGINE_SPLIT`, and `NIKA_CI_ENGINE_TASK_ID` to select another task. `NIKA_CI_ENGINE_TASK_ID=light` runs the task the published-engine check selects, and `all` runs every task. Without `NIKA_CI_ENGINE_PINNED=1`, the test prepares a release using the current commit's engine. Set `NIKA_CI_ENGINE_COMPARE=1` to run the same task in process and compare scores.
 
 For all tasks in both release splits, dispatch [Release engine verification](../../.github/workflows/release-engine-verify.yml) from the branch whose frontend you want to test:
 

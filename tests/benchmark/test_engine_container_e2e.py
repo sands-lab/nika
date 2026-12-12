@@ -40,6 +40,25 @@ pytestmark = [
 TASK = "dc_clos__receiver_resource_c__ha2be5b357067"
 
 
+def _light_task(tasks: list[TaskInfo], where: str) -> TaskInfo:
+    """Return the first light-lab task with a failure, by task ID.
+
+    The engine lists a release's tasks, so this works for releases whose
+    environments the installed NIKA no longer carries.
+    """
+    candidates = sorted(
+        (
+            t
+            for t in tasks
+            if t.resource_class == "light" and set(t.faults) - {"healthy"}
+        ),
+        key=lambda t: t.task_id,
+    )
+    if not candidates:
+        raise ValueError(f"No light task with a failure in {where}")
+    return candidates[0]
+
+
 def _engine_cases() -> list:
     selected = os.environ.get("NIKA_CI_ENGINE_TASK_ID", TASK).strip()
     cases = []
@@ -47,7 +66,7 @@ def _engine_cases() -> list:
     splits = [
         s.strip() for s in os.environ.get("NIKA_CI_ENGINE_SPLIT", "test").split(",")
     ]
-    if selected == "all":
+    if selected in ("all", "light"):
         with (
             tempfile.TemporaryDirectory() as tmp,
             pytest.MonkeyPatch.context() as patch,
@@ -60,9 +79,12 @@ def _engine_cases() -> list:
         ):
             for split in splits:
                 release = load_release(release_ref, split=split, read_tasks=False)
+                tasks = pinned_release_tasks(release).tasks
+                if selected == "light":
+                    tasks = [_light_task(tasks, f"{release_ref} {split}")]
                 cases.extend(
                     pytest.param(split, task, id=f"{split}-{task.task_id}")
-                    for task in pinned_release_tasks(release).tasks
+                    for task in tasks
                 )
     else:
         cases = [

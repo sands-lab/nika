@@ -367,7 +367,7 @@ jobs:
           python-version-file: .python-version
       - name: Install (labs)
         run: uv sync --group labs --group dev
-      - name: Select one task from each tagged release with an engine
+      - name: List the releases that pin an engine
         id: releases
         run: |
           uv run python - <<'PYTHON'
@@ -375,26 +375,22 @@ jobs:
           import os
           import subprocess
           from nika.workflows.benchmark.release import list_releases, load_release
-          from nika.workflows.benchmark.trials import task_id_for_row
 
+          # The pinned engine owns a release's tasks; the job lists them from it.
           entries = []
           for version in list_releases():
-              tagged = subprocess.run(
-                  ["git", "rev-parse", "--verify", f"refs/tags/v{version}"],
+              release = load_release(version, split="test", read_tasks=False)
+              engine = release.manifest.get("engine")
+              if not engine:
+                  continue
+              # engine.tag names a release tag or, before tagging, a commit on release/<version>.
+              ref = str(engine["tag"])
+              if subprocess.run(
+                  ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
                   capture_output=True,
-              ).returncode == 0
-              if not tagged:
-                  continue
-              release = load_release(version, split="test")
-              if not release.manifest.get("engine"):
-                  continue
-              candidates = [row for row in release.cases
-                            if row["scenario"] == "dc_clos"
-                            and row.get("topo_size") in {"s", "m"}
-                            and row.get("backend", "kathara") == "kathara"]
-              if not candidates:
-                  raise ValueError(f"No Kathara compatibility task for {version}")
-              entries.append({"release": version, "task": task_id_for_row(candidates[0])})
+              ).returncode != 0:
+                  raise ValueError(f"Release {version} pins engine {ref!r}, which is not in this clone")
+              entries.append({"release": version})
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"matrix={json.dumps({'include': entries})}\n")
               output.write(f"count={len(entries)}\n")
@@ -427,7 +423,7 @@ jobs:
           NIKA_CI_ENGINE_RELEASE: ${{ matrix.release }}
           NIKA_CI_ENGINE_PINNED: "1"
           NIKA_CI_ENGINE_SPLIT: test
-          NIKA_CI_ENGINE_TASK_ID: ${{ matrix.task }}
+          NIKA_CI_ENGINE_TASK_ID: light
         run: uv run pytest tests/benchmark/test_engine_container_e2e.py -q -ra
 
   ci-ok:
