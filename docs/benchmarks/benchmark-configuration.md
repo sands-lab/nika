@@ -4547,7 +4547,7 @@ Candidate generation does not select cases or create release splits. Frozen rele
 
 ### Prepare Dev and Test splits
 
-Before [freezing a release](../operations/cli-reference.md#nika-benchmark), use the same failure set in Dev and Test and keep task definitions disjoint. Multi-fault tasks contribute each individual failure to the failure-set comparison. Network isolation depends on the environment:
+Before [freezing a release](../operations/cli-reference.md#nika-benchmark), both Dev and Test must cover every benchmark-eligible failure (every registered failure with a compatible environment) as well as all required environment families (`campus`, `dc_clos`, `enterprise_branch`, `isp`, `sdn`, `p4`, `kubernetes`, `llm_serving`, `srl_clos`), topology scales (`s`, `m`, `l`, `fixed`), and emulation backends (`kathara`, `containerlab`). Dev must include healthy tasks, and healthy tasks must make up 10–20% of Test after excluding vendor twins. Use the same failure set in Dev and Test and keep task definitions disjoint. Multi-fault tasks contribute each individual failure to the failure-set comparison. Network isolation depends on the environment:
 
 | Environment | Required separation between Dev and Test |
 | --- | --- |
