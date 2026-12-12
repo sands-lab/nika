@@ -149,3 +149,46 @@ def test_sonic_experiments_reject_unbound_capabilities(tmp_path):
         validate_scenario_design(srl, tmp_path)
     with pytest.raises(ValueError, match="no routing model"):
         ContainerlabMin3Clos(device_profile="sonic", routing_parameters={})
+
+
+@pytest.mark.parametrize("mode", ["none", "ibgp_rr"])
+def test_sonic_isis_controls_edit_the_deployed_frr_before_projection(mode):
+    from nika.workflows.validation.benchmark_routing import (
+        build_benchmark_isp_experiment,
+    )
+
+    spec = build_benchmark_isp_experiment(
+        dict(
+            scenario="isp_abilene",
+            supported=True,
+            benchmark_cases=[],
+            deployment=dict(
+                backend="containerlab",
+                device_profile="sonic",
+                igp="isis",
+                bgp_mode=mode,
+            ),
+        )
+    )
+    routers = _isp("isis", mode).sonic_routers
+    assert len(spec.counterexamples) == (2 if mode == "ibgp_rr" else 1)
+    for control in spec.counterexamples:
+        assert routers[control.node].frr_conf.count(control.old) == 1
+
+
+def test_sonic_clos_uses_the_declared_uplink_and_fabric_requirements():
+    from nika.workflows.validation.clos import build_routing_clos_experiment
+    from nika.net_env.net_env_pool import get_net_env_instance
+
+    spec = build_routing_clos_experiment(device_profile="sonic")
+    assert spec.routing_model == "sonic"
+    assert spec.healthy == build_routing_clos_experiment().healthy
+    env = get_net_env_instance(
+        spec.scenario,
+        topo_size=spec.topo_size,
+        **spec.deployment.model_dump(exclude_none=True),
+    )
+    (incident,) = spec.incidents
+    endpoint = f"{incident.host_name}:{incident.intf_name}"
+    (link,) = [link for link in env.get_lab_spec().links if endpoint in link.endpoints]
+    assert "spine_1:eth1" in link.endpoints

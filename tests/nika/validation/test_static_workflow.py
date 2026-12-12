@@ -78,3 +78,21 @@ def test_supported_environment_uses_internal_batfish_defaults(
     assert verifier_calls == [("127.0.0.1", 9996)]
     assert reports["batfish"].status == "passed"
     assert (tmp_path / "batfish-validation.json").is_file()
+
+
+def test_committed_isp_snapshot_preserves_passive_interfaces_and_rov(tmp_path):
+    from nika.problems.rca.inventory import load_offline_net_env
+    from nika.workflows.validation.static import _batfish_snapshot_builder
+
+    env = load_offline_net_env("isp_abilene_ebgp_rpki")
+    snapshot = _batfish_snapshot_builder(env, env.get_validation_contract())(tmp_path)
+    assert snapshot.metadata["rpki_model"]
+    for name, config in env.deployment_configs.items():
+        rendered = (snapshot.path / "configs" / f"{name}.cfg").read_text()
+        assert "ip ospf passive" not in rendered
+        assert "address-family ipv4\n" not in rendered
+        if "ip ospf passive" in config:
+            assert "passive-interface " in rendered
+        if "match rpki invalid" in config:
+            assert "match rpki invalid" not in rendered
+            assert "match as-path NIKA-ROV-" in rendered

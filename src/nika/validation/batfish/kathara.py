@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from ipaddress import IPv4Interface
 from nika.validation.base import ValidationSnapshot
+from nika.validation.batfish.rpki import RPKI_MODEL, project_router_rpki
 from nika.validation.batfish.snapshot import (
     normalize_frr_for_batfish,
     prepare_snapshot,
@@ -223,8 +224,6 @@ def build_kathara_snapshot(
             if name in design_analyzed
             else machine.fs.readtext("etc/frr/frr.conf")
         )
-        from nika.validation.batfish.rpki import project_router_rpki
-
         config = project_router_rpki(env, name, config)
         if routing_model == "linux-static":
             if configs is not None:
@@ -277,13 +276,7 @@ def build_kathara_snapshot(
                 if native
                 else {}
             ),
-            **(
-                {
-                    "rpki_model": "RFC 6811 under the Routinator SLURM assertions; synchronized RTR and AS_SEQUENCE paths assumed; runtime checks cache and actual route admission"
-                }
-                if getattr(env, "rpki", False)
-                else {}
-            ),
+            **({"rpki_model": RPKI_MODEL} if getattr(env, "rpki", False) else {}),
             "scope": "Linux default-table connected/static router endpoints"
             if routing_model == "linux-static"
             else "FRR L3 interfaces with declared static endpoints and untagged bridge LANs; no ARP, DHCP or tunnel model"

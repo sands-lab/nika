@@ -349,7 +349,7 @@ def test_ospf_ecmp_completes_equal_cost_paths_of_different_lengths(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("profile", ["iosxr", "routeros"])
+@pytest.mark.parametrize("profile", ["iosxr", "routeros", "sonic"])
 def test_shared_clos_router_profiles_preserve_original_packet_requirements(
     profile, tmp_path, netcomplete_image, batfish_verifier
 ):
@@ -360,3 +360,42 @@ def test_shared_clos_router_profiles_preserve_original_packet_requirements(
         spec, tmp_path, image=netcomplete_image, batfish_verifier=batfish_verifier
     )
     assert_scenario_acceptance(spec, result, tmp_path, runtime=False)
+
+
+@pytest.mark.contract
+def test_fabric_completion_maps_both_ends_of_every_export(monkeypatch, tmp_path):
+    from nika.net_env.synthesis import completion
+    from nika.workflows.validation.clos import build_routing_clos_experiment
+
+    spec = build_routing_clos_experiment("l")
+    env = get_net_env_instance(spec.scenario, topo_size="l")
+
+    def solve(payload, *args, **kwargs):
+        (traffic,) = payload["traffic"]
+        origin = traffic["origin"]
+        return [
+            dict(
+                node=node,
+                peer=peer,
+                prefix=traffic["prefix"],
+                permit=node == origin or (node in env.model.spines and peer != origin),
+            )
+            for a, b in payload["links"]
+            for node, peer in ((a, b), (b, a))
+        ]
+
+    monkeypatch.setattr(completion, "run_netcomplete", solve)
+    params = completion.complete_routing(spec, env, tmp_path, image="unused")
+    peers = {
+        (a.local_node, a.remote_address): a.remote_node
+        for i in spec.healthy.intents
+        if (a := i.adjacency)
+    }
+    assert len(params.bgp_exports) == len(peers)
+    for export in params.bgp_exports:
+        peer = peers[export.node, export.neighbor]
+        assert {term.prefix: term.permit for term in export.terms} == {
+            prefix: export.node == origin
+            or (export.node in env.model.spines and peer != origin)
+            for prefix, origin in spec.completion.origins.items()
+        }

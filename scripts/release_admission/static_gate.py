@@ -182,8 +182,12 @@ def committed_checks(env, row, directory):
             raise ValueError(
                 f"Committed configuration failed validation: {impact['violations']}"
             )
-        if exclusions:
-            reasons["static_scope"] = "; ".join(sorted(set(exclusions.values())))[:320]
+        scope = set(exclusions.values())
+        snapshot = report.metadata.get("snapshot", {})
+        if snapshot.get("unmodeled_protocols"):
+            scope.add(snapshot["scope"])
+        if scope:
+            reasons["static_scope"] = "; ".join(sorted(scope))[:320]
     return reasons, bool(reports), bool(contract and contract.intents)
 
 

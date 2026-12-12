@@ -2,7 +2,7 @@
 
 Batfish reads one ``sonic_configs/<router>/`` folder per SONiC router, with the
 ``config_db.json`` that holds ports and addresses and the ``frr.conf`` that
-holds routing. NIKA writes the exact files it deploys.
+holds routing. NIKA normalizes equivalent FRR shorthand for the parser.
 
 The pinned Batfish FRR model has no IS-IS. A design whose only IGP is IS-IS is
 therefore analyzed through the restricted IOS XR projection that Kathara FRR
@@ -25,6 +25,7 @@ from nika.validation.base import ValidationSnapshot
 from nika.validation.batfish.snapshot import (
     SNAPSHOT_METADATA_FILENAME,
     _edge,
+    normalize_frr_for_batfish,
     prepare_snapshot,
 )
 
@@ -142,7 +143,9 @@ def build_sonic_snapshot(
             folder = snapshot_root / "sonic_configs" / name
             folder.mkdir(parents=True)
             _write_json(folder / "config_db.json", db)
-            (folder / "frr.conf").write_text(router.frr_conf, encoding="utf-8")
+            (folder / "frr.conf").write_text(
+                normalize_frr_for_batfish(router.frr_conf), encoding="utf-8"
+            )
 
         def router_iface(node: str, port: str) -> str:
             return port

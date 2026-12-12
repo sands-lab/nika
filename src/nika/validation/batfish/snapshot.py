@@ -11,6 +11,7 @@ from nika.net_env.isp.igp.ifaces import plan_iface_name
 from nika.net_env.isp.igp.plan import IspPlan
 from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
 from nika.validation.base import ValidationSnapshot
+from nika.validation.batfish.rpki import RPKI_MODEL, project_router_rpki
 
 SNAPSHOT_DIRNAME = "batfish-snapshot"
 SNAPSHOT_METADATA_FILENAME = "batfish-snapshot-metadata.json"
@@ -32,8 +33,9 @@ def build_isp_snapshot(
     plan: IspPlan,
     traffic: IspTrafficAttachment,
     deployment_configs: dict[str, str],
+    rpki_env=None,
 ) -> ValidationSnapshot:
-    """Build a Batfish snapshot from the exact FRR deployment config strings."""
+    """Build a Batfish snapshot from deployed FRR, projecting RPKI with the supplied lab assertions."""
     snapshot_root = prepare_snapshot(root)
     configs_dir = snapshot_root / "configs"
     hosts_dir = snapshot_root / "hosts"
@@ -50,7 +52,7 @@ def build_isp_snapshot(
         )
 
     for device in sorted(deployment_configs):
-        content = deployment_configs[device]
+        content = project_router_rpki(rpki_env, device, deployment_configs[device])
         snapshot_content = _cumulus_frr_snapshot(device, "frr version 10.5\n" + content)
         (configs_dir / f"{device}.cfg").write_text(snapshot_content, encoding="utf-8")
 
@@ -92,6 +94,8 @@ def build_isp_snapshot(
         "layer1_edge_count": len(edges),
         "snapshot_config_format": "CUMULUS_CONCATENATED",
     }
+    if getattr(rpki_env, "rpki", False):
+        metadata["rpki_model"] = RPKI_MODEL
     _write_json(Path(root) / SNAPSHOT_METADATA_FILENAME, metadata)
     return ValidationSnapshot(
         snapshot_id=snapshot_id,
@@ -102,6 +106,19 @@ def build_isp_snapshot(
 
 def normalize_frr_for_batfish(config: str) -> str:
     """Rewrite equivalent FRR statements into the forms Batfish parses."""
+    # Batfish resolves BGP next hops recursively. Only translate FRR's
+    # opt-in when the policy explicitly targets a local discard route.
+    from nika.net_env.isp.bgp.frr import RTBH_NEXT_HOP_RESOLUTION
+
+    if RTBH_NEXT_HOP_RESOLUTION in config or "set ip next-hop " in config:
+        targets = set(re.findall(r"^ +set ip next-hop ([0-9.]+)$", config, re.M))
+        discards = set(re.findall(r"^ip route ([0-9.]+)/32 Null0$", config, re.M))
+        command = f"\n{RTBH_NEXT_HOP_RESOLUTION}\n"
+        if targets & discards and command not in config:
+            raise ValueError("A discard next hop requires recursive eBGP resolution")
+        if command in config and (not targets or not targets <= discards):
+            raise ValueError("Recursive eBGP next hops require explicit discard routes")
+        config = config.replace(command, "\n")
     # FRR accepts ``address-family ipv4`` as ``address-family ipv4 unicast``.
     config = re.sub(
         r"^( +)address-family ipv4$",

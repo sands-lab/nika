@@ -1567,7 +1567,8 @@ def build_benchmark_isp_experiment(
         recover_native = ("configure terminal", *context, *recovery, "end")
     # Static controls mutate the configuration Batfish analyzes: the deployed
     # FRR or IOS XR text, or the design rendered by netlab for other platforms.
-    if analysis_device(env.device_profile, plan.igp) == "iosxr":
+    # SONiC edits apply to FRR before the snapshot projects IS-IS to XR.
+    if not sonic and analysis_device(env.device_profile, plan.igp) == "iosxr":
         old_announcement, static_replacement, role_static = _iosxr_static_controls(
             env, plan, healthy, frr_static[0]
         )

@@ -55,12 +55,25 @@ ACCEPTED_PARSE_WARNINGS = (
 )
 
 
-def unaccepted_parse_warnings(warnings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def unaccepted_parse_warnings(
+    warnings: list[dict[str, Any]], *, unmodeled_protocols=()
+) -> list[dict[str, Any]]:
     """Return parse warnings that may change the modeled routing."""
+    # Mixed SONiC snapshots explicitly exclude IS-IS. Only its standalone
+    # commands are outside the model. Redistribution still affects OSPF/BGP.
     return [
         w
         for w in warnings
-        if not any(
+        if not (
+            "isis" in unmodeled_protocols
+            and re.fullmatch(r"sonic_configs/[^/]+/frr\.conf", str(w.get("Filename")))
+            and re.fullmatch(
+                r"(?:ip |ipv6 )?router isis default|isis (?:passive|network point-to-point)|"
+                r"net [0-9a-fA-F]{2}(?:\.[0-9a-fA-F]{4}){4}\.00|is-type level-2-only|metric-style wide",
+                str(w.get("Text")).strip(),
+            )
+        )
+        and not any(
             w.get("Comment") == pattern
             or re.fullmatch(pattern, str(w.get("Text") or "").strip())
             for pattern, _ in ACCEPTED_PARSE_WARNINGS
@@ -280,7 +293,12 @@ class BatfishClient:
             ]
             invalid = bad + wrong_format
             warnings = _records(self._session.q.parseWarning().answer(snapshot).frame())
-            dropped = unaccepted_parse_warnings(warnings)
+            dropped = unaccepted_parse_warnings(
+                warnings,
+                unmodeled_protocols=self._snapshot_metadata.get(
+                    "unmodeled_protocols", ()
+                ),
+            )
             checks.append(
                 ValidationSanityResult(
                     check="configuration_parse",
