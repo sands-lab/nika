@@ -3,7 +3,7 @@ title: IPv4 conversation rows disappear from capture summaries
 class: harness_defect
 severity: warn
 status: fixed
-fixed_in: 861fe419
+fixed_in: 1869faca1
 summary: The conv,ip table has no transport-port columns and can print byte units. Parse the total frame and byte columns, and request numeric addresses.
 guideline: Require the cited tool evidence and reviewed provider. Do not infer impact from empty output alone.
 scope: {}

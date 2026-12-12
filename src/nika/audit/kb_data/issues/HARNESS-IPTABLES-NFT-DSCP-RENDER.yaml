@@ -3,8 +3,8 @@ title: iptables-nft cannot render the installed DSCP mangle rule
 class: harness_defect
 severity: warn
 status: fixed
-fixed_in: b40028ba
-summary: iptables -t mangle -S fails to render the nft DSCP rule with unknown payload offset. Source installs the DSCP rewrite using native nft syntax in the mangle table. This establishes an inspection incompatibility, not failed injection.
+fixed_in: 6cfa188f8
+summary: iptables -t mangle -S fails to render the nft DSCP rule with unknown payload offset. The DSCP rewrite now uses a separate nft qos table so iptables can inspect mangle. This establishes an inspection incompatibility, not failed injection.
 guideline: Require the rendering error after iptables mangle inspection in enterprise_branch. Native nft output still shows the installed rule.
 scope:
   scenarios:

@@ -2,7 +2,8 @@ id: HARNESS-PCAP-IP-CONVERSATIONS-EMPTY
 title: IPv4 capture summaries discard native conversation rows
 class: harness_defect
 severity: warn
-status: open
+status: fixed
+fixed_in: 1869faca1
 summary: A summary view reports positive IPv4 frame counts and endpoints but no conversations.
   Its parser treats the native IPv4 '<->' table as an address-and-port table, then tries to
   parse the bytes unit as an integer and drops every row.
@@ -53,3 +54,4 @@ evidence:
   Returned frame counts agree; byte values preserve native SI rounding.
   Protocol counts, version fields and the empty-filter control still pass.
   Zero owned machines, links and state sessions remain.
+- 'The IPv4 conversation parser reads numeric addresses and scales the total byte count by its printed unit.'

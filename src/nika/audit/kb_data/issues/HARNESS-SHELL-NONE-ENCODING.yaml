@@ -3,8 +3,8 @@ title: Shell output decoding fails because its encoding argument is None
 class: harness_defect
 severity: warn
 status: fixed
-fixed_in: b40028ba
-summary: Ordinary exec_shell commands return an internal decode encoding=None error. Kathara decoded the output of every failed command with the encoding chardet guessed, which is None for short or binary output, and NIKA reported the resulting exception instead of the command output.
+fixed_in: 6cfa188f8
+summary: Ordinary exec_shell commands return an internal decode encoding=None error. Kathara decoded the output of every failed command with the encoding chardet guessed, which is None for short or binary output, and NIKA reported the resulting exception instead of the command output. The adapter now preserves failed command output without guessing its encoding.
 guideline: Require the internal failure in tool output from the producing shell call.
 detect:
 - kind: text

@@ -3,7 +3,8 @@ title: RouterOS flow export starts without a target
 class: harness_defect
 role: lead
 severity: block
-status: open
+status: fixed
+fixed_in: 91ee29ea9
 summary: RouterOS telemetry setup emits an extra opening brace in its target-creation block. Traffic-flow becomes enabled but no export target exists, and readiness accepts that enabled flag. Healthy and injected tools report supported routers with null record times and empty flow records or load.
 guideline: Require declared NetFlow, active traffic and repeated collector observations after the documented export delay. Read native target count and exporter state through the gateway. Zero targets are valid when NetFlow was not requested. Distinguish unsupported nodes and ordinary export lag from a missing destination. Verify actual records reach the collector after a repair, and retain a zero-target negative readiness control.
 scope:
@@ -32,3 +33,4 @@ evidence:
 - Frozen Nobel-US RouterOS healthy and injected flow_coverage results list supported exporters with null newest_record/last_update; flow_records and flow_current_load return empty rows despite the declared workload.
 - The native before-fix control accepts telemetry startup, then each of its six RouterOS target-count queries returns 0. The frozen Seattle native log separately records the setup syntax error. The emitted target block has two opening braces and one closing brace.
 - "Native repaired regression passes across healthy, injected and recovered states: six exporters have targets and received records; local and remote command-copy reads are empty, native BGP events remain visible, and a fresh recovery event reaches syslog. Owned session and runtime resources are gone."
+- 'RouterOS setup uses a single opening brace for target creation. Readiness requires enabled export and a positive target count.'

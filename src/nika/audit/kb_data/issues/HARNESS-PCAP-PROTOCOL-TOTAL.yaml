@@ -3,7 +3,8 @@ title: Protocol capture pages report totals from unrelated protocols
 class: harness_defect
 role: known
 severity: warn
-status: open
+status: fixed
+fixed_in: 7a4563a47
 summary: >-
   The protocol view filters the returned packets by protocol but counts
   total_available without that protocol filter. A capture with only TCP
@@ -33,3 +34,4 @@ evidence:
 - >-
   Native MCP protocol and filtered packet pages agree: TCP total 12 with a one-packet truncated page; DNS total zero, and a contradictory display-filter total zero with an empty non-truncated page.
   The native session closed successfully.
+- 'The protocol view counts the filtered packets before slicing the requested page.'

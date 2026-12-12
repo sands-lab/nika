@@ -3,7 +3,7 @@ title: Capture metadata stores a root warning as the tshark version
 class: harness_defect
 severity: warn
 status: fixed
-fixed_in: 861fe419
+fixed_in: 1869faca1
 summary: The node version provider merged stderr before taking its first line. It now reads the version from stdout.
 guideline: Require the cited tool evidence and reviewed provider. Do not infer impact from empty output alone.
 scope: {}

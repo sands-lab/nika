@@ -2,9 +2,10 @@ id: HARNESS-INT-QUERY-RAW-TRANSFER
 title: A bounded INT query transfers the whole retained raw window
 class: harness_defect
 severity: warn
-status: open
-summary: The INT API reads up to100000 raw JSON reports from the collector before applying filters and pagination. A valid delivery query with limit1000 times out while transferring that raw window rather than returning its bounded result.
-guideline: Require a valid INT call and the producing collector timeout signature, then verify the raw-transfer mechanism in its pinned source. Preserve the same retained100000-row tail, trace collapse before filtering, delivery grace, filters and paging. A timeout alone does not prove this mechanism.
+status: fixed
+fixed_in: a3f27b3c2
+summary: The INT API transferred up to 100000 raw reports before filtering and pagination. A delivery query for 1000 results timed out during that transfer.
+guideline: Require a valid INT call and the producing collector timeout signature, then verify the raw-transfer mechanism in its pinned source. A timeout alone does not prove this mechanism.
 scope:
   scenarios:
   - p4_dc_gateway
@@ -26,3 +27,4 @@ provenance:
 evidence:
 - 'Case c4c7ea9ee1 calls143/147: limit1000 delivery query fails checked_exec collector tail -n100000 at20s; call146 times out and later transport errors remain recorded. Nativee7b80479+91950118 returns bounded healthy/fault/recovery deliveries through the same MCP API; subprocess regressions check retained window, trace merging, limits and failed-observation handling.'
 - 'Fresh native91950118 normal P4/s: observed768 every phase; healthy/recovery missing0, injected and repeated injected missing14. All probes complete, no tool errors, owned sessions/containers/networks absent. Original large images require integration/rebuild.'
+- 'The collector filters and pages results before transfer. The delivery view added in #440 reads retained path counts.'
