@@ -229,20 +229,6 @@ def _shutdown_manager(
             clear_sessions()
 
 
-def resolve_session_backend(scenario_name: str) -> str | None:
-    if not scenario_name:
-        return None
-    try:
-        from nika.net_env.isp.profiles import DEFAULT_BACKEND_FOR_ISP
-        from nika.net_env.net_env_pool import resolve_scenario_backend
-
-        return resolve_scenario_backend(
-            scenario_name, default_when_ambiguous=DEFAULT_BACKEND_FOR_ISP
-        )
-    except ValueError:
-        return None
-
-
 @contextmanager
 def mcp_gateway_for_session(
     session_id: str,
@@ -268,18 +254,21 @@ def mcp_gateway_for_session(
     bind_host = host
     if sandbox and bind_host is None:
         bind_host = SANDBOX_GATEWAY_BIND_HOST
-    resolved_backend = backend or resolve_session_backend(scenario_name)
+    from nika.runtime.factory import resolve_backend
+    from nika.utils.session_store import SessionStore
+
+    row = SessionStore().get_session(session_id)
+    # Mount the servers of the backend the session deployed, which
+    # load_session_mcp_config lists, even for scenarios that run on either.
+    resolved_backend = backend or resolve_backend(row)
     manager = start_gateway(host=bind_host, port=port, backend=resolved_backend)
     registered = False
     try:
         if sandbox:
             set_gateway_agent_url(manager, agent_host=sandbox_agent_host)
-        from nika.utils.session_store import SessionStore
-
         from nika.run_config.loader import get_run_config
 
         access = access or configured_access()
-        row = SessionStore().get_session(session_id)
         node_roles, collector_nodes, native_cli_nodes = session_node_access(row)
         snapshot = policy_snapshot(
             role=access.role, policy=access.policy, node_roles=node_roles

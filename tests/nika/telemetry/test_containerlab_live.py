@@ -96,7 +96,8 @@ class TestDCClosTelemetryYamlLive(IntegrationTestCase):
             assert netflow_versions["leaf_1"].startswith("srl-")
             assert prom_versions["leaf_1"].startswith("srl-")
             assert "client_1_1" not in netflow_versions
-            assert "client_1_1" not in prom_versions
+            # Rack hosts declare node_metrics, so they export node metrics.
+            assert "client_1_1" in prom_versions
 
             runtime.exec(
                 "client_1_1",
