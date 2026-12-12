@@ -3,7 +3,7 @@ title: RTBH verifier accepts an inactive discard-next-hop route
 class: harness_defect
 severity: warn
 status: fixed
-fixed_in: 402e5dee
+fixed_in: d541e989b
 summary: The verifier accepted next-hop substrings in inactive FRR output. FRR installs single-hop eBGP routes only through a connected next hop, so the RTBH discard next hop stayed inactive and the provider withdrew the target route instead of installing a blackhole. The provider now disables the eBGP connected check so the discard next hop resolves to Null0, and the verifier requires a kernel blackhole route for the target prefix.
 guideline: Require the inactive target route, kernel lookup failure, and exact reviewed verifier source. Inspect the trial validity events before claiming the run accepted a realized blackhole.
 scope:

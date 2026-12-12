@@ -3,7 +3,8 @@ title: NAT occupancy evidence is incomplete after tool output limits
 class: harness_defect
 role: lead
 severity: warn
-status: open
+status: fixed
+fixed_in: e43f998da
 summary: The SNAT reference counted translated ports from ordinary conntrack rows. The device byte limit
   or gateway clipping could discard rows and make the occupancy predicate fail although the live pool
   was exhausted. A restored FRR case failed its first evidence round after three clipped responses; its
@@ -59,3 +60,4 @@ evidence:
 - The process regression supplies late mappings beyond 64 KiB and checks that the complete 40000-40063
   range reaches the gateway display prefix. Missing and duplicate bindings remain covered by the occupancy
   tests.
+- 'The FRR oracle counts distinct translated ports in the pool on the router before output clipping and checks the count against the 90% threshold.'

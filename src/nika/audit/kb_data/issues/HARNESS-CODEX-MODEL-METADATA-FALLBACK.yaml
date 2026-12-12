@@ -16,3 +16,5 @@ provenance:
   date: '2026-10-25'
   refs: []
   found_by: deterministic
+evidence:
+- 'The Codex worker in #444 sets the context window and compaction limit when available. These settings do not supply a complete model catalog entry.'

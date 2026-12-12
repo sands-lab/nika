@@ -3,7 +3,8 @@ title: Packet expert view mislabels summary columns and ignores pagination
 class: harness_defect
 role: known
 severity: warn
-status: open
+status: fixed
+fixed_in: 7a4563a47
 summary: >-
   packet_capture_inspect(view=expert, limit=5) returned seven items and
   truncated=false. Its parser treated tshark's frequency as a frame number,
@@ -43,3 +44,4 @@ evidence:
   Native MCP verification on dc_clos/s returned pages of two, two, and one
   expert groups at offsets 0, 2, and 4. The five groups retained native note
   and chat severity, Sequence group, TCP protocol, and frequency counts.
+- 'The expert view reads severity from section headings, parses frequency separately and pages the complete list of groups.'

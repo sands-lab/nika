@@ -2,7 +2,8 @@ id: FNR-PROMISCUOUS-CAPTURE-REPROGRAMS-FIB
 title: Promiscuous packet capture makes FRR reinstall an injected FIB entry
 class: fault_not_realized
 severity: warn
-status: open
+status: fixed
+fixed_in: 7a4563a47
 summary: >-
   Starting dumpcap or tcpdump with its default promiscuous mode changes a
   routed interface's flags. In the verified FRR Clos deployment, that link
@@ -38,3 +39,4 @@ evidence:
 - 'nika01:/workspace/nika-eval-prep-20261119/refresh/rib-fib-diagnostics/native-01/capture-probe.json: incorrect FIB persists before capture and after eth1 capture, then correct ECMP returns when eth3 capture starts. The preceding passive observation interval exceeds 300 seconds.'
 - 'Matched passive-probe.json: both dumpcap and tcpdump preserve the injected entry before, during and after capture, retain interface mode, collect and inspect 16 and 10 packets, and recover successfully. The final native session closes with no owned containers or networks.'
 - 'tests/nika/service/test_packet_capture.py::PacketCaptureLiveE2ETest::test_start_ping_stop_inspect_workflow runs both real backends and checks unchanged interface mode, successful packet generation, capture and inspection.'
+- 'Both dumpcap and tcpdump start with -p to preserve interface flags.'

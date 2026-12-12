@@ -3,7 +3,8 @@ title: Docker connection disposal can fail after a successful request
 class: harness_defect
 role: lead
 severity: warn
-status: open
+status: fixed
+fixed_in: c8e562606
 summary: A legitimate parallel hostname read returned a NoneType.qsize exception on the original source. An installed urllib3 leaf control reproduces a full-pool disposal path that closes a connection, then tries to log the size of a concurrently closed pool. The repair handles only that verified already-closed cleanup frame and never replays commands.
 scope:
   backends:
@@ -27,3 +28,4 @@ evidence:
 - Original c42b6177 prefix-list receipt call0 sends exec_shell to hq_srv with printf and hostname, timeout35. It returns ToolException with NoneType.qsize. Later reads on the same node succeed; primary reference predicates and labels agree twice.
 - The installed urllib32.8.0 leaf control reproduces AttributeError in connectionpool.py _put_conn after both pool and connection are closed. The fixed return preserves one close operation. This is a controlled leaf measurement, not another original-network occurrence.
 - At clean dedb3a64, 23 focused runtime tests pass. Kathara/FRR and Containerlab/SONiC native controls each pass32 parallel hostname reads, DNS/HTTP, full backend network verification and ordinary nika exec. Invalid-node and real HTTP NotFound errors remain visible. Both source/provider hashes remain unchanged and both owned stores and runtime resources are empty. Corrected snapshot verification remains deferred to integration.
+- 'Docker client setup guards the urllib3 qsize failure during closed-pool cleanup without replaying the request.'

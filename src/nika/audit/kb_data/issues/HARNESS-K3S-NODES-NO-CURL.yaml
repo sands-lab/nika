@@ -3,7 +3,7 @@ title: HTTP probes fail because k3s controller and worker images lack curl
 class: harness_defect
 severity: warn
 status: fixed
-fixed_in: b40028ba
+fixed_in: 6cfa188f8
 summary: >-
   curl_web_test executes curl on the selected host. The stock rancher/k3s image
   used by k8s_lab and llmd_lab lacks curl. The extended NIKA k3s image initially

@@ -3,7 +3,7 @@ title: Filtered capture summaries include unfiltered statistics
 class: harness_defect
 severity: warn
 status: fixed
-fixed_in: 861fe419
+fixed_in: 1869faca1
 summary: Summary statistical taps ignored -Y. Pass the display filter to each tap while keeping frame timestamps filtered with -Y.
 guideline: The filtered-summary call and exact historical provider establish an omitted tap filter. Confirm the mismatch against packet counts or protocols before claiming diagnostic impact.
 scope: {}

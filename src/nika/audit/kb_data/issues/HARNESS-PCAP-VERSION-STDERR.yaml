@@ -3,7 +3,8 @@ title: Capture version metadata contains a tshark stderr warning
 class: harness_defect
 role: known
 severity: warn
-status: open
+status: fixed
+fixed_in: 1869faca1
 summary: >-
   Native packet_capture_stop and packet_capture_inspect responses place the
   root execution warning in tshark_version. The version helper merges stderr
@@ -34,3 +35,4 @@ evidence:
 - >-
   Native MCP stop and summary return the TShark banner. Mixed ICMP/TCP/HTTP packets remain readable.
   The native session closed successfully.
+- 'The version helper reads the first line of tshark stdout and discards stderr.'

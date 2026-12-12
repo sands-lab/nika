@@ -3,8 +3,8 @@ title: kubectl container binary failures are attributed to the controller device
 class: harness_defect
 severity: warn
 status: fixed
-fixed_in: b40028ba
-summary: A kubectl exec into a speaker container reports Binary sh not found in device controller. The failing executable belongs to the nested container operation, while the outer controller shell ran kubectl. Kathara scanned the output of every failed command for OCI errors and raised a missing-binary error for the outer device, so kubectl's own error text about the nested container was replaced by this message.
+fixed_in: 6cfa188f8
+summary: A kubectl exec into a speaker container reports Binary sh not found in device controller. The failing executable belongs to the nested container operation, while the outer controller shell ran kubectl. Kathara scanned the output of every failed command for OCI errors and raised a missing-binary error for the outer device, so kubectl's own error text about the nested container was replaced by this message. The adapter now checks for an outer startup failure before interpreting OCI output.
 guideline: Require the internal failure in tool output from the producing shell call.
 detect:
 - kind: text

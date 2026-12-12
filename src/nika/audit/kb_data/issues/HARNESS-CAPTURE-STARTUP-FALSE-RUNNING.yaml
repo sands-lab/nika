@@ -3,7 +3,7 @@ title: Capture start accepts a PID before checking writer readiness
 class: harness_defect
 severity: warn
 status: fixed
-fixed_in: 861fe419
+fixed_in: 1869faca1
 summary: The start path accepted a numeric PID even if the writer exited without an artifact. Wait for a nonempty capture file, reject dead writers and bounded startup timeouts, and clean up failed starts. Historical running responses alone do not establish that their writer failed; the source-bound signature covers the reviewed startup provider and native-interface trigger corroborated by the isolated process probe.
 guideline: Require the cited tool evidence and reviewed provider. Do not infer impact from empty output alone.
 scope: {}

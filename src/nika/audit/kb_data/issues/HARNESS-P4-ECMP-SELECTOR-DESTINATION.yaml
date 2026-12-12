@@ -3,7 +3,7 @@ title: Gateway ECMP selector omits the destination address
 class: harness_defect
 severity: warn
 status: fixed
-fixed_in: 861fe419
+fixed_in: 1869faca1
 summary: The forwarding selector hashed four fields although the environment declares five-tuple ECMP. Include the destination address in the selector as well as its route match.
 guideline: Require the cited tool evidence and reviewed provider. Do not infer impact from empty output alone.
 scope:
