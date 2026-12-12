@@ -260,7 +260,8 @@ def test_run_single_case_interrupt_closes_and_reraises(tmp_path: Path) -> None:
     ):
         session_cls.return_value.load_running_session.return_value = MagicMock()
         engine_session_cls.return_value.load_running_session.return_value = MagicMock(
-            task_description="Diagnose the network."
+            task_description="Diagnose the network.",
+            **{"resolve_agent_session_id.return_value": "20260101-120000-a-c0ffee"},
         )
         with pytest.raises(KeyboardInterrupt):
             run_single_case(

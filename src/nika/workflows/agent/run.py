@@ -46,6 +46,7 @@ def start_agent(
     sandbox_offline_sdk_wheels: bool | None = None,
     access: AgentAccess | None = None,
     diagnosis_ready: Callable[[], None] | None = None,
+    trial_record: Session | None = None,
 ) -> None:
     """Load the running session, run the agent on ``task_description``, then end the session.
 
@@ -54,13 +55,17 @@ def start_agent(
     release's access policy; without it, the run config's ``agent.access.role``
     selects one. A benchmark trial passes the *task_description* that the
     engine's ``begin`` returned; a hands-on session uses its own.
+
+    A benchmark trial also passes its *trial_record*, the frontend's
+    ``run.json``. The agent's settings go there instead of into the running
+    session.
     """
     from nika.evaluator.report_mapper import ReportMapper
     from nika.run_config.loader import get_run_config
     from nika.run_config.schema import AgentSubmissionSettings
     from nika.utils.agent_config import apply_custom_provider_env
 
-    session = Session().load_running_session(session_id=session_id)
+    session = trial_record or Session().load_running_session(session_id=session_id)
     agent_sid = session.resolve_agent_session_id()
 
     # Benchmarks pass stream_output=False; keep MCP/httpx off the console.

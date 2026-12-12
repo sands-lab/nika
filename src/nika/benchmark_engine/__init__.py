@@ -229,12 +229,15 @@ def stop_recorded_trial(
     if engine is None:
         return False
     from nika.benchmark_engine.protocol import TrialHandle
+    from nika.workflows.benchmark.trial_record import stop_trial
 
     path = Path(str(trial_dir)).resolve()
     with recorded_trial_engine(engine, path) as client:
         try:
-            client.stop_trial(
-                TrialHandle(session_id=session_id, trial_dir=str(path)), status=status
+            stop_trial(
+                client,
+                TrialHandle(session_id=session_id, trial_dir=str(path)),
+                status=status,
             )
         except FileNotFoundError:
             pass  # Already removed by the engine.

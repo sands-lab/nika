@@ -37,6 +37,7 @@ from nika.inspect.models import (
 from nika.inspect.schedule import read_schedule_progress
 from nika.utils.session_artifacts import (
     RUN_FILENAME,
+    flat_trial_record,
     is_job_run_dir,
     iter_session_dirs,
     normalize_session_status,
@@ -468,6 +469,7 @@ def _build_session_summary(
     run = _read_json(session_dir / RUN_FILENAME)
     if run is None:
         return None
+    run = flat_trial_record(run)
     session_id = str(run.get("session_id") or session_dir.name)
     status = normalize_session_status(run)
     metrics = _read_json(session_dir / "eval_metrics.json")
@@ -537,7 +539,7 @@ def detail_session_dir(
     summary = summarize_session_dir(session_dir, results_root=results_root)
     if summary is None:
         return None
-    run = _read_json(session_dir / RUN_FILENAME) or {}
+    run = flat_trial_record(_read_json(session_dir / RUN_FILENAME) or {})
     return SessionDetail(
         **summary.model_dump(),
         run=run,

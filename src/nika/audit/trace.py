@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from nika.evaluator.validity import _as_dict
+from nika.utils.session_artifacts import flat_trial_record
 
 StepKind = Literal[
     "prompt",
@@ -355,7 +356,8 @@ def load_trial(path: Path) -> Trial:
         trial_id=path.name,
         path=path,
         steps=steps,
-        run=_read_json(path / "run.json"),
+        # Engine-reported environment keys read like the older flat records.
+        run=flat_trial_record(_read_json(path / "run.json")),
         submission=_read_json(path / "submission.json"),
         ground_truth=_read_json(path / "ground_truth.json"),
         eval_metrics=_read_json(path / "eval_metrics.json"),

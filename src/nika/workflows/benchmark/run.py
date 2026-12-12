@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from nika.config import BENCHMARK_DIR, resolve_results_root
 from nika.evaluator.result_log import MESSAGES_FILENAME
 from nika.net_env.net_env_pool import (
+    resolve_scenario_id,
     resolve_scenario_topo_size,
     scenario_requires_topo_size,
 )
@@ -65,6 +66,12 @@ from nika.utils.session_artifacts import (
 )
 from nika.utils.session_store import SessionStore
 from nika.workflows.agent.run import start_agent
+from nika.workflows.benchmark.trial_record import (
+    TrialRecord,
+    engine_record,
+    record_failed_start,
+    stop_trial,
+)
 from nika.workflows.benchmark.admit import (
     CLASS_LIGHT,
     pick_admissible,
@@ -359,8 +366,10 @@ def cleanup_benchmark_interrupt(
             continue
         try:
             # The run's engine tears the trial down, as it deployed it.
-            benchmark_engine().stop_trial(
-                _trial_handle(session_id, matched), status="aborted"
+            stop_trial(
+                benchmark_engine(),
+                _trial_handle(session_id, matched),
+                status="aborted",
             )
             _mark_session_aborted(matched)
             closed += 1
@@ -486,36 +495,6 @@ def _release_access(release_meta: dict | None) -> AgentAccess | None:
     """The access policy a release run's trials pass to the engine's gateway."""
     raw = (release_meta or {}).get(RELEASE_ACCESS_KEY)
     return AgentAccess.model_validate(raw) if raw else None
-
-
-def _stamp_release_meta(session_id: str, release_meta: dict | None) -> None:
-    if not release_meta:
-        return
-    session = Session().load_running_session(session_id=session_id)
-    for key, value in release_fields_for_session(release_meta).items():
-        session.update_session(key, value)
-
-
-def _stamp_ready(session_id: str, ready: bool) -> None:
-    """Record in ``run.json`` whether ``begin`` returned."""
-    Session().load_running_session(session_id=session_id).update_session("ready", ready)
-
-
-def _stamp_trial_meta(
-    session_id: str,
-    *,
-    trial_id: str | None,
-    trial_index: int | None,
-    case_key: str | None,
-) -> None:
-    if not trial_id:
-        return
-    session = Session().load_running_session(session_id=session_id)
-    session.update_session("trial_id", trial_id)
-    if trial_index is not None:
-        session.update_session("trial_index", trial_index)
-    if case_key is not None:
-        session.update_session("case_key", case_key)
 
 
 def validate_inject_params(
@@ -650,8 +629,8 @@ def _close_quietly(
     failure: Exception | None = None
     trace.start("teardown")
     try:
-        benchmark_engine().stop_trial(
-            _trial_handle(session_id, session_dir), status=status
+        stop_trial(
+            benchmark_engine(), _trial_handle(session_id, session_dir), status=status
         )
     except FileNotFoundError:
         pass  # Already closed (worker cleanup) or never registered.
@@ -976,8 +955,11 @@ def run_single_case(
     if not verbose:
         quiet_third_party_logging()
 
-    if scenario_requires_topo_size(scenario):
+    scenario_topo_size = (
         resolve_scenario_topo_size(scenario, topo_size)
+        if scenario_requires_topo_size(scenario)
+        else None
+    )
     return _run_engine_trial(
         {
             "task": row,
@@ -986,6 +968,11 @@ def run_single_case(
             "expected_root_causes": expected_root_causes,
             "healthy": is_healthy_case(problem),
             "release": (release_meta or {}).get("version"),
+        },
+        facts={
+            "scenario_name": resolve_scenario_id(scenario),
+            "scenario_topo_size": scenario_topo_size,
+            "problem_names": row_problems(row),
         },
         scheduled=row.get("schedule") is not None,
         summary=f"scenario={scenario} problem={problem}",
@@ -1010,6 +997,7 @@ def run_single_case(
 def _run_engine_trial(
     task_fields: dict[str, Any],
     *,
+    facts: dict[str, Any],
     scheduled: bool,
     summary: str,
     agent_type: str,
@@ -1030,10 +1018,12 @@ def _run_engine_trial(
 ) -> tuple[str, Path]:
     """Run one trial on the benchmark engine (env → inject → agent → score).
 
-    *task_fields* name the task in the ``TrialRequest``. *scheduled* tells
-    that the task row has a schedule, which the engine must support.
+    *task_fields* name the task in the ``TrialRequest``; *facts* are the
+    task's scenario, size, and faults as the frontend knows them. *scheduled*
+    tells that the task row has a schedule, which the engine must support.
     *trace* records the lifecycle stages; a batch trial passes the one whose
-    ``setup`` stage it already opened.
+    ``setup`` stage it already opened. The frontend alone writes the trial's
+    ``run.json``.
     """
 
     def _phase(name: str) -> None:
@@ -1086,6 +1076,15 @@ def _run_engine_trial(
         handle = engine.start_trial(request)
     except BaseException as error:
         trace.end("setup", error)
+        if (
+            isinstance(error, Exception)
+            and predetermined_dir is not None
+            and request.session_id
+        ):
+            record_failed_start(
+                TrialHandle(session_id=request.session_id, trial_dir=predetermined_dir),
+                facts,
+            )
         raise
     trace.attach(handle.trial_path)
     trace.end("setup")
@@ -1093,9 +1092,12 @@ def _run_engine_trial(
     session_dir = handle.trial_path
     ready = False
     scheduler = None
-
     try:
-        _stamp_ready(session_id, False)
+        record = TrialRecord.create(
+            handle,
+            engine=engine_record(engine, handle, request.release),
+            facts=facts,
+        )
         _phase("prepare")
         with trace.stage("prepare"):
             task = engine.begin(handle)
@@ -1108,21 +1110,22 @@ def _run_engine_trial(
 
                 scheduler = EngineSessionScheduler(engine, handle)
                 scheduler.prepare()
+        record.update_session("task_description", task.task_description)
         # Failed-trial triage reads this: the agent got a valid task.
-        _stamp_ready(session_id, True)
+        record.update_session("ready", True)
         ready = True
 
-        _stamp_release_meta(session_id, release_meta)
+        if release_meta:
+            for key, value in release_fields_for_session(release_meta).items():
+                record.update_session(key, value)
         if candidate_option_id:
-            Session().load_running_session(session_id=session_id).update_session(
-                "candidate_option_id", candidate_option_id
-            )
-        _stamp_trial_meta(
-            session_id,
-            trial_id=trial_id,
-            trial_index=trial_index,
-            case_key=case_key,
-        )
+            record.update_session("candidate_option_id", candidate_option_id)
+        if trial_id:
+            record.update_session("trial_id", trial_id)
+            if trial_index is not None:
+                record.update_session("trial_index", trial_index)
+            if case_key is not None:
+                record.update_session("case_key", case_key)
 
         _phase("agent")
 
@@ -1139,6 +1142,7 @@ def _run_engine_trial(
                 max_steps=max_steps,
                 session_id=session_id,
                 task_description=task.task_description,
+                trial_record=record,
                 # Bare single-case CLI streams agent output like session-mode
                 # ``nika agent run``; batch trials stay quiet.
                 stream_output=not trial_id,
@@ -1169,7 +1173,7 @@ def _run_engine_trial(
             # mid-eval still leaves a counted success for --resume. Stopping
             # recovers the timeline; a recovery error fails the trial below.
             with trace.stage("teardown"):
-                engine.stop_trial(handle)
+                stop_trial(engine, handle)
             _close_and_eval_success(
                 session_id=session_id,
                 session_dir=session_dir,
@@ -1180,7 +1184,7 @@ def _run_engine_trial(
         else:
             with trace.stage("teardown"):
                 try:
-                    engine.stop_trial(handle)
+                    stop_trial(engine, handle)
                 except FileNotFoundError:
                     pass  # Closed by another process while the agent ran.
             with trace.stage("grade"):
@@ -1209,7 +1213,7 @@ def _run_engine_trial(
         if _is_user_interrupt(exc):
             try:
                 with trace.stage("teardown"):
-                    engine.stop_trial(handle, status="aborted")
+                    stop_trial(engine, handle, status="aborted")
                 _mark_session_aborted(session_dir)
                 print(f"cleaned up interrupted session {session_id} (lab undeployed)")
             except Exception as cleanup_error:  # noqa: BLE001 - best effort
@@ -1423,6 +1427,11 @@ def _run_trial_case(
                 "task_id": task.task_id,
                 "release": str(meta["version"]),
                 "split": str(meta["split"]),
+            },
+            facts={
+                "scenario_name": task.scenario,
+                "scenario_topo_size": task.topo_size,
+                "problem_names": list(task.faults),
             },
             scheduled=False,
             summary=f"scenario={task.scenario} problem={'+'.join(task.faults)}",
