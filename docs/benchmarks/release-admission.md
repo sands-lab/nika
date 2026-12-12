@@ -53,7 +53,19 @@ docker pull "$(uv run python -c 'from nika.validation.netkat.verifier import KAT
 
 The [Release admission workflow](../../.github/workflows/release-admission.yml) runs both checks on a self-hosted runner and tests the freeze in its own workspace. For a manual `workflow_dispatch` run, supply a tracked candidate directory. A pull request from the same repository must change exactly one version directory under `benchmark/candidates/` or `benchmark/releases/` to run the checks, and GitHub checks out its test merge commit rather than the branch head. Because `nika benchmark freeze` requires the exact clean commit and local container image IDs recorded in `admission.json`, a pull request receipt cannot freeze the unmerged branch head even when the split files match; produce the freeze receipt locally at the target clean commit (steps 1–3 above) or run `workflow_dispatch` on the exact commit you will freeze with those same local images. A `benchmark-<version>` tag checks `benchmark/releases/<version>/` at the tagged commit.
 
-The `release-admission` artifact uploads only `admission.json`, `failure.json` (which records `verdict: "fail"` and SHA-256 hashes of the step logs), and the trial `frozen/` directory; the workflow removes its logs and per-task evidence during cleanup. To diagnose a failed CI run, identify the failed step in GitHub Actions, check out the commit the workflow ran on, and rerun that step locally with the same Dev and Test files: use step 1 for `Verify stored configurations and static contracts`, step 2 for `Run live admission`, or step 3 for `Validate receipt and freeze candidate` (after producing `admission.json`). Read terminal output for errors raised before a JSON report is written, `$out/static/static.json` for static check results, and the per-task JSON records under `NIKA_ADMISSION_RESULTS_DIR` (or `runtime/release-admission-results/`) for live checks. To narrow a live candidate rerun to one environment or failure, pass both `--cases-file` arguments alongside the filter options from [Check individual tasks](#check-individual-tasks), for example:
+The `release-admission` artifact uploads only `admission.json`, `failure.json` (which records `verdict: "fail"` and SHA-256 hashes of the step logs), and the trial `frozen/` directory; the workflow removes its logs and per-task evidence during cleanup. To diagnose a failed CI run, identify the failed step in GitHub Actions, check out the commit the workflow ran on, and rerun that step locally with the same Dev and Test files: use step 1 for `Verify stored configurations and static contracts` or step 2 for `Run live admission`. For `Validate receipt and freeze candidate` (especially when `candidate` is an existing `benchmark/releases/VERSION` directory, where step 3 stops with `Release destination already exists`), run the workflow's out-of-tree trial freeze against the same source directory and receipt:
+
+```shell
+uv run python -c '
+from pathlib import Path
+from nika.workflows.benchmark.release import freeze_split_release
+candidate = Path("'"$candidate"'")
+out = Path("'"$out"'")
+freeze_split_release(version=candidate.name, source_dir=candidate, admission_path=out / "admission.json", out_dir=out / "frozen")
+'
+```
+
+Read terminal output for errors raised before a JSON report is written, `$out/static/static.json` for static check results, and the per-task JSON records under `NIKA_ADMISSION_RESULTS_DIR` (or `runtime/release-admission-results/`) for live checks. To narrow a live candidate rerun to one environment or failure, pass both `--cases-file` arguments alongside the filter options from [Check individual tasks](#check-individual-tasks), for example:
 
 ```shell
 uv run --extra batfish --extra netlab python -m scripts.release_admission.matrix \
