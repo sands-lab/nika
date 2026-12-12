@@ -4016,9 +4016,9 @@
       "rank": 6
     },
     {
-      "id": "0.2.0/20261017_codex_gpt_6_1_sol",
-      "dirname": "20261017_codex_gpt_6_1_sol",
-      "submission_name": "Codex + GPT-6.1 Sol (high)",
+      "id": "0.2.0/20261210_react_gpt_6_1_sol",
+      "dirname": "20261210_react_gpt_6_1_sol",
+      "submission_name": "ReAct + GPT-6.1 Sol (high)",
       "authors": "NIKA Team",
       "org": null,
       "site": "https://sands-lab.github.io/nika/",
@@ -4026,13 +4026,13 @@
       "logo": null,
       "github": "https://github.com/sands-lab/nika",
       "email": null,
-      "trajectories_url": "https://huggingface.co/datasets/nika-bench/nika-trajectories/tree/main/trajectories/0.2.0/20261017_codex_gpt_6_1_sol",
-      "trajectories_relpath": "trajectories/0.2.0/20261017_codex_gpt_6_1_sol",
+      "trajectories_url": "https://huggingface.co/datasets/nika-bench/nika-trajectories/tree/main/trajectories/0.2.0/20261210_react_gpt_6_1_sol",
+      "trajectories_relpath": "trajectories/0.2.0/20261210_react_gpt_6_1_sol",
       "model": "GPT-6.1 Sol",
       "model_id": "gpt-6.1-sol",
       "submitted_model": "GPT-6.1-Sol",
-      "framework": "Codex",
-      "agent_type": "cli.codex",
+      "framework": "ReAct",
+      "agent_type": "byo.langgraph",
       "llm_provider": "openai",
       "vendor": {
         "id": "openai",
@@ -4055,16 +4055,16 @@
       "optimization_methods": [],
       "tags": [],
       "extra": {
-        "nika_agent": "cli.codex",
+        "nika_agent": "byo.langgraph",
         "runtime_model_id": "gpt-6.1-sol",
-        "provider": "openai (hosted, ChatGPT subscription authentication)",
+        "provider": "OpenAI API (233 trials) and OpenRouter (22 trials)",
         "reasoning_effort": "high",
-        "sandbox_backend": "e2b",
         "max_steps": 100,
-        "max_output_tokens": null,
+        "max_output_tokens": 128000,
         "agent_timeout_sec": 1800,
         "case_timeout_sec": 2400,
-        "nika_git_commit": "5096d23a3b79cd0d425d65ef1ebcb647ac2e8918"
+        "nika_git_commit": "543fcae713ea58f3c3021ac6a5f74333a180cad1",
+        "earlier_nika_git_commit": "5096d23a3b79cd0d425d65ef1ebcb647ac2e8918"
       },
       "reasoning_effort": "high",
       "benchmark_version": "0.2.0",
@@ -4072,51 +4072,391 @@
       "case_count": 85,
       "n_trials": 3,
       "primary_metric": "rca_f1",
-      "mean_rca_f1": 0.6841192156862745,
-      "mean_localization_f1": 0.7547729411764706,
-      "mean_detection_score": 0.8549019607843137,
+      "mean_rca_f1": 0.7117654901960785,
+      "mean_localization_f1": 0.8004678431372549,
+      "mean_detection_score": 0.8980392156862745,
       "n_trials_expected": 255,
       "n_trials_present": 255,
-      "n_success": 245,
-      "n_agent_failed": 10,
-      "success_rate": 0.960784,
+      "n_success": 253,
+      "n_agent_failed": 2,
+      "success_rate": 0.992157,
       "token_totals": {
-        "in_tokens": 137499733,
-        "out_tokens": 1255556
+        "in_tokens": 88218409,
+        "out_tokens": 1363569
       },
-      "token_usage_complete": false,
+      "token_usage_complete": true,
       "steps_totals": {
-        "steps": 10862,
-        "tool_calls": 10622,
-        "tool_errors": 0
+        "steps": 3596,
+        "tool_calls": 12680,
+        "tool_errors": 273
       },
-      "mean_tokens": null,
-      "mean_steps": 42.596,
-      "total_tokens": null,
-      "task_tokens": null,
+      "mean_tokens": 351301.875,
+      "mean_steps": 14.102,
+      "total_tokens": 89581978,
+      "task_tokens": [
+        [
+          581689,
+          10234
+        ],
+        [
+          699239,
+          10402
+        ],
+        [
+          224902,
+          4437
+        ],
+        [
+          436890,
+          5971
+        ],
+        [
+          154932,
+          4811
+        ],
+        [
+          217290,
+          5776
+        ],
+        [
+          139838,
+          5490
+        ],
+        [
+          351712,
+          5626
+        ],
+        [
+          235712,
+          6612
+        ],
+        [
+          213747,
+          4857
+        ],
+        [
+          177924,
+          5073
+        ],
+        [
+          545486,
+          7470
+        ],
+        [
+          302319,
+          7324
+        ],
+        [
+          219686,
+          6017
+        ],
+        [
+          355968,
+          8524
+        ],
+        [
+          275721,
+          5613
+        ],
+        [
+          129049,
+          3783
+        ],
+        [
+          363461,
+          4659
+        ],
+        [
+          114783,
+          4143
+        ],
+        [
+          52070,
+          2255
+        ],
+        [
+          173238,
+          2695
+        ],
+        [
+          29788,
+          2017
+        ],
+        [
+          86616,
+          3383
+        ],
+        [
+          638341,
+          7950
+        ],
+        [
+          50147,
+          2772
+        ],
+        [
+          246306,
+          5138
+        ],
+        [
+          119083,
+          3147
+        ],
+        [
+          86065,
+          2956
+        ],
+        [
+          431506,
+          6769
+        ],
+        [
+          462865,
+          5810
+        ],
+        [
+          415713,
+          5274
+        ],
+        [
+          205507,
+          4357
+        ],
+        [
+          196568,
+          4007
+        ],
+        [
+          202794,
+          3819
+        ],
+        [
+          153582,
+          3695
+        ],
+        [
+          565996,
+          9825
+        ],
+        [
+          123922,
+          3676
+        ],
+        [
+          341676,
+          6333
+        ],
+        [
+          215739,
+          5870
+        ],
+        [
+          543755,
+          11231
+        ],
+        [
+          185356,
+          4482
+        ],
+        [
+          147367,
+          3292
+        ],
+        [
+          498132,
+          7883
+        ],
+        [
+          320862,
+          5128
+        ],
+        [
+          254102,
+          4479
+        ],
+        [
+          282203,
+          5208
+        ],
+        [
+          327356,
+          5610
+        ],
+        [
+          217820,
+          4452
+        ],
+        [
+          94401,
+          1962
+        ],
+        [
+          123199,
+          2370
+        ],
+        [
+          63717,
+          2279
+        ],
+        [
+          364194,
+          5838
+        ],
+        [
+          83487,
+          2127
+        ],
+        [
+          39881,
+          1844
+        ],
+        [
+          511909,
+          7023
+        ],
+        [
+          259963,
+          2840
+        ],
+        [
+          387265,
+          5995
+        ],
+        [
+          743421,
+          6540
+        ],
+        [
+          269435,
+          4921
+        ],
+        [
+          1151779,
+          10185
+        ],
+        [
+          450287,
+          5063
+        ],
+        [
+          799647,
+          7258
+        ],
+        [
+          1392138,
+          11046
+        ],
+        [
+          681316,
+          7314
+        ],
+        [
+          307986,
+          4073
+        ],
+        [
+          711946,
+          6359
+        ],
+        [
+          829854,
+          8599
+        ],
+        [
+          362072,
+          5371
+        ],
+        [
+          743770,
+          7914
+        ],
+        [
+          412962,
+          6092
+        ],
+        [
+          724807,
+          8139
+        ],
+        [
+          387538,
+          6412
+        ],
+        [
+          332357,
+          4909
+        ],
+        [
+          677068,
+          7263
+        ],
+        [
+          529721,
+          6972
+        ],
+        [
+          774727,
+          5998
+        ],
+        [
+          131287,
+          2615
+        ],
+        [
+          104548,
+          2299
+        ],
+        [
+          259819,
+          3288
+        ],
+        [
+          258386,
+          3794
+        ],
+        [
+          137232,
+          3812
+        ],
+        [
+          246212,
+          3609
+        ],
+        [
+          177764,
+          3703
+        ],
+        [
+          325792,
+          4716
+        ],
+        [
+          239422,
+          3648
+        ]
+      ],
       "max_steps": 100,
       "case_timeout_sec": 2400,
-      "created_at": "2026-10-17T20:34:59+00:00",
-      "run_id": "5a215b1c49811afe",
+      "created_at": "2026-12-11T17:07:35+00:00",
+      "run_id": "fc613a29dbc71fb8",
       "official": true,
       "verification_status": "verified",
       "verification_reason": null,
-      "nika_git_commit": "5096d23a3b79cd0d425d65ef1ebcb647ac2e8918",
+      "nika_git_commit": "543fcae713ea58f3c3021ac6a5f74333a180cad1",
       "model_icon": null,
-      "name": "GPT-6.1 Sol (high) · Codex · run 1",
+      "name": "GPT-6.1 Sol (high) · ReAct",
       "rca_f1_ci": [
-        0.597387,
-        0.766735
+        0.632028,
+        0.788253
       ],
       "beaten_by": [
         "0.2.0/20261016_claude_code_claude_opus_5_5",
+        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
-        "0.2.0/20261127_codex_gpt_6_1_sol",
-        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol"
       ],
-      "rank": 7
+      "rank": 6
     },
     {
       "id": "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
@@ -4543,6 +4883,110 @@
         "0.2.0/20261127_codex_gpt_6_1_sol"
       ],
       "rank": 7
+    },
+    {
+      "id": "0.2.0/20261017_codex_gpt_6_1_sol",
+      "dirname": "20261017_codex_gpt_6_1_sol",
+      "submission_name": "Codex + GPT-6.1 Sol (high)",
+      "authors": "NIKA Team",
+      "org": null,
+      "site": "https://sands-lab.github.io/nika/",
+      "report": "https://arxiv.org/abs/2512.16381",
+      "logo": null,
+      "github": "https://github.com/sands-lab/nika",
+      "email": null,
+      "trajectories_url": "https://huggingface.co/datasets/nika-bench/nika-trajectories/tree/main/trajectories/0.2.0/20261017_codex_gpt_6_1_sol",
+      "trajectories_relpath": "trajectories/0.2.0/20261017_codex_gpt_6_1_sol",
+      "model": "GPT-6.1 Sol",
+      "model_id": "gpt-6.1-sol",
+      "submitted_model": "GPT-6.1-Sol",
+      "framework": "Codex",
+      "agent_type": "cli.codex",
+      "llm_provider": "openai",
+      "vendor": {
+        "id": "openai",
+        "label": "OpenAI",
+        "icon": "lobehub/openai.svg"
+      },
+      "tools": [
+        "containerlab_srl_mcp_server",
+        "k8s_mcp_server",
+        "kathara_base_mcp_server",
+        "pingmesh_mcp_server",
+        "packet_capture_mcp_server",
+        "kathara_frr_mcp_server",
+        "kathara_bmv2_mcp_server",
+        "kathara_sdn_mcp_server",
+        "kathara_telemetry_mcp_server",
+        "task_mcp_server"
+      ],
+      "skills": [],
+      "optimization_methods": [],
+      "tags": [],
+      "extra": {
+        "nika_agent": "cli.codex",
+        "runtime_model_id": "gpt-6.1-sol",
+        "provider": "openai (hosted, ChatGPT subscription authentication)",
+        "reasoning_effort": "high",
+        "sandbox_backend": "e2b",
+        "max_steps": 100,
+        "max_output_tokens": null,
+        "agent_timeout_sec": 1800,
+        "case_timeout_sec": 2400,
+        "nika_git_commit": "5096d23a3b79cd0d425d65ef1ebcb647ac2e8918"
+      },
+      "reasoning_effort": "high",
+      "benchmark_version": "0.2.0",
+      "split": "test",
+      "case_count": 85,
+      "n_trials": 3,
+      "primary_metric": "rca_f1",
+      "mean_rca_f1": 0.6841192156862745,
+      "mean_localization_f1": 0.7547729411764706,
+      "mean_detection_score": 0.8549019607843137,
+      "n_trials_expected": 255,
+      "n_trials_present": 255,
+      "n_success": 245,
+      "n_agent_failed": 10,
+      "success_rate": 0.960784,
+      "token_totals": {
+        "in_tokens": 137499733,
+        "out_tokens": 1255556
+      },
+      "token_usage_complete": false,
+      "steps_totals": {
+        "steps": 10862,
+        "tool_calls": 10622,
+        "tool_errors": 0
+      },
+      "mean_tokens": null,
+      "mean_steps": 42.596,
+      "total_tokens": null,
+      "task_tokens": null,
+      "max_steps": 100,
+      "case_timeout_sec": 2400,
+      "created_at": "2026-10-17T20:34:59+00:00",
+      "run_id": "5a215b1c49811afe",
+      "official": true,
+      "verification_status": "verified",
+      "verification_reason": null,
+      "nika_git_commit": "5096d23a3b79cd0d425d65ef1ebcb647ac2e8918",
+      "model_icon": null,
+      "name": "GPT-6.1 Sol (high) · Codex · run 1",
+      "rca_f1_ci": [
+        0.597387,
+        0.766735
+      ],
+      "beaten_by": [
+        "0.2.0/20261016_claude_code_claude_opus_5_5",
+        "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
+        "0.2.0/20261126_codex_gpt_6_2_astra",
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
+      ],
+      "rank": 8
     },
     {
       "id": "0.2.0/20261028_codex_gpt_6_astra",
@@ -5567,7 +6011,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 9
     },
@@ -6015,7 +6460,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 10
     },
@@ -6464,7 +6910,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 11
     },
@@ -6920,7 +7367,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 12
     },
@@ -7035,7 +7483,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 12
     },
@@ -7487,7 +7936,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 13
     },
@@ -7939,7 +8389,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 13
     },
@@ -8392,7 +8843,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 13
     },
@@ -8873,7 +9325,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 13
     },
@@ -9325,7 +9778,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 14
     },
@@ -9777,7 +10231,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 15
     },
@@ -10230,7 +10685,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 16
     },
@@ -10687,7 +11143,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 17
     },
@@ -11129,7 +11586,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 18
     },
@@ -11250,7 +11708,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 18
     },
@@ -11352,7 +11811,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 19
     },
@@ -11796,7 +12256,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 20
     },
@@ -11923,7 +12384,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 21
     },
@@ -12384,7 +12846,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 22
     },
@@ -12846,7 +13309,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 23
     },
@@ -13317,7 +13781,8 @@
         "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
       "rank": 24
     }
