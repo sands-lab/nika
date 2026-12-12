@@ -747,6 +747,59 @@ class TestLeaderboardPackValidate:
         )
         assert report.ok, report.errors
 
+    def test_pack_redacts_roots_recorded_by_another_host(
+        self, mini_release_env
+    ) -> None:
+        # A trial recorded on another host keeps that host's results directory
+        # and checkout; pack redacts them although they are not local roots.
+        _release, result_dir = mini_release_env
+        session = next((result_dir / "trials").iterdir())
+        run = json.loads((session / "run.json").read_text())
+        remote = "/workspace/other-host/results/sweep/benchmark"
+        engine = "/workspace/other-host/engine"
+        workspace = "/workspace/other-host/engine-b/runtime/agent_workspaces/s1"
+        run["session_dir"] = remote
+        run["runtime_workdir"] = f"{engine}/runtime/kathara/lab-1"
+        run["scenario_params"] = {
+            **(run.get("scenario_params") or {}),
+            "runtime_workdir": f"{engine}/runtime/kathara/lab-1",
+        }
+        (session / "run.json").write_text(json.dumps(run))
+        records = [
+            {"event": "write", "path": f"{remote}/trials/x/nika.jsonl"},
+            {"kubeconfig_path": f"{engine}/runtime/kathara/lab-1/kubeconfig.yaml"},
+            {"content": "cat /workspace/shared/notes.txt /etc/frr/frr.conf"},
+            # Only the engine log names this checkout, through an agent workspace.
+            {"env": {"PYTHONPATH": f"/opt/lib:{workspace}/lib"}},
+        ]
+        with (session / "messages.jsonl").open("a") as messages:
+            messages.write(json.dumps({"role": "assistant", "cwd": workspace}) + "\n")
+        (session / "nika.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in records)
+        )
+
+        result = pack_leaderboard_submission(
+            result_dir, metadata=_FULL_METADATA, readme_text=_DEFAULT_README
+        )
+        packed = result.trajectories_dir / "trials" / session.name
+        lines = [
+            json.loads(line)
+            for line in (packed / "nika.jsonl").read_text().splitlines()
+        ]
+        assert lines == [
+            {"event": "write", "path": "<REDACTED_PATH>"},
+            {"kubeconfig_path": "<REDACTED_PATH>"},
+            # Paths outside the recorded roots stay as evidence.
+            {"content": "cat /workspace/shared/notes.txt /etc/frr/frr.conf"},
+            {"env": {"PYTHONPATH": "/opt/lib:<REDACTED_PATH>"}},
+        ]
+        last = (packed / "messages.jsonl").read_text().splitlines()[-1]
+        assert json.loads(last) == {"role": "assistant", "cwd": "<REDACTED_PATH>"}
+        packed_run = json.loads((packed / "run.json").read_text())
+        assert packed_run["runtime_workdir"] == "<REDACTED_PATH>"
+        assert packed_run["scenario_params"]["runtime_workdir"] == "<REDACTED_PATH>"
+        assert "/workspace/other-host" not in (packed / "run.json").read_text()
+
     @pytest.mark.parametrize("name", ["messages.jsonl", "nika.jsonl"])
     def test_invalid_jsonl_stops_pack_and_validation(
         self, mini_release_env, name
