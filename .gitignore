@@ -30,6 +30,8 @@ uv.lock
 !/.agents/skills/nika-submission-audit/
 !src/agent/skills/.agents/
 !src/agent/skills/.agents/**
+!scripts/offline_recording/.agents/
+!scripts/offline_recording/.agents/**
 .cursor/
 .DS_Store
 .claude/
@@ -38,6 +40,8 @@ uv.lock
 !/.claude/skills
 !src/agent/skills/.claude/
 !src/agent/skills/.claude/**
+!scripts/offline_recording/.claude/
+!scripts/offline_recording/.claude/**
 .pytest_cache/
 .ruff_cache/
 **/MagicMock/**
