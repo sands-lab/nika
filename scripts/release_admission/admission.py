@@ -1,4 +1,4 @@
-"""Host-load admission for the release audit.
+"""Limit concurrent deployments during release admission.
 
 ``wait_for_admission`` admits one lab at a time while free memory stays above
 a per-class floor and the 1-minute load average stays under a ceiling, then

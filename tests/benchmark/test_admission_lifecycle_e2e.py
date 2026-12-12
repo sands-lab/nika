@@ -1,4 +1,4 @@
-"""Real audit injection, file-time controls, and recovery across router platforms."""
+"""Live failure injection, file-time controls, and recovery across router platforms."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ from nika.validation.presence import bound_injected_problem
 from nika.workflows.env.start import start_net_env
 from nika.workflows.failure.inject import PreparedFailure
 from nika.workflows.session.close import close_session
-from scripts.benchmark_audit.agent_view import leak_scan_for
-from scripts.benchmark_audit.live import _oracle_stage, audit_open_session
+from scripts.release_admission.agent_view import leak_scan_for
+from scripts.release_admission.live import _oracle_stage, check_open_session
 from tests.support.prerequisites import docker_available
 
 pytestmark = [pytest.mark.integration, pytest.mark.nightly]
@@ -58,17 +58,23 @@ def test_oracle_rejects_a_recovered_fault(monkeypatch):
 
 
 @pytest.mark.skipif(not docker_available(), reason="Docker required")
-def test_healthy_audit_requires_live_oracle(monkeypatch):
+def test_healthy_admission_requires_live_oracle(monkeypatch):
     session_id = start_net_env(
-        "simple_bgp", None, session_tag=resolve_session_tag(context="test")
+        "simple_bgp",
+        None,
+        telemetry=["pingmesh"],
+        session_tag=resolve_session_tag(context="test"),
     )
     monkeypatch.setenv(SESSION_ID_ENV, session_id)
     try:
-        audit = audit_open_session(
-            session_id, {"scenario": "simple_bgp", "problem": "healthy"}
+        case_result = check_open_session(
+            session_id,
+            {"scenario": "simple_bgp", "problem": "healthy", "telemetry": ["pingmesh"]},
         )
-        assert audit.admission() == "pass", json.dumps(audit.model_dump(), indent=2)
-        stage = next(stage for stage in audit.stages if stage.stage == "oracle")
+        assert case_result.admission() == "pass", json.dumps(
+            case_result.model_dump(), indent=2
+        )
+        stage = next(stage for stage in case_result.stages if stage.stage == "oracle")
         result = json.loads(Path(stage.evidence["path"]).read_text())
         assert result["solved"] is True
         assert result["faults"] and all(
@@ -86,7 +92,7 @@ def test_healthy_audit_requires_live_oracle(monkeypatch):
         ("min3clos", "containerlab", "leaf1", "/etc/opt/srlinux/config.json", True),
     ],
 )
-def test_audit_uses_recorded_injection_and_collects_time_leads(
+def test_admission_uses_recorded_injection_and_collects_time_leads(
     scenario, backend, target, saved_config, oracle_solved, monkeypatch
 ):
     if backend == "containerlab" and not shutil.which("clab"):
@@ -130,12 +136,15 @@ def test_audit_uses_recorded_injection_and_collects_time_leads(
             "problem": "bgp_asn_misconfig",
             "inject": {"host_name": target},
         }
-        audit = audit_open_session(session_id, row)
-        assert audit.admission() == ("pass" if oracle_solved else "fail"), json.dumps(
-            audit.model_dump(), indent=2
+        case_result = check_open_session(session_id, row)
+        assert case_result.admission() == ("pass" if oracle_solved else "fail"), (
+            json.dumps(case_result.model_dump(), indent=2)
         )
-        stages = {stage.stage: stage for stage in audit.stages}
-        for stage in audit.stages:
+        stages = {stage.stage: stage for stage in case_result.stages}
+        for stage in case_result.stages:
+            if stage.stage == "deployed_effect":
+                assert stage.status == "not_applicable" and stage.reason
+                continue
             if stage.stage == "oracle":
                 continue
             assert stage.status == "pass" or (
@@ -168,3 +177,18 @@ def test_audit_uses_recorded_injection_and_collects_time_leads(
         assert verify_lab_with_retry(env, full=True)["verified"]
     finally:
         close_session(session_id=session_id)
+
+
+@pytest.mark.skipif(not docker_available(), reason="Docker required")
+def test_asn_diagnosis_rejects_verified_acl_fault():
+    from scripts.release_admission.live import fallback_check
+
+    source = {
+        "scenario": "simple_bgp",
+        "problem": "bgp_asn_misconfig",
+        "inject": {"host_name": "router1"},
+    }
+    stage = fallback_check(source, {**source, "problem": "bgp_acl_block"})
+    assert stage.status == "pass", stage.model_dump()
+    assert stage.evidence["faults"][0]["fault_type"] == source["problem"]
+    assert stage.evidence["provenance"]["images"]

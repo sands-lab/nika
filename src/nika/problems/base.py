@@ -135,7 +135,7 @@ class ProblemBase:
     # Optional protocol whose adjacency effect this failure declares.
     effect_protocol: ClassVar[str | None] = None
     effect_property: ClassVar[str | None] = None
-    # Network symptom the benchmark audit measures (``nika.validation.symptom``):
+    # Network symptom measured during release admission (``nika.validation.symptom``):
     # the probe kind and the symptom class it expects. ``None`` means undeclared.
     symptom_probe: ClassVar[str | None] = None
     symptom_class: ClassVar[str | None] = None
@@ -173,6 +173,8 @@ class ProblemBase:
     ) -> tuple[str, ...] | None:
         """Workload target of ``inject`` for ``SYMPTOM_WORKLOAD``."""
         return None
+
+    CONFUSABLE_WITH: tuple[str, ...] = ()
 
     @classmethod
     def is_compatible(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from scripts.benchmark_audit import admission
+from scripts.release_admission import admission
 
 pytestmark = pytest.mark.unit
 

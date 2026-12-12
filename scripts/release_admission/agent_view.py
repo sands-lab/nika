@@ -1,17 +1,17 @@
-"""Agent-view audit stages: what a diagnosing agent reads on the lab.
+"""Agent-view admission checks: what a diagnosing agent reads on the lab.
 
-Two deterministic checks, run by ``python -m scripts.benchmark_audit.matrix``:
+Two deterministic checks, run by ``python -m scripts.release_admission.matrix``:
 
 - ``agent_view`` (healthy cases) and ``baseline_agent_view`` (the healthy
-  lab of a fault case, before inject): run the PingMesh tool with the default
-  arguments an agent uses, the scenario's own probe path, and differential
+  lab of a fault case, before inject): read recorded PingMesh samples when
+  enabled, the scenario's own probe path, and differential
   probes (IPv4 and IPv6 endpoint mesh, every published DNS name from every
   resolver client, FRR BGP peer state, Kubernetes Warning events), each twice
   ``ROUND_GAP_SEC`` apart. A check that fails in both rounds is something an
   agent would read as a fault on a healthy lab, and fails the stage.
 - ``leak_scan`` (fault cases): snapshot the state an agent can read on every
   node (files under ``SCAN_DIRS``, processes, listening sockets, links,
-  routes, rules, firewall, tc, FRR, OVS, SR Linux, Kubernetes objects, and
+  routes, rules, firewall, tc, FRR, OVS, router CLI history, Kubernetes objects, and
   P4Runtime tables) right before and right after inject, diff them with
   per-deployment values masked, and fail on an added or changed artifact whose
   name or content names NIKA or the fault, or that is a copy of pre-fault state.
@@ -31,9 +31,10 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 
 from nika.audit.leaks import fault_tokens
-from typing import Any
+from nika.mcp.gateway.access import NATIVE_CLI_TOOLS
 
 Exec = Callable[[str, str, float], str]
 
@@ -290,7 +291,9 @@ class AgentViewProbe:
     ) -> None:
         self.exec = exec_cmd
         self.machines = machines
-        self.endpoints = endpoints
+        self.endpoints = [
+            n for n in endpoints if not self._caps(n).intersection(NATIVE_CLI_TOOLS)
+        ]
         self.backend = backend
         self.isolated = isolated
         self.names = zone_names(zone_files)
@@ -373,7 +376,12 @@ class AgentViewProbe:
         return merged
 
     def _bgp_round(self) -> dict[str, bool | None]:
-        routers = sorted(n for n in self.machines if "frr" in self._caps(n))
+        routers = sorted(
+            n
+            for n in self.machines
+            if "frr" in self._caps(n)
+            and not self._caps(n).intersection(NATIVE_CLI_TOOLS)
+        )
 
         def run(node: str) -> dict[str, bool | None]:
             output = _safe_exec(
@@ -429,6 +437,12 @@ class AgentViewProbe:
             f"pingmesh {a['type']} {a['source']} -> {a['target']}": False
             for a in snapshot.get("anomalies") or []
         }
+        results.update(
+            {
+                f"pingmesh {a['type']} {a['source']} -> {a['target']}": None
+                for a in snapshot.get("unverified") or []
+            }
+        )
         if snapshot.get("anomalies_omitted"):
             results["pingmesh anomalies omitted"] = False
         summary = dict(snapshot.get("summary") or {})
@@ -549,6 +563,16 @@ PRUNE_DIRS = (
     "/usr/local/share",
 )
 MAX_FILE_KIB = 1024
+HOME_HISTORY_DIR = "/home"
+CLI_HISTORY_NAMES = (
+    ".bash_history",
+    ".ash_history",
+    ".sh_history",
+    ".history",
+    ".history_frr",
+    ".srlinux_history",
+    ".sonic_history",
+)
 # Tokens that name the harness or an injection regardless of the fault, plus
 # synthetic tools, effect names, and placeholder values no operator deploys.
 GENERIC_TOKENS = (
@@ -631,19 +655,36 @@ def mask_line(line: str) -> str:
 
 def snapshot_script(pattern: str, capabilities: set[str]) -> str:
     """One shell script that prints every agent-visible section of a node."""
+    # Wrapper files and processes are outside the native router CLI.
+    if "iosxr" in capabilities:
+        from nika.service.lab.iosxr_api import CLI_COMMAND
+
+        command = CLI_COMMAND.format(command="show configuration commit list detail")
+        return f"echo '@@@iosxr_commits'; {command}"
+    if "routeros" in capabilities:
+        from nika.service.lab.routeros_api import CLI_COMMAND
+
+        command = CLI_COMMAND.format(
+            command="/system history print detail without-paging"
+        )
+        return f"echo '@@@routeros_history'; {command}"
+
     prune = " -o ".join(f"-path {d}" for d in PRUNE_DIRS)
-    find = (
-        f"find {' '.join(SCAN_DIRS)} \\( {prune} \\) -prune -o "
-        f"-type f -size -{MAX_FILE_KIB}k -print0 2>/dev/null"
+    bounded = f"-type f -size -{MAX_FILE_KIB}k"
+    files = f"find {' '.join(SCAN_DIRS)} \\( {prune} \\) -prune -o {bounded}"
+    history_names = " -o ".join(f"-name {name}" for name in CLI_HISTORY_NAMES)
+    home_history = (
+        f"find {shlex.quote(HOME_HISTORY_DIR)} {bounded} \\( {history_names} \\)"
+    )
+    find = f"( {files} -print0; {home_history} -print0 ) 2>/dev/null"
+    file_times = (
+        f"( {files} -printf '%T@\\t%C@\\t%p\\n'; "
+        f"{home_history} -printf '%T@\\t%C@\\t%p\\n' ) 2>/dev/null"
     )
     quoted = shlex.quote(pattern)
     sections = [
         ("files", f"{find} | xargs -0 -r md5sum 2>/dev/null"),
-        (
-            "file_times",
-            find.removesuffix("-print0 2>/dev/null")
-            + "-printf '%T@\\t%C@\\t%p\\n' 2>/dev/null",
-        ),
+        ("file_times", file_times),
         (
             "hits",
             f"{find} | xargs -0 -r grep -c -H -i -E {quoted} 2>/dev/null"
@@ -690,6 +731,15 @@ def snapshot_script(pattern: str, capabilities: set[str]) -> str:
         sections.append(
             ("srl", "PYTHONDONTWRITEBYTECODE=1 sr_cli -d 'info flat' 2>/dev/null")
         )
+        sections.append(
+            (
+                "srl_checkpoints",
+                "PYTHONDONTWRITEBYTECODE=1 sr_cli -d "
+                "'show system configuration checkpoint' 2>/dev/null",
+            )
+        )
+    if "sonic" in capabilities:
+        sections.append(("sonic_config", "show runningconfiguration all 2>/dev/null"))
     if "k3s" in capabilities:
         sections.append(
             (
@@ -1063,6 +1113,7 @@ class LeakScan:
             "peer_asymmetry_count": len(peer_asymmetries),
             "prefault_mentions": prefault_mentions(self.before)[:EVIDENCE_CAP],
             "scan_dirs": list(SCAN_DIRS),
+            "history_scan_dir": HOME_HISTORY_DIR,
             "nodes_scanned": len(after) - len(unreadable),
             "unreadable_nodes": unreadable,
             "flagged": flagged[:EVIDENCE_CAP],
@@ -1106,23 +1157,38 @@ def run_agent_view(
     """Run the healthy agent-view probes on a deployed session."""
     from nika.net_env.net_env_pool import get_probe_path
     from nika.net_env.probe_intent import ProbeIntent
-    from nika.service.pingmesh import engine as pingmesh_engine
-    from nika.service.pingmesh.endpoints import discover_endpoints
+    from nika.problems.compat import is_published_legacy_release
+    from nika.service.pingmesh.baseline import capture_latency_baseline
+    from nika.service.pingmesh.recorded import recorded_mesh
+    from nika.telemetry import PINGMESH, telemetry_for_session
+    from nika.telemetry.pingmesh import topology_plan
     from nika.validation.symptom.probe import run_probe_snapshot
 
     api, meta = session_host_api(session_id)
     runtime = net_env._build_runtime()
     intent = ProbeIntent.from_metadata(meta.get("metadata"))
+    legacy = is_published_legacy_release(meta.get("benchmark_version"))
+    mesh_enabled = PINGMESH in telemetry_for_session(meta) and not legacy
+    baselines = (
+        capture_latency_baseline(api, meta["session_dir"], intent)
+        if mesh_enabled
+        else {}
+    )
     isolated = intent.isolation_matcher() if intent else (lambda _a, _b: False)
 
     def pingmesh() -> dict[str, Any]:
-        return asyncio.run(pingmesh_engine.run_pingmesh_snapshot(api, intent=intent))
+        if legacy:
+            from nika.service.pingmesh.engine import run_pingmesh_snapshot
+
+            return asyncio.run(run_pingmesh_snapshot(api, intent=intent))
+        return recorded_mesh(api, intent=intent, baselines=baselines)
 
     bgp_mode = getattr(net_env, "bgp_mode", None)
     path = get_probe_path(
         scenario,
         topo_size=topo_size or "s",
         deploy_overrides={"bgp_mode": bgp_mode} if bgp_mode else None,
+        net_env=net_env,
     )
 
     def path_probe() -> dict[str, Any]:
@@ -1139,11 +1205,11 @@ def run_agent_view(
     probe = AgentViewProbe(
         lambda node, command, timeout: runtime.exec(node, command, timeout=timeout),
         machines=_machines(net_env, runtime),
-        endpoints=discover_endpoints(api),
+        endpoints=topology_plan(net_env)["endpoints"],
         backend=runtime.backend,
         isolated=isolated,
         zone_files=_lab_zone_files(net_env),
-        pingmesh=pingmesh,
+        pingmesh=pingmesh if legacy or mesh_enabled else None,
         path_probe=path_probe if path is not None else None,
     )
     result = probe.run()

@@ -109,6 +109,7 @@ class VrfDscpRemarking(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "degradation"
     root_cause_name: str = "vrf_dscp_remarking"
+    CONFUSABLE_WITH = ("overlay_qos_ef_undersized",)
     root_cause_owner = "interface"
     description = "VRF edge incorrectly remarks high-priority DSCP."
     TAGS: list[str] = ["vpn"]

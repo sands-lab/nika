@@ -94,6 +94,7 @@ class StaticBlackHole(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "unreachable"
     root_cause_name: str = "host_static_blackhole"
+    CONFUSABLE_WITH = ("host_incorrect_gateway", "rib_fib_inconsistency")
     description = "A static blackhole route drops traffic to a prefix locally."
     TAGS: str = ["bgp"]
     native_router_operations = frozenset(

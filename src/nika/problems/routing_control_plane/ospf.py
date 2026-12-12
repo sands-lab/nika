@@ -355,6 +355,7 @@ class OSPFAreaMisconfig(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name: str = "ospf_area_misconfiguration"
+    CONFUSABLE_WITH = ("ospf_area_range_suppression", "ospf_stub_area_mismatch")
     description = "OSPF area is misconfigured between neighbors."
     effect_protocol = "ospf"
     supported_backends = ("kathara", "containerlab")
@@ -1563,6 +1564,7 @@ class OSPFDuplicateRouterId(ProblemBase):
     symptom_class = "control_plane"
     root_cause_name = "ospf_duplicate_router_id"
     root_cause_resource_match = "any"
+    CONFUSABLE_WITH = ("ospf_neighbor_missing",)
     description = "OSPF router ID duplicates the router ID of another router."
     effect_protocol = "ospf"
     TAGS = ["ospf"]
@@ -2086,6 +2088,7 @@ class OSPFNetworkTypeMismatch(ProblemBase):
     root_cause_owner = "interface"
     root_cause_resource_match = "any"
 
+    CONFUSABLE_WITH = ("ospf_hello_interval_mismatch",)
     description = "OSPF interface network type does not match the neighbor."
     effect_protocol = "ospf"
     TAGS = ["ospf"]
@@ -2335,6 +2338,7 @@ class OSPFHelloIntervalMismatch(ProblemBase):
     root_cause_name = "ospf_hello_interval_mismatch"
     root_cause_owner = "interface"
     root_cause_resource_match = "any"
+    CONFUSABLE_WITH = ("ospf_acl_block", "ospf_network_type_mismatch")
     description = "OSPF interface hello and dead intervals differ from the neighbor."
     symptom_probe = "custom"
     symptom_class = "control_plane"
@@ -2671,6 +2675,7 @@ class OspfStubAreaMismatch(ProblemBase):
 
     failure_domain = FailureDomain.ROUTING_CONTROL_PLANE
     root_cause_name = "ospf_stub_area_mismatch"
+    CONFUSABLE_WITH = ("ospf_area_misconfiguration",)
     description = "OSPF neighbors disagree on whether their area is stub."
     symptom_probe = "custom"
     symptom_class = "control_plane"
@@ -2892,6 +2897,7 @@ class OspfAreaRangeSuppression(ProblemBase):
 
     failure_domain = FailureDomain.ROUTING_CONTROL_PLANE
     root_cause_name = "ospf_area_range_suppression"
+    CONFUSABLE_WITH = ("ospf_area_misconfiguration",)
     description = "An OSPF area border router has suppressing area address ranges."
     symptom_desc = "Hosts in one distribution branch cannot reach other areas."
     symptom_probe = "custom"
