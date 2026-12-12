@@ -1,6 +1,8 @@
 """Link-interface failures for the P4 gateway benchmark."""
 
-import json
+import re
+import shlex
+from collections.abc import Mapping
 
 from pydantic import BaseModel, Field
 
@@ -15,14 +17,77 @@ from nika.problems.support.p4_oracle import (
     summary_regex,
 )
 from nika.problems.support.oracle import (
-    p4rt,
-    Check,
     OraclePlaybook,
+    OracleStep,
     all_of,
+    compare,
     contains,
+    p4rt,
     shell,
 )
 from nika.runtime.kathara.vde_proxy import KatharaVdeFaultProxy
+
+
+# A dedicated DSCP identifies the probe packets even after INT adds headers.
+_PROBE_DSCP = 46
+_PROBE_PACKETS = 6000
+_PROBE_COMMAND = """
+import socket, sys, time
+tos, count = map(int, sys.argv[1:3])
+destinations = sys.argv[3:]
+for index in range(count):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, tos)
+        sock.sendto(b"port loss probe", (destinations[index % len(destinations)], 19407))
+    time.sleep(0.012)
+"""
+
+
+def _captured_packets(output: str) -> int:
+    captured = re.search(r"^(\d+) packets? captured$", output, re.M)
+    if not captured or not re.search(r"^0 packets? dropped by kernel$", output, re.M):
+        raise ValueError("missing or incomplete packet capture")
+    return int(captured[1])
+
+
+def _counter_capture(
+    node: str, intf: str, direction: str
+) -> tuple[OracleStep, OracleStep]:
+    """Count only marked packets on this interface, without writing a pcap."""
+    key = f"port_loss:{node}:{intf}:{direction}"
+    packet_filter = f"ip and (ip[1] & 0xfc = {_PROBE_DSCP << 2})"
+    start = shell(
+        node,
+        "log=$(mktemp /tmp/port-probe.XXXXXX) || exit; "
+        f"LC_ALL=C nohup timeout -s INT 240 tcpdump -p -n -i {shlex.quote(intf)} "
+        f'-Q {direction} -w /dev/null {shlex.quote(packet_filter)} >"$log" 2>&1 </dev/null & '
+        "pid=$!; for i in $(seq 20); do "
+        'if grep -q "listening on" "$log"; then printf "%s %s\\n" "$pid" "$log"; exit; fi; '
+        'sleep 0.1; done; cat "$log"; exit 1',
+        f"Start counting marked {direction} packets on {node}:{intf}.",
+        save_as=f"{key}:capture",
+    )
+
+    def stop_args(outputs: Mapping[str, str]) -> dict:
+        pid, log = outputs[f"{key}:capture"].split()
+        if not pid.isdecimal() or not re.fullmatch(
+            r"/tmp/port-probe\.[A-Za-z0-9]+", log
+        ):
+            raise ValueError("missing packet capture process")
+        command = (
+            f"kill -INT {pid} 2>/dev/null; "
+            f'for i in $(seq 20); do grep -q "dropped by kernel" {log} && break; sleep 0.1; done; '
+            f"cat {log}; rm -f {log}"
+        )
+        return {"host_name": node, "command": command, "timeout": 15}
+
+    stop = OracleStep(
+        f"Count marked {direction} packets on {node}:{intf} and check for capture drops.",
+        "exec_shell",
+        stop_args,
+        save_as=key,
+    )
+    return start, stop
 
 
 class SilentEgressPacketLossParams(BaseModel):
@@ -131,42 +196,61 @@ class SilentEgressPacketLoss(ProblemBase):
             if switch in model.gateways
             else [client.name for client in model.clients]
         )
-        services = " ".join(service.ip for service in model.services)
+        probe = shlex.join(
+            [
+                "python3",
+                "-c",
+                _PROBE_COMMAND,
+                str(_PROBE_DSCP << 2),
+                str(_PROBE_PACKETS // len(sources)),
+                *(service.ip for service in model.services),
+            ]
+        )
         traffic = [
             shell(
                 src,
-                f"for i in $(seq 60); do for ip in {services}; do curl -s -o "
-                "/dev/null -m 3 -w '%{http_code}\\n' http://$ip/; done; done "
-                "| sort | uniq -c",
-                f"Open many short HTTP connections from {src} to every service, "
-                "so the flows hash across every uplink.",
-                timeout=240,
+                probe,
+                f"Send paced, marked flows from {src} across the fabric.",
+                timeout=120,
             )
             for src in sources
         ]
 
-        # Each fabric link from the switch, as (port, peer, peer port).
-        links = [
-            (item.bmv2_port, item.peer, model.port_to_peer(item.peer, switch))
-            for item in model.ports[switch]
-            if item.role in {"spine", "leaf"}
-        ]
+        capture_starts = []
+        capture_stops = []
+        counters = {}
+        for egress in model.ports[switch]:
+            peer = egress.peer
+            if peer not in model.switch_info:
+                continue
+            peer_port = model.port_to_peer(peer, switch)
+            assert peer_port is not None
+            tx_start, tx_stop = _counter_capture(switch, egress.name, "out")
+            rx_start, rx_stop = _counter_capture(peer, peer_port.name, "in")
+            capture_starts.extend((tx_start, rx_start))
+            capture_stops.extend((tx_stop, rx_stop))
+            counters[egress.bmv2_port] = (tx_stop.save_as, rx_stop.save_as)
 
-        def gray_loss_on_port(output: str) -> bool:
-            counters = json.loads(output)["counters"]
+        # Read the target link last so the evidence step sees all control
+        # captures from the same traffic window.
+        target_receive = counters[port][1]
+        last = next(step for step in capture_stops if step.save_as == target_receive)
+        capture_stops.remove(last)
 
-            def deficit(out_port, peer, peer_port) -> int:
-                sent = counters[switch]["egress"].get(str(out_port), {})
-                got = counters[peer]["ingress"].get(str(peer_port.bmv2_port), {})
-                return sent.get("packets", 0) - got.get("packets", 0)
-
-            lost = {out: deficit(out, peer, back) for out, peer, back in links}
-            here = lost.pop(port, 0)
-            sent = counters[switch]["egress"].get(str(port), {}).get("packets", 0)
+        def gray_loss_on_port(output: str, observations: Mapping[str, str]) -> bool:
+            sent = {}
+            drops = {}
+            for out, (tx, rx) in counters.items():
+                sent[out] = _captured_packets(observations[tx])
+                got = _captured_packets(
+                    output if rx == target_receive else observations[rx]
+                )
+                drops[out] = sent[out] - got
+            here = drops.pop(port)
             return (
                 here >= 10
-                and here <= 0.2 * sent
-                and all(other <= here / 4 for other in lost.values())
+                and here <= 0.2 * sent[port]
+                and all(abs(other) <= here / 4 for other in drops.values())
             )
 
         return OraclePlaybook(
@@ -202,20 +286,19 @@ class SilentEgressPacketLoss(ProblemBase):
                         f"{switch}'s P4Runtime state matches the intent",
                     ),
                 ),
+                *capture_starts,
                 *traffic,
-                p4rt(
-                    "counters",
-                    f"Compare the packets each fabric port of {switch} sent with "
-                    "the packets its peer received.",
-                    Check(
-                        f"the peer of {switch} port {port} received fewer packets "
-                        "than the port sent, a few percent at most, while the "
-                        "switch's other fabric links lost far fewer",
+                *capture_stops,
+                OracleStep(
+                    f"Compare the marked probe counts at both ends of {switch}'s fabric links.",
+                    last.tool,
+                    last.args,
+                    compare(
+                        f"the peer of {switch} port {port} receives fewer marked packets "
+                        "than the port sends and the other links pass almost all probes",
                         gray_loss_on_port,
                     ),
                     evidence=True,
-                    attempts=4,
-                    interval_sec=30,
                 ),
             ],
         )

@@ -313,6 +313,7 @@ class LbPendingConnectionUpdateRace(ProblemBase):
     ) -> OraclePlaybook:
         from nika.net_env.p4_dc_gateway.topology_model import (
             CONNECTION_LEARNING_DELAY_MS,
+            POOL_UPDATE_INTERVAL_SEC,
         )
 
         gateway, delay = params.host_name, params.learning_delay_ms
@@ -335,11 +336,26 @@ class LbPendingConnectionUpdateRace(ProblemBase):
                 f"learning_delay_ms is set to {delay}",
             ),
         )
+        client = self.net_env.model.client_on_gateway(gateway)
+        vip_url = self.net_env.model.vip_url
+        # Keep opening sessions through a full scheduled update interval.
+        # The ordinary workload can leave gaps with no pending connections.
+        poll_sec = 5
+        update_max_sec = int(POOL_UPDATE_INTERVAL_SEC.rsplit("-", 1)[-1])
+        wait_sec = update_max_sec + 2 * poll_sec
+        steps.append(
+            shell(
+                client.name,
+                f"nohup timeout {wait_sec}s /usr/local/bin/portal-session {vip_url} "
+                "--keepalive --users 8 --pause 1 --lifetime 10-14 --timeout 2 "
+                ">/dev/null 2>&1 </dev/null &",
+                f"Open a stream of short VIP sessions from {client.name} during the next pool update.",
+            )
+        )
         steps.append(
             shell(
                 gateway,
-                f"grep -E 'pool update|backend reset|lb_conn_table full' {_LB_LOG} "
-                "| tail -15",
+                f"grep -F 'WARNING pool update with' {_LB_LOG} | tail -1",
                 f"Read the learner log on {gateway}: pool updates run while "
                 "connections are still pending.",
                 contains(
@@ -347,8 +363,8 @@ class LbPendingConnectionUpdateRace(ProblemBase):
                     "a pool update ran with connections not yet learned",
                 ),
                 evidence=True,
-                attempts=8,
-                interval_sec=15,
+                attempts=1 + wait_sec // poll_sec,
+                interval_sec=poll_sec,
             )
         )
         return OraclePlaybook(
