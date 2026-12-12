@@ -81,8 +81,21 @@ def run_latent_backup_e2e(test, profile):
             guest_reading = echo(runtime, guest, public, count=5)
             assert guest_reading["received"] == (5 if primary_up else 0), guest_reading
 
-        ok, baseline = evaluate_custom_baseline(KEY, key, kp)
-        assert ok, baseline
+        # Startup reachability can pass while the standby BGP session is still
+        # converging. Record the branch baseline only after all its peers are up.
+        expected_peers = {
+            t.hub_tunnel_ip
+            for t in key.net_env.built_tunnels
+            if t.spoke == tunnel.spoke
+        }
+        baseline = {}
+
+        def baseline_ready():
+            nonlocal baseline
+            ok, baseline = evaluate_custom_baseline(KEY, key, kp)
+            return ok and expected_peers <= set(baseline["established"])
+
+        assert wait_until(baseline_ready, 240, interval_s=5), baseline
 
         def metric_up():
             evidence["healthy_metric"] = prometheus_query_for(api, query=query)
