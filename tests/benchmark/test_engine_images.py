@@ -83,3 +83,7 @@ def test_dockerfile_run_matches_classic_and_buildkit_history() -> None:
     _, _, run = images._dockerfile("kathara/nika-frr")
     assert images._normalize("/bin/sh -c " + run) == run
     assert images._normalize("RUN /bin/sh -c " + run + " # buildkit") == run
+    # Build args, such as a Docker client's proxy settings, prefix ``|<n>``.
+    assert images._normalize("|0 /bin/sh -c " + run) == run
+    proxies = "|2 HTTP_PROXY=http://proxy:3128 NO_PROXY= /bin/sh -c "
+    assert images._normalize(proxies + run) == run
