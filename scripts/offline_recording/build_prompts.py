@@ -62,6 +62,7 @@ FLOW_ROWS = 15
 ENCODING = "cl100k_base"
 DEVICE_TEXT_PERCENTILE = 30
 MIN_FILL_CHARS = 300
+NO_SYSLOG = "(no log lines from this device during the recording)"
 MIN_VIEW_TEXT = 60  # shorter views are empty or near-empty and never sampled
 GROUP_DEVICE_SHARE = 0.75  # at most this share of a prompt's devices are in groups
 # Group views (evidence, its mirrors, healthy look-alikes) keep at least this.
@@ -173,6 +174,9 @@ class Task:
             if f.exists() and cap_name in self.cap_devices:
                 self.views[self.cap_devices[cap_name]][view] = f
         self._prom = None
+        # Set by main(): every device forwards syslog, so when the network's
+        # recordings hold syslog at all, each device shows a syslog view, empty or not.
+        self.syslog_everywhere = False
 
     # -- answer ----------------------------------------------------------------
     @property
@@ -315,7 +319,13 @@ class Task:
             parts = line.split(" ", 2)
             if len(parts) == 3 and parts[1] == dev:
                 lines.append(f"{self.rel(_ts(parts[0]))} {parts[2]}")
-        return "\n".join(lines) if lines else None
+        if lines:
+            return "\n".join(lines)
+        return NO_SYSLOG if self.syslog_everywhere else None
+
+    def has_syslog_lines(self) -> bool:
+        f = self.dir / "telemetry" / "syslog.log"
+        return f.exists() and bool(f.read_text().strip())
 
     def flow_view(self, dev: str) -> str | None:
         f = self.dir / "telemetry" / "netflow.csv"
@@ -353,7 +363,11 @@ class Task:
             ):
                 if fn(dev):
                     names.append(name)
-            names = [n for n in names if len(self.clean(dev, n)) >= MIN_VIEW_TEXT]
+            names = [
+                n
+                for n in names
+                if len(self.clean(dev, n)) >= MIN_VIEW_TEXT or self.always_shown(n)
+            ]
             if names:
                 out[dev] = names
         # A view with the same text on every device that has it says nothing
@@ -363,11 +377,20 @@ class Task:
             for n in names:
                 holders[n].append(dev)
         for n, devs in holders.items():
-            if len(devs) >= 3 and len({self.clean(d, n) for d in devs}) == 1:
+            if (
+                len(devs) >= 3
+                and not self.always_shown(n)
+                and len({self.clean(d, n) for d in devs}) == 1
+            ):
                 for d in devs:
                     out[d].remove(n)
         self._pool = {d: n for d, n in out.items() if n}
         return self._pool
+
+    def always_shown(self, view: str) -> bool:
+        """Views every device has, whatever their text; dropping the empty or
+        shared ones would make the view itself a hint."""
+        return view == "syslog" and self.syslog_everywhere
 
     def clean(self, dev: str, view: str) -> str:
         """Normalized text of a view, for comparisons."""
@@ -1025,6 +1048,9 @@ def main() -> None:
     enc = tiktoken.get_encoding(ENCODING)
     index = list(csv.DictReader((args.dataset / "index.csv").open()))
     tasks = [Task(args.dataset, r["task_id"], r["path"]) for r in index]
+    logged = {deployment(t) for t in tasks if t.has_syslog_lines()}
+    for t in tasks:
+        t.syslog_everywhere = deployment(t) in logged
     evidence = {t.id: t.evidence() if t.label["is_anomaly"] else [] for t in tasks}
     patterns, borrowed = decoy_patterns(tasks, evidence)
     faults = fault_lists(args.dataset, {t.info.get("network") for t in tasks})

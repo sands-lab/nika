@@ -148,9 +148,10 @@ A model should have to read the evidence. These choices keep the shape of a prom
 
 - Every device shows the same number of views, and the views are cut to a similar size, so no device stands out by its amount of text.
 - Peers and decoys make the evidence look like other groups in the prompt, and healthy prompts have the same number of groups as prompts with a fault (see [When only one group fits](#when-only-one-group-fits) for the exception).
+- Every device sends its logs to the collector, so when a network's recordings contain any log lines, every device of that network can show a `syslog` view. A device that logged nothing shows `(no log lines from this device during the recording)`. Otherwise, a fault that writes log lines would be the only reason a `syslog` view appears.
 - Decoys come from the same deployment, so each kind of view and each device role appears about as often in prompts with a fault as in healthy prompts of that network.
 
-The builder checks the last point. For each deployment, it draws 200 more device selections per task, without writing them, and compares how often each kind of view and each device role appears with and without a fault. It marks a gap of 0.15 or more with `FLAG`; with 200 draws per task, chance alone rarely produces a gap that large. In the sample, the one clear flag is `syslog` in the VPN network: it appears only in prompts with a fault because the fault itself writes log lines, which is real evidence rather than an effect of the sampling. Any other flag sits at the 0.15 threshold.
+The builder checks the last point. For each deployment, it draws 200 more device selections per task, without writing them, and compares how often each kind of view and each device role appears with and without a fault. It marks a gap of 0.15 or more with `FLAG`; with 200 draws per task, chance alone rarely produces a gap that large. In the sample, the only flag is `conntrack` in the programmable gateway, at 0.22 with a fault against 0.37 without, in both the 30,000- and 16,000-token builds.
 
 ## Build prompts for another token budget
 
