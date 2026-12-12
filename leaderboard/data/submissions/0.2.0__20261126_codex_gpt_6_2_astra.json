@@ -8,7 +8,6 @@
   "report": "https://arxiv.org/abs/2512.16381",
   "logo": null,
   "github": "https://github.com/sands-lab/nika",
-  "email": null,
   "trajectories_url": "https://huggingface.co/datasets/nika-bench/nika-trajectories/tree/main/trajectories/0.2.0/20261126_codex_gpt_6_2_astra",
   "trajectories_relpath": "trajectories/0.2.0/20261126_codex_gpt_6_2_astra",
   "model": "GPT-6.2 Astra",
