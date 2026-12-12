@@ -44,8 +44,6 @@ NIKA_IMAGE_DOCKERFILES: dict[str, str] = {
     nika_image("frr"): "Dockerfile.frr",
     nika_image("base"): "Dockerfile.base",
     nika_image("nginx"): "Dockerfile.nginx",
-    nika_image("wireguard"): "Dockerfile.wireguard",
-    nika_image("pox"): "Dockerfile.pox",
     nika_image("onos"): "Dockerfile.onos",
     nika_image("fabric-controller"): "Dockerfile.fabric-controller",
     nika_image("tc-bpf"): "Dockerfile.tc-bpf",
@@ -78,8 +76,6 @@ LEGACY_NIKA_IMAGE_NAMES: dict[str, tuple[str, ...]] = {
     nika_image("base"): ("kathara/nika-base",),
     nika_image("frr"): ("kathara/nika-frr",),
     nika_image("nginx"): ("kathara/nika-nginx",),
-    nika_image("wireguard"): ("kathara/nika-wireguard",),
-    nika_image("pox"): ("kathara/nika-pox",),
 }
 
 _QEMU_X86_64_BINFMT = Path("/proc/sys/fs/binfmt_misc/qemu-x86_64")

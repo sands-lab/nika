@@ -224,13 +224,25 @@ def test_in_process_fallback_cannot_regrade_pinned_run(tmp_path, monkeypatch):
 
 def test_0_1_0_live_and_regrade_scores_agree(tmp_path: Path) -> None:
     """A 0.1.0 trial is graded with the published scorer on every path."""
-    from nika.workflows.benchmark.release import load_release
-
-    row = next(
-        row
-        for row in load_release("0.1.0", split="test").cases
-        if row["problem"] == "mtu_mismatch" and len(row["root_causes"]) == 2
-    )
+    # A two-endpoint MTU mismatch; the submission names one endpoint.
+    row = {
+        "scenario": "dc_clos",
+        "problem": "mtu_mismatch",
+        "root_causes": [
+            {
+                "resource": {"kind": "interface", "node": "client_0", "name": "eth0"},
+                "fault_type": "mtu_mismatch",
+            },
+            {
+                "resource": {
+                    "kind": "interface",
+                    "node": "super_spine_router_0",
+                    "name": "eth32",
+                },
+                "fault_type": "mtu_mismatch",
+            },
+        ],
+    }
     named = row["root_causes"][0]
     metrics = {}
     for path in ("engine", "offline"):

@@ -22,8 +22,7 @@ from pathlib import Path
 AMD64 = "ubuntu-24.04"
 ARM64 = "ubuntu-24.04-arm"
 
-# nika/* images the image job builds on a full run. The compat images serve only
-# the restored 0.1.0 labs, so they build when 0.1.0 compatibility code changes.
+# nika/* images the image job builds on a full run.
 FULL_IMAGES = (
     "nika/base",
     "nika/frr",
@@ -36,7 +35,6 @@ FULL_IMAGES = (
     "nika/vde-switch",
     "nika/routinator",
 )
-COMPAT_IMAGES = ("nika/pox", "nika/wireguard")
 
 # Kathara scenarios with a light startup job. dc_clos starts in the Kathara
 # pipeline job and min3clos in the Containerlab pipeline job, so neither has one.
@@ -135,7 +133,7 @@ def classify(paths: list[str], *, event: str = "pull_request") -> Plan:
     """Map changed repository paths to CI jobs."""
     plan = Plan()
     if event != "pull_request":
-        # Full run; the path rules below still add opt-in jobs such as nika/pox.
+        # Full run; the path rules below may still add failure checks.
         plan.full(f"`{event}` event")
         plan.arm64 = True
     for path in paths:
@@ -174,19 +172,9 @@ def _classify_path(plan: Plan, path: str) -> None:  # noqa: C901 - one rule tabl
 
     # 0.1.0 compatibility: restored labs, failures, and their images.
     if p.startswith(
-        (
-            "src/nika/net_env/compat/",
-            "src/nika/problems/compat/",
-            "benchmark/releases/0.1.0/",
-            "tests/compat/",
-        )
-    ) or p in {
-        f"{_DOCKERFILE_DIR}Dockerfile.{image.removeprefix('nika/')}"
-        for image in COMPAT_IMAGES
-    }:
+        ("src/nika/net_env/compat/", "src/nika/problems/compat/", "tests/compat/")
+    ):
         plan.unit = plan.published_engine = True
-        plan.images.update(COMPAT_IMAGES)
-        plan.arm64 = plan.arm64 or "Dockerfile" in name
         return
 
     if p.startswith("benchmark/releases/"):
@@ -503,6 +491,15 @@ def _git_changed(merge_base: str, repo: Path) -> list[str]:
     return sorted({line for line in (diff + new).splitlines() if line})
 
 
+def removed_images(paths: list[str], repo: Path) -> set[str]:
+    """Images whose Dockerfile the change deletes; the image job has nothing to build."""
+    return {
+        f"nika/{Path(p).name.removeprefix('Dockerfile.')}"
+        for p in paths
+        if Path(p).name.startswith("Dockerfile.") and not (repo / p).exists()
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -546,6 +543,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             paths = []
         plan = classify(paths, event=args.event)
+        plan.images -= removed_images(paths, repo)
 
     if args.step == "classify":
         assert args.state is not None, "--state is required for classify"

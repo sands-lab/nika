@@ -406,7 +406,7 @@
         "locator": "OPTIONS, delay",
         "excerpt": "Delays the packets before sending.",
         "supports": "reference_implementation",
-        "correspondence": "Releases 0.1.0 and pinned 0.2.0 install a netem egress delay on the resolver interface. The [release 0.1.0 DNS injector](../../src/nika/problems/compat/v010/dns_latency.py) and the [DNS injector pinned by release 0.2.0](https://github.com/sands-lab/nika/blob/543fcae713ea58f3c3021ac6a5f74333a180cad1/src/nika/problems/addressing_neighbor_naming/dns_latency.py#L76-L82) delay DNS replies and other packets leaving that interface.",
+        "correspondence": "Releases 0.1.0 and 0.2.0 install a netem egress delay on the resolver interface. The [DNS injector pinned by release 0.1.0](https://github.com/sands-lab/nika/blob/af0c63f2bfbada4b3d0fccbbae74de8f0e17489b/src/nika/problems/resource_contention/service_issue.py#L39-L42) and the [DNS injector pinned by release 0.2.0](https://github.com/sands-lab/nika/blob/543fcae713ea58f3c3021ac6a5f74333a180cad1/src/nika/problems/addressing_neighbor_naming/dns_latency.py#L76-L82) delay DNS replies and other packets leaving that interface.",
         "limitation": "The manual establishes how netem delays outgoing packets. It gives no measurement of DNS lookup latency in NIKA.",
         "accessed": "2026-12-09"
       },

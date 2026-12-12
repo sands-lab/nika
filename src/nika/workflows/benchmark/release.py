@@ -23,12 +23,10 @@ from nika.net_env.utils.kathara.docker_files.docker_images import (
     image_repository,
 )
 from nika.problems.compat import is_task_release
-from nika.problems.compat.v010 import RELEASE_VERSION as RELEASE_010
 from nika.problems.rca.models import RootCause
 from nika.net_env.net_env_pool import (
     deployment_needs_licensed_images,
     get_net_env_instance,
-    legacy_010_specs,
     list_all_net_envs,
     resolve_scenario_backend,
     scenario_family,
@@ -59,7 +57,10 @@ from nika.benchmark_engine.protocol import (
     UnsupportedContractVersion,
     require_supported,
 )
-from nika.workflows.benchmark.load_config import load_benchmark_yaml
+from nika.workflows.benchmark.load_config import (
+    load_benchmark_yaml,
+    read_benchmark_document,
+)
 from nika.workflows.benchmark.candidate_context import (
     deployment_environment_key,
     normalize_topo_scale,
@@ -682,7 +683,6 @@ def verify_dev_test_isolation(
     *,
     dev_cases: list[dict[str, Any]],
     test_cases: list[dict[str, Any]],
-    allow_context_overlap: bool = False,
     require_unseen_networks: bool = True,
 ) -> None:
     """Ensure Dev/Test use the same taxonomy and disjoint deployment contexts."""
@@ -711,7 +711,7 @@ def verify_dev_test_isolation(
         for row in test_cases
         if row["scenario"] not in fixed_clusters
     }
-    if context_overlap and not allow_context_overlap:
+    if context_overlap:
         raise ReleaseError(
             "Dev/Test semantic isolation failed: "
             f"{len(context_overlap)} shared failure-context pair(s)"
@@ -969,39 +969,25 @@ def verify_local_release_tasks(release: BenchmarkRelease) -> set[str]:
             f"{release.cases_path.name} ({len(release.cases)})"
         )
 
-    is_010 = release.version == RELEASE_010
+    from nika.workflows.benchmark.multi_fault import row_problems
+
     scenarios = {row["scenario"] for row in release.cases}
     known_scenarios = set(list_all_net_envs())
-    if is_010:
-        known_scenarios.update(legacy_010_specs())
-        missing_problems = sorted(
-            {
-                row["problem"]
-                for row in release.cases
-                if get_problem_class(row["problem"], row["scenario"], release.version)
-                is None
-            }
+    problems = {
+        problem
+        for row in release.cases
+        for problem in (
+            row_problems(row) if row.get("schedule") is not None else [row["problem"]]
         )
-    else:
-        from nika.workflows.benchmark.multi_fault import row_problems
-
-        problems = {
-            problem
-            for row in release.cases
-            for problem in (
-                row_problems(row)
-                if row.get("schedule") is not None
-                else [row["problem"]]
-            )
-            if not is_healthy_case(row["problem"])
-        }
-        registered = set(list_avail_problem_instances())
-        missing_problems = sorted(
-            name
-            for name in problems
-            if (cls := get_problem_class(name, release=release.version)) is None
-            or resolve_problem_name(cls.root_cause_name) not in registered
-        )
+        if not is_healthy_case(row["problem"])
+    }
+    registered = set(list_avail_problem_instances())
+    missing_problems = sorted(
+        name
+        for name in problems
+        if (cls := get_problem_class(name, release=release.version)) is None
+        or resolve_problem_name(cls.root_cause_name) not in registered
+    )
     missing_scenarios = sorted(scenarios - known_scenarios)
     if missing_scenarios:
         raise ReleaseError(f"Missing scenarios: {missing_scenarios}")
@@ -1030,27 +1016,18 @@ def verify_local_release_tasks(release: BenchmarkRelease) -> set[str]:
 
     # The manifest lists images for every split, not only the selected one.
     release_scenarios = set(scenarios)
-    # Isolation requires both splits on disk (always true for 0.1.0).
+    # Isolation requires both splits on disk.
     if "dev" in release.splits and "test" in release.splits:
         dev = load_release_from_dir(release.root, split="dev").cases
         test = load_release_from_dir(release.root, split="test").cases
         release_scenarios.update(row["scenario"] for row in dev + test)
-        if is_010:
-            # 0.1.0 predates the distinct deployment-context split rule.
-            verify_dev_test_isolation(
-                dev_cases=dev,
-                test_cases=test,
-                allow_context_overlap=True,
-                require_unseen_networks=False,
-            )
-        else:
-            _validate_release_splits(
-                dev,
-                test,
-                expected_failures=_benchmark_failures(),
-                frozen=True,
-                release=release.version,
-            )
+        _validate_release_splits(
+            dev,
+            test,
+            expected_failures=_benchmark_failures(),
+            frozen=True,
+            release=release.version,
+        )
 
     _verify_mcp_policy(release.cases, release.tools, release.version)
     return release_scenarios
@@ -1315,6 +1292,23 @@ def freeze_release(
     return load_release_from_dir(dest, split="dev")
 
 
+def _stage_split_file(source: Path, target: Path) -> None:
+    """Copy a candidate split file, writing referenced task files inline.
+
+    Task-file paths resolve against the candidate directory, and the release
+    directory holds only its split files, so the frozen file lists the tasks.
+    """
+    raw = yaml.safe_load(source.read_text(encoding="utf-8"))
+    cases = raw.get("cases") if isinstance(raw, dict) else None
+    if isinstance(cases, list) and all(isinstance(row, dict) for row in cases):
+        shutil.copy2(source, target)
+        return
+    target.write_text(
+        yaml.safe_dump(read_benchmark_document(source), sort_keys=False),
+        encoding="utf-8",
+    )
+
+
 def freeze_split_release(
     *,
     version: str,
@@ -1346,7 +1340,7 @@ def freeze_split_release(
     staging = Path(tempfile.mkdtemp(prefix=f".{version}-", dir=dest.parent))
     try:
         for name in required:
-            shutil.copy2(source_dir / name, staging / name)
+            _stage_split_file(source_dir / name, staging / name)
 
         from nika.workflows.benchmark.admission_receipt import (
             AdmissionReceipt,

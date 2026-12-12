@@ -36,24 +36,3 @@ def test_dns_latency_requires_sustained_delay_and_authoritative_answers(
     assert (
         problem.verify_fault(problem.Params(host_name="web_1"))["verified"] is verified
     )
-
-
-@pytest.mark.unit
-def test_published_dns_latency_delays_the_server_interface():
-    from nika.problems.registry import get_problem_class
-
-    name = "dns_lookup_latency"
-    legacy = get_problem_class(name, scenario_name="campus_lan", release="0.1.0")
-    problem = legacy.__new__(legacy)
-    problem.runtime = Mock()
-    problem.inject_fault(
-        problem.Params(host_name="dns_server", intf_name="eth1", delay_ms=750)
-    )
-    problem.runtime.tc_set_netem.assert_called_once_with(
-        "dns_server", "eth1", delay_ms=750
-    )
-    for release in (None, "0.3.0"):
-        assert (
-            get_problem_class(name, scenario_name="campus_lan", release=release)
-            is DNSLookupLatency
-        )

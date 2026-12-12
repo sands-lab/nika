@@ -99,7 +99,7 @@ def test_endpoint_faults_probe_a_remote_rack(scenario):
 
 
 @pytest.mark.contract
-@pytest.mark.parametrize("release", ["0.1.0", "0.2.0"])
+@pytest.mark.parametrize("release", ["0.2.0"])
 def test_published_clos_keeps_original_resource_names(release):
     from nika.net_env.net_env_pool import get_net_env_instance
 

@@ -101,18 +101,9 @@ def runtime_images() -> list[str]:
     for scenario in K8S_SCENARIOS:
         images.update(host_images_for_scenario(scenario))
     images.update({SRL_IMAGE, LINUX_IMAGE})
-    # Failures and runtime helpers deploy the remaining local builds. Images
-    # that only the restored 0.1.0 labs use are built when such a lab deploys.
-    images.update(set(NIKA_IMAGE_DOCKERFILES) - _legacy_only_images(images))
+    # Failures and runtime helpers deploy the remaining local builds.
+    images.update(NIKA_IMAGE_DOCKERFILES)
     return sorted(images)
-
-
-def _legacy_only_images(current: set[str]) -> set[str]:
-    """Images the restored 0.1.0 labs deploy and no current scenario does."""
-    from nika.net_env.net_env_pool import legacy_010_specs
-    from nika.workflows.benchmark.release import collect_images_for_scenarios
-
-    return set(collect_images_for_scenarios(set(legacy_010_specs()))) - current
 
 
 def build_parent_images() -> list[str]:

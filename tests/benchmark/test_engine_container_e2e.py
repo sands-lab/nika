@@ -1,8 +1,11 @@
 """A release that pins a benchmark engine runs on that engine's container.
 
-Runs selected release tasks with the oracle agent. By default the engine is
-built from committed ``HEAD``; CI can supply a prebuilt image or select the
-release's pinned engine and compare each task with an in-process run.
+Runs selected release tasks with the oracle agent where the installed registry
+has the task's environment and failures, and with the mock agent otherwise.
+Fault-presence expectations follow the engine's declared ``presence_checks``.
+By default the engine is built from committed ``HEAD``; CI can supply a prebuilt
+image or select the release's pinned engine and compare each task with an
+in-process run.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from nika.benchmark_engine import release_engine_client
 from nika.benchmark_engine.container import (
     COMMIT_LABEL,
     RUN_LABEL,
@@ -23,7 +27,8 @@ from nika.benchmark_engine.container import (
     image_id,
 )
 from nika.config import SESSIONS_DIR
-from nika.benchmark_engine import benchmark_engine
+from nika.evaluator.validity import FAULT_ABSENT_AT_CLEANUP, detect_trial_validity
+from nika.agents.oracle.plan import oracle_can_plan
 from nika.benchmark_engine.protocol import TaskInfo
 from nika.runtime.factory import runtime_for_session
 from nika.workflows.benchmark.release import load_release, pinned_release_tasks
@@ -38,6 +43,7 @@ pytestmark = [
 ]
 
 TASK = "dc_clos__receiver_resource_c__ha2be5b357067"
+LIFECYCLE_STAGES = ("setup", "prepare", "agent", "teardown", "grade")
 
 
 def _engine_cases() -> list:
@@ -76,11 +82,18 @@ def _engine_cases() -> list:
 
 
 def _run_task(result_dir: Path, release_ref: str, split: str, task: TaskInfo) -> Path:
+    # The oracle diagnoses only tasks whose environment and failures the
+    # installed registry has; the mock agent covers the rest (#309).
+    agent = (
+        "oracle"
+        if oracle_can_plan(task.scenario, task.faults, release=release_ref)
+        else "mock"
+    )
     try:
         run_benchmark_from_release(
             release_ref=release_ref,
             split=split,
-            agent_type="oracle",
+            agent_type=agent,
             llm_provider=None,
             model=None,
             max_steps=None,
@@ -129,7 +142,7 @@ def _run_task(result_dir: Path, release_ref: str, split: str, task: TaskInfo) ->
     return trials[0]
 
 
-def _assert_trial(trial: Path, task: TaskInfo) -> dict:
+def _assert_trial(trial: Path, task: TaskInfo, *, presence_checks: bool) -> dict:
     assert is_valid_trial(trial)
     assert json.loads((trial / "run.json").read_text())["outcome"] == "success"
     metrics = json.loads((trial / "eval_metrics.json").read_text())
@@ -151,20 +164,32 @@ def _assert_trial(trial: Path, task: TaskInfo) -> dict:
     events = [
         json.loads(line) for line in (trial / "nika.jsonl").read_text().splitlines()
     ]
+    # setup is start_trial, prepare is begin, agent runs behind the MCP gateway,
+    # teardown is stop_trial, and grade is score.
+    stages = [e["data"] for e in events if e.get("event") == "stage_end"]
+    assert {s["stage"] for s in stages} == set(LIFECYCLE_STAGES), stages
+    assert all(s["status"] == "ok" for s in stages), stages
+    assert {"agent_start", "agent_end"} <= {e.get("event") for e in events}
     presence = [
         event["data"]
         for event in events
         if event.get("event") == "fault_presence_recheck"
     ]
-    assert {check["phase"] for check in presence} >= {
-        "post_inject",
-        "during_agent",
-        "before_cleanup",
-    }
     assert all(
         check["result"] == ("present" if anomalous else "not_applicable")
         for check in presence
     ), presence
+    if presence_checks:
+        # The engine records presence itself, so cleanup must be covered.
+        assert "before_cleanup" in {check["phase"] for check in presence}, presence
+    elif not presence:
+        # The frontend's fault_check reads found nothing to log, as for an
+        # engine that verifies a failure only at injection.
+        validity = detect_trial_validity(trial)
+        assert FAULT_ABSENT_AT_CLEANUP not in validity.flags
+        assert validity.details.get("fault_presence") == (
+            "unverified" if anomalous else None
+        )
     tools = (trial / "tool_calls.jsonl").read_text().splitlines()
     assert tools and all(not json.loads(t)["is_error"] for t in tools)
     return metrics
@@ -187,6 +212,12 @@ def test_pinned_release_runs_on_engine_container(
         if isinstance(task, str):
             listed = pinned_release_tasks(release)
             task = {info.task_id: info for info in listed.tasks}[task]
+        with release_engine_client(
+            release.manifest["engine"],
+            results_root=tmp_path / "describe",
+            name=release.version,
+        ) as (client, _):
+            engine_presence = client.describe(release.version).presence_checks
         errors = []
         results = {}
         metrics = None
@@ -203,7 +234,12 @@ def test_pinned_release_runs_on_engine_container(
                     manifest.pop("engine", None)
                     manifest_path.write_text(yaml.safe_dump(manifest))
                 trial = _run_task(result_dir, release_ref, split, task)
-                actual_metrics = _assert_trial(trial, task)
+                # The in-process engine always checks fault presence.
+                actual_metrics = _assert_trial(
+                    trial,
+                    task,
+                    presence_checks=engine_presence if mode == "engine" else True,
+                )
                 if mode == "engine":
                     from nika.workflows.eval.session import run_eval_metrics
 
@@ -224,8 +260,12 @@ def test_pinned_release_runs_on_engine_container(
                     assert provenance["engine"]["dirty"] is False
                     assert provenance["engine"]["api"] == 1
                     engine_log = (result_dir / "benchmark_engine.log").read_text()
-                    assert "Started network environment" in engine_log
-                    assert "Created new" in engine_log
+                    assert "benchmark engine listening on" in engine_log
+                    if not pinned:
+                        # Log lines are not part of the engine API, so only
+                        # this checkout's engine has known deployment lines.
+                        assert "Started network environment" in engine_log
+                        assert "Created new" in engine_log
                 elif metrics is not None:
                     for name in ("rca_f1", "localization_f1", "detection_score"):
                         assert actual_metrics[name] == metrics[name], name
@@ -271,23 +311,6 @@ def test_pinned_release_runs_on_engine_container(
         (tmp_path / "comparison.json").write_text(json.dumps(results, indent=2))
         if errors:
             raise ExceptionGroup("Engine task acceptance failed", errors)
-
-
-def test_legacy_release_keeps_its_published_topology(tmp_path: Path) -> None:
-    release_ref = "0.1.0"
-    listed = benchmark_engine().list_tasks(release_ref, "dev")
-    task = next(
-        task
-        for task in listed.tasks
-        if task.scenario == "dc_clos"
-        and task.faults == ["link_down"]
-        and task.topo_size == "s"
-    )
-    trial = _run_task(tmp_path / "legacy-run", release_ref, "dev", task)
-    _assert_trial(trial, task)
-    meta = json.loads((trial / "run.json").read_text())
-    nodes = set(meta["metadata"]["machine_identities"])
-    assert {"client_0", "webserver0_pod0", "super_spine_router_0"} <= nodes
 
 
 def test_engine_container_preserves_sdn_rest_results_and_errors(tmp_path, monkeypatch):

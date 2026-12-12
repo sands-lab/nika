@@ -1,109 +1,53 @@
 # Run release 0.1.0
 
-Use this page to rerun `nika-bench@0.1.0` with current NIKA, for example to
-reproduce results reported against 0.1.0. For new results, run release
-[0.2.0](../../benchmark/releases/0.2.0/README.md).
+Release `0.1.0` is the benchmark of the NIKA paper. Use this page to rerun its tasks with the current NIKA, for example to evaluate an agent on the paper's incidents. For new results, run the latest release; `nika benchmark releases` lists them.
 
-The cases live in [`benchmark/releases/0.1.0/`](../../benchmark/releases/0.1.0/).
-Each split (`dev` and `test`) has 56 cases and runs three trials per case by
-default.
+The release's [README](../../benchmark/releases/0.1.0/README.md) describes its tasks: the Test split holds the paper's 150 incidents, and the Dev split holds the release's original held-out tasks.
+
+## Before you start
+
+- [Install NIKA](../operations/installation.md) from a Git clone and [set up an agent](../agents/agent-implementations.md) with a working model endpoint. Release preflight does not check the agent. The [`oracle` agent](../benchmarks/oracle-solver.md) cannot solve 0.1.0 tasks: it builds each reference diagnosis from the failures and environments in the installed NIKA, which no longer include 0.1.0's, so it abstains and each trial counts as `agent_failed`.
+- Run natively on the host's Docker. NIKA Remote and Firecracker reject releases that pin an engine, as [Benchmark contracts](../development/benchmark-contracts.md#container-sessions-and-supported-execution-modes) describes.
+- Use structured submission, the only submission mode the release allows and NIKA's default. If your configuration sets `agent.submission.mode` to `unstructured` in `config/nika.yaml`, set it to `structured`; otherwise the run is rejected before it starts.
+- The release pins its engine to a commit on the `release/0.1.0` branch. If your clone does not have that commit, fetch it:
+
+  ```shell
+  git fetch origin release/0.1.0
+  ```
 
 ## Run the release
 
-1. Check the release. `nika benchmark releases` checks only the latest release
-   unless you pass `--all`:
+1. Optionally, check the release before the run, which performs the same check:
 
    ```shell
    uv run nika benchmark releases --all
    ```
 
-   The 0.1.0 line reports `OK` when every scenario, failure, MCP server, and
-   required image resolves.
+   The first check builds the engine image. The 0.1.0 line reports `OK` when the engine lists the Test split's tasks and both split files match the manifest. The check can pull missing upstream images, and the engine builds any missing NIKA lab images when it first deploys each environment, so the first run may still need access to the container registries and package repositories. If an image tag on the host points to an image the release did not deploy, the check stops and names the tag to pull or rebuild.
 
-2. List the cases in a split:
-
-   ```shell
-   uv run nika benchmark list --release 0.1.0 --split test
-   ```
-
-3. Run the split:
+2. Run the Test split:
 
    ```shell
    uv run nika benchmark run --release 0.1.0 --split test \
      --result_dir results/0.1.0-test
    ```
 
-   Each trial writes its run metadata, ground truth, submission, and scores to
-   `results/0.1.0-test/trials/<trial>/`.
+   Each trial writes its run metadata, ground truth, submission, and scores to `results/0.1.0-test/trials/<trial>/`.
 
 `nika@0.1` and `nika-bench@0.1.0` also select this release.
 
+## What runs
+
+The release pins a [benchmark engine](../development/benchmark-contracts.md#frontend-and-benchmark-engine) on the `release/0.1.0` branch. The engine runs the paper's environments, failures, MCP tools, and scoring, so the installed NIKA's scenario catalog and failure registry do not affect these tasks. Each run records the engine commit in its provenance.
+
+The engine differs from the paper's code in one correction, which changes what the agent encounters on 9 Test tasks and 2 Dev tasks; the README's [Corrections](../../benchmark/releases/0.1.0/README.md#corrections) section describes it.
+
 ## Known limitations
 
-NIKA runs the 0.1.0 cases as published and does not re-audit them. Release
-0.1.0 predates the current case review, so some cases inject a fault with weak
-or no observable symptoms, and some expose hints to the root cause. Scores on
-those cases measure the 0.1.0 task, flaws included.
-
-Fault-presence rechecks still run. NIKA logs each `fault_presence_recheck`
-event in the trial's `nika.jsonl` and keeps the trial even when a recheck
-misses the fault.
-
-## Where each case runs
-
-Most cases run on a current scenario. When no current scenario can reproduce a
-case, the case runs on the original 0.1.0 lab:
-
-- Restored labs: [`src/nika/net_env/compat/v010/`](../../src/nika/net_env/compat/v010/)
-- 0.1.0-only failures: [`src/nika/problems/compat/v010/`](../../src/nika/problems/compat/v010/)
-
-| Scenario in the case file | Cases across both splits | Lab |
-| --- | ---: | --- |
-| `campus_lan` | 38 | Current |
-| `dc_clos` | 48 | Current |
-| `sdn_l3_clos` | 2 | Current |
-| `p4_bloom_filter` | 7 | Original 0.1.0 lab |
-| `p4_counter` | 5 | Original 0.1.0 lab |
-| `sdn_star` | 5 | Original 0.1.0 lab (POX controller) |
-| `sdn_clos` | 3 | Original 0.1.0 lab (POX controller) |
-| `p4_mpls` | 2 | Original 0.1.0 lab |
-| `rip_small_internet_vpn` | 2 | Original 0.1.0 lab (WireGuard overlay) |
-
-NIKA resolves the original labs and their failures only by explicit ID.
-`nika env list`, the failure registry, candidate generation, and release 0.2.0
-never include them.
-
-## Failures with a 0.1.0 implementation
-
-Some current failure IDs have a separate 0.1.0 implementation. NIKA uses it
-only on the original lab:
-
-| Failure | Original lab | 0.1.0 behavior |
-| --- | --- | --- |
-| SDN controller, southbound port, and flow rule failures | `sdn_clos`, `sdn_star` | Act on POX and Open vSwitch instead of ONOS. |
-| P4 table entry failures | `p4_bloom_filter`, `p4_counter` | Edit tables with `simple_switch_CLI`. |
-| `host_vpn_membership_missing` | `rip_small_internet_vpn` | Comments out the host's peer entry on the VPN server. On other scenarios, the ID resolves to `wireguard_peer_key_misconfiguration`. |
-
-In a 0.1.0 session, the agent's submission candidates also include the
-0.1.0-only failure IDs.
-
-## Changes from the published rows
-
-The case files keep the original order, seeds, and split sizes. Rows that now
-run on a current scenario record the executed scenario, targets, and ground
-truth. [Fixed rows](../../benchmark/releases/0.1.0/README.md#fixed-rows) lists
-each change and its reason. Git history keeps the published rows.
+NIKA does not re-audit the 0.1.0 tasks. The release predates the current task review, so some tasks inject a fault with weak or no observable symptoms, and some expose hints to the root cause. Scores on those tasks measure the 0.1.0 task, flaws included.
 
 ## Compare results
 
-Compare 0.1.0 runs only when they share the same case files and NIKA commit.
-The `nika_git_commit` field in each trial's `run.json` records the code that
-injected and scored the trial. Scores from before the fixed rows come from
-different executable cases, so don't compare them with current runs.
+A Test run covers the paper's 150 incidents, but its scores are not directly comparable with the paper's. The paper reports RCA accuracy from two runs per model, with fault targets selected at random for each run ([§4.2](https://arxiv.org/html/2512.16381v1#S4.SS2)). This release scores with `rule-based-v2`, ranks by RCA F1 on `(resource, fault_type)`, runs 3 trials per task by default on the fixed targets in `test.yaml`, and its correction changes 9 Test tasks. Compare agents by running each on this release.
 
-## Split isolation
-
-Preflight applies the original 0.1.0 split rule: `dev` and `test` share no
-exact case. Release 0.2.0 also requires each split to use different deployment
-contexts. Release 0.1.0 can't meet that rule, because two P4 failures use
-different switches of the same fixed topology in `dev` and `test`.
+Earlier NIKA versions ran a different 0.1.0 task collection on restored labs in the installed NIKA. Those runs have different task IDs, so leaderboard validation reports them as release drift, and their scores are not comparable with runs on the pinned engine.

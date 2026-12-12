@@ -36,9 +36,11 @@ from nika.workflows.benchmark.trials import task_id_for_row
 
 OFFICIAL_REPO = "sands-lab/nika"
 RELEASE_TAG_PREFIX = "v"
-# These releases predate Git tags. The 0.2.0 reference includes the R1 repairs.
+# These releases predate Git tags; each reference is the engine commit on its
+# release/<version> branch that the release first pinned. The 0.2.0 reference
+# includes the R1 repairs.
 LEGACY_RELEASE_COMMITS = {
-    "0.1.0": "ac4422d8a4a03be2b905e28edf72993d467e1b81",
+    "0.1.0": "af0c63f2bfbada4b3d0fccbbae74de8f0e17489b",
     "0.2.0": "543fcae713ea58f3c3021ac6a5f74333a180cad1",
 }
 RELEASES_RELPATH = "benchmark/releases"
@@ -232,11 +234,7 @@ def load_release_at(
             (root / name).write_bytes(data)
         _MATERIALIZED[key] = holder
     root = Path(holder.name) / version
-    if (
-        repo == OFFICIAL_REPO
-        and version == "0.2.0"
-        and commit == LEGACY_RELEASE_COMMITS[version]
-    ):
+    if repo == OFFICIAL_REPO and commit == LEGACY_RELEASE_COMMITS.get(version):
         # This published reference is itself the engine commit. Its manifest
         # predates the pin subsequently added to the distribution.
         release = load_release_from_dir(root, split=split, read_tasks=False)

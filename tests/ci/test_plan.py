@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.ci.plan import ARM64, COMPAT_IMAGES, FULL_IMAGES, classify, outputs, resolve
+from tests.ci.plan import ARM64, FULL_IMAGES, classify, main, outputs, resolve
 
 pytestmark = pytest.mark.unit
 
@@ -42,18 +42,13 @@ def test_docs_run_nothing() -> None:
     assert out["pipeline_kathara"] == "false"
 
 
-def test_push_runs_everything_on_both_arches_without_compat_images() -> None:
+def test_push_runs_everything_on_both_arches() -> None:
     plan = classify([], event="push")
     out = outputs(plan)
     assert json.loads(out["os"]) == ["ubuntu-24.04", ARM64]
     assert _images(out) == set(FULL_IMAGES)
     assert plan.install and plan.published_engine
     assert {f.get("scenario") for f in plan.failures} == {None, "min3clos"}
-
-
-def test_push_with_compat_change_also_builds_compat_images() -> None:
-    out = _jobs("src/nika/net_env/compat/v010/sdn_clos/lab.py", event="push")
-    assert set(COMPAT_IMAGES) <= _images(out)
 
 
 def test_failure_module_selects_only_that_module() -> None:
@@ -70,9 +65,9 @@ def test_scenario_change_starts_that_scenario() -> None:
     assert classify(["src/nika/net_env/dc_clos/lab.py"]).pipelines == {"kathara"}
 
 
-def test_compat_change_builds_compat_images_only() -> None:
-    plan = classify(["src/nika/net_env/compat/v010/sdn_clos/lab.py"])
-    assert plan.images == set(COMPAT_IMAGES)
+def test_compat_change_runs_published_engine_check() -> None:
+    plan = classify(["src/nika/net_env/compat/published_clos.py"])
+    assert not plan.images
     assert plan.published_engine
 
 
@@ -80,6 +75,22 @@ def test_dockerfile_builds_image_and_starts_labs_on_both_arches() -> None:
     plan = classify(["src/nika/net_env/utils/kathara/docker_files/Dockerfile.frr"])
     assert plan.images == {"nika/frr"}
     assert plan.arm64 and plan.startup and plan.pipelines
+
+
+def test_deleted_dockerfile_builds_no_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    docker_files = "src/nika/net_env/utils/kathara/docker_files/"
+    changed = tmp_path / "changed.txt"
+    changed.write_text(
+        f"{docker_files}Dockerfile.frr\n{docker_files}Dockerfile.removed\n"
+    )
+    state = tmp_path / "plan.json"
+    main(["classify", "--files", str(changed), "--state", str(state)])
+    plan = json.loads(state.read_text())
+    assert plan["images"] == ["nika/frr"]
+    assert plan["startup"]
 
 
 def test_base_image_rebuilds_its_children() -> None:

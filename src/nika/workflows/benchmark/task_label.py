@@ -39,10 +39,8 @@ def parse_task_label(label: str, *, release: str | None = None) -> tuple[str, st
     text = (label or "").strip()
     if not text:
         raise ValueError("Task label must be a non-empty string.")
-    from nika.net_env.compat.v010 import scenario_specs
-
     matches = []
-    for scenario in {*list_all_net_envs(), *scenario_specs()}:
+    for scenario in list_all_net_envs():
         sizes = _SIZE_TOKENS if scenario_requires_topo_size(scenario) else ("",)
         if scenario_default_topo_size(scenario):
             sizes = (*sizes, "")
