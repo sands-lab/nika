@@ -158,3 +158,42 @@ def test_gateway_shutdown_closes_an_open_mcp_event_stream() -> None:
         unregister_session(sid)
         if manager in life._live_managers:
             life._shutdown_manager(manager)
+
+
+def test_gateway_mounts_the_servers_of_the_deployed_backend(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """A dual-backend scenario on Containerlab gets the Containerlab servers."""
+    from nika.utils.session_store import SessionStore
+
+    sid = "gateway-lifecycle-containerlab"
+    row = {
+        "session_id": sid,
+        "scenario_name": "dc_clos",
+        "backend": "containerlab",
+        "session_dir": str(tmp_path),
+    }
+    monkeypatch.setattr(SessionStore, "get_session", lambda _self, _sid: row)
+    with life.mcp_gateway_for_session(
+        sid, scenario_name="dc_clos", host="127.0.0.1", port=0
+    ) as manager:
+        assert manager.backend == "containerlab"
+        response = httpx.post(
+            manager.base_url + "/mcp/containerlab_srl_mcp_server/mcp",
+            headers={
+                "X-Session-Id": sid,
+                "X-Session-Token": get_session(sid).access_token,
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "lifecycle-test", "version": "1"},
+                },
+            },
+        )
+        assert response.status_code == 200
