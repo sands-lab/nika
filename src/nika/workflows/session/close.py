@@ -20,8 +20,18 @@ from nika.net_env.net_env_pool import get_net_env_instance, resolve_scenario_id
 from nika.runtime.factory import resolve_backend, runtime_for_session
 from nika.runtime.meta import meta_get, meta_path
 from nika.utils.logger import bind_session_dir, elapsed_ms, log_error_event, log_event
-from nika.utils.session import Session
-from nika.utils.session_artifacts import RUN_FILENAME, SessionStatus
+from nika.utils.session import (
+    FRONTEND_TRIAL_RECORD,
+    TRIAL_RECORD_KEY,
+    Session,
+    frontend_writes_record,
+)
+from nika.utils.session_artifacts import (
+    ENGINE_RECORD_KEY,
+    RUN_FILENAME,
+    SessionStatus,
+    flat_trial_record,
+)
 from nika.utils.session_resolve import resolve_running_session_id
 from nika.utils.session_store import SessionStore
 
@@ -172,6 +182,12 @@ def load_session_meta_for_close(
         seen.add(key)
         run_meta = _load_run_json(candidate)
         if run_meta:
+            if ENGINE_RECORD_KEY in run_meta:
+                # The frontend's trial record: closing must not rewrite it.
+                run_meta = {
+                    **flat_trial_record(run_meta),
+                    TRIAL_RECORD_KEY: FRONTEND_TRIAL_RECORD,
+                }
             run_meta.setdefault("session_id", session_id)
             run_meta.setdefault("session_dir", str(candidate))
             return run_meta
@@ -271,6 +287,10 @@ def cleanup_session_sandbox(session_meta: dict, *, session_id: str) -> None:
 
     if is_engine_server():
         return
+    if frontend_writes_record(session_meta):
+        # The frontend recorded the agent's sandbox in the trial's run.json.
+        trial_record = _load_run_json(session_meta.get("session_dir"))
+        session_meta = {**session_meta, **(trial_record or {})}
     try:
         from nika.agents.sandbox.backend import cleanup_sandbox_for_session
 

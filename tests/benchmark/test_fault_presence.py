@@ -134,6 +134,7 @@ def test_begin_logs_the_post_inject_read_and_returns_the_task(
     session = SimpleNamespace(
         task_description="Is the network healthy?",
         update_session=lambda key, value: None,
+        resolve_agent_session_id=lambda: "20260101-120000-a-c0ffee",
     )
     monkeypatch.setattr(
         engine_module,

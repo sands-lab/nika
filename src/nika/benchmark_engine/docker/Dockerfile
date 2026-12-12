@@ -19,6 +19,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=docker:28-cli /usr/local/bin/docker /usr/local/bin/docker
+# BuildKit builds, such as nika/onos, need the buildx plugin.
+COPY --from=docker:28-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=ghcr.io/astral-sh/uv:0.12.10 /uv /usr/local/bin/uv
 
 # Containerlab needs root; like the host install, it is setuid root.
