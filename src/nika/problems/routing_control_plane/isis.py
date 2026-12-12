@@ -110,7 +110,11 @@ def _routing_state(problem, host: str) -> dict[str, set]:
     state = {}
     for router in sorted({host, *facing_interfaces(problem, host)}):
         neighbors = _isis_neighbors(
-            problem.runtime, router, profile=_native_profile(problem, router)
+            problem.runtime,
+            router,
+            profile="nokia_srlinux"
+            if srl_cli(problem.net_env, router)
+            else _native_profile(problem, router),
         )
         routes = _isis_routes(problem, router)
         if neighbors is None or routes is None:
