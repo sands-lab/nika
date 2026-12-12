@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 from typing import Any
 
 from nika.net_env.isp.profiles import DEFAULT_BACKEND_FOR_ISP
@@ -229,6 +230,7 @@ def link_containing_endpoint(net_env: Any, node: str, intf: str) -> FaultResourc
 def catalog_resources(
     net_env: Any,
     *,
+    k8s_ingresses: Iterable[str] = (),
     k8s_services: list[dict] | None = None,
     k8s_network_policies: list[dict] | None = None,
 ) -> list[FaultResource]:
@@ -268,6 +270,9 @@ def catalog_resources(
     items.extend(interface_resource(node, intf) for node, intf in interfaces)
     items.extend(links)
 
+    for ref in k8s_ingresses:
+        namespace, name = ref.split("/", 1)
+        items.append(k8s_resource("Ingress", name, namespace=namespace))
     for svc in k8s_services or []:
         name = str(svc.get("name") or "")
         ns = str(svc.get("namespace") or "")
