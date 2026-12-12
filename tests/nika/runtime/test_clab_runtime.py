@@ -78,3 +78,20 @@ def test_inspect_and_destroy_key_by_lab_name(
     assert calls[1][:3] == ("destroy", "--name", "demo")
     assert "-t" not in calls[1]
     assert set(removed) == {wires[0][0], wires[0][1]}
+
+
+def test_exists_counts_only_running_nodes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inspect by lab name lists stopped nodes; a lab with none running is absent."""
+    from types import SimpleNamespace
+
+    runtime, _ = _runtime(tmp_path)
+    nodes = {
+        "a": SimpleNamespace(status="exited"),
+        "b": SimpleNamespace(status="exited"),
+    }
+    monkeypatch.setattr(runtime, "_inspect_node_map", lambda: dict(nodes))
+    assert not runtime.exists()
+    nodes["b"] = SimpleNamespace(status="running")
+    assert runtime.exists()

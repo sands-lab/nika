@@ -26,6 +26,9 @@ TRAIN_COUNT = 150
 TRAIN_INTERVAL_SEC = 0.1
 # A run shorter than this many echoes is jitter, not a link state.
 MIN_RUN = 3
+# Echoes held in the sender's queue while the carrier is down return late;
+# healthy paths, WAN delay included, answer well within this bound.
+LATE_REPLY_MS = 500.0
 MIN_CYCLES = 3
 
 
@@ -95,8 +98,13 @@ def _echo_train(
         if sent_match is None or output.startswith("[TIMEOUT]"):
             return {"src": src, "dst": dst, "error": output[:300] or "no_ping_summary"}
         sent = int(sent_match.group(1))
-        # Only echo replies carry a TTL; ICMP unreachables do not.
-        answered = {int(seq) for seq in re.findall(r"icmp_seq=(\d+) ttl=", output)}
+        # Only echo replies carry a TTL; ICMP unreachables do not. A late
+        # reply was queued through an outage, so it counts as lost.
+        answered = {
+            int(seq)
+            for seq, rtt in re.findall(r"icmp_seq=(\d+) ttl=\d+ time=([\d.]+)", output)
+            if float(rtt) <= LATE_REPLY_MS
+        }
         pattern = "".join("!" if seq in answered else "." for seq in range(1, sent + 1))
     runs = [match.group(0) for match in re.finditer(r"!+|\.+", pattern)]
     return {

@@ -326,7 +326,9 @@ class IspDockerTest(IntegrationTestCase):
             )
 
         monkeypatch.setattr(Isp, "__init__", short_verify_init)
+        # Startup uses startup_verify_lab unless validation depth is full.
         monkeypatch.setattr(Isp, "verify_lab", failing_verify)
+        monkeypatch.setattr(Isp, "startup_verify_lab", failing_verify)
 
         lab_name_box: dict[str, str] = {}
         original_get = get_net_env_instance

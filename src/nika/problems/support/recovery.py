@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 from dataclasses import dataclass
 import re
 import shlex
@@ -137,6 +138,9 @@ class IPv4Snapshot:
                 if f"via {injected_gateway} " in route + " ":
                     checked_exec(runtime, node, "ip -4 route del " + route)
         for route in sorted(self.routes, key=lambda row: " via " in row):
+            # Routes listed by device omit ``dev``; on-link ones need it back.
+            if " dev " not in f" {route} ":
+                route = f"{route} dev {dev}"
             checked_exec(runtime, node, "ip -4 route replace " + route)
         for neighbor in self.neighbors:
             match = re.match(r"(\S+) (?:dev \S+ )?lladdr (\S+)", neighbor)
@@ -191,9 +195,14 @@ class DHCPRecovery:
             return False
         if self.was_running:
             runtime.renew_dhcp_leases([client for client, _, _ in self.clients])
+
+        def subnets(addresses):
+            return {ipaddress.ip_interface(address).network for address in addresses}
+
         for client, ipv4, resolver in self.clients:
             restored = IPv4Snapshot.capture(runtime, client)
-            if not set(ipv4.addresses).issubset(restored.addresses):
+            # Clients renewing together may swap pool addresses in a subnet.
+            if not subnets(ipv4.addresses) <= subnets(restored.addresses):
                 return False
             if not set(ipv4.routes).issubset(restored.routes):
                 return False

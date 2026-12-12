@@ -302,6 +302,30 @@ def _ospf_interface_areas(config: str) -> list[tuple[str, str]]:
     return bindings
 
 
+_INTERFACE_ADDRESS_RE = re.compile(r"^\s+ip address\s+(\S+)\s*$")
+
+
+def ospf_area_prefixes(config: str) -> list[tuple[str, str]]:
+    """``(prefix, area)`` OSPF covers, from either binding style of an FRR config."""
+    networks = ospf_networks(config)
+    if networks:
+        return networks
+    addresses: dict[str, list[str]] = {}
+    interface = None
+    for line in config.splitlines():
+        if match := _INTERFACE_RE.fullmatch(line):
+            interface = match[1]
+        elif line and not line[0].isspace() and not line.startswith("!"):
+            interface = None
+        elif interface and (match := _INTERFACE_ADDRESS_RE.fullmatch(line)):
+            addresses.setdefault(interface, []).append(match[1])
+    return [
+        (str(ipaddress.ip_interface(address).network), area)
+        for interface, area in _ospf_interface_areas(config)
+        for address in addresses.get(interface, [])
+    ]
+
+
 def _ospf_area_bindings(
     config: str,
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
