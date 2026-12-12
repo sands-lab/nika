@@ -226,11 +226,11 @@ In sessions that use the installed NIKA code, capture uses `dumpcap` or `tcpdump
 1. Call `packet_capture_start(device, interface, capture_filter=..., max_duration_sec=..., max_packets=...)`. It returns a `capture_id`.
 2. Run traffic with `exec_shell`, `active_tcp_probe`, or the scenario's traffic workflow.
 3. Call `packet_capture_stop(capture_id)`.
-4. Call `packet_capture_inspect(capture_id, view="summary")` for an overview. Use `display_filter` with Wireshark syntax to narrow any view.
+4. Call `packet_capture_inspect(capture_id, view="summary")` for an overview. In sessions using the installed NIKA code, pass `display_filter` with Wireshark syntax to narrow any view; on the pinned `0.2.0` engine, use the `packets` or `protocol` view for filtered evidence because `display_filter` does not constrain `summary`, `conversations`, `endpoints`, or `expert` statistics.
 
 Use `limit` and `offset` to page through `packets`, `protocol`, or `expert` results. Each page returns up to 50 items. The `protocol` view requires a protocol name and counts only matching packets. For example, call `packet_capture_inspect(capture_id, view="protocol", protocol="tcp", limit=10, offset=0)`. If `truncated` is true, use `offset=10` for the next page. The `expert` view groups findings and reports each group's `frequency`.
 
-Release `0.1.0` uses the installed NIKA code, so the same paging rules apply. The pinned benchmark engine for `0.2.0` returns `expert` results in one response without `frequency` and ignores `limit` and `offset` for that view. In the `protocol` view, its `total_available` counts packets before applying the protocol name filter.
+Release `0.1.0` uses the installed NIKA code, so the same filtering and paging rules apply. The pinned benchmark engine for `0.2.0` returns up to 200 `expert` items in one response without `frequency` and ignores `limit` and `offset` for that view. In the `protocol` view, its `total_available` counts packets before applying the protocol name filter.
 
 Set bounded duration and packet limits. The capture and metadata remain on the node; the stop result includes the container path.
 
