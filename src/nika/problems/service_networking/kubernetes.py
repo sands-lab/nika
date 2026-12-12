@@ -18,6 +18,7 @@ from nika.problems.rca import (
 
 from nika.problems.support.benchmark_targets import choice, k8s_control_node
 from nika.problems.support.kubernetes.base import K8sParams, K8sProblemBase
+from nika.problems.support.kubernetes.ingress import IngressProblemBase, IngressParams
 from nika.problems.support.kubernetes.node_filter import NodeFilter, NodeFilterError
 from nika.problems.support.oracle import (
     Check,
@@ -1147,7 +1148,7 @@ class LoadBalancerAdvertisementMissing(K8sProblemBase):
         return self.poll_verify(check)
 
 
-class IngressClassMismatch(K8sProblemBase):
+class IngressClassMismatch(IngressProblemBase):
     """An Ingress references an IngressClass that no longer exists.
 
     A controller migration can rename the class without updating an Ingress.
@@ -1164,25 +1165,11 @@ class IngressClassMismatch(K8sProblemBase):
     description = "A Kubernetes Ingress references an undefined IngressClass."
     symptom_desc = "Requests for application paths return HTTP 404."
     TAGS: ClassVar[list[str]] = ["kubernetes", "k3s", "ingress"]
-    Params = K8sParams
-    BENCHMARK_TARGETS = "canonical"
-    RECORDED_ATTRS = (*K8sProblemBase.RECORDED_ATTRS, "ingress_ref")
 
-    @classmethod
-    def benchmark_inject_params(cls, ctx):
-        return {"control_node": k8s_control_node(ctx)}
+    def root_cause_resources(self, params: IngressParams):
+        return [self.ingress_resource(params)]
 
-    def __init__(self, scenario_name: str | None = None, **kwargs: Any) -> None:
-        super().__init__(scenario_name, **kwargs)
-        self.ingress_ref: str | None = None
-
-    def root_cause_resources(self, params: K8sParams):
-        control = params.control_node or self.control_node(params)
-        if not control:
-            raise UnresolvedRootCauseError("No Kubernetes control-plane node.")
-        return [node_resource(control)]
-
-    def oracle_playbook(self, params: K8sParams) -> OraclePlaybook:
+    def oracle_playbook(self, params: IngressParams) -> OraclePlaybook:
         def undefined_class(output):
             classes = _oracle_service_items(output, "IngressClass")
             names = {obj["metadata"]["name"] for obj in classes}
@@ -1228,22 +1215,11 @@ class IngressClassMismatch(K8sProblemBase):
             ],
         )
 
-    def inject_fault(self, params: K8sParams) -> None:
+    def inject_fault(self, params: IngressParams) -> None:
         k8s = self.runtime.lab_api
         control = self.control_node(params)
-        items = k8s.kubectl_json(control, "get ingress -A").get("items", [])
-        if not items:
-            raise ValueError("No Ingress to change.")
-        ingress = min(
-            items,
-            key=lambda obj: (obj["metadata"]["namespace"], obj["metadata"]["name"]),
-        )
-        # A list response omits the individual object's kind.
-        ingress["kind"] = "Ingress"
+        ingress = self.live_ingress(params)
         self._original = ingress
-        self.ingress_ref = (
-            f"{ingress['metadata']['namespace']}/{ingress['metadata']['name']}"
-        )
         classes = {
             obj["metadata"]["name"]
             for obj in k8s.kubectl_json(control, "get ingressclass").get("items", [])
@@ -1264,15 +1240,9 @@ class IngressClassMismatch(K8sProblemBase):
         )
         logger.info(f"Set ingressClassName {wrong} on Ingress {self.ingress_ref}.")
 
-    def _ingress(self, params: K8sParams) -> dict[str, Any]:
-        namespace, name = (self.ingress_ref or "/").split("/", 1)
-        return self.runtime.lab_api.kubectl_json(
-            self.control_node(params), f"get ingress {name} -n {namespace}"
-        )
-
-    def verify_fault(self, params: K8sParams) -> dict:
+    def verify_fault(self, params: IngressParams) -> dict:
         def check():
-            value = self._ingress(params)["spec"].get("ingressClassName")
+            value = self.live_ingress(params)["spec"].get("ingressClassName")
             classes = self.runtime.lab_api.kubectl_json(
                 self.control_node(params), "get ingressclass"
             ).get("items", [])
@@ -1285,7 +1255,7 @@ class IngressClassMismatch(K8sProblemBase):
 
         return self.poll_verify(check)
 
-    def recover_fault(self, params: K8sParams) -> dict:
+    def recover_fault(self, params: IngressParams) -> dict:
         from nika.validation.symptom.k8s_probes import ingress_class_baseline
 
         original = getattr(self, "_original", None)
@@ -1293,9 +1263,9 @@ class IngressClassMismatch(K8sProblemBase):
             return {"verified": False, "details": {"error": "No saved Ingress."}}
         restore_spec(self.runtime.lab_api, self.control_node(params), original)
         healthy, details = ingress_class_baseline(self, params)
-        restored = self._ingress(params)["spec"].get("ingressClassName") == original[
-            "spec"
-        ].get("ingressClassName")
+        restored = self.live_ingress(params)["spec"].get(
+            "ingressClassName"
+        ) == original["spec"].get("ingressClassName")
         return {
             "verified": restored and healthy,
             "details": {"ingress": self.ingress_ref, **details},

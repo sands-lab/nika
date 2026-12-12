@@ -574,3 +574,27 @@ def test_release_ground_truth_is_in_submission_catalog(split) -> None:
             if not resource_id.startswith("k8s/") and resource_id not in catalogs[key]:
                 missing.add((case["scenario"], case["problem"], resource_id))
     assert not missing
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("size", ["s", "m", "l"])
+def test_ingress_failures_have_disjoint_submittable_targets(size, monkeypatch):
+    from nika.workflows.agent import submission
+    from nika.workflows.benchmark.inject_enumerate import enumerate_inject_params
+
+    row = {"scenario_name": "k8s_lab", "scenario_topo_size": size}
+    monkeypatch.setattr(submission.SessionStore, "get_session", lambda self, sid: row)
+    monkeypatch.setattr(submission, "_live_k8s_objects", lambda row: ([], []))
+    catalog = submission.load_submission_catalog("test")
+    ids = {item["id"] for item in catalog["resources"]}
+    targets = {"weather-ns/weather-ingress", "word-ns/word-ingress"}
+    for problem in ("k8s_ingress_class_mismatch", "k8s_ingress_rate_limit_misconfig"):
+        options = enumerate_inject_params(problem, "k8s_lab", size)
+        assert {option["ingress_ref"] for option in options} == targets
+        for option in options:
+            truth = ground_truth_for_case(
+                problem=problem, scenario="k8s_lab", topo_size=size, params=option
+            )
+            expected = f"k8s/Ingress/{option['ingress_ref']}"
+            assert [cause.resource_id for cause in truth.root_causes] == [expected]
+            assert expected in ids

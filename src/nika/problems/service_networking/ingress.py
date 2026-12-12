@@ -7,9 +7,7 @@ import shlex
 from urllib.parse import urlsplit
 
 from nika.problems.base import FailureDomain
-from nika.problems.rca import node_resource
-from nika.problems.support.benchmark_targets import k8s_control_node
-from nika.problems.support.kubernetes.base import K8sParams, K8sProblemBase
+from nika.problems.support.kubernetes.ingress import IngressParams, IngressProblemBase
 from nika.problems.support.kubernetes.objects import (
     LAST_APPLIED,
     edit_spec,
@@ -47,7 +45,15 @@ def workload_routes(net_env):
     return routes
 
 
-class IngressRateLimitMisconfig(K8sProblemBase):
+def _matching_routes(spec, routes):
+    for rule in spec.get("rules", []):
+        for path in rule.get("http", {}).get("paths", []):
+            route = routes.get((rule.get("host", ""), path.get("path", "/")))
+            if route:
+                yield route
+
+
+class IngressRateLimitMisconfig(IngressProblemBase):
     """An ingress-nginx request-rate annotation undersizes application demand.
 
     The default burst multiplier is five; requests beyond the per-client
@@ -69,23 +75,20 @@ class IngressRateLimitMisconfig(K8sProblemBase):
     INCOMPATIBLE_SCENARIOS = {
         "llmd_lab": "Business traffic uses AgentGateway, not ingress-nginx."
     }
-    Params = K8sParams
-    BENCHMARK_TARGETS = "canonical"
-    RECORDED_ATTRS = (*K8sProblemBase.RECORDED_ATTRS, "ingress_ref", "limit_rpm")
+    RECORDED_ATTRS = (*IngressProblemBase.RECORDED_ATTRS, "limit_rpm")
 
     @classmethod
-    def benchmark_inject_params(cls, ctx):
-        return {"control_node": k8s_control_node(ctx)}
+    def targets(cls, net_env):
+        routes = workload_routes(net_env)
+        return sorted(
+            ref
+            for ref, spec in net_env.kubernetes_ingresses.items()
+            if any(_matching_routes(spec, routes))
+        )
 
-    @classmethod
-    def validate_benchmark_inject(cls, ctx, inject):
-        control = inject.get("control_node")
-        if control and control not in ctx.devices:
-            raise ValueError(f"Unknown Kubernetes control node {control!r}.")
-        if not workload_routes(ctx.net_env):
-            raise ValueError("No declared HTTP API workload traverses an Ingress.")
-
-    def select_target(self):
+    def select_target(self, params=None):
+        # Symptom probes call this without arguments before and after injection.
+        obj = self.live_ingress(params or self._resolved_params)
         k8s = self.runtime.lab_api
         control = self.control_node()
         classes = {
@@ -93,26 +96,17 @@ class IngressRateLimitMisconfig(K8sProblemBase):
             for obj in k8s.kubectl_json(control, "get ingressclass").get("items", [])
             if obj["spec"].get("controller") == "k8s.io/ingress-nginx"
         }
-        routes = workload_routes(self.net_env)
-        items = k8s.kubectl_json(control, "get ingress -A").get("items", [])
-        for obj in sorted(
-            items,
-            key=lambda item: (item["metadata"]["namespace"], item["metadata"]["name"]),
-        ):
-            if obj["spec"].get("ingressClassName") not in classes:
-                continue
-            for rule in obj["spec"].get("rules", []):
-                for path in rule.get("http", {}).get("paths", []):
-                    route = routes.get((rule.get("host", ""), path.get("path", "/")))
-                    if route:
-                        obj["kind"] = "Ingress"
-                        return obj, route
-        raise ValueError("No ingress-nginx route carries the declared HTTP workload.")
+        if obj["spec"].get("ingressClassName") in classes:
+            for route in _matching_routes(obj["spec"], workload_routes(self.net_env)):
+                return obj, route
+        raise ValueError(
+            f"Ingress {self.ingress_ref} has no ingress-nginx route carrying the declared HTTP workload."
+        )
 
-    def root_cause_resources(self, params):
-        return [node_resource(self.control_node(params))]
+    def root_cause_resources(self, params: IngressParams):
+        return [self.ingress_resource(params)]
 
-    def oracle_playbook(self, params: K8sParams) -> OraclePlaybook:
+    def oracle_playbook(self, params: IngressParams) -> OraclePlaybook:
         control = self.control_node(params)
         routes = workload_routes(self.net_env)
         projection = f"""
@@ -135,13 +129,9 @@ print(json.dumps(data, separators=(',', ':')))
                 )
                 if not annotation.isdigit():
                     continue
-                for rule in obj["spec"].get("rules", []):
-                    for path in rule.get("http", {}).get("paths", []):
-                        route = routes.get(
-                            (rule.get("host", ""), path.get("path", "/"))
-                        )
-                        if route and 0 < int(annotation) < route[2]:
-                            found.append((route, int(annotation)))
+                for route in _matching_routes(obj["spec"], routes):
+                    if 0 < int(annotation) < route[2]:
+                        found.append((route, int(annotation)))
             return found
 
         def burst_args(outputs):
@@ -215,15 +205,13 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         )
 
     def inject_fault(self, params):
-        self.control_node(params)
-        obj, (_, _, requests_per_minute) = self.select_target()
+        obj, (_, _, requests_per_minute) = self.select_target(params)
         annotations = obj["metadata"].get("annotations") or {}
         if any(
             key.startswith("nginx.ingress.kubernetes.io/limit-") for key in annotations
         ):
             raise ValueError("The selected Ingress already has a rate policy.")
         self._original = obj
-        self.ingress_ref = f"{obj['metadata']['namespace']}/{obj['metadata']['name']}"
         # Four times below the declared rate at the longest inter-round interval.
         self.limit_rpm = max(1, int(requests_per_minute / 4))
         edit_spec(
@@ -238,13 +226,8 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         )
 
     def verify_fault(self, params):
-        import json
-
         def check():
-            ns, name = self.ingress_ref.split("/", 1)
-            obj = self.runtime.lab_api.kubectl_json(
-                self.control_node(params), f"get ingress {name} -n {ns}"
-            )
+            obj = self.live_ingress(params)
             annotations = obj["metadata"].get("annotations") or {}
             applied = annotations.get(LAST_APPLIED)
             consistent = not applied or json.loads(applied)["metadata"][
@@ -273,13 +256,7 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             annotation_keys=(RATE_ANNOTATION,),
         )
         ok, details = ingress_rate_baseline(self, params)
-        ns, name = self.ingress_ref.split("/", 1)
-        restored = (
-            self.runtime.lab_api.kubectl_json(
-                self.control_node(params), f"get ingress {name} -n {ns}"
-            )["metadata"].get("annotations")
-            or {}
-        )
+        restored = self.live_ingress(params)["metadata"].get("annotations") or {}
         original_annotations = original["metadata"].get("annotations") or {}
         annotations_restored = RATE_ANNOTATION not in restored and restored.get(
             LAST_APPLIED

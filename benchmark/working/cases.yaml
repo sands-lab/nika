@@ -712,27 +712,33 @@ cases:
   problem: k8s_ingress_class_mismatch
   inject:
     control_node: controller
+    ingress_ref: weather-ns/weather-ingress
   topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
-      kind: node
-      node: controller
+      kind: k8s
+      name: weather-ingress
+      namespace: weather-ns
+      k8s_kind: Ingress
     fault_type: k8s_ingress_class_mismatch
 - scenario: k8s_lab
   problem: k8s_ingress_rate_limit_misconfig
   inject:
     control_node: controller
+    ingress_ref: weather-ns/weather-ingress
   topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
-      kind: node
-      node: controller
+      kind: k8s
+      name: weather-ingress
+      namespace: weather-ns
+      k8s_kind: Ingress
     fault_type: k8s_ingress_rate_limit_misconfig
 - scenario: llmd_lab
   problem: k8s_networkpolicy_deny
@@ -2396,27 +2402,33 @@ cases:
   problem: k8s_ingress_class_mismatch
   inject:
     control_node: controller
+    ingress_ref: word-ns/word-ingress
   topo_size: l
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
-      kind: node
-      node: controller
+      kind: k8s
+      name: word-ingress
+      namespace: word-ns
+      k8s_kind: Ingress
     fault_type: k8s_ingress_class_mismatch
 - scenario: k8s_lab
   problem: k8s_ingress_rate_limit_misconfig
   inject:
     control_node: controller
+    ingress_ref: word-ns/word-ingress
   topo_size: m
   traffic:
     pattern: uniform
     load_mbps: 1.0
   root_causes:
   - resource:
-      kind: node
-      node: controller
+      kind: k8s
+      name: word-ingress
+      namespace: word-ns
+      k8s_kind: Ingress
     fault_type: k8s_ingress_rate_limit_misconfig
 - scenario: k8s_lab
   problem: k8s_networkpolicy_deny

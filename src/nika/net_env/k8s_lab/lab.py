@@ -6,6 +6,7 @@ The lab includes FRR routers for BGP routing and k3s nodes for Kubernetes.
 
 import os
 import re
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -452,6 +453,16 @@ class K8sFatTreeBGP(K8sTrafficPods, NetworkEnvBase):
                 probe_ip=address,
             )
         ]
+
+    @cached_property
+    def kubernetes_ingresses(self) -> dict[str, dict]:
+        """Ingress specs keyed by namespace/name from the controller's startup manifest."""
+        manifest = Path(cur_path) / "shared/ing.yaml"
+        return {
+            f"{obj['metadata']['namespace']}/{obj['metadata']['name']}": obj["spec"]
+            for obj in yaml.safe_load_all(manifest.read_text())
+            if obj and obj["kind"] == "Ingress"
+        }
 
     def business_workload(self) -> BusinessWorkload:
         # The external client browses the apps through the ingress VIP; the

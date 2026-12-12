@@ -9,10 +9,27 @@ failure:
       load_mbps: 1.0
     inject:
       control_node: controller
+      ingress_ref: weather-ns/weather-ingress
     root_causes:
     - resource:
-        kind: node
-        node: controller
+        kind: k8s
+        name: weather-ingress
+        namespace: weather-ns
+        k8s_kind: Ingress
+      fault_type: k8s_ingress_rate_limit_misconfig
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      control_node: controller
+      ingress_ref: word-ns/word-ingress
+    root_causes:
+    - resource:
+        kind: k8s
+        name: word-ingress
+        namespace: word-ns
+        k8s_kind: Ingress
       fault_type: k8s_ingress_rate_limit_misconfig
   - topo_size: m
     traffic:
@@ -20,10 +37,27 @@ failure:
       load_mbps: 1.0
     inject:
       control_node: controller
+      ingress_ref: weather-ns/weather-ingress
     root_causes:
     - resource:
-        kind: node
-        node: controller
+        kind: k8s
+        name: weather-ingress
+        namespace: weather-ns
+        k8s_kind: Ingress
+      fault_type: k8s_ingress_rate_limit_misconfig
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      control_node: controller
+      ingress_ref: word-ns/word-ingress
+    root_causes:
+    - resource:
+        kind: k8s
+        name: word-ingress
+        namespace: word-ns
+        k8s_kind: Ingress
       fault_type: k8s_ingress_rate_limit_misconfig
   - topo_size: l
     traffic:
@@ -31,8 +65,25 @@ failure:
       load_mbps: 1.0
     inject:
       control_node: controller
+      ingress_ref: weather-ns/weather-ingress
     root_causes:
     - resource:
-        kind: node
-        node: controller
+        kind: k8s
+        name: weather-ingress
+        namespace: weather-ns
+        k8s_kind: Ingress
+      fault_type: k8s_ingress_rate_limit_misconfig
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      control_node: controller
+      ingress_ref: word-ns/word-ingress
+    root_causes:
+    - resource:
+        kind: k8s
+        name: word-ingress
+        namespace: word-ns
+        k8s_kind: Ingress
       fault_type: k8s_ingress_rate_limit_misconfig

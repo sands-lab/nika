@@ -109,16 +109,14 @@ def load_submission_catalog(session_id: str) -> dict[str, Any]:
     row = SessionStore().get_session(session_id)
     env = load_session_offline_net_env(row)
     k8s_services, k8s_network_policies = _live_k8s_objects(row)
+    legacy = is_published_legacy_release(row.get("benchmark_version"))
     resources = catalog_resources(
         env,
+        k8s_ingresses=() if legacy else getattr(env, "kubernetes_ingresses", ()),
         k8s_services=k8s_services,
         k8s_network_policies=k8s_network_policies,
     )
-    ontology = (
-        published_fault_ontology
-        if is_published_legacy_release(row.get("benchmark_version"))
-        else ownership_entries
-    )
+    ontology = published_fault_ontology if legacy else ownership_entries
     return {
         "fault_ontology": ontology(
             fault_candidates(row.get("benchmark_version")),
