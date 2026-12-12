@@ -2,6 +2,91 @@
 
 This page explains how [`build_prompts.py`](build_prompts.py) turns a recorded task into prompts: which devices and views a prompt shows, what decides each choice, and how the builder keeps the answer out of the prompt's shape. Read it to judge the prompts as training or evaluation data, or to build prompts for another token budget. The [dataset README](README.md#prompts-for-language-models) describes what a prompt contains and how to load the prompts.
 
+## Start here: what a prompt is
+
+A **task** is one recording of a network, either with a fault or healthy. A recording is far too large to give to a language model in one piece. So for each task the builder writes several **prompts**: texts that each show only a small part of the recording, small enough for a model to read.
+
+A prompt has these parts, in this order:
+
+1. **Instructions.** What the model must do: decide whether the network has a fault, and if so, find the faulty part and the fault type.
+2. **Network description.** The devices, their roles, and how they are connected.
+3. **Time window.** A short note on when the network was observed, relative to the alert.
+4. **Network tests.** Results of tests run across the network, such as pings between computers.
+5. **Devices.** Up to 10 devices of the network, for example routers or PCs. For each device, the prompt shows 3 **views**. A view is one piece of that device's state, such as its routing table or its list of network connections.
+6. **Fault types.** The list of fault types the model may answer with. It is the same list for every network.
+7. **Answer format.** The JSON the model must return.
+
+Every part except the devices is the same in all prompts of a task. So the devices are the only part the builder chooses, and the only part it can shrink when a prompt must fit a smaller token budget. The rest of this page is about how it chooses them.
+
+### The terms at a glance
+
+The diagram below shows one prompt of a task with a fault, from the backbone network with BGP. In that task, router `atlam5` announces addresses it does not own. The names A to D are placeholders for other routers of the same network.
+
+```text
+PROMPT (one text given to the model; at most 16,000 or 30,000 tokens)
+│
+├── Instructions, network description,  ┐
+│   time window, network tests          ├── fixed: the same in every prompt of a task
+├── Fault types, answer format          ┘
+│
+└── DEVICES  (up to 10; each DEVICE shows 3 VIEWS)
+    │
+    │   DEVICE = one machine of the network (router, PC, server...)
+    │   VIEW   = one piece of a device's state (BGP table, routes, interfaces...)
+    │
+    ├── EVIDENCE GROUP  (only in prompts of a task with a fault)
+    │   │
+    │   ├── EVIDENCE DEVICES: they hold the views that prove the fault
+    │   │   ├── atlam5  [faulty]   views: frr_bgp*, interfaces*, + 1 random
+    │   │   ├── atlang             views: frr_bgp*, + 2 random
+    │   │   └── washng             views: frr_bgp*, + 2 random
+    │   │
+    │   └── PEERS: other devices showing the same views
+    │       ├── router A           views: frr_bgp, interfaces, + 1 random
+    │       └── ...                (up to 2 peers per evidence device)
+    │
+    ├── DECOY GROUP  (a copy of the evidence group's pattern; nothing is wrong there)
+    │   ├── router B               views: frr_bgp, interfaces, + 1 random
+    │   ├── router C               views: frr_bgp, + 2 random
+    │   ├── router D               views: frr_bgp, + 2 random
+    │   └── PEERS of B, C, D       same views again
+    │
+    └── RANDOM DEVICES  (fill the free slots)
+        ├── pc_x                   views: 3 random
+        └── ...
+
+    * = EVIDENCE VIEW: a view that proves the fault
+        (atlam5's BGP table announces 203.0.115.0/24 as its own)
+```
+
+A **healthy** prompt has the same outline, with **two decoy groups** in place of the evidence group and the decoy group:
+
+```text
+DEVICES
+├── DECOY GROUP 1    (same pattern: routers with frr_bgp, plus peers)
+├── DECOY GROUP 2    (same pattern again, on other routers)
+└── RANDOM DEVICES
+```
+
+The terms, from smallest to largest:
+
+| Term | Meaning |
+| --- | --- |
+| **View** | One piece of one device's state, for example a BGP table. |
+| **Evidence view** | A view that proves the fault. |
+| **Device** | One machine of the network. A prompt shows 3 views per device. |
+| **Evidence device** | A device that holds evidence views. One of them is the faulty device. |
+| **Peer** | A device that shows the same views as an evidence device, so that the view alone does not single out the faulty one. |
+| **Group** | Evidence devices or decoy devices, together with their peers. |
+| **Evidence group** | The group with the fault. It exists only in prompts of a task with a fault. |
+| **Decoy group** | A copy of the evidence pattern on devices where nothing is wrong. |
+| **Random devices** | Devices with random views that fill the remaining slots. |
+| **Pattern** | Which views go on which kind of device, without the device names. A decoy copies the evidence pattern. |
+
+Peers and decoys hide two different things. Peers hide *which device* in a group is faulty: if only `atlam5` showed a BGP table, a model could pick it without reading the table. Decoys hide *whether there is a fault at all, and in which group*: if the evidence group were the only cluster of routers showing BGP tables, its presence alone would mean "fault". With both, every prompt of this network shows clusters of routers with BGP tables, and the model has to read the tables to find the route `atlam5` announces wrongly.
+
+The decoy devices, the peers and the random devices change from one prompt of a task to the next. The sections below explain each choice in detail.
+
 ## How the devices are chosen
 
 A prompt shows up to 10 devices with 3 views each. The devices come in three kinds:
