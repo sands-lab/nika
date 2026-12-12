@@ -182,6 +182,7 @@ class OraclePlaybook:
     finding: str
     steps: list[OracleStep] = field(default_factory=list)
     anomaly: bool = True
+    triage_step: OracleStep | None = None
 
 
 # ---------------------------------------------------------------------------

@@ -17,7 +17,13 @@ from nika.problems.base import (
     build_verify_result,
 )
 from nika.problems.rca import node_resource
-from nika.problems.support.oracle import Check, OraclePlaybook, contains, shell
+from nika.problems.support.oracle import (
+    Check,
+    OraclePlaybook,
+    OracleStep,
+    contains,
+    shell,
+)
 from nika.problems.support.benchmark_targets import choice, prefer_named
 from nika.problems.support.ab_helpers import (
     AB_BINARY,
@@ -58,6 +64,7 @@ _MAX_LOSS_PERCENT = 5.0
 _RTT_ABS_MAX_MS = 20.0
 _RTT_MAX_RATIO = 5.0
 _RECOVER_VIP_P95_MAX_RATIO = 2.0
+_RECOVER_VIP_ATTEMPTS = 3
 _MIN_ERROR_COUNT_FOR_DEGRADATION = 3
 
 
@@ -250,6 +257,13 @@ class LoadBalancerOverload(ProblemBase):
                 f"The NGINX load balancer on {lb} is overloaded: a surge of client "
                 "connections keeps it at its CPU limit, so requests through the VIP "
                 "slow down while the backends and the parallel web path stay fast."
+            ),
+            # Ping workers launched inside the throttled LB compete with nginx
+            # and with the commands that inspect it.
+            triage_step=OracleStep(
+                "Check reachability from the client to the load balancer.",
+                "run_pingmesh_snapshot",
+                {"sources": [client], "targets": [lb]},
             ),
             steps=[
                 shell(
@@ -608,12 +622,9 @@ class LoadBalancerOverload(ProblemBase):
     def recover_fault(self, params: LoadBalancerOverloadParams) -> dict:
         load_hosts = self._load_hosts or self._parse_load_hosts(params)
         self._stop_background_load(load_hosts)
-        time.sleep(2.0)
 
-        workers, ab_procs = self._worker_counts(load_hosts)
-        load_gone = workers == 0 and ab_procs == 0
-
-        # Restore state lives in this Problem instance, never on the node.
+        # Restore capacity before checking workers so queued requests can drain
+        # while the load generators finish exiting.
         original = self._original_nano_cpus
         quota_restored = True
         restored_nano = read_nano_cpus(self.runtime, params.host_name)
@@ -622,14 +633,36 @@ class LoadBalancerOverload(ProblemBase):
             restored_nano = read_nano_cpus(self.runtime, params.host_name)
             quota_restored = restored_nano == original
 
-        time.sleep(1.0)
-        vip = self._run_ab(
-            params.client_host,
-            params.vip_url,
-            requests=params.probe_requests,
-            concurrency=params.probe_concurrency,
-            timeout_sec=params.probe_timeout_sec,
-        )
+        time.sleep(2.0)
+        workers, ab_procs = self._worker_counts(load_hosts)
+        load_gone = workers == 0 and ab_procs == 0
+
+        base_vip = (self._baseline or {}).get("vip") or {}
+        base_p95 = base_vip.get("p95_ms")
+        vip_p95_samples: list[float | None] = []
+        # A probe can overlap with TCP retransmissions as the surge drains.
+        for _ in range(_RECOVER_VIP_ATTEMPTS):
+            if vip_p95_samples:
+                time.sleep(2.0)
+            vip = self._run_ab(
+                params.client_host,
+                params.vip_url,
+                requests=params.probe_requests,
+                concurrency=params.probe_concurrency,
+                timeout_sec=params.probe_timeout_sec,
+            )
+            vip_p95_samples.append(vip.p95_ms)
+            p95_ratio = (
+                vip.p95_ms / base_p95 if vip.p95_ms is not None and base_p95 else None
+            )
+            vip_recovered = (
+                vip.p95_ms is not None
+                and vip.error_count == 0
+                and (p95_ratio is None or p95_ratio <= _RECOVER_VIP_P95_MAX_RATIO)
+            )
+            if vip_recovered:
+                break
+
         control = self._run_ab(
             params.client_host,
             params.control_url,
@@ -646,16 +679,6 @@ class LoadBalancerOverload(ProblemBase):
             sample_sec=params.cpu_sample_sec,
         )
 
-        base_vip = (self._baseline or {}).get("vip") or {}
-        base_p95 = base_vip.get("p95_ms")
-        p95_ratio = (
-            (vip.p95_ms / base_p95) if vip.p95_ms is not None and base_p95 else None
-        )
-        vip_recovered = (
-            vip.p95_ms is not None
-            and vip.error_count == 0
-            and (p95_ratio is None or p95_ratio <= _RECOVER_VIP_P95_MAX_RATIO)
-        )
         cpu_recovered = lb_cpu is None or lb_cpu < _NGINX_CPU_MIN_RATIO
         nginx_running = self._nginx_running(params.host_name)
         control_ok = control.p95_ms is not None and control.error_count == 0
@@ -670,10 +693,11 @@ class LoadBalancerOverload(ProblemBase):
         )
         system_logger.info(
             "recover_fault load_balancer_overload on %s: ok=%s p95_ratio=%s "
-            "lb_cpu=%s load_gone=%s",
+            "vip_p95_samples=%s lb_cpu=%s load_gone=%s",
             params.host_name,
             ok,
             p95_ratio,
+            vip_p95_samples,
             lb_cpu,
             load_gone,
         )
@@ -692,6 +716,7 @@ class LoadBalancerOverload(ProblemBase):
                 "control": ab_summary_to_dict(control),
                 "baseline_vip_p95_ms": base_p95,
                 "p95_ratio": p95_ratio,
+                "vip_p95_samples_ms": vip_p95_samples,
                 "vip_recovered": vip_recovered,
                 "lb_cpu_ratio": lb_cpu,
                 "cpu_recovered": cpu_recovered,
