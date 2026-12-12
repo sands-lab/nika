@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -92,7 +93,7 @@ class TrialLab:
         self.timings: dict[str, float] = {}
         self._forwarders: list[VsockForwarder] = []
         self._released = threading.Event()
-        self._override = None
+        self._stack = ExitStack()
 
     def __enter__(self) -> TrialLab:
         global _active
@@ -172,19 +173,55 @@ class TrialLab:
             _watch_page_server(server, vm, self.trial_key, self._released)
         bind_host, agent_host = gateway_route(self.sandbox_backend)
         self._forwarders.append(VsockForwarder(uds, DAEMON_PORT))
-        gateway = VsockForwarder(uds, GATEWAY_PORT, host=bind_host)
-        self._forwarders.append(gateway)
+        engine = self.params.get("engine")
+        ports = {}
+        if engine is None:
+            gateway = VsockForwarder(uds, GATEWAY_PORT, host=bind_host)
+            self._forwarders.append(gateway)
+            ports[GATEWAY_PORT] = gateway.port
         config = RemoteConfig(
             enabled=True,
             url=f"http://127.0.0.1:{self._forwarders[0].port}",
             artifact_root="",
-            gateway_ports={GATEWAY_PORT: gateway.port},
+            gateway_ports=ports,
             gateway_host=agent_host,
             disposable_lab=True,
             token=guest_remote_token(uds),
+            forward_gateway=self._forward_gateway if engine else None,
         )
-        self._override = remote_override(config)
-        self._override.__enter__()
+        self._stack.enter_context(remote_override(config))
+        if engine:
+            from nika.benchmark_engine import use_engine
+            from nika.benchmark_engine.lab_host import lab_host_engine
+
+            client, actual = self._stack.enter_context(
+                lab_host_engine(
+                    {"image": engine["image"]},
+                    release=engine["release"],
+                    results_root=Path(self.owner),
+                )
+            )
+            if actual != engine["image"]:
+                raise VmmError(
+                    f"Guest loaded engine {actual}, expected {engine['image']}"
+                )
+            self._stack.enter_context(use_engine(client))
+
+    def _forward_gateway(self, port: int) -> int:
+        """Bridge the engine's ephemeral MCP port on the guest's loopback."""
+        if not 0 < port <= 65535:
+            raise VmmError(f"Invalid engine gateway port {port}")
+        uds = self.dir / VSOCK
+        if port != GATEWAY_PORT:  # The base already forwards this fixed port.
+            guest_exec(
+                uds,
+                f"systemd-run --unit=nika-mcp-{port} --property=Type=exec "
+                f"socat VSOCK-LISTEN:{port},fork,reuseaddr TCP:127.0.0.1:{port}",
+            )
+        bind_host, _ = gateway_route(self.sandbox_backend)
+        gateway = VsockForwarder(uds, port, host=bind_host)
+        self._forwarders.append(gateway)
+        return gateway.port
 
     def attach(
         self,
@@ -231,16 +268,16 @@ class TrialLab:
     def __exit__(self, *exc_info: object) -> None:
         global _active
         _active = None
-        if self._override is not None:
-            self._override.__exit__(None, None, None)
-            self._override = None
-        for forwarder in self._forwarders:
-            forwarder.close()
-        self._forwarders = []
-        if exc_info[0] is not None:
-            _print_console_tail(trial_dir(self.trial_key), self.trial_key)
-        self._released.set()
-        release_trial(self.trial_key)
+        try:
+            self._stack.close()
+        finally:
+            for forwarder in self._forwarders:
+                forwarder.close()
+            self._forwarders = []
+            if exc_info[0] is not None:
+                _print_console_tail(trial_dir(self.trial_key), self.trial_key)
+            self._released.set()
+            release_trial(self.trial_key)
 
 
 def _start_page_server(

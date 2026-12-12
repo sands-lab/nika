@@ -481,8 +481,14 @@ def check_run_settings(release: BenchmarkRelease, *, agent_type: str | None) -> 
     # Host-run agents (mock, oracle) answer from the ground truth themselves.
     spec = find_agent_spec(resolve_agent_type(agent_type))
     if spec is not None and spec.template is None and release.manifest.get("engine"):
+        from nika.firecracker import firecracker_enabled
         from nika.remote.config import is_remote_enabled
 
+        if firecracker_enabled():
+            raise ReleaseError(
+                f"Agent {spec.id!r} needs a local session and ground truth. The pinned "
+                "engine runs inside a Firecracker VM. Use a sandbox agent or run natively."
+            )
         if is_remote_enabled():
             raise ReleaseError(
                 f"Agent {spec.id!r} runs in the NIKA process and reads the "

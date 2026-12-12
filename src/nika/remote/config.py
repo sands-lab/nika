@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -41,6 +41,9 @@ class RemoteConfig:
     # The lab host's token (``NIKA_REMOTE_TOKEN``, or a lab VM's own).
     token: str = field(default="", repr=False)
 
+    # A disposable VM can only open a forwarder after its engine allocates a port.
+    forward_gateway: Callable[[int], int] | None = None
+
     @property
     def base_url(self) -> str:
         return self.url.rstrip("/")
@@ -56,7 +59,10 @@ class RemoteConfig:
         """Build a routable MCP gateway URL for agents on the local host."""
         parsed = urlparse(self.url)
         scheme = parsed.scheme or "http"
-        port = self.gateway_ports.get(int(port), int(port))
+        port = int(port)
+        if self.forward_gateway is not None and port not in self.gateway_ports:
+            self.gateway_ports[port] = self.forward_gateway(port)
+        port = self.gateway_ports.get(port, port)
         return f"{scheme}://{self.gateway_host or self.host}:{port}"
 
 

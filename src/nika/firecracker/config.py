@@ -11,7 +11,7 @@ from nika.run_config.schema import FirecrackerSettings
 
 # Data that compresses well (VM memory and disks); trial copies are written
 # while a lab runs, so they stay uncompressed.
-_COMPRESSED = ("", "base", "images", "cases")
+_COMPRESSED = ("", "base", "system", "images", "cases")
 _UNCOMPRESSED = ("trials",)
 
 

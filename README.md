@@ -194,12 +194,7 @@ nika inspect
 
 ![NIKA Inspect timeline: model reasoning, MCP tool calls, and a selected router command with its output](./assets/images/nika-inspect-timeline.png)
 
-To evaluate the same agent on a benchmark release:
-
-```shell
-nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
-nika eval summary --result_dir results/my-run
-```
+[Run benchmark release 0.2.0](docs/benchmarks/benchmark-configuration.md#frozen-release-nika-bench020) in its own checkout on a separate Docker host to evaluate the agent on the published tasks.
 
 ### Interactive shell
 

@@ -291,7 +291,7 @@ class Trial:
     """One deterministic (case, trial_index) execution unit.
 
     A release trial carries its benchmark engine's ``task`` and no ``row``,
-    except with Firecracker execution, which needs the row for lab images.
+    except when the in-process engine deploys a Firecracker lab image.
     Other trials carry the task row they send to the engine.
     """
 
@@ -301,6 +301,7 @@ class Trial:
     case_key: str
     trial_id: str
     task: TaskInfo | None = None
+    engine_vm: dict[str, Any] | None = None
 
     @property
     def label(self) -> str:
