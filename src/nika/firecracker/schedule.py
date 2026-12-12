@@ -54,16 +54,24 @@ from nika.firecracker.image import (
 HUGEPAGE_MARGIN_MIB = 512
 
 
-def _variant_id(row: dict[str, Any]) -> str:
-    return json.dumps(variant_for_row(row), sort_keys=True)
+def trial_variant(trial: Any) -> dict[str, Any]:
+    if trial.row is not None:
+        return variant_for_row(trial.row)
+    if trial.engine_vm is None:
+        raise ValueError("A release trial needs a pinned engine or a lab image row")
+    return trial.engine_vm
+
+
+def _variant_id(trial: Any) -> str:
+    return json.dumps(trial_variant(trial), sort_keys=True)
 
 
 def group_by_variant(trials: list[Any]) -> list[Any]:
     """Reorder trials so each variant's trials are adjacent (first-seen order)."""
     order: dict[str, int] = {}
     for trial in trials:
-        order.setdefault(_variant_id(trial.row), len(order))
-    return sorted(trials, key=lambda trial: order[_variant_id(trial.row)])
+        order.setdefault(_variant_id(trial), len(order))
+    return sorted(trials, key=lambda trial: order[_variant_id(trial)])
 
 
 def build_parallelism(max_parallel: int) -> int:
@@ -128,6 +136,13 @@ def prebuild_images(trials: Iterable[Any], *, max_parallel: int) -> None:
     A failed build is reported; the trials of its variant retry it.
     """
     trials = list(trials)
+    if trials and trials[0].row is None:
+        # Each build runs the engine's Docker builds. Serialize them and
+        # surface a failed preflight before any timed trial starts.
+        ensure_base(system_only=True)
+        for params in {_variant_id(t): trial_variant(t) for t in trials}.values():
+            ensure_image(params)
+        return
     ensure_base()  # build or refresh it before keys (which include its id)
     variants: dict[str, dict[str, Any]] = {}
     for trial in trials:
@@ -229,7 +244,7 @@ def hugepage_pool_mib() -> int | None:
     return max(free - HUGEPAGE_MARGIN_MIB, 0)
 
 
-def hugepage_need_mib(row: dict[str, Any]) -> int:
+def hugepage_need_mib(params: dict[str, Any]) -> int:
     """Huge pages to reserve for a trial's copy (0 without huge pages).
 
     A copy starts with the lab image's memory but can grow to its whole VM
@@ -237,7 +252,7 @@ def hugepage_need_mib(row: dict[str, Any]) -> int:
     """
     if not firecracker_settings().huge_pages:
         return 0
-    return vm_memory_mib(variant_for_row(row))
+    return vm_memory_mib(params)
 
 
 def clean_after_run(trials: Iterable[Any]) -> None:
@@ -245,8 +260,15 @@ def clean_after_run(trials: Iterable[Any]) -> None:
     if not firecracker_settings().clean_after_run:
         return
     trials = list(trials)
-    keys = {image_key(variant_for_row(trial.row)) for trial in trials}
-    cases = {case_key(t.row) for t in trials if wants_case_image(t.row)}
+    keys = {image_key(trial_variant(trial)) for trial in trials}
+    if trials and trials[0].row is None:
+        # Preflight uses the default VM size even if every task overrides it.
+        from nika.firecracker.engine import engine_variant
+
+        keys.add(image_key(engine_variant(**trial_variant(trials[0])["engine"])))
+    cases = {
+        case_key(t.row) for t in trials if t.row is not None and wants_case_image(t.row)
+    }
     from nika.firecracker.trial import trial_rows
 
     alive = [row for row in trial_rows() if row["alive"]]

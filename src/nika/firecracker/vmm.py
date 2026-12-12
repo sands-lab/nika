@@ -24,6 +24,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import urlsplit
 
 DISK = "disk.img"
 VSOCK = "vsock.sock"
@@ -402,7 +403,7 @@ class VsockForwarder:
 
 
 class HostProxy:
-    """HTTP CONNECT proxy the guest reaches over vsock (guest -> host, ``port``).
+    """Build proxy for HTTP GET, HEAD and HTTPS CONNECT that the guest reaches over vsock (guest -> host, ``port``).
 
     Firecracker connects a guest's connection to host CID 2 ``port`` to the
     Unix socket ``<vsock.sock>_<port>`` in the VM's directory. Used while
@@ -438,13 +439,31 @@ class HostProxy:
                 head += chunk
             request, _, rest = head.partition(b"\r\n\r\n")
             method, target, _ = request.split(b"\r\n", 1)[0].decode().split(" ", 2)
-            if method != "CONNECT":
+            if method == "CONNECT":
+                host, _, port = target.rpartition(":")
+                reply = b"HTTP/1.1 200 Connection Established\r\n\r\n"
+            elif method in {"GET", "HEAD"} and target.startswith("http://"):
+                # Package managers in the engine's Docker builds also fetch
+                # plain HTTP repositories through this build-only proxy.
+                url = urlsplit(target)
+                host, port = url.hostname, url.port or 80
+                if not host:
+                    raise ValueError("missing proxy host")
+                path = url._replace(scheme="", netloc="").geturl() or "/"
+                rest = (
+                    request.replace(target.encode(), path.encode(), 1)
+                    + b"\r\n\r\n"
+                    + rest
+                )
+                reply = b""
+            else:
                 client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n")
+                client.close()
                 return
-            host, _, port = target.rpartition(":")
             upstream = socket.create_connection((host, int(port)), timeout=30)
             upstream.settimeout(None)
-            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            if reply:
+                client.sendall(reply)
             if rest:
                 upstream.sendall(rest)
         except (OSError, ValueError):

@@ -322,6 +322,19 @@ def test_remote_gateway_yields_the_port_this_host_dials() -> None:
     assert url == "http://127.0.0.1:41001"
 
 
+def test_engine_gateway_reuses_the_forwarded_port():
+    forward = MagicMock(return_value=41001)
+    cfg = RemoteConfig(
+        enabled=True,
+        url="http://127.0.0.1:41000",
+        artifact_root="",
+        forward_gateway=forward,
+    )
+    assert cfg.gateway_url(32891) == "http://127.0.0.1:41001"
+    assert cfg.gateway_url(32891) == "http://127.0.0.1:41001"
+    forward.assert_called_once_with(32891)
+
+
 def test_gateway_route_follows_the_sandbox_runtime() -> None:
     from nika.firecracker.trial import gateway_route
 
@@ -593,3 +606,99 @@ def test_guest_plugin_does_not_require_activation_in_image_only_store(monkeypatc
         lambda *a, **k: SimpleNamespace(stdout="kathara/katharanp_vde:pinned true\n"),
     )
     assert base._host_plugins() == ["kathara/katharanp_vde:pinned"]
+
+
+def test_pinned_trials_share_images_by_engine_and_size_and_keep_deploy_limits(
+    tmp_path, monkeypatch
+):
+    from dataclasses import replace
+    from nika.benchmark_engine.protocol import TaskInfo
+    from nika.firecracker.engine import engine_variant
+    from nika.firecracker.schedule import group_by_variant, trial_variant
+    from nika.workflows.benchmark.admit import resource_class
+    from nika.workflows.benchmark.trials import expand_task_trials
+
+    set_run_config(
+        RunConfig.model_validate(
+            {
+                "nika": {
+                    "execution": {
+                        "mode": "firecracker",
+                        "firecracker": {"vm_memory_overrides": {"large_lab": "9GiB"}},
+                    }
+                }
+            }
+        )
+    )
+    tasks = [
+        TaskInfo(task_id=name, scenario=name, label=name, resource_class="clab")
+        for name in ("first", "large_lab", "last")
+    ]
+    pin = dict(image="sha256:abc", release="sample", split="test", images=["lab"])
+    trials = [
+        replace(t, engine_vm=engine_variant(**pin, scenario=t.task.scenario))
+        for t in expand_task_trials(tasks, 1)
+    ]
+    assert all(t.row is None and resource_class(t) == "clab" for t in trials)
+    assert group_by_variant(trials) == [trials[0], trials[2], trials[1]]
+    assert image.vm_memory_mib(trial_variant(trials[1])) == 9 * 1024
+
+    monkeypatch.setattr(image, "images_dir", lambda: tmp_path)
+    prepared = tmp_path / "ready"
+    prepared.mkdir()
+    (prepared / image.DISK).touch()
+    (prepared / image.META).write_text(
+        json.dumps(
+            {
+                "base": "system",
+                "session_id": "",
+                "variant": trial_variant(trials[0]),
+            }
+        )
+    )
+    assert (
+        image._engine_disk(trial_variant(trials[1])["engine"], "system")
+        == prepared / image.DISK
+    )
+    assert image._engine_disk({**pin, "image": "sha256:def"}, "system") is None
+    assert image._engine_disk(pin, "other") is None
+
+
+@pytest.mark.parametrize(
+    "options,reason",
+    [
+        ({"remote": {"enabled": True, "url": "http://lab"}}, "NIKA Remote"),
+        ({"execution": {"firecracker": {"case_images": True}}}, "case_images"),
+    ],
+)
+def test_pinned_vm_rejects_conflicting_lab_modes(tmp_path, options, reason):
+    from nika.benchmark_engine import EngineUnsupported, release_engine
+
+    options.setdefault("execution", {})["mode"] = "firecracker"
+    set_run_config(RunConfig.model_validate({"nika": options}))
+    with (
+        pytest.raises(EngineUnsupported, match=reason),
+        release_engine({"tag": "commit"}, results_root=tmp_path, name="sample"),
+    ):
+        pytest.fail("conflicting settings must fail before a VM starts")
+
+
+def test_discarded_engine_trial_only_cleans_the_host_sandbox(tmp_path):
+    from nika.benchmark_engine import stop_recorded_trial
+
+    trial = tmp_path / "trials" / "owned"
+    trial.mkdir(parents=True)
+    (tmp_path / "run.json").write_text(
+        json.dumps(
+            {
+                "provenance": {
+                    "engine": {"image": "sha256:" + "a" * 64, "firecracker": True}
+                }
+            }
+        )
+    )
+    (trial / "run.json").write_text(json.dumps({"engine": {}, "status": "running"}))
+    with patch("nika.workflows.session.close.cleanup_session_sandbox") as cleanup:
+        assert stop_recorded_trial("owned", trial, status="aborted")
+        cleanup.assert_called_once()
+    assert json.loads((trial / "run.json").read_text())["status"] == "aborted"

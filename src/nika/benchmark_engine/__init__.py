@@ -115,6 +115,7 @@ def release_engine(
     results_root: Path,
     name: str,
     images: list[str] | None = None,
+    split: str = "test",
 ) -> Iterator[dict[str, Any] | None]:
     """Run a release on the benchmark engine its manifest pins, if any.
 
@@ -123,7 +124,7 @@ def release_engine(
     host when remote mode is on, which also gets the lab *images*. Yields the
     engine's ``tag`` and ``image`` (and the lab host's ``remote`` URL) for the
     run's provenance, or ``None`` when the current NIKA's engine runs the
-    release in process.
+    release in process. Firecracker uses this context only for preflight.
     """
     if pinned is None:
         yield None
@@ -132,10 +133,25 @@ def release_engine(
     from nika.remote.config import is_remote_enabled, load_remote_config
 
     if firecracker_enabled():
-        raise EngineUnsupported(
-            "Releases that pin a benchmark engine run on Docker; Firecracker "
-            "execution does not support them yet."
-        )
+        from nika.firecracker.config import firecracker_settings
+
+        if is_remote_enabled():
+            raise EngineUnsupported(
+                "Choose either Firecracker or a NIKA Remote lab host."
+            )
+        if firecracker_settings().case_images:
+            raise EngineUnsupported(
+                "Pinned engines deploy each trial. Set nika.execution.firecracker.case_images to false."
+            )
+        from nika.firecracker.engine import preflight_vm
+
+        with preflight_vm(pinned, name, split, images or [], results_root) as lab:
+            yield {
+                "tag": pinned.get("tag"),
+                "image": lab.params["engine"]["image"],
+                "firecracker": True,
+            }
+        return
     exported: dict[str, str] = {}
     recorded: dict[str, Any] = {"tag": pinned.get("tag")}
     with ExitStack() as stack:
@@ -259,10 +275,20 @@ def stop_recorded_trial(
     the image the run recorded. Returns False when no pinned engine ran the
     trial, so the caller closes it in this process.
     """
+    from nika.benchmark_engine.protocol import TrialHandle
+
     engine = recorded_engine(trial_dir) if trial_dir else None
     if engine is None:
         return False
-    from nika.benchmark_engine.protocol import TrialHandle
+    if engine.get("firecracker"):
+        # The VM, including all engine sessions, is discarded by the worker
+        # or reaped by the runner on resume. There is no host lab to close.
+        from nika.benchmark_engine.client import _cleanup_sandbox
+        from nika.workflows.benchmark.trial_record import stamp_trial_status
+
+        _cleanup_sandbox(TrialHandle(session_id=session_id, trial_dir=str(trial_dir)))
+        stamp_trial_status(str(trial_dir), status)
+        return True
     from nika.workflows.benchmark.trial_record import stop_trial
 
     path = Path(str(trial_dir)).resolve()

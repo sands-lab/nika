@@ -12,14 +12,17 @@ For ad-hoc runs, use a benchmark YAML whose `cases:` list contains relative path
 
 `0.2.0` publishes public Dev and Test splits. Labels are public for reproducibility. Each version directory under [`benchmark/releases/`](../../benchmark/releases/) includes a `README.md` with suite shape, scenario and failure coverage, and links to the scenario and failure references.
 
-The current frontend cannot run `0.2.0`'s pinned engine, so the run below needs its re-pinned engine. Until then, run `0.2.0` from its own checkout as [Trial records](../development/benchmark-contracts.md#trial-records) describes.
+The current 0.2.0 pin lacks the [trial records](../development/benchmark-contracts.md#trial-records) this frontend requires. To run 0.2.0, use its [official checkout](https://github.com/sands-lab/nika/tree/543fcae713ea) on a host that runs the environments locally.
 
-```shell
-nika benchmark releases
-nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
-```
+1. Use a separate clone and Docker host. The clone keeps NIKA state separate, but the historical installer can prune unused NIKA image tags on a shared Docker daemon. Run `git clone https://github.com/sands-lab/nika.git nika-0.2.0`, `cd nika-0.2.0` and `git checkout --detach 543fcae713ea`.
+2. Check the [prerequisites](https://github.com/sands-lab/nika/blob/543fcae713ea/README.md#prerequisites). In `nika-0.2.0`, run `./scripts/install.sh` and [set up the agent sandbox](https://github.com/sands-lab/nika/blob/543fcae713ea/docs/operations/agent-sandbox.md#set-up-the-runtime). Complete any login steps the installer prints. In that same checkout, run `source .venv/bin/activate` to put `uv` and `nika` on your path.
+3. Configure the agent, provider, model and credentials in that checkout. To repeat a run, use the same agent, provider and model as the original run. Set `nika.remote.enabled: false` in `config/nika.yaml`.
+4. Run `uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-run` in that checkout. Its manifest runs the engine in process.
+5. Review the scores with `uv run nika eval summary --result_dir results/my-run`.
 
-The release manifest, `RELEASE.yaml`, decides which code runs a release. When it has an `engine` block, the release runs on its [benchmark engine](../development/benchmark-contracts.md#b-lifecycle-protocol), a container built from the Git reference in `engine.tag`, so its environments, failures, MCP tools, and scoring stay those of the release as NIKA changes. The first run builds the engine image; `nika engine build <tag>` builds it ahead of time. With NIKA Remote, the engine runs on the lab host when it meets the [engine requirement](../operations/remote.md#run-a-benchmark-release); Firecracker execution cannot run these releases yet. A release without an `engine` block, and every ad-hoc run, uses the installed NIKA's code, so its results can change when you update NIKA.
+In the current checkout, `nika benchmark list` lists releases without starting an engine. Use `nika benchmark releases` to preflight the default release. For a release with a compatible engine, run `nika benchmark run --release <version> --split test --result_dir results/my-run`.
+
+The release manifest, `RELEASE.yaml`, decides which code runs a release. When it has an `engine` block, the release runs on its [benchmark engine](../development/benchmark-contracts.md#b-lifecycle-protocol), a container that preserves the release's environments, failures, MCP tools and scoring as NIKA changes. NIKA uses `engine.image` when configured and available locally or by pulling it. Otherwise it builds the engine image from the Git reference in `engine.tag`. Use `nika engine build <tag>` to build it ahead of time. With NIKA Remote, the engine runs on the lab host when it meets the [engine requirement](../operations/remote.md#run-a-benchmark-release). [Firecracker execution](../operations/firecracker.md#run-a-release-with-a-pinned-engine) starts the engine in a fresh VM for each trial and requires the same trial records. A release without an `engine` block, and every ad-hoc run, uses the installed NIKA's code, so its results can change when you update NIKA.
 
 Release `0.1.0` still runs with `--release 0.1.0`. [Run release 0.1.0](../compat/release-0.1.0.md) covers its restored labs and known limitations.
 

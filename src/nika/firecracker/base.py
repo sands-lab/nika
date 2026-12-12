@@ -179,7 +179,33 @@ def _host_plugins() -> list[str]:
     return [f"kathara/katharanp_vde:{arch}"]
 
 
-def _finish_in_firecracker(build_dir: Path, kernel_version: str, key: str) -> None:
+def _start_docker_proxy(uds: Path) -> None:
+    # Keep images in the host's Docker image store: image IDs differ between
+    # the stores, and NIKA's build hashes cover parents' image IDs.
+    store = json.dumps({"features": {"containerd-snapshotter": _containerd_store()}})
+    guest_exec(
+        uds,
+        f"printf '%s\\n' '{store}' > /etc/docker/daemon.json && "
+        f"mkdir -p {Path(DOCKER_PROXY).parent} && printf '[Service]\\n"
+        f"Environment=HTTPS_PROXY=http://127.0.0.1:{PROXY_PORT} "
+        f"HTTP_PROXY=http://127.0.0.1:{PROXY_PORT}\\n' > {DOCKER_PROXY} && "
+        "systemctl daemon-reload && systemctl restart docker && "
+        f"systemd-run --unit nika-build-proxy socat TCP-LISTEN:{PROXY_PORT},"
+        f"bind=127.0.0.1,fork,reuseaddr VSOCK-CONNECT:2:{PROXY_PORT}",
+    )
+
+
+def _stop_docker_proxy(uds: Path) -> None:
+    guest_exec(
+        uds,
+        f"rm -f {DOCKER_PROXY} && systemctl stop nika-build-proxy && "
+        "systemctl daemon-reload && systemctl restart docker",
+    )
+
+
+def _finish_in_firecracker(
+    build_dir: Path, kernel_version: str, key: str, *, system_only: bool = False
+) -> None:
     settings = firecracker_settings()
     disk = build_dir / DISK
     disk.unlink(missing_ok=True)
@@ -218,9 +244,12 @@ def _finish_in_firecracker(build_dir: Path, kernel_version: str, key: str) -> No
             dockerfile_parents,
         )
 
-        # The guest has no network, so it also needs the local builds that
-        # only restored 0.1.0 labs deploy; _ensure_host_images built them all.
-        images = sorted(set(_runtime_images()) | set(NIKA_IMAGE_DOCKERFILES))
+        # Release engines prepare their own runtime images on a clean system.
+        images = (
+            []
+            if system_only
+            else sorted(set(_runtime_images()) | set(NIKA_IMAGE_DOCKERFILES))
+        )
         local = [ref for ref in images if "@sha256:" not in ref]
         # NIKA rebuilds a local image whose build hash (which covers its
         # parents' image IDs) does not match, so its parents must be present.
@@ -230,21 +259,7 @@ def _finish_in_firecracker(build_dir: Path, kernel_version: str, key: str) -> No
         }
         pinned = sorted({ref for ref in images if "@sha256:" in ref} | parents)
         _log(f"pulling {len(pinned)} pinned image(s) through the host proxy")
-        # Keep images in the host's Docker image store: image IDs differ between
-        # the stores, and NIKA's build hashes cover parents' image IDs.
-        store = json.dumps(
-            {"features": {"containerd-snapshotter": _containerd_store()}}
-        )
-        guest_exec(
-            uds,
-            f"printf '%s\\n' '{store}' > /etc/docker/daemon.json && "
-            f"mkdir -p {Path(DOCKER_PROXY).parent} && printf '[Service]\\n"
-            f"Environment=HTTPS_PROXY=http://127.0.0.1:{PROXY_PORT} "
-            f"HTTP_PROXY=http://127.0.0.1:{PROXY_PORT}\\n' > {DOCKER_PROXY} && "
-            "systemctl daemon-reload && systemctl restart docker && "
-            f"systemd-run --unit nika-build-proxy socat TCP-LISTEN:{PROXY_PORT},"
-            f"bind=127.0.0.1,fork,reuseaddr VSOCK-CONNECT:2:{PROXY_PORT}",
-        )
+        _start_docker_proxy(uds)
         for ref in pinned:
             _log(f"  docker pull {ref}")
             guest_exec(uds, f"docker pull -q {ref}")
@@ -261,17 +276,16 @@ def _finish_in_firecracker(build_dir: Path, kernel_version: str, key: str) -> No
             _log(f"  {ref}")
             _check_build_hash(ref)
             _load_image(uds, ref)
-        vendor = _vendor_images()
+        vendor = [] if system_only else _vendor_images()
         if vendor:
             _log(f"copying {len(vendor)} vendor image(s) from this host")
         for ref in vendor:
             _log(f"  {ref}")
             _load_image(uds, ref)
+        _stop_docker_proxy(uds)
         missing = guest_exec(
             uds,
-            f"rm -f {DOCKER_PROXY}; systemctl stop nika-build-proxy; "
-            "systemctl daemon-reload; systemctl restart docker; "
-            + "; ".join(
+            "; ".join(
                 [
                     f"docker image inspect {r} >/dev/null 2>&1 || echo {r}"
                     for r in images + vendor
@@ -604,10 +618,10 @@ def _vendor_images() -> list[str]:
 
 
 @functools.cache
-def base_key() -> str:
+def base_key(*, system_only: bool = False) -> str:
     """What the base image must match: its build scripts, runtime images, plugins."""
     images = []
-    for ref in _runtime_images() + _vendor_images():
+    for ref in [] if system_only else _runtime_images() + _vendor_images():
         image_id = subprocess.run(
             ["docker", "image", "inspect", "-f", "{{.Id}}", ref],
             capture_output=True,
@@ -626,26 +640,28 @@ def base_key() -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
 
 
-def _current(base: Path) -> bool:
+def _current(base: Path, key: str) -> bool:
     try:
-        return json.loads((base / "base.json").read_text()).get("key") == base_key()
+        return json.loads((base / "base.json").read_text()).get("key") == key
     except (OSError, ValueError):
         return False
 
 
-def ensure_base() -> Path:
-    """Return ``<root>/base``, building it first when missing or outdated."""
+def ensure_base(*, system_only: bool = False) -> Path:
+    """Build or refresh the system disk, with frontend runtime images unless system_only."""
     root = firecracker_root()
-    base = root / "base"
+    base = root / ("system" if system_only else "base")
     # Before the key, which covers their image IDs: a rebuilt image rebuilds the base.
-    _ensure_host_images(root)
-    if _current(base):
+    if not system_only:
+        _ensure_host_images(root)
+    key = base_key(system_only=system_only)
+    if _current(base, key):
         return base
     locks = root / "locks"
     locks.mkdir(parents=True, exist_ok=True)
     with open(locks / "base.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if _current(base):  # another process built it meanwhile
+        if _current(base, key):  # another process built it meanwhile
             return base
         print(
             "[firecracker] building the base image (first run, or the runtime "
@@ -653,13 +669,13 @@ def ensure_base() -> Path:
             flush=True,
         )
         started = time.monotonic()
-        work = root / "base.build"
+        work = base.with_suffix(".build")
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
         kernel = _build_rootfs(work)
-        _finish_in_firecracker(work, kernel, base_key())
+        _finish_in_firecracker(work, kernel, key, system_only=system_only)
         _rewrite(work / "rootfs.img")
-        old = root / "base.old"
+        old = base.with_suffix(".old")
         shutil.rmtree(old, ignore_errors=True)
         if base.exists():
             base.rename(old)  # lab images built from it keep their own disks

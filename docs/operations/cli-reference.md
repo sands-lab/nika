@@ -286,10 +286,11 @@ Implements the experiment pipeline: start env → inject → agent → close ses
 
 Omit the `SCENARIO` positional argument to run a case matrix. Pass **`--release`** (alias **`-d`**) for a frozen suite or **`--config`** for a YAML file or candidate pool. With neither flag and no `benchmark.release` in `config/nika.yaml`, NIKA runs the candidate pool at `benchmark/working/pool`.
 
+For 0.2.0, [use its official checkout](../benchmarks/benchmark-configuration.md#frozen-release-nika-bench020). The current frontend requires [trial records](../development/benchmark-contracts.md#trial-records) that the current 0.2.0 pin lacks.
+
 ```shell
-# Frozen release
-nika benchmark releases
-nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
+# Replace <version> with the directory name of a compatible release under benchmark/releases/
+nika benchmark run --release <version> --split test --result_dir results/my-run
 
 # Ad-hoc YAML or full candidate pool
 nika benchmark run --config benchmark/working/cases.yaml --result_dir results/my-run
@@ -303,7 +304,7 @@ nika benchmark run --config benchmark/working/pool --batch-size 4
 
 Each benchmark case has a public `task_id`. NIKA derives it from scenario, problem, deploy options, and inject params. The same string is the filesystem `case_key`. Long ids keep a readable prefix and a stable hash, so trial directory names stay within 48 characters after appending `__tNN` (`{task_id}__t01`). Use `nika benchmark describe` to see the full parameters.
 
-Use these commands when you need to look up a case or re-run one failed trial without rebuilding `--set` flags by hand:
+To look up a case and rerun one failed trial, copy the task ID from the selected split. Run this 0.2.0 example in the [official 0.2.0 checkout](../benchmarks/benchmark-configuration.md#frozen-release-nika-bench020).
 
 ```shell
 nika benchmark list

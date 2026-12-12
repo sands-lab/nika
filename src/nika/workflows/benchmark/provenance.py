@@ -45,7 +45,8 @@ class EngineProvenance(_Record):
 
     ``api`` is the engine API version the frontend and engine spoke.
     ``remote`` is the URL of the NIKA Remote lab host that ran a pinned
-    engine; its ``image`` is an image on that host.
+    engine; its ``image`` is an image on that host. ``firecracker`` marks
+    an engine whose lab and session disappear with the trial VM.
     """
 
     release: str | None = None
@@ -54,6 +55,9 @@ class EngineProvenance(_Record):
     commit: str | None = None
     dirty: bool | None = None
     image: str | None = None
+    firecracker: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     remote: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
