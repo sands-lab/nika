@@ -191,17 +191,45 @@ def complete_routing(spec, env, directory: Path, *, image: str):
             raise ValueError(
                 "Device-level synthesis requires both adjacency directions"
             )
+        # Each prefix is solved independently for all shortest AS paths.
+        # With distinct ASNs, exchanging origins with identical neighbors
+        # preserves every path constraint. Solve one prefix per such class.
+        neighbors = defaultdict(set)
+        for node, peer in pairs:
+            neighbors[node].add(peer)
+        representatives = {}
+        copies = defaultdict(list)
+        for prefix, origin in sorted(completion.origins.items()):
+            representative = representatives.setdefault(
+                frozenset(neighbors[origin]), prefix
+            )
+            if prefix != representative:
+                other = completion.origins[representative]
+                copies[representative].append((prefix, {origin: other, other: origin}))
         payload = {
             "kind": "bgp_graph",
             "routers": routers,
             "links": sorted({tuple(sorted(pair)) for pair in pairs}),
             "traffic": [
-                dict(prefix=p, origin=n) for p, n in sorted(completion.origins.items())
+                dict(prefix=p, origin=completion.origins[p])
+                for p in representatives.values()
             ],
         }
-        result = run_netcomplete(
+        solved = run_netcomplete(
             payload, directory, image=image, timeout=spec.solver_timeout_sec
         )
+        result = list(solved)
+        for row in solved:
+            node, peer = row["node"], row["peer"]
+            for prefix, swap in copies[row["prefix"]]:
+                result.append(
+                    dict(
+                        row,
+                        prefix=prefix,
+                        node=swap.get(node, node),
+                        peer=swap.get(peer, peer),
+                    )
+                )
         expected = {(a, b, p) for a, b in pairs for p in completion.origins}
         actual = [(r["node"], r["peer"], r["prefix"]) for r in result]
         if len(actual) != len(expected) or set(actual) != expected:

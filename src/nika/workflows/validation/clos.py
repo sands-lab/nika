@@ -4,14 +4,15 @@ from nika.net_env.clos.design import build_clos_fabric_model, rack_prefix
 from nika.net_env.clos.requirements import communication_contract
 from nika.net_env.contract import ValidationIntent
 from nika.net_env.dc_clos.design import router_asns, routing_links
+from nika.net_env.isp.igp.ifaces import clab_eth_name
 from nika.workflows.validation.scenario_spec import ScenarioExperiment
 
 
 def build_routing_clos_experiment(topo_size="s", *, device_profile="frr"):
     model = build_clos_fabric_model(topo_size)
-    if device_profile not in {"frr", "iosxr", "routeros"}:
+    if device_profile not in {"frr", "iosxr", "routeros", "sonic"}:
         raise ValueError(f"Unsupported Clos router profile: {device_profile}")
-    if device_profile != "frr" and topo_size != "s":
+    if device_profile in {"iosxr", "routeros"} and topo_size != "s":
         raise ValueError("Native Clos router profiles support size s only")
     asns = router_asns(model)
     links = routing_links(model)
@@ -132,6 +133,9 @@ def build_routing_clos_experiment(topo_size="s", *, device_profile="frr"):
     failure_ids = affected + (
         [] if device_profile == "routeros" else [f"ecmp.{model.leaves[0]}"]
     )
+    interface = model.port_to_peer(node, failed_link.spine).name
+    if device_profile == "sonic":
+        interface = clab_eth_name(interface)
     spec = {
         "scenario": "dc_clos",
         "topo_size": topo_size,
@@ -147,7 +151,7 @@ def build_routing_clos_experiment(topo_size="s", *, device_profile="frr"):
             {
                 "name": "uplink-down",
                 "host_name": node,
-                "intf_name": model.port_to_peer(node, failed_link.spine).name,
+                "intf_name": interface,
                 "requirements": incident_contract,
                 **(
                     {"runtime_requirements": incident_runtime}
@@ -178,6 +182,9 @@ def build_routing_clos_experiment(topo_size="s", *, device_profile="frr"):
             }
         ],
     }
+    if device_profile == "sonic":
+        spec["routing_model"] = "sonic"
+        spec["deployment"]["backend"] = "containerlab"
     if device_profile != "routeros":
         spec["runtime_requirements"] = runtime
         commands = [

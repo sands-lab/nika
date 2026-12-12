@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from ipaddress import IPv4Network
 
+RPKI_MODEL = "RFC 6811 under the Routinator SLURM assertions; synchronized RTR and AS_SEQUENCE paths assumed; runtime checks cache and actual route admission"
+
 
 def project_frr_rpki(config, slurm, *, cache):
     if slurm.get("slurmVersion") != 1 or any(

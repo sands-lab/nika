@@ -7,7 +7,10 @@ from typing import Any
 from nika.net_env.contract import ValidationContract, ValidationReport
 from nika.validation.base import ValidationSnapshot
 from nika.validation.batfish.service import ensure_batfish_service
-from nika.validation.batfish.snapshot import build_isp_snapshot
+from nika.validation.batfish.snapshot import (
+    build_isp_snapshot,
+    normalize_frr_for_batfish,
+)
 from nika.validation.batfish.verifier import BatfishVerifier
 from nika.validation.dispatcher import VerifierDispatcher
 
@@ -74,7 +77,11 @@ def _batfish_snapshot_builder(
             contract=contract,
             plan=net_env.plan,
             traffic=net_env.traffic,
-            deployment_configs=net_env.deployment_configs,
+            rpki_env=net_env,
+            deployment_configs={
+                name: normalize_frr_for_batfish(config)
+                for name, config in net_env.deployment_configs.items()
+            },
         )
     return None
 

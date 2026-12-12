@@ -65,12 +65,8 @@ def iosxr_batfish_config(config: str, shutdown=()) -> str:
             raise ValueError(
                 "IOS XR missing-policy rejection needs explicit external import and export policies for Batfish"
             )
-        config = re.sub(
-            r"^router bgp [0-9]+\n no bgp unsafe-ebgp-policy\n!\n",
-            "",
-            config,
-            flags=re.M,
-        )
+        # A reopened BGP stanza can also carry peer bindings and multipath.
+        config = config.replace("\n no bgp unsafe-ebgp-policy\n", "\n")
     for interface in shutdown:
         statement = r"^interface " + re.escape(interface) + r"\n"
         if len(re.findall(statement, config, re.M)) != 1:
