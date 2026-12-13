@@ -14,7 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from nika.config import RESULTS_DIR, SESSIONS_DB
-from nika.utils.session_artifacts import RUN_FILENAME, iter_session_dirs
+from nika.utils.session_artifacts import (
+    RUN_FILENAME,
+    flat_trial_record,
+    iter_session_dirs,
+)
 
 GROUND_TRUTH_FILENAME = "ground_truth.json"
 EVAL_METRICS_FILENAME = "eval_metrics.json"
@@ -113,6 +117,7 @@ def _json_loads(value: str | None) -> Any:
 
 def extract_index_fields(doc: Mapping[str, Any]) -> dict[str, Any]:
     """Extract index-relevant fields from a session document or run.json."""
+    doc = flat_trial_record(dict(doc))
     failure_injections = doc.get("failure_injections")
     failure_count = doc.get("failure_count")
     if failure_count is None and failure_injections is not None:

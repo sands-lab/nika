@@ -53,7 +53,11 @@ def _rebuild_hint(image: str) -> str:
 def _normalize(command: str) -> str:
     """A build step's shell command, as the Dockerfile or image history shows it."""
     command = command.replace("\\\n", " ")
-    command = re.sub(r"^\s*(RUN\s+)?(\|\d+\s+\S+\s+)?(/bin/sh -c\s+)?", "", command)
+    # The classic builder prefixes ``|<n> KEY=value ...`` when build args are
+    # set, for example the proxy arguments of a Docker client configuration.
+    command = re.sub(
+        r"^\s*(RUN\s+)?(\|\d+\s+(\S+=\S*\s+)*)?(/bin/sh -c\s+)?", "", command
+    )
     command = command.split("# buildkit")[0]
     return " ".join(command.split())
 

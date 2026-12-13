@@ -5,10 +5,40 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from nika.config import RESULTS_DIR
 
 RUN_FILENAME = "run.json"
+
+# Key of the engine's record in a benchmark trial's ``run.json``. The frontend
+# writes that file; it stores the engine's identity and the ``environment`` map
+# from the engine's trial handle under this key, verbatim.
+ENGINE_RECORD_KEY = "engine"
+
+
+def trial_environment(run_meta: dict[str, Any]) -> dict[str, Any]:
+    """The deployed network's facts in a trial's ``run.json``.
+
+    Benchmark trials of the current frontend store them under
+    ``engine.environment``. Session-written records keep them at the top level.
+    """
+    engine = run_meta.get(ENGINE_RECORD_KEY)
+    if isinstance(engine, dict) and isinstance(engine.get("environment"), dict):
+        return engine["environment"]
+    return run_meta
+
+
+def flat_trial_record(run_meta: dict[str, Any]) -> dict[str, Any]:
+    """*run_meta* with its environment keys at the top level.
+
+    Readers that look up ``lab_name``, ``backend``, ``scenario_params`` or
+    ``metadata`` use this view so they read both record layouts.
+    """
+    environment = trial_environment(run_meta)
+    if environment is run_meta:
+        return run_meta
+    return {**environment, **run_meta}
 
 
 def write_text_atomic(path: str | Path, text: str) -> None:

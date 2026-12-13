@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+from contextlib import nullcontext
 from pathlib import Path
 
+from nika.benchmark_engine import is_engine_server
 from nika.benchmark_engine.host import local_host_info
 from nika.benchmark_engine.protocol import (
     API_VERSIONS,
@@ -33,6 +35,25 @@ from nika.benchmark_engine.protocol import (
 ENV_ENGINE_COMMIT = "NIKA_ENGINE_COMMIT"
 # The only release this engine serves.
 RELEASE_VERSION = "0.1.0"
+
+# Session keys that describe the deployed network, reported in ``TrialHandle``.
+_ENVIRONMENT_KEYS = (
+    "lab_name",
+    "backend",
+    "scenario_params",
+    "topology_file",
+    "runtime_workdir",
+    "metadata",
+)
+
+
+def trial_environment(session_meta: dict) -> dict:
+    """The deployed network of a trial, from its session document."""
+    return {
+        key: session_meta[key]
+        for key in _ENVIRONMENT_KEYS
+        if session_meta.get(key) is not None
+    }
 
 
 def _sha256(path: Path) -> str:
@@ -106,7 +127,7 @@ class BenchmarkEngine:
         from nika.benchmark_engine.tasks import resolve_trial
         from nika.net_env.net_env_pool import scenario_requires_topo_size
         from nika.utils.agent_session_id import make_agent_session_id
-        from nika.utils.session import Session
+        from nika.utils.session import Session, frontend_trial_record
         from nika.workflows.benchmark.resume import (
             benchmark_row_fingerprint,
             benchmark_row_from_case,
@@ -132,30 +153,35 @@ class BenchmarkEngine:
             size = None
         validate_inject_params(row["problem"], scenario, topo_size, request.inject)
 
-        session_id = start_net_env(
-            scenario,
-            size,
-            redeploy=True,
-            result_dir=request.result_dir,
-            session_tag=request.session_tag,
-            session_id=request.session_id,
-            session_dir=request.trial_dir,
-        )
+        # A frontend that drives this engine as a service writes the trial's
+        # run.json; the release's own in-process runner keeps the session's.
+        with frontend_trial_record() if is_engine_server() else nullcontext():
+            session_id = start_net_env(
+                scenario,
+                size,
+                redeploy=True,
+                result_dir=request.result_dir,
+                session_tag=request.session_tag,
+                session_id=request.session_id,
+                session_dir=request.trial_dir,
+            )
         try:
             session = Session().load_running_session(session_id=session_id)
             # The session ID names the task; the agent gets this one instead.
-            session.update_session("agent_session_id", make_agent_session_id())
+            agent_session_id = make_agent_session_id()
+            session.update_session("agent_session_id", agent_session_id)
             session.update_session("benchmark_version", request.release)
-            session.update_session(
-                "benchmark_fingerprint",
-                benchmark_row_fingerprint(
-                    benchmark_row_from_case(
-                        scenario=scenario,
-                        problem=row["problem"],
-                        topo_size=topo_size,
-                        inject_params=request.inject,
-                    )
-                ),
+            fingerprint = benchmark_row_fingerprint(
+                benchmark_row_from_case(
+                    scenario=scenario,
+                    problem=row["problem"],
+                    topo_size=topo_size,
+                    inject_params=request.inject,
+                )
+            )
+            session.update_session("benchmark_fingerprint", fingerprint)
+            environment = trial_environment(
+                {k: v for k, v in session.__dict__.items() if k != "store"}
             )
         except BaseException:
             close_session(
@@ -170,6 +196,9 @@ class BenchmarkEngine:
             session_id=session_id,
             trial_dir=request.trial_dir,
             resources=[Resource(kind="nika_session", id=session_id)],
+            agent_session_id=agent_session_id,
+            benchmark_fingerprint=fingerprint,
+            environment=environment,
         )
 
     def begin(self, handle: TrialHandle) -> AgentTask:
