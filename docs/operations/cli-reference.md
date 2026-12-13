@@ -289,7 +289,7 @@ Omit the `SCENARIO` positional argument to run a case matrix. Pass **`--release`
 ```shell
 # Frozen release
 nika benchmark releases
-nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
+nika benchmark run --release 0.2.1 --split test --result_dir results/my-run
 
 # Ad-hoc YAML or full candidate pool
 nika benchmark run --config benchmark/working/cases.yaml --result_dir results/my-run
@@ -297,7 +297,7 @@ nika benchmark run                              # defaults to benchmark/working/
 nika benchmark run --config benchmark/working/pool --batch-size 4
 ```
 
-**Release preflight**: `nika benchmark run --release …` checks the selected release. `nika benchmark releases` lists every release but checks only the default release (`0.2.0`); pass `--all` to check every release. Preflight checks case counts, scenario/problem registration, MCP allowlist, and required Docker images. Missing images are built or pulled through the ordinary deployment path. Deprecated releases are reported and skipped.
+**Release preflight**: `nika benchmark run --release …` checks the selected release. `nika benchmark releases` lists every release but checks only the default release (`0.2.1`); pass `--all` to check every release. Preflight checks case counts, scenario/problem registration, MCP allowlist, and required Docker images. Missing images are built or pulled through the ordinary deployment path. Deprecated releases are reported and skipped.
 
 ### Task ids
 
@@ -307,10 +307,10 @@ Use these commands when you need to look up a case or re-run one failed trial wi
 
 ```shell
 nika benchmark list
-nika benchmark list --release 0.2.0 --split test
+nika benchmark list --release 0.2.1 --split test
 nika benchmark describe dc_clos__link_detach__m__h240c6b1dc30f \
-  --release 0.2.0 --split test
-nika benchmark run --release 0.2.0 --split test \
+  --release 0.2.1 --split test
+nika benchmark run --release 0.2.1 --split test \
   --task-id dc_clos__link_detach__m__h240c6b1dc30f__t01 \
   --result_dir results/one-case
 ```
@@ -319,7 +319,7 @@ nika benchmark run --release 0.2.0 --split test \
 |---------|----------------|
 | `nika benchmark list` | Without `--release` or `--config`, prints one row per frozen release: version, default split, case count per split, `n_trials`, and status. It reads only the `RELEASE.yaml` manifests and skips preflight. With `--release` (optionally `--split`) or `--config`, prints `SCENARIO`, `PROBLEM`, `DEPLOY`, and `TASK_ID` for each case. Add `--json` for scripts. |
 | `nika benchmark describe TASK_ID` | Prints scenario, problem, deploy fields, inject, and `root_causes`. Accepts a case id or a trial dirname; strips `__tNN`. `--oracle` also prints the task's reference diagnosis, the oracle's playbook steps (see [Oracle solver](../benchmarks/oracle-solver.md)). |
-| `nika benchmark run --task-id ID` | Batch mode only. Repeatable. A case id runs every trial for that case; `{task_id}__t02` runs that trial slot only. Unknown ids fail before any trial starts; with `--release`, NIKA checks them against the task list of the release's benchmark engine after starting it. Without `--task-id`, a release after `0.2.0` runs its mandatory tasks and skips [optional vendor twins](../benchmarks/benchmark-configuration.md#optional-vendor-twin-tasks). |
+| `nika benchmark run --task-id ID` | Batch mode only. Repeatable. A case id runs every trial for that case; `{task_id}__t02` runs that trial slot only. Unknown ids fail before any trial starts; with `--release`, NIKA checks them against the task list of the release's benchmark engine after starting it. Without `--task-id`, a release after benchmark revision `0.2` runs its mandatory tasks and skips [optional vendor twins](../benchmarks/benchmark-configuration.md#optional-vendor-twin-tasks). |
 | `nika benchmark run --skip-licensed` | `--config` batch mode only. Leaves out rows that need licensed vendor images: IOS XR and RouterOS `device_profile` rows, `iosxr_simple_bgp`, `routeros_simple_bgp`. Without it, a run that needs a missing licensed image stops before any lab starts and lists the affected rows. |
 | `nika benchmark run --device-profile NAME` | `--config` batch mode only. Repeatable. Runs only rows of these router platforms (`frr`, `nokia_srlinux`, `sonic`, `iosxr`, `routeros`); an explicit `device_profile` takes precedence. Otherwise Containerlab rows count as `nokia_srlinux`, and other rows use the environment's uniquely declared native platform, with `frr` as the fallback. For example, `routeros_simple_bgp` rows count as `routeros` without the field. |
 

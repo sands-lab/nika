@@ -19,13 +19,16 @@ from nika.workflows.benchmark.official_release import (
     ReleaseSource,
     load_reference_release,
     load_release_at,
+    patch_comparability_drift,
     release_drift,
     release_tag,
 )
 from nika.workflows.benchmark.release import (
     BenchmarkRelease,
     ReleaseError,
+    is_patch_release,
     pinned_release_tasks,
+    revision_base_version,
 )
 from nika.workflows.benchmark.trials import (
     Trial,
@@ -203,6 +206,58 @@ def load_reference(
     if reference.source == "local":
         issues.add("WARNING_LOCAL_RELEASE")
     return release, reference, trials
+
+
+def patch_comparability_issues(
+    release: BenchmarkRelease,
+    reference: ReleaseReference,
+    issues: IssueCollector,
+) -> None:
+    """Verify a patch release matches its benchmark revision's base release.
+
+    Engine commit differences across patches are expected and ignored; task,
+    ground-truth, split, or scoring differences fail comparability checks.
+    """
+    if not is_patch_release(release.version):
+        return
+    base_version = revision_base_version(release.version)
+    try:
+        base_release, base_ref = load_reference_release(
+            base_version, split=release.split, source=reference.source
+        )
+    except ReleaseError as exc:
+        issues.append(
+            ValidationIssue(
+                "ERROR_RELEASE_UNAVAILABLE",
+                summary=(
+                    f"revision {release.revision} base release {base_version} "
+                    f"({release.split}) could not be read to verify patch {release.version}"
+                ),
+                details=[str(exc)],
+            )
+        )
+        return
+    drift = patch_comparability_drift(base_release, release)
+    if drift.drifted:
+        items = [
+            *drift.changed_settings,
+            *drift.changed_tasks,
+            *drift.added_tasks,
+        ]
+        issues.append(
+            ValidationIssue(
+                "ERROR_BENCHMARK_MISMATCH",
+                summary=(
+                    f"patch release {release.version} differs from revision "
+                    f"{release.revision} base {base_version}"
+                ),
+                items=items,
+                details=[
+                    f"Base release: {base_ref.describe()}",
+                    f"Patch release: {reference.describe()}",
+                ],
+            )
+        )
 
 
 def run_commit_changes(

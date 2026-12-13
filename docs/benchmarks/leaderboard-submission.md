@@ -9,7 +9,8 @@ Publish the result of an official benchmark release run on the NIKA leaderboard.
 
 ## Before you start
 
-- A finished `nika benchmark run --release …` against a current (non-deprecated) benchmark release.
+- A finished `nika benchmark run --release …` against a current (non-deprecated) benchmark release that has a published official reference (a `v<version>` Git tag or registered pre-tag reference; see [`ERROR_RELEASE_UNAVAILABLE`](#error_release_unavailable) if validation reports the version is not yet published).
+- For an engine-pinned release (such as `0.2.1`), Docker on the machine running `submit` or `validate` (including `--dry-run`) and the release's pinned `engine.tag` commit in local Git history (unless the manifest sets `engine.image` and that image is available locally or pullable), because packing and validation resolve `engine.tag` locally and query the pinned engine for the official trial list; see [Benchmark configuration](benchmark-configuration.md#benchmark-release-nika-bench021) and [`ERROR_RELEASE_UNAVAILABLE`](#error_release_unavailable) if local engine resolution fails.
 - Authenticated [`gh`](https://cli.github.com/) access (`gh auth login`, or `GH_TOKEN` with `repo` scope).
 - Hugging Face authentication through `hf auth login`, or `HF_TOKEN` in the environment or the repository-root `.env`. The token must permit proposing dataset changes.
 
@@ -20,7 +21,7 @@ Publish the result of an official benchmark release run on the NIKA leaderboard.
 
 **Terms** (see the [glossary](../../GLOSSARY.md)):
 
-- **Benchmark release**: a published, unchanging set of **tasks**, such as `0.2.0`, split into Dev and Test sets.
+- **Benchmark release**: a published, unchanging set of **tasks**, such as `0.2.1` (a patch of benchmark revision `0.2`), split into Dev and Test sets. Patches within the same benchmark revision share identical tasks, ground truth, and scoring so their results stay comparable.
 - **Trial**: one scored run of a task. The release defines how many trials each task needs.
 - **Scores package** and **trajectories package**: the two submissions above.
 - **`metadata.yaml`**: the entry's name, authors, contact email, model, and agent harness. See [its fields](#metadatayaml).
@@ -210,7 +211,7 @@ Maintainers review proposed rules before adoption and resolve appeals. Individua
 
 `submit` runs the same checks as leaderboard CI. You need the details below only when a check fails. It verifies that:
 
-- Identity and trial IDs match the official release. When the run's recorded NIKA commit is available, its task definitions and release settings must match too; an unavailable commit produces a warning.
+- Identity and trial IDs match the official reference for the run's exact release version. When the run's recorded NIKA commit is available, its task definitions and release settings must match too; an unavailable commit produces a warning. For a patch release (such as `0.2.1`), validation also checks that tasks, ground truth, and scoring match the revision's base release (`0.2.0`); engine commit updates across patches are allowed.
 - Every mandatory trial and every trial for each included vendor platform is present, and the package metrics match the per-trial results. Trials that are not `scored` count as 0 in primary means.
 - No trial ended with a scoring error. Each trial's `score_status` in its `run.json` is `grading_error` when grading failed, or `infra_error` when the environment, LLM API, or MCP failed. Rerun completed `infra_error` trials as described in [Rerun trials with `infra_error`](../operations/cli-reference.md#rerun-infra-error-trials); for `grading_error`, repair the grading inputs and regrade (see [trial `score_status`](root-cause-evaluation.md#trial-score_status)).
 - Each trial's transcript records model or tool activity, and harness flags meet the [per-flag rate limits](#error_run_validity).
@@ -235,12 +236,14 @@ uv run nika leaderboard validate results/my-run/20261027_codex_gpt_6_astra
 
 ### `ERROR_RELEASE_DRIFT`
 
-The package was produced with task definitions that differ from the official release, usually because the NIKA checkout used for the run is older or newer than the release. The error lists the changed tasks and the official commit. Fetch that commit and create a separate checkout before rerunning. Use the reported commit for legacy releases too; they have no release tag. Install that checkout's dependencies and restore the original agent implementation. Prepare a compatible run config with the original model revision, provider, serving and harness settings, including any options previously supplied on the command line. Pass its absolute path as `<original-run-config>` below, configure the original provider's credentials, and run into a new result directory. Keep the original results:
+The package was produced with task definitions that differ from the official release, usually because the NIKA checkout used for the run is older or newer than the release. The error lists the changed tasks and the official commit. Fetch that commit and create a separate checkout before rerunning. Use the reported commit for legacy releases too; they have no release tag. If the release manifest pins a separate `engine.tag` commit, verify that it resolves in the recovery checkout (`git rev-parse --verify "<engine.tag>^{commit}"`) and fetch its maintenance branch (using `git fetch --unshallow origin <branch>` on a shallow clone; see [Benchmark configuration](benchmark-configuration.md#benchmark-release-nika-bench021) for `0.2.1`) if missing. Install that checkout's dependencies and restore the original agent implementation. Prepare a compatible run config with the original model revision, provider, serving and harness settings, including any options previously supplied on the command line. Pass its absolute path as `<original-run-config>` below, configure the original provider's credentials, and run into a new result directory. Keep the original results:
 
 ```shell
 git fetch origin <official-commit>
 git worktree add <release-checkout> <official-commit>
 cd <release-checkout>
+# If the release manifest pins a separate engine.tag commit not yet present locally,
+# verify and fetch its maintenance branch first (see Benchmark configuration).
 uv sync
 uv run nika benchmark run --release <version> --split <split> \
   --run-config <original-run-config> --result_dir <new-results>
@@ -256,11 +259,19 @@ The package contains trials that the release does not define, for example from a
 
 ### `ERROR_RELEASE_UNAVAILABLE`
 
-NIKA could not read the official release. If GitHub is unreachable, restore connectivity and retry. If the version has no published reference, check that you selected the intended version; maintainers must publish its reference before official submission is available.
+NIKA could not read the official release or list its official trials. Check the error details and choose the matching recovery path:
+
+- **GitHub unreachable**: restore connectivity and retry.
+- **No published reference**: check that you selected the intended version; maintainers must publish its reference before official submission is available.
+- **Pinned engine failed locally** (for example when submitting a run finished on a remote lab host): verify that Docker is running and accessible on the machine running `submit` or `validate`, and if the error reports a missing Git reference, verify and fetch the pinned engine commit as described in [Benchmark configuration](benchmark-configuration.md#benchmark-release-nika-bench021).
 
 ### `ERROR_BENCHMARK_MISMATCH`
 
-The package identity or the release settings at the run's recorded NIKA commit differ from the official release. The error lists the differences. Follow [release-drift recovery](#error_release_drift) to rerun the original agent and model configuration against the official definitions, then pack that run.
+The package identity (including `benchmark.revision` when present) or the release settings at the run's recorded NIKA commit differ from the official release, or an official patch release differs from its benchmark revision's base release in tasks, ground truth, or scoring. Engine commit updates across patch releases within a revision do not cause this error. The error lists the differences; choose the matching recovery path:
+
+- **Package-only identity mismatch** (such as a mismatched `benchmark.revision` in `results/identity.yaml`): rerun your original `nika leaderboard submit` command with the same `--result_dir` and metadata options, adding `--dry-run`, to repack and validate locally without rerunning trials, then submit once validation passes.
+- **Producer-commit release drift** (release definitions at the run's recorded commit differ from the official release): follow [release-drift recovery](#error_release_drift) to rerun the original agent and model configuration against the official definitions, then pack that run.
+- **Official patch-to-base mismatch** (an official patch release differs from its revision's base release): do not rerun first; report the mismatch to maintainers so the published release references can be inspected.
 
 ### `ERROR_SCORE_MISMATCH`
 
@@ -319,7 +330,7 @@ A required package file or directory is missing, or the package contains symboli
 
 ### `ERROR_RESULTS_INVALID`
 
-Pack again from the original run directory if a package file fails schema validation or a trial directory has the wrong name. For releases after `0.2.0`, NIKA also checks the task, trial index, environment, and failure against the release. If repacking reproduces an identity mismatch, compare the original trial with the official task and follow the [release drift recovery steps](#error_release_drift) for any changed tasks.
+Pack again from the original run directory if a package file fails schema validation or a trial directory has the wrong name. For releases after benchmark revision `0.2`, NIKA also checks the task, trial index, environment, and failure against the release. If repacking reproduces an identity mismatch, compare the original trial with the official task and follow the [release drift recovery steps](#error_release_drift) for any changed tasks.
 
 ### `ERROR_TRAJECTORY_INVALID`
 

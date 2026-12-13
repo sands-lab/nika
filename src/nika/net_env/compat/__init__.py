@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from nika.problems.compat import is_published_legacy_release
+
 
 def release_environment_class(scenario: str, release: str | None, default):
-    if release not in {"0.1.0", "0.2.0"}:
+    if not is_published_legacy_release(release):
         return default
     if scenario == "dc_clos":
         from .published_clos import DCClos

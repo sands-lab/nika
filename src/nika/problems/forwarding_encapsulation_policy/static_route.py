@@ -15,7 +15,7 @@ from nika.problems.support.inject_resolve import resolve_victim_host_ip
 from nika.problems.support.recovery import route_lines
 from nika.problems.support.router_ops import native_fault_ops
 
-from nika.problems.compat import PUBLISHED_RELEASES
+from nika.problems.compat import is_published_legacy_release
 from nika.problems.rca import node_resource
 from nika.problems.support.oracle import (
     srl_cli,
@@ -195,7 +195,7 @@ class StaticBlackHole(ProblemBase):
                 for line in bgp_routes.splitlines()
                 if (prefix := _first_bgp_prefix(line))
             ]
-        if learned and self.environment_release in PUBLISHED_RELEASES:
+        if learned and is_published_legacy_release(self.environment_release):
             return learned[0]
         connected = set(self.runtime.get_connected_devices(params.host_name) or [])
         destinations = [

@@ -50,12 +50,13 @@ class TestReleaseRefs:
             )
 
 
-def test_published_0_2_0_release_preflight(monkeypatch) -> None:
-    """The documented release must load and pass its complete contract gate."""
+@pytest.mark.parametrize("version", ["0.2.0", "0.2.1"])
+def test_published_0_2_releases_preflight(monkeypatch, version) -> None:
+    """Published 0.2.x releases must load and pass their complete contract gate."""
     from contextlib import nullcontext
     from nika.benchmark_engine.engine import BenchmarkEngine
 
-    release = load_release("0.2.0", split="test", read_tasks=None)
+    release = load_release(version, split="test", read_tasks=None)
 
     monkeypatch.setattr(
         "nika.benchmark_engine.release_engine_client",
@@ -63,7 +64,29 @@ def test_published_0_2_0_release_preflight(monkeypatch) -> None:
     )
     assert release.case_count == 85
     assert release.n_trials == 3
+    assert release.revision == "0.2"
     preflight_release(release, check_images=False)
+
+
+def test_revision_helpers_and_selector_defaults_to_latest_patch() -> None:
+    from nika.workflows.benchmark.release import (
+        DEFAULT_RELEASE_VERSION,
+        benchmark_revision,
+        is_patch_release,
+        normalize_version_selector,
+        revision_base_version,
+    )
+
+    assert DEFAULT_RELEASE_VERSION == "0.2.1"
+    assert benchmark_revision("0.2.1") == "0.2"
+    assert benchmark_revision("0.2.0") == "0.2"
+    assert revision_base_version("0.2.1") == "0.2.0"
+    assert is_patch_release("0.2.1") is True
+    assert is_patch_release("0.2.0") is False
+    assert normalize_version_selector("0.2") == "0.2.1"
+    assert normalize_version_selector("0.2.0") == "0.2.0"
+    assert normalize_version_selector("0.2.1") == "0.2.1"
+    assert normalize_version_selector("0.1") == "0.1.0"
 
 
 def test_timed_release_faults_cover_the_default_trial_budget() -> None:

@@ -256,6 +256,7 @@ def test_resolve_release_commit_reads_the_tagged_commit(
     [
         ("0.1.0", "ac4422d8a4a03be2b905e28edf72993d467e1b81"),
         ("0.2.0", "543fcae713ea58f3c3021ac6a5f74333a180cad1"),
+        ("0.2.1", "4ae3542185a5558bb1a27c289db524e2ff528b1f"),
     ],
 )
 def test_legacy_release_reference_does_not_depend_on_a_missing_tag(
@@ -266,6 +267,175 @@ def test_legacy_release_reference_does_not_depend_on_a_missing_tag(
 
     monkeypatch.setattr(official_release.subprocess, "run", unexpected_network)
     assert resolve_release_commit(version) == commit
+
+
+def test_published_revision_patches_are_comparable() -> None:
+    """Every patch within a published revision keeps identical tasks and scoring."""
+    from nika.workflows.benchmark.release import load_release
+
+    official_release.verify_revision_patches_comparable()
+    for version in ("0.2.0", "0.2.1"):
+        for split in ("dev", "test"):
+            release = load_release(version, split=split, read_tasks=None)
+            drift, _ref = official_release.official_release_drift(release)
+            assert not drift.drifted, (version, split, drift)
+
+
+def _setup_patch_pair(
+    tmp_path,
+    monkeypatch,
+    official_releases: FakeOfficialRepo,
+    *,
+    patch_manifest_edit=None,
+    patch_cases_edit=None,
+):
+    """Freeze comparable base 1.0.0 and patch 1.0.1 releases with distinct engines."""
+    import hashlib
+    from contextlib import nullcontext
+
+    from nika.benchmark_engine.engine import BenchmarkEngine
+    from nika.workflows.benchmark import release as release_mod
+    from tests.leaderboard.test_pack_validate import (
+        _build_release_run,
+        _freeze_mini,
+    )
+
+    releases_root = tmp_path / "releases"
+    monkeypatch.setattr(release_mod, "RELEASES_DIR", releases_root)
+    monkeypatch.setattr(
+        "nika.benchmark_engine.release_engine_client",
+        lambda *a, **kw: nullcontext((BenchmarkEngine(), "test-img")),
+    )
+
+    base = _freeze_mini(tmp_path, version="1.0.0", n_trials=1)
+    patch_rel = _freeze_mini(tmp_path, version="1.0.1", n_trials=1)
+
+    for rel, tag in ((base, "engine-commit-a"), (patch_rel, "engine-commit-b")):
+        manifest_path = rel.root / "RELEASE.yaml"
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        manifest["engine"] = {"tag": tag, "api": {"version": 1}}
+        for meta in manifest["splits"].values():
+            meta["sha256"] = hashlib.sha256(
+                (rel.root / meta["cases_file"]).read_bytes()
+            ).hexdigest()
+        manifest_path.write_text(
+            yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8"
+        )
+
+    if patch_cases_edit is not None:
+        cases_path = patch_rel.root / "dev.yaml"
+        payload = yaml.safe_load(cases_path.read_text(encoding="utf-8"))
+        patch_cases_edit(payload["cases"][0])
+        cases_path.write_text(
+            yaml.safe_dump(payload, sort_keys=False), encoding="utf-8"
+        )
+        manifest_path = patch_rel.root / "RELEASE.yaml"
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        manifest["splits"]["dev"]["sha256"] = hashlib.sha256(
+            cases_path.read_bytes()
+        ).hexdigest()
+        manifest_path.write_text(
+            yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8"
+        )
+
+    if patch_manifest_edit is not None:
+        manifest_path = patch_rel.root / "RELEASE.yaml"
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        patch_manifest_edit(manifest)
+        manifest_path.write_text(
+            yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8"
+        )
+
+    for rel in (base, patch_rel):
+        files = {p.name: p.read_bytes() for p in rel.root.glob("*.yaml")}
+        commit = official_releases.publish(rel.version, files)
+        official_releases.tag(rel.version, commit)
+
+    loaded_base = release_mod.load_release("1.0.0", split="dev")
+    loaded_patch = release_mod.load_release("1.0.1", split="dev")
+    result_dir = _build_release_run(tmp_path / "run-1.0.1", loaded_patch)
+    base_result_dir = _build_release_run(tmp_path / "run-1.0.0", loaded_base)
+    return loaded_base, base_result_dir, loaded_patch, result_dir
+
+
+def test_patch_release_with_different_engine_validates_and_exposes_revision(
+    tmp_path,
+    monkeypatch,
+    official_releases: FakeOfficialRepo,
+) -> None:
+    _base, base_run, _patch_rel, patch_run = _setup_patch_pair(
+        tmp_path, monkeypatch, official_releases
+    )
+    patch_pkg = _pack(patch_run)
+    report = validate_leaderboard_submission(patch_pkg)
+    assert report.ok, report.errors
+    assert report.reference is not None
+    assert report.reference.version == "1.0.1"
+    assert report.reference.revision == "1.0"
+
+    identity = yaml.safe_load((patch_pkg / "results/identity.yaml").read_text())
+    assert identity["benchmark"]["version"] == "1.0.1"
+    assert identity["benchmark"]["revision"] == "1.0"
+
+    # Existing packages created before benchmark.revision existed stay valid.
+    base_pkg = _pack(base_run)
+    base_id_path = base_pkg / "results/identity.yaml"
+    base_id = yaml.safe_load(base_id_path.read_text())
+    base_id["benchmark"].pop("revision", None)
+    base_id_path.write_text(yaml.safe_dump(base_id, sort_keys=False))
+    paired = base_pkg.parent / f"{base_pkg.name}_trajectories/identity.yaml"
+    paired_id = yaml.safe_load(paired.read_text())
+    paired_id["benchmark"].pop("revision", None)
+    paired.write_text(yaml.safe_dump(paired_id, sort_keys=False))
+
+    base_report = validate_leaderboard_submission(base_pkg)
+    assert base_report.ok, base_report.errors
+
+
+@pytest.mark.parametrize(
+    ("kind", "kwargs"),
+    [
+        ("task_drift", {"patch_cases_edit": _add_root_cause}),
+        (
+            "scoring_drift",
+            {
+                "patch_manifest_edit": lambda m: m["scoring"].update(
+                    {"id": "different-scorer"}
+                )
+            },
+        ),
+    ],
+)
+def test_patch_release_task_or_scoring_drift_is_rejected(
+    tmp_path,
+    monkeypatch,
+    official_releases: FakeOfficialRepo,
+    kind,
+    kwargs,
+) -> None:
+    base, _base_run, patch_rel, patch_run = _setup_patch_pair(
+        tmp_path, monkeypatch, official_releases, **kwargs
+    )
+    drift = official_release.patch_comparability_drift(base, patch_rel)
+    assert drift.drifted, kind
+
+    with pytest.raises(LeaderboardPackError, match="ERROR_BENCHMARK_MISMATCH"):
+        _pack(patch_run)
+
+
+def test_mismatched_benchmark_revision_in_identity_is_rejected(
+    mini_release_env,  # noqa: F811
+    official_releases: FakeOfficialRepo,
+) -> None:
+    _release, result_dir = mini_release_env
+    package = _pack(result_dir)
+    identity_path = package / "results/identity.yaml"
+    identity = yaml.safe_load(identity_path.read_text())
+    identity["benchmark"]["revision"] = "9.9"
+    identity_path.write_text(yaml.safe_dump(identity, sort_keys=False))
+
+    report = validate_leaderboard_submission(package)
+    assert "ERROR_BENCHMARK_MISMATCH" in _error_codes(report)
 
 
 def test_every_issue_code_has_a_guide_section() -> None:

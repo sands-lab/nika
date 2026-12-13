@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 import yaml
 
-from nika.config import BENCHMARK_DIR, BENCHMARK_VERSION, REPO_ROOT
+from nika.config import BENCHMARK_DIR, REPO_ROOT
 from nika.evaluator.validity import DEFAULT_MAX_HARNESS_RATE
 from nika.utils.session_artifacts import write_json_atomic
 from nika.net_env.utils.kathara.docker_files.docker_images import (
@@ -70,7 +70,9 @@ from nika.workflows.benchmark.resume import benchmark_row_fingerprint
 
 BENCHMARK_ID = "nika-bench"
 BENCHMARK_ID_ALIASES = frozenset({"nika-bench", "nika"})
-DEFAULT_RELEASE_VERSION = BENCHMARK_VERSION
+# Latest default benchmark release for new runs; ``BENCHMARK_VERSION`` stays on
+# ``0.2.0`` because locally built ``nika/*`` lab images keep that tag.
+DEFAULT_RELEASE_VERSION = "0.2.1"
 RELEASES_DIR = BENCHMARK_DIR / "releases"
 JOB_FILENAME = "benchmark_job.json"
 RUN_CONFIG_FILENAME = "run.json"
@@ -159,6 +161,11 @@ class BenchmarkRelease:
         return f"{self.id}@{self.version}"
 
     @property
+    def revision(self) -> str:
+        """Benchmark revision (``EDITION.REVISION``), shown on the leaderboard."""
+        return benchmark_revision(self.version)
+
+    @property
     def n_trials(self) -> int:
         value = int(self.defaults.get("n_trials", 1))
         if value < 1:
@@ -235,15 +242,56 @@ def normalize_split(split: str | None, *, default: SplitName) -> SplitName:
     return value  # type: ignore[return-value]
 
 
+def benchmark_revision(version: str) -> str:
+    """Return ``EDITION.REVISION`` from ``EDITION.REVISION.PATCH``.
+
+    Non-numeric custom versions (for example test fixtures) are returned as is.
+    """
+    raw = str(version).strip()
+    parts = raw.split(".")
+    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+        return f"{parts[0]}.{parts[1]}"
+    return raw
+
+
+def version_sort_key(version: str) -> tuple[tuple[int, int | str], ...]:
+    """Natural sort key for release versions (numeric components before text)."""
+    return tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in str(version).strip().split(".")
+    )
+
+
+def revision_base_version(version: str) -> str:
+    """Return ``EDITION.REVISION.0`` for a numeric ``EDITION.REVISION.PATCH`` version."""
+    raw = str(version).strip()
+    parts = raw.split(".")
+    if (
+        len(parts) == 3
+        and parts[0].isdigit()
+        and parts[1].isdigit()
+        and parts[2].isdigit()
+    ):
+        return f"{parts[0]}.{parts[1]}.0"
+    return raw
+
+
+def is_patch_release(version: str) -> bool:
+    """Return True when *version* has a nonzero patch component (e.g. ``0.2.1``)."""
+    raw = str(version).strip()
+    return revision_base_version(raw) != raw
+
+
 def normalize_version_selector(selector: str) -> str:
-    """Map short aliases like ``0.1`` → ``0.1.0`` when that release exists."""
+    """Map short revision aliases like ``0.2`` → latest ``0.2.x`` release."""
     raw = selector.strip()
-    if raw in list_releases():
+    available = list_releases()
+    if raw in available:
         return raw
     if raw.count(".") == 1:
-        candidate = f"{raw}.0"
-        if candidate in list_releases():
-            return candidate
+        matches = [v for v in available if benchmark_revision(v) == raw]
+        if matches:
+            return max(matches, key=version_sort_key)
     return raw
 
 
@@ -1155,6 +1203,7 @@ def build_job_metadata(
     return {
         "benchmark_id": release.id,
         "version": release.version,
+        "revision": release.revision,
         "benchmark_ref": release.ref,
         "split": release.split,
         "case_count": release.case_count,
@@ -1206,6 +1255,7 @@ def write_job_metadata(result_dir: Path, job: dict[str, Any]) -> Path:
             {
                 "benchmark_id": job.get("benchmark_id"),
                 "version": job.get("version"),
+                "revision": job.get("revision"),
                 "split": job.get("split"),
                 "nika_git_commit": job.get("nika_git_commit"),
                 "nika_git_dirty": job.get("nika_git_dirty"),

@@ -34,6 +34,7 @@ from nika.workflows.leaderboard.meta_input import MetaInputError, parse_public_m
 from nika.workflows.leaderboard.release_check import (
     coverage_issues,
     load_reference,
+    patch_comparability_issues,
     result_identity_mismatches,
     submission_trials,
     aggregation_rows,
@@ -94,6 +95,8 @@ def benchmark_identity_mismatches(
         ),
         ("scoring_id", identity.benchmark.scoring_id, str(scoring.get("id") or "")),
     ]
+    if identity.benchmark.revision is not None:
+        checks.append(("revision", identity.benchmark.revision, release.revision))
     return [
         f"benchmark.{label} mismatch: submission has {left!r}, release has {right!r}"
         for label, left, right in checks
@@ -240,6 +243,7 @@ def validate_leaderboard_submission(
         issues.extend(
             "ERROR_BENCHMARK_MISMATCH", benchmark_identity_mismatches(identity, release)
         )
+        patch_comparability_issues(release, reference, issues)
 
         expected_trials = submission_trials(release, expected_trials, seen_ids)
         coverage = coverage_issues(

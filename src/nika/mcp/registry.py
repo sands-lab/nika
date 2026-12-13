@@ -212,10 +212,10 @@ def select_diagnosis_servers(
     names another one, and each Containerlab platform gets its vendor CLI
     server from ``CONTAINERLAB_ROUTER_SERVERS``.
     """
-    from nika.problems.compat import PUBLISHED_RELEASES
+    from nika.problems.compat import is_published_legacy_release
 
     backend = _resolve_diagnosis_backend(scenario_name, backend)
-    published = benchmark_version in PUBLISHED_RELEASES
+    published = is_published_legacy_release(benchmark_version)
     tokens = _scenario_tokens(scenario_name)
     if device_profile in ("iosxr", "routeros"):
         tokens.add(device_profile)

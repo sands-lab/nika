@@ -16,7 +16,15 @@ Classify a change by its effect, not by where it is implemented. A change made e
 
 ## Releases and reproducibility
 
-Published releases do not change. New releases use the Git tag `v<version>`, and a correction produces a new version. Legacy releases `0.1.0` and `0.2.0` predate release tags and use the published `main` reference `ac4422d8a4a03be2b905e28edf72993d467e1b81`, also used by leaderboard CI. Their reference is declared in `src/nika/workflows/benchmark/official_release.py`. Validation reads those frozen definitions independently of the latest auditor checkout. Existing historical submissions with different definitions remain identifiable as release drift; their scores are not rewritten.
+Published releases do not change. New releases use the Git tag `v<version>`, and a correction produces a new version. Pre-tag releases use published commit references declared in `src/nika/workflows/benchmark/official_release.py`, which leaderboard CI also uses:
+
+| Release | Benchmark revision | Published reference | Notes |
+| --- | --- | --- | --- |
+| `0.1.0` | `0.1` | `ac4422d8a4a03be2b905e28edf72993d467e1b81` | Published `main` reference |
+| `0.2.0` | `0.2` | `543fcae713ea58f3c3021ac6a5f74333a180cad1` | Engine commit on `release/0.2.0` |
+| `0.2.1` | `0.2` | `4ae3542185a5558bb1a27c289db524e2ff528b1f` | Engine patch of `0.2` on `release/0.2.0` (identical tasks, ground truth, and scoring to `0.2.0`) |
+
+Validation reads each release's frozen definitions independently of the latest auditor checkout, and checks that patch releases within a benchmark revision keep identical tasks, ground truth, and scoring so their leaderboard results stay comparable. Existing historical submissions with different definitions remain identifiable as release drift; their scores are not rewritten.
 
 Patches can be frequent. Group benchmark corrections into infrequent revisions where practical, and publish new editions as deliberate releases.
 

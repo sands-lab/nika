@@ -140,6 +140,7 @@ class BenchmarkIdentity(BaseModel):
 
     id: str
     version: str
+    revision: str | None = None
     ref: str
     split: Literal["dev", "test"]
     case_count: int = Field(..., ge=1)

@@ -40,6 +40,7 @@ from nika.workflows.leaderboard.schema import (
 )
 from nika.workflows.leaderboard.release_check import (
     coverage_issues,
+    patch_comparability_issues,
     submission_trials,
     load_reference,
     run_commit_changes,
@@ -209,6 +210,7 @@ def validate_trajectory_package(
                 issues.add("ERROR_TRAJECTORY_FORBIDDEN_FILE", rel)
 
     if release is not None and reference is not None:
+        patch_comparability_issues(release, reference, issues)
         coverage_issues(
             release,
             reference,

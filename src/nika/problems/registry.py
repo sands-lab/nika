@@ -24,9 +24,9 @@ def _scenario_override(
     problem_name: str, scenario_name: str | None, release: str | None = None
 ) -> type[ProblemBase] | None:
     """Return a published implementation before applying current ID aliases."""
-    from nika.problems.compat import PUBLISHED_RELEASES, RELEASE_010
+    from nika.problems.compat import RELEASE_010, is_published_legacy_release
 
-    if problem_name == "frr_service_down" and release in PUBLISHED_RELEASES:
+    if problem_name == "frr_service_down" and is_published_legacy_release(release):
         from nika.problems.compat.routing import FrrDown
 
         return FrrDown
@@ -34,7 +34,7 @@ def _scenario_override(
         from nika.problems.compat.v010.dns_latency import DNSLookupLatency
 
         return DNSLookupLatency
-    if release in PUBLISHED_RELEASES:
+    if is_published_legacy_release(release):
         from nika.problems.compat.attribution import PUBLISHED_ATTRIBUTION
 
         published = PUBLISHED_ATTRIBUTION.get(problem_name)

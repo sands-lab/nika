@@ -28,19 +28,27 @@ from nika.workflows.benchmark.release import (
     BenchmarkRelease,
     ReleaseError,
     SplitName,
+    benchmark_revision,
+    list_releases,
     load_release,
     load_release_from_dir,
     parse_release_ref,
+    version_sort_key,
 )
 from nika.workflows.benchmark.trials import task_id_for_row
 
 OFFICIAL_REPO = "sands-lab/nika"
 RELEASE_TAG_PREFIX = "v"
-# These releases predate Git tags. The 0.2.0 reference includes the R1 repairs.
+# These releases predate Git tags. The 0.2.0 reference includes the R1 repairs;
+# 0.2.1 is an engine patch of benchmark revision 0.2 with identical tasks and scoring.
 LEGACY_RELEASE_COMMITS = {
     "0.1.0": "ac4422d8a4a03be2b905e28edf72993d467e1b81",
     "0.2.0": "543fcae713ea58f3c3021ac6a5f74333a180cad1",
+    "0.2.1": "4ae3542185a5558bb1a27c289db524e2ff528b1f",
 }
+# Legacy references that point directly at the pinned engine commit, whose own
+# RELEASE.yaml predates the engine pin and split sha256 hashes.
+_LEGACY_ENGINE_RELEASES = frozenset({"0.2.0", "0.2.1"})
 RELEASES_RELPATH = "benchmark/releases"
 MANIFEST_FILENAME = "RELEASE.yaml"
 
@@ -56,6 +64,11 @@ _COMPARED_SETTINGS = (
     "images",
     "engine",
     "evaluation",
+)
+# Settings that must stay identical across patches within one benchmark revision.
+# Engine commits may advance across patches without changing evaluation semantics.
+_PATCH_COMPARABLE_SETTINGS = tuple(
+    name for name in _COMPARED_SETTINGS if name != "engine"
 )
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 # Package identities are untrusted input; keep the version a single path part.
@@ -94,9 +107,14 @@ class ReleaseReference:
         suffix = f" (tag {self.tag})" if self.tag else " (legacy published reference)"
         return f"{self.repo}@{self.commit}{suffix}"
 
+    @property
+    def revision(self) -> str:
+        return benchmark_revision(self.version)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": self.version,
+            "revision": self.revision,
             "source": self.source,
             "repo": self.repo,
             "tag": self.tag,
@@ -234,11 +252,11 @@ def load_release_at(
     root = Path(holder.name) / version
     if (
         repo == OFFICIAL_REPO
-        and version == "0.2.0"
-        and commit == LEGACY_RELEASE_COMMITS[version]
+        and version in _LEGACY_ENGINE_RELEASES
+        and commit == LEGACY_RELEASE_COMMITS.get(version)
     ):
         # This published reference is itself the engine commit. Its manifest
-        # predates the pin subsequently added to the distribution.
+        # omits the engine pin (which would recurse inside the engine container).
         release = load_release_from_dir(root, split=split, read_tasks=False)
         for meta in release.manifest["splits"].values():
             meta["sha256"] = hashlib.sha256(
@@ -286,18 +304,20 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def release_drift(reference: BenchmarkRelease, other: BenchmarkRelease) -> ReleaseDrift:
-    """Compare the task definitions and settings of two copies of a release split.
-
-    ``changed_tasks`` lists reference task ids that are missing from ``other`` or
-    defined differently there; ``added_tasks`` lists task ids only ``other`` has.
-    """
+def _compare_releases(
+    reference: BenchmarkRelease,
+    other: BenchmarkRelease,
+    *,
+    compared_settings: tuple[str, ...],
+) -> ReleaseDrift:
     settings = [
         name
-        for name in _COMPARED_SETTINGS
+        for name in compared_settings
         if _canonical(getattr(reference, name, reference.manifest.get(name)))
         != _canonical(getattr(other, name, other.manifest.get(name)))
     ]
+    if sorted(reference.splits) != sorted(other.splits):
+        settings.append("splits")
     if reference.manifest.get("engine") or other.manifest.get("engine"):
         if reference.cases_path.read_bytes() != other.cases_path.read_bytes():
             settings.append(reference.cases_path.name)
@@ -311,6 +331,72 @@ def release_drift(reference: BenchmarkRelease, other: BenchmarkRelease) -> Relea
         added_tasks=sorted(set(theirs) - set(ours)),
         changed_settings=settings,
     )
+
+
+def release_drift(reference: BenchmarkRelease, other: BenchmarkRelease) -> ReleaseDrift:
+    """Compare the task definitions and settings of two copies of a release split.
+
+    ``changed_tasks`` lists reference task ids that are missing from ``other`` or
+    defined differently there; ``added_tasks`` lists task ids only ``other`` has.
+    """
+    return _compare_releases(reference, other, compared_settings=_COMPARED_SETTINGS)
+
+
+def patch_comparability_drift(
+    base: BenchmarkRelease, patch: BenchmarkRelease
+) -> ReleaseDrift:
+    """Compare two releases in the same benchmark revision for comparability.
+
+    Patch releases may pin a different engine commit or image, but tasks,
+    ground truth, split structure, and evaluation/scoring settings must stay
+    identical so their scores can be grouped under the same benchmark revision.
+    """
+    return _compare_releases(base, patch, compared_settings=_PATCH_COMPARABLE_SETTINGS)
+
+
+def verify_revision_patches_comparable(
+    revision: str | None = None, *, releases: list[str] | None = None
+) -> None:
+    """Verify every patch release within a benchmark revision has identical tasks and scoring."""
+    versions = sorted(
+        releases if releases is not None else list_releases(), key=version_sort_key
+    )
+    by_revision: dict[str, list[str]] = {}
+    for version in versions:
+        rev = benchmark_revision(version)
+        if revision is not None and rev != revision:
+            continue
+        by_revision.setdefault(rev, []).append(version)
+
+    for rev, group in sorted(by_revision.items()):
+        if len(group) < 2:
+            continue
+        base_version = group[0]
+        base_manifest = load_release(base_version, read_tasks=False)
+        for patch_version in group[1:]:
+            patch_manifest = load_release(patch_version, read_tasks=False)
+            if sorted(base_manifest.splits) != sorted(patch_manifest.splits):
+                raise ReleaseError(
+                    f"Patch release {patch_version} has splits {sorted(patch_manifest.splits)}, "
+                    f"which differ from revision {rev} base {base_version} "
+                    f"({sorted(base_manifest.splits)})."
+                )
+            for split in sorted(base_manifest.splits):
+                base_split = load_release(base_version, split=split, read_tasks=None)
+                patch_split = load_release(patch_version, split=split, read_tasks=None)
+                drift = patch_comparability_drift(base_split, patch_split)
+                if drift.drifted:
+                    parts: list[str] = []
+                    if drift.changed_settings:
+                        parts.append(f"settings={drift.changed_settings}")
+                    if drift.changed_tasks:
+                        parts.append(f"changed_tasks={drift.changed_tasks[:5]}")
+                    if drift.added_tasks:
+                        parts.append(f"added_tasks={drift.added_tasks[:5]}")
+                    raise ReleaseError(
+                        f"Patch release {patch_version} ({split}) is not comparable to "
+                        f"revision {rev} base {base_version}: {', '.join(parts)}"
+                    )
 
 
 def official_release_drift(

@@ -42,6 +42,7 @@ from nika.workflows.leaderboard.meta_input import (
 from nika.workflows.leaderboard.release_check import (
     compare_trial_ids,
     load_reference,
+    patch_comparability_issues,
     submission_trials,
     aggregation_rows,
     release_drift_issue,
@@ -457,6 +458,11 @@ def pack_leaderboard_submission(
     release, reference, trials = load_reference(version, split, release_source, issues)
     if release is None or reference is None:
         raise LeaderboardPackError(ValidationReport(issues=issues.issues).render_text())
+    patch_comparability_issues(release, reference, issues)
+    if issues.has_errors:
+        raise LeaderboardPackError(
+            ValidationReport(issues=issues.issues, reference=reference).render_text()
+        )
 
     for field, expected in (
         ("benchmark_id", release.id),
@@ -589,6 +595,7 @@ def pack_leaderboard_submission(
         benchmark=BenchmarkIdentity(
             id=release.id,
             version=release.version,
+            revision=release.revision,
             ref=release.ref,
             split=release.split,  # type: ignore[arg-type]
             case_count=release.case_count,

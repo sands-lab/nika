@@ -62,6 +62,8 @@ Validation computes expected trials from the official `benchmark/releases/<versi
 
 Release settings that differ at the recorded producer commit produce `ERROR_BENCHMARK_MISMATCH`, even when all task identifiers match. Scores and independent trajectory validation both check the producer's release settings.
 
+Each submission validates against its own patch release's official reference. For a patch release (`EDITION.REVISION.PATCH` with `PATCH > 0`, such as `0.2.1`), `release_check.py` also compares the patch release against its revision's base release (`0.2.0`) through `patch_comparability_drift`: engine commit differences across patches are ignored, while any difference in the submitted split's task file, ground truth, split names, or scoring/evaluation settings raises `ERROR_BENCHMARK_MISMATCH` (release-level verification via `verify_revision_patches_comparable` checks every split). `pack.py` writes `benchmark.revision` alongside `benchmark.version` in `results/identity.yaml` so leaderboard consumers can group comparable patches by benchmark revision while keeping full release versions in storage paths and entry details; older packages that omit `benchmark.revision` remain valid.
+
 ## Coverage and scoring
 
 - Coverage is exact: `case_count × n_trials` finished slots, with both values from the release. Example for 0.2.0: test 85 × 3 = 255, dev 84 × 3 = 252. Runs limited by `--task-id` or a single trial fail unless the directory already holds every required trial.

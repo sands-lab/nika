@@ -29,6 +29,7 @@ from nika.workflows.benchmark.isp_options import ISP_PROTOCOL_KEYS
 from nika.workflows.benchmark.release import (
     DEFAULT_RELEASE_VERSION,
     ReleaseError,
+    benchmark_revision,
     freeze_split_release,
     is_deprecated_release,
     list_releases,
@@ -186,6 +187,7 @@ def _echo_release_summary(*, as_json: bool) -> None:
             {
                 "ref": f"{data.get('id') or 'nika-bench'}@{version}",
                 "version": version,
+                "revision": benchmark_revision(version),
                 "default_split": _default_split_for_version(version),
                 "splits": {
                     name: (spec or {}).get("case_count")
