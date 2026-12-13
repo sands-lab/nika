@@ -43,11 +43,12 @@ for index in range(count):
 """
 
 
-def _captured_packets(output: str) -> int:
-    captured = re.search(r"^(\d+) packets? captured$", output, re.M)
-    if not captured or not re.search(r"^0 packets? dropped by kernel$", output, re.M):
+def _filtered_packets(output: str) -> int:
+    # Linux counts BPF matches before tcpdump reads them from the capture buffer.
+    received = re.search(r"^(\d+) packets? received by filter$", output, re.M)
+    if not received or not re.search(r"^0 packets? dropped by kernel$", output, re.M):
         raise ValueError("missing or incomplete packet capture")
-    return int(captured[1])
+    return int(received[1])
 
 
 def _counter_capture(
@@ -55,12 +56,13 @@ def _counter_capture(
 ) -> tuple[OracleStep, OracleStep]:
     """Count only marked packets on this interface, without writing a pcap."""
     key = f"port_loss:{node}:{intf}:{direction}"
-    packet_filter = f"ip and (ip[1] & 0xfc = {_PROBE_DSCP << 2})"
+    # Put direction in the BPF filter so the kernel count excludes the reverse path.
+    packet_filter = f"{direction}bound and ip and (ip[1] & 0xfc = {_PROBE_DSCP << 2})"
     start = shell(
         node,
         "log=$(mktemp /tmp/port-probe.XXXXXX) || exit; "
         f"LC_ALL=C nohup timeout -s INT 240 tcpdump -p -n -i {shlex.quote(intf)} "
-        f'-Q {direction} -w /dev/null {shlex.quote(packet_filter)} >"$log" 2>&1 </dev/null & '
+        f'-w /dev/null {shlex.quote(packet_filter)} >"$log" 2>&1 </dev/null & '
         "pid=$!; for i in $(seq 20); do "
         'if grep -q "listening on" "$log"; then printf "%s %s\\n" "$pid" "$log"; exit; fi; '
         'sleep 0.1; done; cat "$log"; exit 1',
@@ -241,8 +243,8 @@ class SilentEgressPacketLoss(ProblemBase):
             sent = {}
             drops = {}
             for out, (tx, rx) in counters.items():
-                sent[out] = _captured_packets(observations[tx])
-                got = _captured_packets(
+                sent[out] = _filtered_packets(observations[tx])
+                got = _filtered_packets(
                     output if rx == target_receive else observations[rx]
                 )
                 drops[out] = sent[out] - got
@@ -288,6 +290,11 @@ class SilentEgressPacketLoss(ProblemBase):
                 ),
                 *capture_starts,
                 *traffic,
+                shell(
+                    sources[-1],
+                    "sleep 2",
+                    "Let the last marked probes reach the receiving interfaces.",
+                ),
                 *capture_stops,
                 OracleStep(
                     f"Compare the marked probe counts at both ends of {switch}'s fabric links.",
