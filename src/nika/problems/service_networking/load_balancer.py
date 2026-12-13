@@ -63,7 +63,14 @@ _BACKEND_LOCAL_URL = "http://127.0.0.1/small"
 _MAX_LOSS_PERCENT = 5.0
 _RTT_ABS_MAX_MS = 20.0
 _RTT_MAX_RATIO = 5.0
-_RECOVER_VIP_P95_MAX_RATIO = 2.0
+# Recovery compares median latency through the VIP with the parallel web path
+# probed in the same attempt. The backends serve one request at a time and
+# business traffic fetches pages that take about a second, so a few probe
+# requests can wait that long behind one on a healthy LB, and a short probe's
+# p95 swings between milliseconds and a second. An overloaded LB queues every
+# request and raises the median.
+_RECOVER_VIP_MEDIAN_MAX_RATIO = 3.0
+_RECOVER_VIP_MEDIAN_SLACK_MS = 100.0
 _RECOVER_VIP_ATTEMPTS = 3
 _MIN_ERROR_COUNT_FOR_DEGRADATION = 3
 
@@ -98,6 +105,17 @@ def _vip_slower_than_control(output: str) -> bool:
         t if c == "200" else 10.0 for t, c in zip(times["vip"], codes["vip"])
     )
     return vip >= _ORACLE_VIP_SLOWDOWN * max(statistics.median(times["control"]), 0.01)
+
+
+def _vip_recovered(vip: AbSummary, control: AbSummary) -> bool:
+    """The VIP answers without errors and its median is close to the control's."""
+    if vip.error_count or vip.p50_ms is None or control.p50_ms is None:
+        return False
+    limit = max(
+        _RECOVER_VIP_MEDIAN_MAX_RATIO * control.p50_ms,
+        control.p50_ms + _RECOVER_VIP_MEDIAN_SLACK_MS,
+    )
+    return vip.p50_ms <= limit
 
 
 def _cpu_throttled(output: str) -> bool:
@@ -637,12 +655,10 @@ class LoadBalancerOverload(ProblemBase):
         workers, ab_procs = self._worker_counts(load_hosts)
         load_gone = workers == 0 and ab_procs == 0
 
-        base_vip = (self._baseline or {}).get("vip") or {}
-        base_p95 = base_vip.get("p95_ms")
-        vip_p95_samples: list[float | None] = []
-        # A probe can overlap with TCP retransmissions as the surge drains.
+        attempts: list[dict[str, Any]] = []
+        # Requests queued during the surge can still be draining at first.
         for _ in range(_RECOVER_VIP_ATTEMPTS):
-            if vip_p95_samples:
+            if attempts:
                 time.sleep(2.0)
             vip = self._run_ab(
                 params.client_host,
@@ -651,25 +667,26 @@ class LoadBalancerOverload(ProblemBase):
                 concurrency=params.probe_concurrency,
                 timeout_sec=params.probe_timeout_sec,
             )
-            vip_p95_samples.append(vip.p95_ms)
-            p95_ratio = (
-                vip.p95_ms / base_p95 if vip.p95_ms is not None and base_p95 else None
+            control = self._run_ab(
+                params.client_host,
+                params.control_url,
+                requests=params.probe_requests,
+                concurrency=params.probe_concurrency,
+                timeout_sec=params.probe_timeout_sec,
             )
-            vip_recovered = (
-                vip.p95_ms is not None
-                and vip.error_count == 0
-                and (p95_ratio is None or p95_ratio <= _RECOVER_VIP_P95_MAX_RATIO)
+            vip_recovered = _vip_recovered(vip, control)
+            attempts.append(
+                {
+                    "vip_p50_ms": vip.p50_ms,
+                    "vip_p95_ms": vip.p95_ms,
+                    "vip_errors": vip.error_count,
+                    "control_p50_ms": control.p50_ms,
+                    "recovered": vip_recovered,
+                }
             )
             if vip_recovered:
                 break
 
-        control = self._run_ab(
-            params.client_host,
-            params.control_url,
-            requests=max(20, params.probe_requests // 2),
-            concurrency=params.probe_concurrency,
-            timeout_sec=params.probe_timeout_sec,
-        )
         recover_quota = params.cpu_quota
         if original and original > 0:
             recover_quota = original / NANOCPUS_PER_CPU
@@ -692,12 +709,11 @@ class LoadBalancerOverload(ProblemBase):
             and control_ok
         )
         system_logger.info(
-            "recover_fault load_balancer_overload on %s: ok=%s p95_ratio=%s "
-            "vip_p95_samples=%s lb_cpu=%s load_gone=%s",
+            "recover_fault load_balancer_overload on %s: ok=%s vip_attempts=%s "
+            "lb_cpu=%s load_gone=%s",
             params.host_name,
             ok,
-            p95_ratio,
-            vip_p95_samples,
+            attempts,
             lb_cpu,
             load_gone,
         )
@@ -714,9 +730,7 @@ class LoadBalancerOverload(ProblemBase):
                 "nginx_running": nginx_running,
                 "vip": ab_summary_to_dict(vip),
                 "control": ab_summary_to_dict(control),
-                "baseline_vip_p95_ms": base_p95,
-                "p95_ratio": p95_ratio,
-                "vip_p95_samples_ms": vip_p95_samples,
+                "vip_attempts": attempts,
                 "vip_recovered": vip_recovered,
                 "lb_cpu_ratio": lb_cpu,
                 "cpu_recovered": cpu_recovered,
