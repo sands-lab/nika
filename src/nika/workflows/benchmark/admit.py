@@ -70,7 +70,7 @@ def resource_class(trial: Trial) -> ResourceClass:
     """Classify a ``Trial``: a release task's class comes from its engine."""
     from nika.firecracker import firecracker_enabled
 
-    if firecracker_enabled():
+    if firecracker_enabled() and trial.row is not None:
         # Restored labs skip the deploy that makes heavy trials heavy; the
         # runner admits them by huge-page memory instead.
         return CLASS_LIGHT

@@ -8,7 +8,7 @@ The release's [README](../../benchmark/releases/0.1.0/README.md) describes its t
 
 - [Install NIKA](../operations/installation.md) from a Git clone and [set up an agent](../agents/agent-implementations.md) with a working model endpoint. Release preflight does not check the agent. The [`oracle` agent](../benchmarks/oracle-solver.md) cannot solve 0.1.0 tasks: it builds each reference diagnosis from the failures and environments in the installed NIKA, which no longer include 0.1.0's, so it abstains and each trial counts as `agent_failed`.
 - Load the WireGuard kernel module (`sudo modprobe wireguard`). The `rip_small_internet_vpn` environment, used in both splits, starts a WireGuard tunnel and fails to deploy without it.
-- Run natively on the host's Docker. NIKA Remote and Firecracker reject releases that pin an engine, as [Benchmark contracts](../development/benchmark-contracts.md#container-sessions-and-supported-execution-modes) describes.
+- The steps below use native execution on the host's Docker. To run a task with a sandboxed agent on another host or in a VM, follow the [NIKA Remote](../operations/remote.md#run-a-benchmark-release) or [Firecracker](../operations/firecracker.md#run-a-release-with-a-pinned-engine) instructions.
 - Use structured submission, the only submission mode the release allows and NIKA's default. If your configuration sets `agent.submission.mode` to `unstructured` in `config/nika.yaml`, set it to `structured`; otherwise the run is rejected before it starts.
 - The release pins its engine to a commit on the `release/0.1.0` branch. If your clone does not have that commit, fetch it:
 

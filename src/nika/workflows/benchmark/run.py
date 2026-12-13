@@ -6,7 +6,7 @@ import json
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as wait_futures
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -25,16 +25,18 @@ from nika.problems.compat import is_task_release
 from nika.problems.registry import get_problem_class, get_problem_instance
 from nika.firecracker import firecracker_enabled
 from nika.firecracker.case import wants_case_image
-from nika.firecracker.image import variant_for_row
+from nika.firecracker.engine import engine_variant
 from nika.firecracker.schedule import (
     clean_after_run,
     group_by_variant,
     hugepage_need_mib,
     hugepage_pool_mib,
     prebuild_images,
+    trial_variant,
 )
 from nika.firecracker.trial import (
     TrialLab,
+    active_trial_lab,
     reap_orphan_trials,
     release_trial,
 )
@@ -42,6 +44,7 @@ from nika.benchmark_engine import (
     benchmark_engine,
     engine_checks_fault_presence,
     release_engine,
+    stop_recorded_trial,
 )
 from nika.benchmark_engine.protocol import (
     AgentAccess,
@@ -629,9 +632,18 @@ def _close_quietly(
     failure: Exception | None = None
     trace.start("teardown")
     try:
-        stop_trial(
-            benchmark_engine(), _trial_handle(session_id, session_dir), status=status
-        )
+        # A killed worker's disposable engine is gone. Only the sandbox
+        # lives on this host. Scoring reopens the run's recorded image.
+        if not (
+            firecracker_enabled()
+            and active_trial_lab() is None
+            and stop_recorded_trial(session_id, session_dir, status=status)
+        ):
+            stop_trial(
+                benchmark_engine(),
+                _trial_handle(session_id, session_dir),
+                status=status,
+            )
     except FileNotFoundError:
         pass  # Already closed (worker cleanup) or never registered.
     except Exception as cleanup_error:  # noqa: BLE001 - best effort
@@ -1384,7 +1396,7 @@ def _firecracker_trial_scope(trial: Trial, *, agent_type: str, result_dir: str |
     from nika.agents.sandbox.config import resolve_sandbox_config
 
     return TrialLab(
-        variant_for_row(trial.row),
+        trial_variant(trial),
         trial_key=store_session_id_for_trial(trial.trial_id, result_dir)
         or trial.trial_id,
         owner=str(resolve_results_root(result_dir)),
@@ -1393,7 +1405,9 @@ def _firecracker_trial_scope(trial: Trial, *, agent_type: str, result_dir: str |
             if get_agent_spec(agent_type).template is not None
             else None
         ),
-        case_row=trial.row if wants_case_image(trial.row) else None,
+        case_row=trial.row
+        if trial.row is not None and wants_case_image(trial.row)
+        else None,
     )
 
 
@@ -1837,7 +1851,7 @@ def _run_trials_batch(
             if index is None:
                 break
             need = (
-                hugepage_need_mib(pending[index].row)
+                hugepage_need_mib(trial_variant(pending[index]))
                 if hugepage_pool is not None
                 else 0
             )
@@ -2455,12 +2469,18 @@ def run_benchmark_from_release(
         and is_remote_enabled()
         and resolved.manifest.get("engine") is not None
     )
-    with release_engine(
-        resolved.manifest.get("engine"),
-        results_root=results_root,
-        name=resolved.version,
-        images=list(resolved.images.get("required") or []) if lab_host_images else None,
-    ) as pinned_engine:
+    vm_engine = firecracker_enabled() and resolved.manifest.get("engine") is not None
+    images = list(resolved.images.get("required") or [])
+    with ExitStack() as stack:
+        pinned_engine = stack.enter_context(
+            release_engine(
+                resolved.manifest.get("engine"),
+                results_root=results_root,
+                name=resolved.version,
+                split=resolved.split,
+                images=images if lab_host_images or vm_engine else None,
+            )
+        )
         engine = benchmark_engine()
         description = engine.describe(resolved.version)
         verify_engine(resolved, description)
@@ -2472,6 +2492,9 @@ def run_benchmark_from_release(
                 f"{resolved.split!r} tasks: {exc}"
             ) from exc
         verify_task_list(resolved, task_list)
+        if vm_engine:
+            # Release the preflight VM before admitting disposable trial VMs.
+            stack.close()
         resolved = replace(resolved, case_count=len(task_list.tasks))
         tasks = task_list.tasks
         if is_task_release(resolved.version) and not task_ids:
@@ -2479,11 +2502,26 @@ def run_benchmark_from_release(
         all_trials = expand_task_trials(
             tasks,
             n_trials,
-            # Lab images need the rows; Firecracker runs only in-process engines.
+            # Only the in-process engine snapshots a deployed lab.
             rows=release_task_rows(resolved.version, resolved.split)
-            if firecracker_enabled()
+            if firecracker_enabled() and pinned_engine is None
             else None,
         )
+        if vm_engine:
+            assert pinned_engine is not None
+            all_trials = [
+                replace(
+                    t,
+                    engine_vm=engine_variant(
+                        pinned_engine["image"],
+                        resolved.version,
+                        resolved.split,
+                        images,
+                        t.task.scenario,
+                    ),
+                )
+                for t in all_trials
+            ]
         planned = select_trials(all_trials, task_ids) if task_ids else None
         # With Firecracker execution, labs (and their images) live in the lab images.
         # A lab-host engine gets the release's images on the lab host instead.
