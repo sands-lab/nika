@@ -17,7 +17,6 @@ pytestmark = pytest.mark.unit
 @pytest.mark.parametrize(
     ("release", "expected"),
     [
-        ("0.1.0", "101.0.0.0/8"),
         ("0.2.0", "101.0.0.0/8"),
         ("0.3.0", "201.2.1.0/24"),
         (None, "201.2.1.0/24"),

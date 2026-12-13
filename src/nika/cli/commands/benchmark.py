@@ -35,9 +35,11 @@ from nika.workflows.benchmark.release import (
     load_release,
     normalize_split,
     parse_release_ref,
+    pinned_release_tasks,
     preflight_release,
     resolve_release_dir,
 )
+from nika.workflows.benchmark.load_config import read_benchmark_document
 
 benchmark_app = typer.Typer(
     help="Run curated benchmark cases (env → fault → agent → close + metrics)."
@@ -97,7 +99,10 @@ def load_catalog_rows(
     release: str | None,
     split: str | None,
     run_config: str | None,
-) -> list[dict[str, Any]]:
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return ``(task_id, row)`` pairs in split-file order."""
+    from nika.workflows.benchmark.trials import index_rows_by_task_id
+
     if config is not None and release is not None:
         raise typer.BadParameter("Use either --config or --release, not both.")
     cfg_path = export_run_config_env(run_config)
@@ -115,7 +120,10 @@ def load_catalog_rows(
         rows = load_benchmark_input(config)
         if not rows:
             raise typer.BadParameter(f"No benchmark cases found in {config}")
-        return rows
+        try:
+            return list(index_rows_by_task_id(rows).items())
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
     try:
         _, version = parse_release_ref(resolved_release)
         split_override = split if split is not None else cfg.benchmark.split
@@ -124,8 +132,13 @@ def load_catalog_rows(
             if split_override
             else _default_split_for_version(version)
         )
-        loaded = load_release(resolved_release, split=resolved_split)
-        return list(loaded.cases)
+        loaded = load_release(resolved_release, split=resolved_split, read_tasks=None)
+        if loaded.manifest.get("engine") is None:
+            return list(index_rows_by_task_id(list(loaded.cases)).items())
+        # The pinned engine owns the task ids and lists them in split-file order.
+        rows = read_benchmark_document(loaded.cases_path)["cases"]
+        listed = pinned_release_tasks(loaded).tasks
+        return [(task.task_id, row) for task, row in zip(listed, rows, strict=True)]
     except (ReleaseError, ValueError) as exc:
         _exit_release_error(exc)
     raise AssertionError("unreachable")
@@ -257,20 +270,19 @@ def benchmark_list(
     ),
 ) -> None:
     """List frozen releases, or the task ids of one release split or YAML matrix."""
-    from nika.workflows.benchmark.trials import catalog_entries
+    from nika.workflows.benchmark.trials import task_catalog_entry
 
     if config is None and release is None:
         if split is not None:
             raise typer.BadParameter("--split requires --release.")
         _echo_release_summary(as_json=as_json)
         return
-    rows = load_catalog_rows(
-        config=config, release=release, split=split, run_config=run_config
-    )
-    try:
-        entries = catalog_entries(rows)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+    entries = [
+        task_catalog_entry(row, task_id=task_id)
+        for task_id, row in load_catalog_rows(
+            config=config, release=release, split=split, run_config=run_config
+        )
+    ]
     if as_json:
         import json
 
@@ -327,18 +339,24 @@ def benchmark_describe(
     """Print the decomposed fields for one task id."""
     from nika.workflows.benchmark.trials import (
         describe_task_payload,
-        resolve_catalog_row,
+        parse_task_selector,
     )
 
-    rows = load_catalog_rows(
-        config=config, release=release, split=split, run_config=run_config
+    rows = dict(
+        load_catalog_rows(
+            config=config, release=release, split=split, run_config=run_config
+        )
     )
     try:
-        row = resolve_catalog_row(rows, task_id)
+        selected = parse_task_selector(task_id)[0]
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
-    payload = describe_task_payload(row)
+    row = rows.get(selected)
+    if row is None:
+        typer.echo(f"Unknown task id {task_id!r}", err=True)
+        raise typer.Exit(code=1)
+    payload = describe_task_payload(row, task_id=selected)
     if oracle:
         from nika.agents.oracle.plan import describe_plans, row_plans
 

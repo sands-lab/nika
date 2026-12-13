@@ -12,7 +12,7 @@ For ad-hoc runs, use a benchmark YAML whose `cases:` list contains relative path
 
 `0.2.0` publishes public Dev and Test splits. Labels are public for reproducibility. Each version directory under [`benchmark/releases/`](../../benchmark/releases/) includes a `README.md` with suite shape, scenario and failure coverage, and links to the scenario and failure references.
 
-The current frontend cannot run `0.2.0`'s pinned engine, so the run below needs its re-pinned engine. Until then, run `0.2.0` from its own checkout as [Trial records](../development/benchmark-contracts.md#trial-records) describes.
+`0.2.0` runs on its benchmark engine, built from a commit on the `release/0.2.0` branch. If your clone lacks that commit, for example a shallow or single-branch clone, run `git fetch origin release/0.2.0` first.
 
 ```shell
 nika benchmark releases
@@ -21,7 +21,7 @@ nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
 
 The release manifest, `RELEASE.yaml`, decides which code runs a release. When it has an `engine` block, the release runs on its [benchmark engine](../development/benchmark-contracts.md#b-lifecycle-protocol), a container built from the Git reference in `engine.tag`, so its environments, failures, MCP tools, and scoring stay those of the release as NIKA changes. The first run builds the engine image; `nika engine build <tag>` builds it ahead of time. With NIKA Remote, the engine runs on the lab host when it meets the [engine requirement](../operations/remote.md#run-a-benchmark-release); Firecracker execution cannot run these releases yet. A release without an `engine` block, and every ad-hoc run, uses the installed NIKA's code, so its results can change when you update NIKA.
 
-Release `0.1.0` still runs with `--release 0.1.0`. [Run release 0.1.0](../compat/release-0.1.0.md) covers its restored labs and known limitations.
+Release `0.1.0`, the benchmark of the NIKA paper, also runs on its own engine. [Run release 0.1.0](../compat/release-0.1.0.md) covers its tasks and known limitations.
 
 The [versioning policy](../../VERSIONING.md) explains what each component of a release version means and which changes produce a new one.
 
@@ -254,7 +254,7 @@ The generator prints group, concrete option, failure, scenario, healthy, and rej
 
 ## Published releases
 
-Frozen releases keep their published flat `cases:` files and remain independent from candidate generation. Release `0.1.0` includes its original environments, listed in [Where each case runs](../compat/release-0.1.0.md#where-each-case-runs).
+Frozen releases keep their published flat `cases:` files and remain independent from candidate generation.
 
 Configurations and task labels accept `frr_service_down` as an alias for `routing_service_down`. Published releases `0.1.0` and `0.2.0` retain `frr_service_down` in their tasks, ground truth, and RCA candidates, with its original description.
 
@@ -4565,7 +4565,7 @@ Release admission supports unscheduled tasks with one failure or no failure. Rev
 
 [Run release admission](release-admission.md#run-release-admission) on both splits to produce the [admission receipt](../../GLOSSARY.md#benchmarks) required by `nika benchmark freeze`. The [Release admission workflow](../../.github/workflows/release-admission.yml) runs the admission checks on tracked candidates and uploads the results.
 
-Keep `admission.json` outside the checkout so the working tree stays clean. Freeze checks the Git commit and rejects untracked files. Run freeze with the commit and local images recorded in the admission receipt. If an external directory contains `dev.yaml`, `test.yaml` and `admission.json`, pass it as `--source`:
+Keep `admission.json` outside the checkout so the working tree stays clean. Freeze checks the Git commit and rejects untracked files. Run freeze with the commit and local images recorded in the admission receipt. If an external directory contains `dev.yaml`, `test.yaml`, the task files they reference at the same relative paths, and `admission.json`, pass it as `--source`:
 
 ```shell
 nika benchmark freeze --version VERSION --source /path/to/candidate
@@ -4577,4 +4577,4 @@ If the split files are tracked at that commit, pass `--admission` with the exter
 nika benchmark freeze --version VERSION --source benchmark/candidates/VERSION --admission /path/to/admission.json
 ```
 
-Freeze checks task coverage, verdicts, exemptions, and image IDs, then copies the receipt into the release directory.
+Freeze checks task coverage, verdicts, exemptions, and image IDs, then copies the receipt into the release directory. The released `dev.yaml` and `test.yaml` contain the referenced task definitions inline and no longer depend on the source task files.

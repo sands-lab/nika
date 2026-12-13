@@ -291,6 +291,43 @@ def test_static_exception_fails_admission(tmp_path, monkeypatch, stage):
     assert message in result["reasons"][stage]
 
 
+def test_freeze_writes_referenced_task_files_inline(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import docker
+    import yaml
+
+    source = tmp_path / "candidate"
+    (source / "tasks").mkdir(parents=True)
+    for split, row in (("dev", A), ("test", B)):
+        (source / "tasks" / f"{split}.yaml").write_text(yaml.safe_dump(row))
+        (source / f"{split}.yaml").write_text(
+            yaml.safe_dump({"seed": 1, "cases": [f"tasks/{split}.yaml"]})
+        )
+    (source / "admission.json").write_text("{}")
+    monkeypatch.setattr(release, "_validate_release_splits", lambda *a, **k: None)
+    monkeypatch.setattr(release, "read_git_commit", lambda: (COMMIT, False))
+    monkeypatch.setattr(release, "collect_images_for_cases", lambda cases: [])
+    monkeypatch.setattr(release, "preflight_release", lambda *a, **k: None)
+    monkeypatch.setattr(
+        AdmissionReceipt, "model_validate_json", classmethod(lambda cls, raw: None)
+    )
+    monkeypatch.setattr(
+        "nika.workflows.benchmark.admission_receipt.validate_receipt",
+        lambda *a, **k: None,
+    )
+    monkeypatch.setattr(docker, "from_env", lambda: SimpleNamespace(close=lambda: None))
+
+    destination = tmp_path / "frozen"
+    release.freeze_split_release(
+        version="candidate", source_dir=source, out_dir=destination
+    )
+
+    for split, row in (("dev", A), ("test", B)):
+        frozen = yaml.safe_load((destination / f"{split}.yaml").read_text())
+        assert frozen["cases"] == [row]
+
+
 def test_split_healthy_ratio_uses_core_and_healthy_cases(monkeypatch):
     monkeypatch.setattr(release, "verify_dev_test_isolation", lambda **kwargs: None)
     monkeypatch.setattr(

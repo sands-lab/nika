@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -230,6 +231,39 @@ class TestBenchmarkCatalogCli:
         )
         assert from_trial.exit_code == 0, from_trial.output
         assert f"task_id: {TASK_A}" in from_trial.output
+
+    def test_pinned_release_uses_engine_task_ids(self) -> None:
+        # Release 0.1.0's engine derives task ids differently from this NIKA.
+        release = load_release("0.1.0", split="dev", read_tasks=None)
+        listed = SimpleNamespace(
+            tasks=[
+                SimpleNamespace(task_id=f"engine_task_{index}")
+                for index in range(release.case_count)
+            ]
+        )
+        with patch(
+            "nika.cli.commands.benchmark.pinned_release_tasks", return_value=listed
+        ):
+            result = _RUNNER.invoke(
+                app, ["benchmark", "list", "--release", "0.1.0", "--split", "dev"]
+            )
+            described = _RUNNER.invoke(
+                app,
+                [
+                    "benchmark",
+                    "describe",
+                    "engine_task_0__t02",
+                    "--release",
+                    "0.1.0",
+                    "--split",
+                    "dev",
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        assert "engine_task_54" in result.output
+        assert described.exit_code == 0, described.output
+        assert "task_id: engine_task_0" in described.output
+        assert "host_name: pc_2_0" in described.output
 
     def test_list_json(self, tmp_path: Path) -> None:
         path = mini_cases_yaml(tmp_path / "cases.yaml")
