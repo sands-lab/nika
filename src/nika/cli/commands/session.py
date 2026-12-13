@@ -261,13 +261,36 @@ def session_close(
                 meta = load_session_meta_for_close(session_id, store=store)
                 trial_dir = meta.get("session_dir")
             except FileNotFoundError:
-                pass  # close_session reports the unknown session.
+                trial_dir = _lab_host_trial_dir(session_id)
         if session_id is None or not stop_recorded_trial(session_id, trial_dir):
             close_session(session_id=session_id)
+            if trial_dir:
+                # A benchmark trial's run.json is the frontend's to finish.
+                from nika.workflows.benchmark.trial_record import stamp_trial_status
+
+                stamp_trial_status(trial_dir, "finished")
     except (FileNotFoundError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 
     typer.echo(f"Closed: {label}")
+
+
+def _lab_host_trial_dir(session_id: str) -> str | None:
+    """Trial folder of a NIKA Remote lab host's session, as the agent host names it.
+
+    A trial that a benchmark engine runs on the lab host has no session record
+    on this host; the lab host's record names the folder in this host's results.
+    """
+    from nika.remote.config import is_remote_enabled
+
+    if not is_remote_enabled():
+        return None
+    from nika.remote.client import RemoteClient, RemoteError
+
+    try:
+        return RemoteClient().get_session(session_id).get("session_dir")
+    except RemoteError:
+        return None  # close_session reports the unknown session.
 
 
 @session_app.command("wipe")

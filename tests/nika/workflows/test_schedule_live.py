@@ -140,10 +140,16 @@ def test_remote_schedule_defers_business_traffic_and_restores_the_link(
         "PYTHONPATH": str(remote_root / "src"),
         "NIKA_RUN_CONFIG": str(config_path),
         "NIKA_STATE_DIR": str(remote_root),
+        "NIKA_REMOTE_TOKEN": "schedule-test-token",
     }
     sid = f"schedule-remote-{uuid4().hex[:8]}"
     remote_client = RemoteClient(
-        RemoteConfig(enabled=True, url=f"http://127.0.0.1:{port}", artifact_root="")
+        RemoteConfig(
+            enabled=True,
+            url=f"http://127.0.0.1:{port}",
+            artifact_root="",
+            token="schedule-test-token",
+        )
     )
     scheduler = None
     with (tmp_path / "daemon.log").open("w") as log:

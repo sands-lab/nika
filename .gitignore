@@ -11,6 +11,8 @@ tmp/
 **/results/**
 .env
 .env.sandbox.local
+# NIKA Remote's generated daemon token.
+/remote_token
 /.venv
 **/*egg-info/**
 /runtime/

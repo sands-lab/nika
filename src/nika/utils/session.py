@@ -1,5 +1,8 @@
 import json
 import os
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -17,6 +20,38 @@ from nika.utils.session_artifacts import (
 from nika.utils.session_resolve import resolve_running_session_id
 from nika.utils.session_index import extract_gt_fields, extract_index_fields
 from nika.utils.session_store import SessionStore
+
+
+# Session-document key naming who writes the trial's ``run.json``. A benchmark
+# trial's frontend writes that file, so engine-side session writes leave it alone.
+TRIAL_RECORD_KEY = "trial_record"
+FRONTEND_TRIAL_RECORD = "frontend"
+_frontend_trial_record: ContextVar[bool] = ContextVar(
+    "nika_frontend_trial_record", default=False
+)
+
+
+@contextmanager
+def frontend_trial_record() -> Iterator[None]:
+    """Sessions created inside this context leave ``run.json`` to the frontend.
+
+    The benchmark engine deploys a trial's environment inside it.
+    """
+    token = _frontend_trial_record.set(True)
+    try:
+        yield
+    finally:
+        _frontend_trial_record.reset(token)
+
+
+def creating_frontend_trial() -> bool:
+    """True while the engine creates a session for a frontend's trial."""
+    return _frontend_trial_record.get()
+
+
+def frontend_writes_record(session_meta: Mapping[str, Any]) -> bool:
+    """True when the frontend, not the session, writes the trial's ``run.json``."""
+    return session_meta.get(TRIAL_RECORD_KEY) == FRONTEND_TRIAL_RECORD
 
 
 class Session:
@@ -63,8 +98,15 @@ class Session:
             results_root = resolve_results_root(result_dir)
             self.session_dir = os.path.join(str(results_root), session_id)
         os.makedirs(self.session_dir, exist_ok=True)
+        owner = (
+            {TRIAL_RECORD_KEY: FRONTEND_TRIAL_RECORD}
+            if creating_frontend_trial()
+            else {}
+        )
+        self.__dict__.update(owner)
         self.store.create_session(
             {
+                **owner,
                 "session_id": self.session_id,
                 "agent_session_id": self.agent_session_id,
                 "lab_name": self.lab_name,
@@ -79,7 +121,9 @@ class Session:
                 "metadata": self.metadata,
             }
         )
-        self._write_run_json({k: v for k, v in self.__dict__.items() if k != "store"})
+        self._write_own_run_json(
+            {k: v for k, v in self.__dict__.items() if k != "store"}
+        )
 
     def resolve_agent_session_id(self) -> str:
         """Return the required opaque ID for an agent run."""
@@ -249,12 +293,15 @@ class Session:
             # Runtime session doc may have been cleared by another process
             # (e.g. concurrent `nika env run` / session close) while a long
             # sandbox agent run was still in flight. Persist results only.
-            if getattr(self, "session_dir", None):
-                self._write_run_json(payload)
+            self._write_own_run_json(payload)
             return self.session_id
-        if getattr(self, "session_dir", None):
-            self._write_run_json(payload)
+        self._write_own_run_json(payload)
         return self.session_id
+
+    def _write_own_run_json(self, payload: dict) -> None:
+        """Mirror the session into ``run.json`` unless the frontend writes it."""
+        if getattr(self, "session_dir", None) and not frontend_writes_record(payload):
+            self._write_run_json(payload)
 
     def _write_run_json(self, payload: dict) -> None:
         """Write/update run.json in the session results directory."""
@@ -309,8 +356,7 @@ class Session:
         if not payload.get("end_time"):
             payload["end_time"] = datetime.now().isoformat()
             self.end_time = payload["end_time"]
-        if getattr(self, "session_dir", None):
-            self._write_run_json(payload)
+        self._write_own_run_json(payload)
         self.store.delete_session(self.session_id, status=status)
 
     def start_session(self):

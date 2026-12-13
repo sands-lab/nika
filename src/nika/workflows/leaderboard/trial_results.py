@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from nika.utils.session_artifacts import RUN_FILENAME
+from nika.utils.session_artifacts import RUN_FILENAME, trial_environment
 from nika.evaluator.score_status import (
     SCORE_STATUSES,
     ScoreStatus,
@@ -117,7 +117,7 @@ def resolve_trial_score_status(
 
 
 def _topology_counts(run_meta: dict[str, Any]) -> dict[str, int | None]:
-    metadata = run_meta.get("metadata") or {}
+    metadata = trial_environment(run_meta).get("metadata") or {}
     counts = dict(metadata.get("topology_counts") or {})
     # Older pinned engines can predate explicit counts while retaining their deployed
     # machine inventory. Keep isolated nodes; omit attached telemetry management.

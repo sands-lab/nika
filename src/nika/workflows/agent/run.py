@@ -46,6 +46,7 @@ def start_agent(
     sandbox_offline_sdk_wheels: bool | None = None,
     access: AgentAccess | None = None,
     diagnosis_ready: Callable[[], None] | None = None,
+    trial_record: Session | None = None,
 ) -> None:
     """Load the running session, run the agent on ``task_description``, then end the session.
 
@@ -54,13 +55,17 @@ def start_agent(
     release's access policy; without it, the run config's ``agent.access.role``
     selects one. A benchmark trial passes the *task_description* that the
     engine's ``begin`` returned; a hands-on session uses its own.
+
+    A benchmark trial also passes its *trial_record*, the frontend's
+    ``run.json``. The agent's settings go there instead of into the running
+    session.
     """
     from nika.evaluator.report_mapper import ReportMapper
     from nika.run_config.loader import get_run_config
     from nika.run_config.schema import AgentSubmissionSettings
     from nika.utils.agent_config import apply_custom_provider_env
 
-    session = Session().load_running_session(session_id=session_id)
+    session = trial_record or Session().load_running_session(session_id=session_id)
     agent_sid = session.resolve_agent_session_id()
 
     # Benchmarks pass stream_output=False; keep MCP/httpx off the console.
@@ -187,8 +192,14 @@ def start_agent(
             flush=True,
         )
     try:
+        from nika.benchmark_engine import benchmark_engine
+        from nika.benchmark_engine.lab_host import LabHostEngineClient
+        from nika.benchmark_engine.protocol import TrialHandle
         from nika.remote.config import is_remote_enabled
 
+        # A benchmark trial whose engine runs on a NIKA Remote lab host.
+        engine = benchmark_engine()
+        lab_engine = engine if isinstance(engine, LabHostEngineClient) else None
         sandbox_backend = backend_class(sandbox_config.backend)
         with ExitStack() as stack:
             endpoints = stack.enter_context(
@@ -207,7 +218,16 @@ def start_agent(
                     ),
                 )
             )
-            if is_remote_enabled():
+            if lab_engine is not None:
+                stack.enter_context(
+                    lab_engine.follow_logs(
+                        TrialHandle(
+                            session_id=session.session_id,
+                            trial_dir=str(session.session_dir),
+                        )
+                    )
+                )
+            elif is_remote_enabled():
                 from nika.remote.workflows import follow_remote_logs
 
                 stack.enter_context(
@@ -255,7 +275,8 @@ def start_agent(
                     timeout_sec=timeout_sec,
                     report_mapper=report_mapper,
                 )
-        if is_remote_enabled():
+        # A lab-host engine returned the trial's files when the gateway closed.
+        if lab_engine is None and is_remote_enabled():
             from nika.remote.workflows import pull_session_artifacts
 
             # Pull remote-written artifacts (e.g. submission.json) after the agent.

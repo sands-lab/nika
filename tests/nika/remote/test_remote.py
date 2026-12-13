@@ -287,9 +287,52 @@ def test_remote_failure_inject_accepts_multi_fault_overrides() -> None:
     assert inject.call_args.kwargs["param_overrides"] == overrides
 
 
-def test_remote_app_health_no_auth() -> None:
-    app = create_remote_app()
+LAB_TOKEN = "lab-host-token"
+AUTH = {"NIKA-Remote-Token": LAB_TOKEN}
+
+
+def test_every_daemon_route_but_health_requires_the_token(monkeypatch) -> None:
+    """Lab nodes and sandboxes reach the daemon port; without the token they
+    get no session, its artifacts, or its ground truth (#430)."""
+    from unittest.mock import MagicMock
+
+    from starlette.routing import Route
+
+    import nika.remote.api as api
+
+    # Stubs, so a regression records a call instead of running it (``wipe``
+    # would close every session on this host).
+    stubs = {
+        name: MagicMock(name=name)
+        for name in dir(api)
+        if name.startswith("handle_") or name == "pack_session_dir"
+    }
+    for name, stub in stubs.items():
+        monkeypatch.setattr(api, name, stub)
+    engines = MagicMock(name="engines")
+    app = create_remote_app(engines=engines, token=LAB_TOKEN)
     client = TestClient(app)
+    assert client.get("/health").json()["status"] == "ok"
+    routes = [route for route in app.routes if isinstance(route, Route)]
+    assert len(routes) > 20
+    for route in routes:
+        if route.path == "/health":
+            continue
+        path = (
+            route.path.replace("{name}", "nika.jsonl").replace("{", "").replace("}", "")
+        )
+        for method in sorted(route.methods - {"HEAD"}):
+            for headers in ({}, {"NIKA-Remote-Token": "wrong"}):
+                resp = client.request(method, path, headers=headers, json={})
+                assert resp.status_code == 401, (method, route.path, headers)
+                assert "ground_truth" not in resp.text
+    assert not [name for name, stub in stubs.items() if stub.called]
+    assert not engines.mock_calls
+
+
+def test_remote_app_health_and_token() -> None:
+    app = create_remote_app(token=LAB_TOKEN)
+    client = TestClient(app, headers=AUTH)
     assert client.get("/health").json()["status"] == "ok"
     with patch(
         "nika.remote.api.handle_env_start",
@@ -304,8 +347,8 @@ def test_remote_app_health_no_auth() -> None:
 
 
 def test_remote_fault_artifact_endpoint() -> None:
-    app = create_remote_app()
-    client = TestClient(app)
+    app = create_remote_app(token=LAB_TOKEN)
+    client = TestClient(app, headers=AUTH)
     with patch(
         "nika.remote.api.handle_fault_artifact",
         return_value={"present": True, "fault": "link_down", "evidence": {}},
@@ -320,8 +363,8 @@ def test_remote_app_artifacts(tmp_path: Path) -> None:
     session_dir = tmp_path / "session"
     session_dir.mkdir()
     (session_dir / "ground_truth.json").write_text("{}", encoding="utf-8")
-    app = create_remote_app()
-    client = TestClient(app)
+    app = create_remote_app(token=LAB_TOKEN)
+    client = TestClient(app, headers=AUTH)
     with patch(
         "nika.remote.api.handle_artifacts",
         return_value=pack_session_dir(session_dir),

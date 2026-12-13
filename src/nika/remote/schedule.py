@@ -31,10 +31,17 @@ class RemoteSessionScheduler:
         expected_root_causes: list | None = None,
         restored: bool = False,
         client: Any = None,
+        session_dir: str | Path | None = None,
     ):
-        self.session = Session().load_running_session(session_id=session_id)
+        # A benchmark engine's trial names its folder; it may have no session
+        # record on this host.
+        self.session = (
+            None
+            if session_dir is not None
+            else Session().load_running_session(session_id=session_id)
+        )
         self.session_id = session_id
-        self.directory = Path(self.session.session_dir)
+        self.directory = Path(session_dir or self.session.session_dir)
         self.plan = schedule
         self.traffic = traffic
         self.expected_root_causes = expected_root_causes

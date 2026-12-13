@@ -569,7 +569,7 @@ With `nika.metrics.share.enabled`, every benchmark run gets a public dashboard l
 
 Optional control plane for splitting the agent host from the lab host. See [remote lab execution](remote.md).
 
-- **`nika remote serve [--host 0.0.0.0] [-p 8700]`**: run the lab-host daemon. The current control plane has no shared-token option; protect it at the network boundary.
+- **`nika remote serve [--host 0.0.0.0] [-p 8700]`**: run the lab-host daemon. Every request except `GET /health` must carry the lab host's token in the `NIKA-Remote-Token` header; the CLI sends it from `NIKA_REMOTE_TOKEN`. See [token setup](remote.md#set-up-the-remote-lab-host).
 - **`nika remote health [--url URL]`**: probe `/health` (uses `nika.remote.url` from YAML when `--url` is omitted).
 
 When `nika.remote.enabled` and `nika.remote.url` are set in `config/nika.yaml` on the agent host, `env` / `failure` / `agent` / `session` lab ops forward to the daemon transparently.

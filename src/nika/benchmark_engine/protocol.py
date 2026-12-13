@@ -159,11 +159,27 @@ class Resource(_Reply):
 
 
 class TrialHandle(_Reply):
-    """Returned by ``start_trial``; identifies the trial in later calls."""
+    """Returned by ``start_trial``; identifies the trial in later calls.
+
+    ``agent_session_id`` is the opaque ID the agent sees, and
+    ``benchmark_fingerprint`` identifies the deployed task. ``environment``
+    describes the network the engine deployed. The frontend stores it verbatim
+    under ``run.json["engine"]["environment"]`` and only displays it; its keys
+    belong to the engine and hold no ground truth.
+    """
 
     session_id: str
     trial_dir: str
     resources: list[Resource] = Field(default_factory=list)
+    agent_session_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    benchmark_fingerprint: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    environment: dict[str, Any] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
 
     @property
     def trial_path(self) -> Path:

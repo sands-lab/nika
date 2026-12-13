@@ -16,7 +16,7 @@ import yaml
 from nika.config import REPO_ROOT, resolve_results_root
 from nika.benchmark_engine.protocol import UnsupportedContractVersion
 from nika.evaluator.validity import has_agent_trace
-from nika.utils.session_artifacts import trace_seal_problems
+from nika.utils.session_artifacts import ENGINE_RECORD_KEY, trace_seal_problems
 from nika.workflows.benchmark.provenance import check_schema_version, schema_version_of
 from nika.workflows.benchmark.release import (
     load_run_config,
@@ -180,6 +180,55 @@ def _redact_text(text: str, path_re: re.Pattern[str]) -> str:
     return path_re.sub("<REDACTED_PATH>", _redact_private_keys(text))
 
 
+# ``engine.environment`` keys a trial's packaged ``run.json`` keeps. An engine
+# can add keys to that map, so a key is published only once it is listed here.
+_PUBLISHED_ENVIRONMENT_KEYS = ("lab_name", "backend", "scenario_params", "metadata")
+_PUBLISHED_ENVIRONMENT_METADATA_KEYS = (
+    "topology_counts",
+    "machine_identities",
+    "telemetry",
+)
+# Host paths inside ``scenario_params``; the packaged record drops them.
+_UNPUBLISHED_SCENARIO_PARAMS = ("topology_file", "runtime_workdir")
+
+
+def _published_environment(environment: dict[str, Any]) -> dict[str, Any]:
+    """The part of a trial's ``engine.environment`` a package publishes."""
+    published = {
+        key: environment[key]
+        for key in _PUBLISHED_ENVIRONMENT_KEYS
+        if key in environment
+    }
+    params = published.get("scenario_params")
+    if isinstance(params, dict):
+        published["scenario_params"] = {
+            key: value
+            for key, value in params.items()
+            if key not in _UNPUBLISHED_SCENARIO_PARAMS
+        }
+    metadata = published.get("metadata")
+    if isinstance(metadata, dict):
+        published["metadata"] = {
+            key: metadata[key]
+            for key in _PUBLISHED_ENVIRONMENT_METADATA_KEYS
+            if key in metadata
+        }
+    return published
+
+
+def _published_run_record(data: dict[str, Any]) -> dict[str, Any]:
+    engine = data.get(ENGINE_RECORD_KEY)
+    if not isinstance(engine, dict) or not isinstance(engine.get("environment"), dict):
+        return data
+    return {
+        **data,
+        ENGINE_RECORD_KEY: {
+            **engine,
+            "environment": _published_environment(engine["environment"]),
+        },
+    }
+
+
 def _sanitize_json_value(value: Any, path_re: re.Pattern[str]) -> Any:
     if isinstance(value, str):
         return _redact_text(value, path_re)
@@ -202,7 +251,7 @@ def _write_sanitized_trajectory_file(
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise LeaderboardPackError(f"Expected JSON object at {src}")
-        data = _sanitize_json_value(data, path_re)
+        data = _sanitize_json_value(_published_run_record(data), path_re)
         if isinstance(data, dict):
             data["session_dir"] = trial_id
         dest.write_text(

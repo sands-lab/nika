@@ -373,7 +373,11 @@ def handle_session_log(session_id: str, name: str, offset: int) -> SessionLogRes
         raise ValueError(
             f"Log {name!r} cannot be followed; use one of {FOLLOWED_LOGS}."
         )
-    path = Path(_session_dir(session_id)) / name
+    return read_log_chunk(Path(_session_dir(session_id)) / name, offset)
+
+
+def read_log_chunk(path: Path, offset: int) -> SessionLogResponse:
+    """Complete lines of the log at *path* from byte *offset*."""
     server_time = time.time()
     if not path.is_file():
         return SessionLogResponse(data="", offset=0, server_time=server_time)
