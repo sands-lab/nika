@@ -281,9 +281,9 @@ For other targets, substitute the receiving repository and branch in the fetch c
 
 ## Verify benchmark engines
 
-To check the frontend/engine boundary, run [`test_engine_container_e2e.py`](../../tests/benchmark/test_engine_container_e2e.py). It runs the oracle through the normal release workflow on tasks whose environment and failures the installed registry has, and the mock agent otherwise, such as on [release 0.1.0](../compat/release-0.1.0.md). It checks each lifecycle stage (`start_trial`, `begin`, the agent behind the MCP gateway, `stop_trial`, and scoring), the outcome, ground truth, diagnosis score, tool-call errors, and fault presence. Every logged presence check must report `present`, or `not_applicable` for a healthy task. An engine that declares `presence_checks` must also record a `before_cleanup` check; on any other engine, a trial with a failure may instead have no checks and report its fault presence as `unverified` ([Fault presence](benchmark-contracts.md#fault-presence)). It also checks engine provenance and verifies removal of the session's owned containers and runtime resources. A passing process exit code alone is insufficient.
+To check the frontend/engine boundary, run [`test_engine_container_e2e.py`](../../tests/benchmark/test_engine_container_e2e.py). It runs the oracle through the normal release workflow on tasks whose environment and failures the installed registry has, and the mock agent otherwise, such as on [release 0.1.0](../compat/release-0.1.0.md). The mock agent submits the expected answer, so its run checks submission and scoring; an oracle run also exercises the diagnosis. It checks each lifecycle stage (`start_trial`, `begin`, the agent behind the MCP gateway, `stop_trial`, and scoring), the outcome, ground truth, diagnosis score, tool-call errors, and fault presence. Every logged presence check must report `present`, or `not_applicable` for a healthy task. An engine that declares `presence_checks` must also record a `before_cleanup` check; on any other engine, a trial with a failure may instead have no checks and report its fault presence as `unverified` ([Fault presence](benchmark-contracts.md#fault-presence)). It also checks engine provenance and verifies removal of the session's owned containers and runtime resources. A passing process exit code alone is insufficient.
 
-When the planner selects engine runtimes, PR CI builds the engine from the tested commit and runs those runtimes; pushes run all of them. Separately, when the planner selects the published-engine checks, CI runs one selected Kathará task for each published release that has a release tag and declares an engine, against that pinned engine, unlike the all-task Nightly verification below; the discovery step in [`ci.yml`](../../.github/workflows/ci.yml) selects each task.
+When the planner selects engine runtimes, PR CI builds the engine from the tested commit and runs those runtimes; pushes run all of them. Separately, when the planner selects the published-engine checks, CI runs one task from the Test split of each release whose manifest pins an engine, on that pinned engine, and skips deprecated releases, which NIKA refuses to run. The test lists the split's tasks from the engine and runs the first light-lab task with a failure, by task ID, so the check also covers a release whose environments this checkout no longer has. The pin can name a commit, so CI checks a release before it is tagged; discovery fails when the pinned commit is not in the clone.
 
 Nightly selects the latest benchmark release by version and runs every task in its dev and test splits. It builds the current engine once and reuses the release verification workflow. Eight amd64 shards run on at most eight separate runners, with one trial at a time per runner. Nightly compares each engine trial with an in-process oracle trial. The other Nightly suites retain artifact verification depth; neither suite asserts failure recovery.
 
@@ -294,9 +294,24 @@ NIKA_CI_ENGINE_PINNED=1 \
   uv run pytest tests/benchmark/test_engine_container_e2e.py -q -ra
 ```
 
-The test defaults to one `dc_clos` task from release 0.2.0's test split. Set `NIKA_CI_ENGINE_RELEASE`, `NIKA_CI_ENGINE_SPLIT`, and `NIKA_CI_ENGINE_TASK_ID` to select another task. Without `NIKA_CI_ENGINE_PINNED=1`, the test prepares a release using the current commit's engine. Set `NIKA_CI_ENGINE_COMPARE=1` to run the same task in process and compare scores. For release 0.1.0, set `NIKA_CI_ENGINE_PINNED=1` and leave compare mode off: this checkout has neither 0.1.0's environments nor an in-process engine for it.
+The test defaults to one `dc_clos` task from release 0.2.0's test split. Set `NIKA_CI_ENGINE_RELEASE`, `NIKA_CI_ENGINE_SPLIT`, and `NIKA_CI_ENGINE_TASK_ID` to select another task. `NIKA_CI_ENGINE_TASK_ID=light` selects the first light task with a failure in each requested split, and `all` selects every task in the requested splits. Without `NIKA_CI_ENGINE_PINNED=1`, the test prepares a release using the current commit's engine. Set `NIKA_CI_ENGINE_COMPARE=1` to run the same task in process and compare scores. For release 0.1.0, set `NIKA_CI_ENGINE_PINNED=1` and leave compare mode off: this checkout has neither 0.1.0's environments nor an in-process engine for it.
 
-To check every task of release 0.1.0 in both splits on its pinned engine, first load the WireGuard kernel module (`sudo modprobe wireguard`), which the release's VPN environment needs to start its tunnel:
+To reproduce a published-engine job, check out the commit from the job's checkout step, as in [Rerun a CI failure check](#rerun-a-ci-failure-check), so the frontend and the manifest's engine pin match the job. Make sure the manifest's engine reference resolves in that checkout by fetching it from the repository that hosts it. A tag pin needs the tag, and a commit pin, used before a release is tagged, needs its maintenance branch:
+
+```shell
+git fetch https://github.com/sands-lab/nika.git tag v<version>      # tag pin
+git fetch https://github.com/sands-lab/nika.git release/0.2.0      # commit pin
+```
+
+Then set the release to the version in the job name:
+
+```shell
+NIKA_CI_ENGINE_RELEASE=0.2.0 NIKA_CI_ENGINE_PINNED=1 \
+NIKA_CI_ENGINE_SPLIT=test NIKA_CI_ENGINE_TASK_ID=light \
+  uv run pytest tests/benchmark/test_engine_container_e2e.py -q -ra
+```
+
+To check every task of release 0.1.0 in both splits on its pinned engine, the checkout needs the engine commit that 0.1.0 pins; a shallow or single-branch clone can lack it, so fetch it with `git fetch origin release/0.1.0` ([Run release 0.1.0](../compat/release-0.1.0.md)). Also load the WireGuard kernel module (`sudo modprobe wireguard`), which the release's VPN environment needs to start its tunnel:
 
 ```shell
 NIKA_CI_ENGINE_RELEASE=0.1.0 NIKA_CI_ENGINE_PINNED=1 NIKA_CI_ENGINE_COMPARE=0 \
