@@ -21,7 +21,13 @@ from nika.remote.protocol import (
 )
 from nika.utils.logger import bind_session_dir, log_event
 from nika.utils.agent_session_id import make_agent_session_id
-from nika.utils.session import Session
+from nika.utils.session import (
+    FRONTEND_TRIAL_RECORD,
+    TRIAL_RECORD_KEY,
+    Session,
+    creating_frontend_trial,
+    frontend_writes_record,
+)
 from nika.utils.session_artifacts import write_json_atomic
 from nika.utils.session_id import make_session_id
 from nika.utils.session_store import SessionStore
@@ -44,6 +50,7 @@ LOCAL_ONLY_KEYS = (
     "sandbox_domain",
     "remote_clock_offset_sec",
     "firecracker",
+    TRIAL_RECORD_KEY,
 )
 
 
@@ -56,6 +63,8 @@ def _rewrite_local_session_dir(session_id: str, local_dir: str) -> None:
         return
     if meta.get("session_dir") != local_dir:
         store.update_session(session_id, {"session_dir": local_dir, "remote": True})
+    if frontend_writes_record(meta):
+        return
     run_path = Path(local_dir) / "run.json"
     if run_path.is_file():
         try:
@@ -69,7 +78,20 @@ def _rewrite_local_session_dir(session_id: str, local_dir: str) -> None:
 
 
 def _pull_and_fix_local(client: RemoteClient, session_id: str, local_dir: str) -> None:
+    run_path = Path(local_dir) / "run.json"
+    try:
+        frontend_record = frontend_writes_record(SessionStore().get_session(session_id))
+    except FileNotFoundError:
+        frontend_record = False
+    # A benchmark trial's run.json is the frontend's; the lab host's copy
+    # must not replace it.
+    kept = run_path.read_bytes() if frontend_record and run_path.is_file() else None
     client.pull_artifacts(session_id, local_dir)
+    if frontend_record:
+        if kept is not None:
+            run_path.write_bytes(kept)
+        else:
+            run_path.unlink(missing_ok=True)
     _rewrite_local_session_dir(session_id, local_dir)
 
 
@@ -166,17 +188,32 @@ class RemoteLogFollower:
         if self._thread is None or not self._thread.is_alive():
             self._try_poll()
         if self.clock_offset_sec is not None:
-            _record_clock_offset(self._session_id, self.clock_offset_sec)
+            _record_clock_offset(
+                self._session_id, self.clock_offset_sec, local_dir=self._dir
+            )
 
 
-def _record_clock_offset(session_id: str, offset_sec: float) -> None:
-    """Store the agent-host minus lab-host clock offset on the local session."""
+def _record_clock_offset(
+    session_id: str, offset_sec: float, *, local_dir: str | Path | None = None
+) -> None:
+    """Store the agent-host minus lab-host clock offset on the local session.
+
+    A benchmark trial records it in the frontend's ``run.json`` instead.
+    """
     store = SessionStore()
     try:
-        previous = store.get_session(session_id).get("remote_clock_offset_sec")
+        meta = store.get_session(session_id)
     except FileNotFoundError:
         return
-    store.update_session(session_id, {"remote_clock_offset_sec": offset_sec})
+    previous = meta.get("remote_clock_offset_sec")
+    if frontend_writes_record(meta) and local_dir is not None:
+        from nika.utils.session_artifacts import update_run_json
+
+        update_run_json(
+            local_dir, lambda run: run.update(remote_clock_offset_sec=offset_sec)
+        )
+    else:
+        store.update_session(session_id, {"remote_clock_offset_sec": offset_sec})
     if previous is None:
         log_event(
             "remote_clock_offset",
@@ -219,11 +256,15 @@ def _mirror_session_locally(
     payload["status"] = "running"
     payload["remote"] = True
     payload["remote_session_dir"] = remote_session.get("session_dir")
+    if creating_frontend_trial():
+        payload[TRIAL_RECORD_KEY] = FRONTEND_TRIAL_RECORD
     store.create_session(payload)
 
     session = Session()
     session.load_running_session(session_id=session_id)
-    session._write_run_json({k: v for k, v in session.__dict__.items() if k != "store"})
+    session._write_own_run_json(
+        {k: v for k, v in session.__dict__.items() if k != "store"}
+    )
     return session
 
 
@@ -251,7 +292,9 @@ def _sync_local_meta_from_remote(
     store.index.upsert_from_doc(merged)
     session = Session()
     session.load_running_session(session_id=session_id)
-    session._write_run_json({k: v for k, v in session.__dict__.items() if k != "store"})
+    session._write_own_run_json(
+        {k: v for k, v in session.__dict__.items() if k != "store"}
+    )
 
 
 def remote_start_net_env(
