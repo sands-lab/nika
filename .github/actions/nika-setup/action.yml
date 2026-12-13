@@ -12,6 +12,7 @@ inputs:
 runs:
   using: composite
   steps:
+    - uses: ./.github/actions/docker-registry-mirror
     - name: Enable amd64 binfmt (ONOS foreign stage)
       if: runner.arch == 'ARM64'
       shell: bash

@@ -39,6 +39,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      - uses: ./.github/actions/docker-registry-mirror
       - name: Free unused tools on the ephemeral runner
         if: runner.environment == 'github-hosted'
         # Remove preinstalled SDKs and CodeQL that NIKA does not use.
@@ -135,6 +136,7 @@ jobs:
         with:
           # Published engine tags and their commit provenance must resolve.
           fetch-depth: 0
+      - uses: ./.github/actions/docker-registry-mirror
       - name: Load lab kernel modules
         run: |
           for module in wireguard vrf; do

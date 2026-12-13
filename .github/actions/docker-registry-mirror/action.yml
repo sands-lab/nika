@@ -1,0 +1,66 @@
+name: Docker Hub registry mirror
+description: Configure the Docker daemon on GitHub-hosted runners to pull Docker Hub images through a pull-through mirror.
+
+runs:
+  using: composite
+  steps:
+    - name: Configure Docker Hub pull-through mirror
+      if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        MIRROR="https://mirror.gcr.io"
+        current_mirrors="$(docker info --format '{{json .RegistryConfig.Mirrors}}' 2>/dev/null || true)"
+        if [[ "${current_mirrors}" == *"${MIRROR}"* ]]; then
+          echo "Docker daemon Registry Mirrors: ${current_mirrors}"
+          exit 0
+        fi
+
+        sudo python3 - "${MIRROR}" <<'PY'
+        import json
+        import sys
+        from pathlib import Path
+
+        mirror = sys.argv[1]
+        daemon_json = Path("/etc/docker/daemon.json")
+        config = {}
+        if daemon_json.exists():
+            text = daemon_json.read_text(encoding="utf-8").strip()
+            if text:
+                parsed = json.loads(text)
+                if not isinstance(parsed, dict):
+                    raise SystemExit(f"Expected JSON object in {daemon_json}")
+                config = parsed
+
+        existing = config.get("registry-mirrors", [])
+        if existing is None:
+            existing = []
+        if not isinstance(existing, list):
+            raise SystemExit("Expected registry-mirrors to be a JSON array")
+
+        normalized = [m.rstrip("/") for m in existing if isinstance(m, str)]
+        if mirror.rstrip("/") not in normalized:
+            config["registry-mirrors"] = [mirror, *existing]
+            daemon_json.parent.mkdir(parents=True, exist_ok=True)
+            tmp = daemon_json.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+            tmp.chmod(0o644)
+            tmp.replace(daemon_json)
+        PY
+
+        sudo systemctl restart docker
+
+        for _ in $(seq 1 30); do
+          if docker info >/dev/null 2>&1; then
+            break
+          fi
+          sleep 1
+        done
+
+        mirrors="$(docker info --format '{{json .RegistryConfig.Mirrors}}')"
+        echo "Docker daemon Registry Mirrors: ${mirrors}"
+        if [[ "${mirrors}" != *"${MIRROR}"* ]]; then
+          echo "::error::Docker daemon did not load registry mirror ${MIRROR} (got: ${mirrors})"
+          exit 1
+        fi

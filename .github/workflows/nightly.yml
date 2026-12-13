@@ -51,6 +51,7 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/docker-registry-mirror
       - name: Enable amd64 binfmt (ONOS foreign stage)
         if: matrix.os == 'ubuntu-24.04-arm'
         run: docker run --privileged --rm tonistiigi/binfmt --install amd64
@@ -90,6 +91,7 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/docker-registry-mirror
       - name: Enable amd64 binfmt (ONOS foreign stage)
         if: matrix.os == 'ubuntu-24.04-arm'
         run: docker run --privileged --rm tonistiigi/binfmt --install amd64
@@ -125,6 +127,7 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/docker-registry-mirror
       - name: Enable amd64 binfmt (ONOS foreign stage)
         if: matrix.os == 'ubuntu-24.04-arm'
         run: docker run --privileged --rm tonistiigi/binfmt --install amd64
@@ -182,6 +185,7 @@ jobs:
             select: "link_flap and (k8s_lab or min3clos)"
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/docker-registry-mirror
       - name: Free unused tools for Kubernetes labs
         if: runner.environment == 'github-hosted' && (matrix.shard.name == 'baseline-k8s' || matrix.shard.name == 'baseline-llmd')
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift "$RUNNER_TOOL_CACHE/CodeQL"
@@ -255,6 +259,7 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/docker-registry-mirror
       - name: Enable amd64 binfmt (ONOS foreign stage)
         if: matrix.os == 'ubuntu-24.04-arm'
         run: docker run --privileged --rm tonistiigi/binfmt --install amd64
@@ -299,6 +304,7 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/docker-registry-mirror
       - name: Free unused tools on the ephemeral runner
         if: runner.environment == 'github-hosted'
         # Remove preinstalled SDKs and CodeQL that NIKA does not use.

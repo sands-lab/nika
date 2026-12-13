@@ -139,6 +139,7 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.os) }}
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/docker-registry-mirror
       - name: Install host prerequisites
         # Runners ship Docker. Older Azure kernels keep vrf.ko only in
         # linux-modules-extra, which newer runner kernels may not publish.
@@ -283,6 +284,7 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.engine_os) }}
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/docker-registry-mirror
       - uses: astral-sh/setup-uv@v10.1.0
         with:
           version: ${{ env.UV_VERSION }}
@@ -413,6 +415,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      - uses: ./.github/actions/docker-registry-mirror
       - uses: astral-sh/setup-uv@v10.1.0
         with:
           version: ${{ env.UV_VERSION }}
