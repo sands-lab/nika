@@ -21,6 +21,7 @@ from nika.workflows.benchmark.outcomes import (
     COUNTED_OUTCOMES,
     classify_trial_failure,
 )
+from nika.workflows.benchmark.release import DEFAULT_RELEASE_VERSION
 from nika.workflows.benchmark.run import run_benchmark_from_release
 from tests.agent.sandbox_support import (
     sandbox_backend_available,
@@ -424,7 +425,7 @@ class SandboxEngineReleaseTest(_SandboxBenchmark):
         try:
             with pinned_engine_release(tmp_path, monkeypatch) as (_tag, image):
                 run_benchmark_from_release(
-                    release_ref="0.2.0",
+                    release_ref=DEFAULT_RELEASE_VERSION,
                     split="test",
                     agent_type="byo.langgraph",
                     llm_provider=OPENAI_PROVIDER,

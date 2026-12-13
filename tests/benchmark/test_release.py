@@ -89,6 +89,33 @@ def test_revision_helpers_and_selector_defaults_to_latest_patch() -> None:
     assert normalize_version_selector("0.1") == "0.1.0"
 
 
+def test_deprecated_release_loads_but_does_not_run(tmp_path) -> None:
+    """0.2.0 stays readable for leaderboard checks and is refused before deploying."""
+    release = load_release("0.2.0", split="test", read_tasks=None)
+    assert release.case_count == 85
+    with (
+        patch(
+            "nika.workflows.benchmark.run.release_engine",
+            side_effect=AssertionError("deprecated release started an engine"),
+        ),
+        pytest.raises(ReleaseError) as refused,
+    ):
+        run_benchmark_from_release(
+            release_ref="0.2.0",
+            split="test",
+            agent_type="mock",
+            llm_provider=None,
+            model="mock-v1",
+            max_steps=None,
+            result_dir=str(tmp_path / "results"),
+            check_images=False,
+        )
+    message = str(refused.value)
+    assert "--release 0.2.1" in message
+    assert "engine commit 543fcae713ea" in message
+    assert not (tmp_path / "results").exists()
+
+
 def test_timed_release_faults_cover_the_default_trial_budget() -> None:
     """Worker expiry must not invalidate a legitimate long benchmark trial."""
     from nika.problems.registry import get_problem_class

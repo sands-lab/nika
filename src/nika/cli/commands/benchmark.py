@@ -30,6 +30,7 @@ from nika.workflows.benchmark.release import (
     DEFAULT_RELEASE_VERSION,
     ReleaseError,
     benchmark_revision,
+    deprecated_release_advice,
     freeze_split_release,
     is_deprecated_release,
     list_releases,
@@ -148,9 +149,12 @@ def benchmark_releases(
     failures = 0
     for version in versions:
         if is_deprecated_release(version):
+            engine = load_release(version, read_tasks=False).manifest.get("engine")
             typer.secho(
-                f"DEPRECATED {version}: retained for provenance; not runnable. "
-                f"Use --release {DEFAULT_RELEASE_VERSION}.",
+                f"DEPRECATED {version}: not runnable. "
+                + deprecated_release_advice(
+                    version, engine_tag=(engine or {}).get("tag")
+                ),
                 fg=typer.colors.YELLOW,
             )
             continue

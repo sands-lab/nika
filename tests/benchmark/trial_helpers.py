@@ -72,7 +72,7 @@ def pinned_engine_release(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    release_ref: str = "0.2.0",
+    release_ref: str | None = None,
     pinned: bool = False,
 ) -> Iterator[tuple[str, str]]:
     """Copy a release with its pinned engine or one built from committed ``HEAD``.
@@ -85,9 +85,13 @@ def pinned_engine_release(
         image_id,
         resolve_engine_image,
     )
-    from nika.workflows.benchmark.release import RELEASES_DIR, load_release
+    from nika.workflows.benchmark.release import (
+        DEFAULT_RELEASE_VERSION,
+        RELEASES_DIR,
+        load_release,
+    )
 
-    release = load_release(release_ref, read_tasks=False)
+    release = load_release(release_ref or DEFAULT_RELEASE_VERSION, read_tasks=False)
     commit = _git_commit("HEAD")[:12]
     engine = (
         dict(release.manifest["engine"])

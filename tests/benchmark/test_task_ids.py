@@ -117,10 +117,10 @@ class TestSelectTrials:
 
 class TestReleaseTaskIdGate:
     def test_unknown_task_id_fails_before_any_trial(self, tmp_path: Path) -> None:
-        release = load_release("0.2.0", split="test")
+        release = load_release(DEFAULT_RELEASE_VERSION, split="test")
         result_dir = tmp_path / "run"
         with (
-            # The engine lists the tasks; run it in process, not 0.2.0's container.
+            # The engine lists the tasks; run it in process, not the release's container.
             patch(
                 "nika.workflows.benchmark.run.release_engine",
                 lambda *args, **kwargs: nullcontext(),
@@ -130,7 +130,7 @@ class TestReleaseTaskIdGate:
         ):
             with pytest.raises(ValueError, match="Unknown task id"):
                 run_benchmark_from_release(
-                    "0.2.0",
+                    DEFAULT_RELEASE_VERSION,
                     agent_type="mock",
                     llm_provider=None,
                     model="mock-v1",
@@ -148,11 +148,11 @@ class TestReleaseTaskIdGate:
     def test_scoped_run_keeps_full_job_scope(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        release = load_release("0.2.0", split="test")
+        release = load_release(DEFAULT_RELEASE_VERSION, split="test")
         task_id = task_id_for_row(release.cases[0])
         result_dir = tmp_path / "run"
         with (
-            # Run on the in-process engine instead of 0.2.0's engine container.
+            # Run on the in-process engine instead of the release's engine container.
             patch(
                 "nika.workflows.benchmark.run.release_engine",
                 lambda *args, **kwargs: nullcontext(),
@@ -167,7 +167,7 @@ class TestReleaseTaskIdGate:
             ),
         ):
             run_benchmark_from_release(
-                "0.2.0",
+                DEFAULT_RELEASE_VERSION,
                 agent_type="mock",
                 llm_provider=None,
                 model="mock-v1",

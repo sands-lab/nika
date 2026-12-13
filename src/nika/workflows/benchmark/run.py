@@ -130,6 +130,7 @@ from nika.workflows.benchmark.release import (
     load_run_config,
     normalize_split,
     ensure_release_images,
+    reject_deprecated_release,
     release_fields_for_session,
     releases_dir,
     verify_engine,
@@ -2428,6 +2429,7 @@ def run_benchmark_from_release(
     )
     if resolved.split != resolved_split:
         resolved = load_release(release_ref, split=resolved_split, read_tasks=False)
+    reject_deprecated_release(resolved)
     results_root = resolve_results_root(result_dir)
     # Settings need only the manifest: check them before the benchmark engine
     # starts, which can mean building its image.

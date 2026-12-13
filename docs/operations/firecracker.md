@@ -22,7 +22,7 @@ affects only `nika benchmark run`.
 
 ## When to use it
 
-Use Firecracker for working YAML matrices and releases without a [pinned benchmark engine](../development/benchmark-contracts.md#b-lifecycle-protocol). Run a release that pins its engine with `nika.execution.mode: native` and `--release`, on this host or, with `nika.remote.enabled: true`, on a [NIKA Remote lab host](remote.md#run-a-benchmark-release), when its engine meets the requirement in [Trial records](../development/benchmark-contracts.md#trial-records). Release 0.2.0's current pin does not; run 0.2.0 from its own checkout as that section describes.
+Use Firecracker for working YAML matrices and releases without a [pinned benchmark engine](../development/benchmark-contracts.md#b-lifecycle-protocol). Run a release that pins its engine with `nika.execution.mode: native` and `--release`, on this host or, with `nika.remote.enabled: true`, on a [NIKA Remote lab host](remote.md#run-a-benchmark-release), when its engine meets the requirement in [Trial records](../development/benchmark-contracts.md#trial-records). Release 0.2.0's pin does not, so NIKA refuses to run 0.2.0; run 0.2.1, which has the same tasks and scoring, or run 0.2.0 from its own checkout as that section describes.
 
 Passing a release's task file to `--config` runs an ad-hoc matrix with the current checkout's environments. A failure can target a node that exists only in the release's topology, so injection can fail even after the restored environment passes verification.
 

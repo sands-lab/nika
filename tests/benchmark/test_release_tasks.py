@@ -20,7 +20,12 @@ import pytest
 from nika.benchmark_engine.engine import BenchmarkEngine
 from nika.benchmark_engine.protocol import EngineError, TrialRequest
 from nika.benchmark_engine.tasks import resolve_trial
-from nika.workflows.benchmark.release import ReleaseError, list_releases, load_release
+from nika.workflows.benchmark.release import (
+    DEFAULT_RELEASE_VERSION,
+    ReleaseError,
+    list_releases,
+    load_release,
+)
 from nika.workflows.benchmark.run import run_benchmark_from_release
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/benchmark/release_tasks.json"
@@ -100,7 +105,7 @@ def test_frontend_refuses_a_task_list_from_another_split_file(tmp_path) -> None:
     ):
         with pytest.raises(ReleaseError, match="does not match the sha256"):
             run_benchmark_from_release(
-                "0.2.0",
+                DEFAULT_RELEASE_VERSION,
                 agent_type="mock",
                 llm_provider=None,
                 model="mock-v1",

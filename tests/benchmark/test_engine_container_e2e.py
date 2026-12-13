@@ -27,7 +27,11 @@ from nika.benchmark_engine import benchmark_engine
 from nika.benchmark_engine.protocol import TaskInfo
 from nika.runtime.factory import runtime_for_session
 from nika.utils.session_artifacts import flat_trial_record
-from nika.workflows.benchmark.release import load_release, pinned_release_tasks
+from nika.workflows.benchmark.release import (
+    DEFAULT_RELEASE_VERSION,
+    load_release,
+    pinned_release_tasks,
+)
 from nika.workflows.benchmark.run import run_benchmark_from_release
 from nika.workflows.benchmark.trials import is_valid_trial
 from tests.benchmark.trial_helpers import kathara_lab_resources, pinned_engine_release
@@ -44,7 +48,7 @@ TASK = "dc_clos__receiver_resource_c__ha2be5b357067"
 def _engine_cases() -> list:
     selected = os.environ.get("NIKA_CI_ENGINE_TASK_ID", TASK).strip()
     cases = []
-    release_ref = os.environ.get("NIKA_CI_ENGINE_RELEASE", "0.2.0")
+    release_ref = os.environ.get("NIKA_CI_ENGINE_RELEASE", DEFAULT_RELEASE_VERSION)
     splits = [
         s.strip() for s in os.environ.get("NIKA_CI_ENGINE_SPLIT", "test").split(",")
     ]
@@ -195,7 +199,7 @@ def pytest_generate_tests(metafunc):
 def test_pinned_release_runs_on_engine_container(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: str, task: TaskInfo | str
 ) -> None:
-    release_ref = os.environ.get("NIKA_CI_ENGINE_RELEASE", "0.2.0")
+    release_ref = os.environ.get("NIKA_CI_ENGINE_RELEASE", DEFAULT_RELEASE_VERSION)
     pinned = os.environ.get("NIKA_CI_ENGINE_PINNED") == "1"
     with pinned_engine_release(
         tmp_path, monkeypatch, release_ref=release_ref, pinned=pinned

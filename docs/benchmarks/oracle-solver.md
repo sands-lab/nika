@@ -9,7 +9,7 @@ The oracle knows the injected failure and its parameters, so its scores are not 
 Run these commands from the repository root on a lab host prepared by [Installation](../operations/installation.md). The oracle runs in the NIKA process, so it needs neither LLM credentials nor an agent sandbox:
 
 ```shell
-uv run nika benchmark run --release 0.2.0 --split test --agent oracle
+uv run nika benchmark run --release 0.2.1 --split test --agent oracle
 ```
 
 Every solvable fault task scores 1.0 for detection and RCA, and every healthy task scores 1.0 for detection. To run one trial, add `--task-id {task_id}__t01`. To run the oracle on a session where you injected a failure yourself, run `uv run nika agent run --agent oracle`.
@@ -98,7 +98,7 @@ Follow these rules so the playbook proves solvability rather than restating the 
 - Collect evidence only through the agent's MCP tools. Injection parameters and the topology may choose where to look, but not what is observed.
 - Mark as evidence only the observations that tell this failure apart from similar ones in the [fault ontology](root-cause-evaluation.md#submit-a-diagnosis). For example, `dns_service_down` needs no `named` process and no port 53 listener, while `dns_port_blocked` needs `named` running behind a port 53 drop rule.
 - Keep steps read-only. Probe traffic is fine; configuration changes and restarts are not.
-- Cover every backend and device profile the failure runs on. Test the playbook on a real task with `uv run nika benchmark run --release 0.2.0 --split test --agent oracle --task-id {task_id}`, or with `uv run nika agent run --agent oracle` on a session where you injected the failure.
+- Cover every backend and device profile the failure runs on. Test the playbook with `uv run nika agent run --agent oracle` on a session where you deployed the environment and injected the failure; a release lists only its published tasks, so a new failure is not among them. For a task already in a release, `uv run nika benchmark run --release 0.2.1 --split test --agent oracle --task-id {task_id}` also works.
 
 ## Release 0.2.0 results
 

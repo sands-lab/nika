@@ -77,9 +77,11 @@ RELEASES_DIR = BENCHMARK_DIR / "releases"
 JOB_FILENAME = "benchmark_job.json"
 RUN_CONFIG_FILENAME = "run.json"
 
-# Published suites that predate the current scenario/failure identity model.
-# They remain on disk for provenance but are not loadable or runnable.
-DEPRECATED_RELEASES: frozenset[str] = frozenset()
+# Published releases this NIKA no longer runs. Their files stay loadable, so
+# task listings and leaderboard checks of their published runs keep working.
+# The 0.2.0 engine writes the trial's run.json itself; patch 0.2.1 has the same
+# tasks and scoring on an engine that leaves trial records to the frontend.
+DEPRECATED_RELEASES: frozenset[str] = frozenset({"0.2.0"})
 
 SplitName = Literal["dev", "test"]
 VALID_SPLITS: tuple[SplitName, ...] = ("dev", "test")
@@ -222,14 +224,40 @@ def is_deprecated_release(version: str) -> bool:
     return str(version).strip() in DEPRECATED_RELEASES
 
 
-def _reject_deprecated_release(version: str) -> None:
-    if not is_deprecated_release(version):
+def deprecated_release_advice(version: str, *, engine_tag: str | None = None) -> str:
+    """Say what to run instead of deprecated release *version*.
+
+    A later patch of the same benchmark revision has the same tasks and
+    scoring, so it replaces the deprecated release in new runs.
+    """
+    revision = benchmark_revision(version)
+    patches = [
+        other
+        for other in list_releases()
+        if not is_deprecated_release(other)
+        and benchmark_revision(other) == revision
+        and version_sort_key(other) > version_sort_key(version)
+    ]
+    if patches:
+        patch = max(patches, key=version_sort_key)
+        advice = (
+            f"Release {patch} is a later patch of benchmark revision {revision} "
+            f"with the same tasks and scoring: use --release {patch}."
+        )
+    else:
+        advice = f"Use --release {DEFAULT_RELEASE_VERSION}."
+    checkout = f"of its engine commit {engine_tag}" if engine_tag else "of that release"
+    return f"{advice} To reproduce {version} exactly, run it from a NIKA checkout {checkout}."
+
+
+def reject_deprecated_release(release: BenchmarkRelease) -> None:
+    """Refuse to run a deprecated release, before anything is deployed."""
+    if not is_deprecated_release(release.version):
         return
+    engine = release.manifest.get("engine") or {}
     raise ReleaseError(
-        f"Release {version} is deprecated and no longer runnable "
-        f"(legacy scenario/failure ids are not migrated). "
-        f"Use --release {DEFAULT_RELEASE_VERSION} "
-        f"(or --config with a modern case matrix)."
+        f"Release {release.ref} is deprecated, and this NIKA does not run it. "
+        + deprecated_release_advice(release.version, engine_tag=engine.get("tag"))
     )
 
 
@@ -592,7 +620,6 @@ def load_release_from_dir(
         raise ReleaseError(f"Missing RELEASE.yaml in {root}")
     manifest = _load_manifest(manifest_path)
     version = str(manifest.get("version") or root.name)
-    _reject_deprecated_release(version)
     _check_engine_api(manifest, name=version)
     _check_evaluation(manifest, name=version)
     splits_raw = _resolve_splits(manifest)
