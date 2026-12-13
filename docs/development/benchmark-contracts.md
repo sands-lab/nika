@@ -33,6 +33,15 @@ A release's engine lives on its maintenance branch, `release/<version>`. The bra
 
 A manifest may also provide `engine.image`. The frontend uses that image when it exists locally or can be pulled; otherwise it builds from `engine.tag`. An image override does not check the image's commit against the Git reference. Run provenance records the image ID actually used.
 
+When the engine deploys a lab, it prepares the images that environment needs: it builds NIKA's own images from the build definitions at its commit, or reuses matching local builds, and pulls missing upstream images. An engine may also check existing image tags while it lists tasks, so a release preflight can report an image conflict before any environment starts. The frontend does not prepare a pinned release's `images.required`, because the installed NIKA's build definitions can produce different images under the same tags.
+
+To build images that need BuildKit, such as `nika/onos` for `sdn_l3_clos`, the engine image must include Docker's buildx plugin. Release 0.2.0's engine, `543fcae713ea`, does not include it. The engine reuses an existing `nika/onos` only when its build hash matches the engine's build definitions, so before running 0.2.0's `sdn_l3_clos` tasks on a host without such a build, build that image alone from that commit with a Docker CLI that has buildx, on the Docker daemon the engine uses:
+
+```shell
+git worktree add ../nika-0.2.0 543fcae713ea
+(cd ../nika-0.2.0 && uv run python -m nika.net_env.utils.kathara.docker_files.docker_images --force-rebuild nika/onos:0.2.0)
+```
+
 Before deploying trials, the frontend checks the supported API version and compares the manifest's task-file hashes with the hashes the engine reports through `describe` and `list_tasks`. A release run takes its tasks from the engine; the frontend reads the local task files only to warn when they differ from the official release. See [`release.py`](../../src/nika/workflows/benchmark/release.py) for release validation and [`container.py`](../../src/nika/benchmark_engine/container.py) for image resolution.
 
 Optional `evaluation` fields constrain release runs:
