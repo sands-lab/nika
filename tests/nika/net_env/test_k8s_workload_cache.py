@@ -275,7 +275,16 @@ def test_ensure_cached_reports_registry_failure(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-def test_ensure_cached_retries_transient_registry_errors(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "error_message",
+    [
+        "fetching blob: invalid status code from registry 503 (Service Unavailable)",
+        "reading manifest sha256:abc in docker.io/library/python: toomanyrequests: You have reached your unauthenticated pull rate limit.",
+    ],
+)
+def test_ensure_cached_retries_transient_registry_errors(
+    tmp_path: Path, error_message: str
+) -> None:
     image, _ = _image_tar(tmp_path)
     attempts = []
 
@@ -284,10 +293,7 @@ def test_ensure_cached_retries_transient_registry_errors(tmp_path: Path) -> None
             return (tmp_path / "source" / "manifest.json").read_bytes()
         attempts.append(args[0])
         if len(attempts) == 1:
-            raise RuntimeError(
-                "fetching blob: invalid status code from registry 503 "
-                "(Service Unavailable)"
-            )
+            raise RuntimeError(error_message)
         _image_directory(Path(args[-1].removeprefix("dir:")))
 
     with (
@@ -299,6 +305,73 @@ def test_ensure_cached_retries_transient_registry_errors(tmp_path: Path) -> None
     assert attempts == ["copy", "copy"]
     sleep.assert_called_once_with(cache._FETCH_BACKOFF_SEC[0])
     assert cache._tar_is_complete(path, image)
+
+
+@pytest.mark.unit
+def test_render_registries_conf_formats_and_deduplicates_mirrors() -> None:
+    assert cache._render_registries_conf([]) == ""
+    rendered = cache._render_registries_conf(
+        [
+            "https://mirror.gcr.io/",
+            "https://mirror.gcr.io",
+            "http://127.0.0.1:5000/dockerhub/",
+        ]
+    )
+    assert rendered == (
+        "[[registry]]\n"
+        'prefix = "docker.io"\n'
+        'location = "docker.io"\n'
+        "\n"
+        "[[registry.mirror]]\n"
+        'location = "mirror.gcr.io"\n'
+        "\n"
+        "[[registry.mirror]]\n"
+        'location = "127.0.0.1:5000/dockerhub"\n'
+        "insecure = true\n"
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("mirrors", "expect_mount"),
+    [
+        (["https://mirror.gcr.io/"], True),
+        ([], False),
+        (None, False),
+    ],
+)
+def test_skopeo_mounts_docker_daemon_mirrors_when_configured(
+    tmp_path: Path, mirrors: list[str] | None, expect_mount: bool
+) -> None:
+    client = MagicMock()
+    client.info.return_value = {"RegistryConfig": {"Mirrors": mirrors}}
+    container = MagicMock()
+    container.wait.return_value = {"StatusCode": 0}
+    container.logs.return_value = b"{}"
+    client.containers.create.return_value = container
+
+    with (
+        patch.object(cache, "_get_client", return_value=client),
+        patch.object(cache, "_registry_auth", return_value={}),
+    ):
+        out = cache._skopeo(
+            "inspect", "--raw", "docker://python@sha256:0", mount=tmp_path, timeout=30
+        )
+
+    assert out == b"{}"
+    volumes = client.containers.create.call_args.kwargs["volumes"]
+    registries_file = tmp_path / "registries.conf"
+    if expect_mount:
+        assert volumes[str(registries_file)] == {
+            "bind": cache._SKOPEO_MIRROR_CONF_PATH,
+            "mode": "ro",
+        }
+        assert 'location = "mirror.gcr.io"' in registries_file.read_text(
+            encoding="utf-8"
+        )
+    else:
+        assert str(registries_file) not in volumes
+        assert not registries_file.exists()
 
 
 @pytest.mark.unit

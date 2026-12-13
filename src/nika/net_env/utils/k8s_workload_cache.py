@@ -12,8 +12,10 @@ import sys
 import tarfile
 import tempfile
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import docker.errors
 import requests
@@ -55,11 +57,12 @@ SKOPEO_IMAGE = nika_image("skopeo")
 # retries. Retry the whole fetch on these transient errors with backoff.
 _TRANSIENT_REGISTRY_ERROR = re.compile(
     r"status code from registry (5\d\d|429)|unexpected HTTP status: (5\d\d|429)"
-    r"|too many requests|connection reset|i/o timeout"
+    r"|too\s*many\s*requests|connection reset|i/o timeout|Client\.Timeout"
     r"|TLS handshake timeout|unexpected EOF|context deadline exceeded",
     re.IGNORECASE,
 )
 _FETCH_BACKOFF_SEC = (30, 60, 120)
+_SKOPEO_MIRROR_CONF_PATH = "/etc/containers/registries.conf.d/99-nika-mirror.conf"
 
 _PROXY_ENV_KEYS = (
     "HTTP_PROXY",
@@ -280,16 +283,74 @@ def _registry_auth() -> dict:
     }
 
 
+def _docker_registry_mirrors() -> tuple[str, ...]:
+    """Return Docker Hub pull-through mirrors configured on the host daemon."""
+    try:
+        info = _get_client().info()
+    except docker.errors.DockerException:
+        return ()
+    registry_config = info.get("RegistryConfig") if isinstance(info, dict) else None
+    if not isinstance(registry_config, dict):
+        return ()
+    raw = registry_config.get("Mirrors")
+    if not isinstance(raw, list):
+        return ()
+    return tuple(
+        mirror.strip() for mirror in raw if isinstance(mirror, str) and mirror.strip()
+    )
+
+
+def _render_registries_conf(mirrors: Iterable[str]) -> str:
+    """Render a containers-registries.conf(5) snippet for docker.io mirrors."""
+    entries: list[tuple[str, bool]] = []
+    seen: set[tuple[str, bool]] = set()
+    for raw in mirrors:
+        text = raw.strip()
+        if not text:
+            continue
+        parsed = urlsplit(text if "://" in text else f"https://{text}")
+        if not parsed.netloc:
+            continue
+        location = f"{parsed.netloc}{parsed.path.rstrip('/')}"
+        entry = (location, parsed.scheme.lower() == "http")
+        if entry not in seen:
+            seen.add(entry)
+            entries.append(entry)
+    if not entries:
+        return ""
+    lines = [
+        "[[registry]]",
+        'prefix = "docker.io"',
+        'location = "docker.io"',
+    ]
+    for location, insecure in entries:
+        lines.extend(["", "[[registry.mirror]]", f"location = {json.dumps(location)}"])
+        if insecure:
+            lines.append("insecure = true")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def _skopeo(*args: str, mount: Path, timeout: float) -> bytes:
     """Run skopeo from ``nika/skopeo`` as the host user, sharing ``mount``.
 
-    Host networking, proxy settings, and inline ``docker login`` credentials
-    match a host-installed skopeo.
+    Host networking, proxy settings, Docker daemon registry mirrors, and
+    inline ``docker login`` credentials match a host-installed skopeo.
     """
     environment = {"TMPDIR": str(mount)}
     environment.update(
         {key: os.environ[key] for key in _PROXY_ENV_KEYS if key in os.environ}
     )
+    volumes = {str(mount): {"bind": str(mount), "mode": "rw"}}
+    mirror_conf = _render_registries_conf(_docker_registry_mirrors())
+    if mirror_conf:
+        registries_file = mount / "registries.conf"
+        registries_file.write_text(mirror_conf, encoding="utf-8")
+        registries_file.chmod(0o644)
+        volumes[str(registries_file)] = {
+            "bind": _SKOPEO_MIRROR_CONF_PATH,
+            "mode": "ro",
+        }
     auths = _registry_auth()
     if auths:
         auth_file = mount / "auth.json"
@@ -303,7 +364,7 @@ def _skopeo(*args: str, mount: Path, timeout: float) -> bytes:
             user=f"{os.getuid()}:{os.getgid()}",
             network_mode="host",
             environment=environment,
-            volumes={str(mount): {"bind": str(mount), "mode": "rw"}},
+            volumes=volumes,
         )
     except docker.errors.DockerException as exc:
         raise RuntimeError(f"could not create the skopeo container: {exc}") from exc
