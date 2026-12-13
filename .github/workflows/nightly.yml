@@ -165,7 +165,12 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
         shard:
           - name: baseline
-            select: "not link_flap"
+            select: "not link_flap and not (k8s_lab or llmd_lab)"
+          # Kubernetes workloads get fresh runners and separate image caches.
+          - name: baseline-k8s
+            select: "not link_flap and k8s_lab"
+          - name: baseline-llmd
+            select: "not link_flap and llmd_lab"
           - name: routing-flap
             select: >-
               link_flap and (simple_bgp or dc_clos or campus_lan or
@@ -177,6 +182,9 @@ jobs:
             select: "link_flap and (k8s_lab or min3clos)"
     steps:
       - uses: actions/checkout@v5
+      - name: Free unused tools for Kubernetes labs
+        if: runner.environment == 'github-hosted' && (matrix.shard.name == 'baseline-k8s' || matrix.shard.name == 'baseline-llmd')
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift "$RUNNER_TOOL_CACHE/CodeQL"
       - name: Enable amd64 binfmt (ONOS foreign stage)
         if: matrix.os == 'ubuntu-24.04-arm'
         run: docker run --privileged --rm tonistiigi/binfmt --install amd64
@@ -216,9 +224,26 @@ jobs:
       - name: Failure inject + artifact verify (${{ matrix.shard.name }})
         env:
           PYTEST_SELECT: ${{ matrix.shard.select }}
-        run: >-
-          uv run pytest tests/nika/problems/test_failure_e2e.py
-          -q -ra -k "$PYTEST_SELECT"
+          PYTHONUNBUFFERED: "1"
+        run: |
+          docker_root=$(docker info --format '{{.DockerRootDir}}')
+          (
+            trap 'kill "${sleep_pid:-}" 2>/dev/null || true; exit 0' TERM
+            while true; do
+              printf '\nRunner resources at %s\n' "$(date -u +%FT%TZ)"
+              uptime
+              free -m
+              df -h "$GITHUB_WORKSPACE" "$docker_root"
+              timeout 5 docker info --format 'Docker: {{.ContainersRunning}} running / {{.Containers}} total containers, {{.Images}} images' || true
+              sleep 60 &
+              sleep_pid=$!
+              wait "$sleep_pid"
+            done
+          ) &
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" || true' EXIT
+          uv run pytest tests/nika/problems/test_failure_e2e.py \
+            -v -ra --durations=15 -k "$PYTEST_SELECT"
 
   isp-integration:
     name: ISP integration (${{ matrix.os }})
