@@ -33,7 +33,7 @@ def engine_variant(
             "split": split,
             "images": images,
         },
-        "memory_mib": vm_memory_mib(size),
+        "memory_mib": vm_memory_mib(size, pinned_engine=True),
         "cpus": vm_cpus(size),
     }
 

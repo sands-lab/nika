@@ -167,9 +167,13 @@ in the lab takes 7–9 s while several copies restore at once.
 
 ### VM size
 
-For runs without an engine pin, each VM gets `vm_cpus` vCPUs (default 4) and `vm_memory` (default 4 GiB), which fits most Kathara labs. A variant whose routers run a router platform (`device_profile` SR Linux, SONiC, IOS XR or RouterOS) is sized from what it deploys. Memory is 1 GiB for the guest, the platform's memory per router (SONiC 256 MiB, RouterOS 1 GiB, SR Linux 1.5 GiB, IOS XR 3 GiB) and 64 MiB per other node, rounded up to whole GiB. Those per-router figures are the sizing budget; [scenario startup performance](../benchmarks/scenario_perf.md#sonic-containerlab) records measured Containerlab memory. vCPUs are 1 for the guest plus the platform's CPU per router (SONiC 250 millicores; SR Linux, RouterOS and IOS XR 1 vCPU), rounded up, and not below the default `vm_cpus`. `isp_pdh` gets 4 vCPUs and 5 GiB on SONiC, and 12 vCPUs and 19 GiB on SR Linux.
+For runs without an engine pin, NIKA reserves 2 GiB for guest services. It adds the platform budget for each router and 64 MiB for each node without a platform budget. Kathará controllers and telemetry infrastructure receive their declared budgets when those are larger. If deployment checks available memory, NIKA allocates at least the deployment estimate plus the guest reserve.
 
-Other large labs get 8 GiB by default: `dc_clos`, `k8s_lab`, `llmd_lab`, `min3clos` and Cisco XRd (`iosxr_simple_bgp`). That 8 GiB is also a floor when a named router platform would otherwise size the VM smaller, so min3clos stays at 8 GiB on SONiC and SR Linux. `isp_pdh`, `isp_di-yuan` and `isp_dfn-gwin` get 12 vCPUs when they have no router platform. `dc_clos` size l uses about 4.2 GiB in the guest. An image build warns when a lab leaves less than a quarter of its VM memory free; raise `vm_memory_overrides` for that environment, or for one variant with `<scenario>@<device_profile>`:
+NIKA rounds the total up to whole GiB and enforces the environment's memory minimum. If the environment has no minimum and the routers have no platform budget, `vm_memory` sets the minimum.
+
+For example, `isp_pdh` without telemetry needs 6 GiB on SONiC and 20 GiB on SR Linux. The corresponding CPU budgets are 4 and 12 vCPUs. For profiles with a per-router CPU budget, NIKA adds one guest vCPU to the router total and rounds up to at least `vm_cpus`. Other environments use their built-in vCPU count or fall back to `vm_cpus`. See [scenario startup performance](../benchmarks/scenario_perf.md#sonic-containerlab) for measured Containerlab memory.
+
+NIKA warns when a build leaves less than a quarter of the VM memory free. To increase memory, raise `vm_memory_overrides` for that environment, or for one variant with `<scenario>@<device_profile>`. This example raises the SONiC allocation for `isp_pdh` without telemetry from 6 to 8 GiB.
 
 ```yaml
 nika:
@@ -177,7 +181,7 @@ nika:
     firecracker:
       vm_memory_overrides:
         k8s_lab: 12GiB
-        isp_pdh@sonic: 6GiB
+        isp_pdh@sonic: 8GiB
 ```
 
 Use `vm_cpus_overrides` the same way for vCPUs (`isp_pdh: 16` or `isp_pdh@sonic: 6`). Both override maps take precedence over the sizes above. Few vCPUs per VM keep one copy's bursts (verification, injection, the agent's commands) from starving the copies next to it.
@@ -188,9 +192,9 @@ Case images work only with the in-process engine. A pinned engine deploys the ne
 
 Restoring a deployed lab still leaves verification and failure injection before the agent starts. Before release 0.2.0 pinned its engine, injection took 50–110 s for several `dc_clos`, `enterprise_branch`, `campus_lan`, `k8s_lab` and `llmd_lab` tasks. Verifying `isp_pdh` (SR Linux) took tens of seconds per trial.
 
-To skip that when you run the same tasks repeatedly, such as several agents or
-models on one release, keep each task's VM right after injection as a *case
-image*:
+To avoid repeating injection for an unscheduled task with one failure, save the VM after injection as a *case image*. The failure must have a supported symptom check. NIKA must also capture a healthy baseline for that check before injection. If either requirement is missing, the build fails. Set `case_images: false` to run the affected tasks from the healthy lab image.
+
+To enable case images, use the following setting in `config/nika.yaml`.
 
 ```yaml
 nika:
@@ -199,27 +203,9 @@ nika:
       case_images: true
 ```
 
-Every trial of the task then restores its case image, and the agent starts 1–8 s
-after the trial begins. A case image stores only the memory pages that changed
-since the lab image, compressed, plus the disk blocks that changed: median
-32 MiB, up to 180 MiB, and 3.5 GiB for the 0.2.0 Test split before it pinned its engine. Building one
-takes a restore, the injection and a snapshot, about a minute for most tasks.
-[Per environment](#per-environment) lists the build time, disk and break-even
-point.
+Each trial of a task with a case image resumes from the saved injected state, so time-dependent failures such as flapping continue from the snapshot. Healthy tasks, scheduled tasks and tasks with multiple failures use the lab image.
 
-Case images change how trials start:
-
-* All trials of a task start from the same injected state instead of injecting
-  the failure again. Failures that evolve over time (traffic floods, resource
-  contention, flapping) continue from the moment of injection.
-* A trial checks that the injected failure is still present instead of
-  repeating the startup verification, and fails if it is not.
-* Healthy tasks restore the lab image as before.
-
-The restore times above assume the lab image's memory is in the page cache,
-which is usual because trials of one environment variant run together. The first
-restore of a variant reads that memory from disk: 10–40 s for most labs and
-about 100 s for `isp_pdh` (15 GiB).
+A case image stores the compressed memory changes and the disk blocks that changed since the lab image. Before release 0.2.0 pinned its engine, case images used a median of 32 MiB per task and 3.5 GiB for the Test split. The first restore may read the lab image from disk. Later trials can use the host page cache. See [per-environment measurements](#per-environment) for build times, storage and break-even points.
 
 ## What changes in a trial
 
@@ -233,7 +219,8 @@ For a working matrix or release **without an engine pin**, the following changes
   * `env_stop` records that the lab was discarded with its VM copy;
     `failures_ended` and `session_cleared` come from the VM.
 * Restored environment images resume transient protocols before failure injection. In `enterprise_branch`, Linux WireGuard edges retain their peers and running configuration while renegotiating session keys. Linux invalidates old sending keys when the VM generation changes. NIKA briefly suppresses handshake initiations at one end of each tunnel to prevent simultaneous retries from colliding, then removes its temporary rules. RouterOS peers keep their restored state, and NIKA records unsupported recovery in the environment logs.
-* Environments with protocol recovery pass full environment verification; other environments use the configured [`nika.runtime_validation.depth`](configuration.md#runtime-validation). Set `verify_after_restore: false` to skip verification. Protocol recovery still runs. [Case images](#case-images-optional) preserve their injected state, run protocol recovery, then check that the injected failure remains. They skip healthy-environment verification.
+* When verifying a healthy lab image, NIKA runs full checks after protocol recovery. Otherwise it uses the configured [verification depth](configuration.md#runtime-validation). If the task requests PingMesh, NIKA waits for a fresh scrape and checks for anomalies. A trial can start with unverified latency when the probes lack enough history. Set `verify_after_restore: false` to skip healthy lab image verification, including the PingMesh check. Protocol recovery still runs.
+* After restoring a [case image](#case-images-optional), NIKA checks both the injected failure and its observable symptom against the saved baseline. Both checks must pass before the agent starts. Verification can take up to ten minutes, but the trial’s `--case-timeout` can end it sooner.
 * Lab-host events in `nika.jsonl` and `messages.jsonl` carry
   `"origin": "remote"` and stream to the host about once a second.
 * Teardown discards the VM copy instead of undeploying the lab.
@@ -241,12 +228,21 @@ For a working matrix or release **without an engine pin**, the following changes
   Copies that a crashed run left behind are deleted when the same results
   directory runs again, or by `nika firecracker clean`.
 
+### Forwarding state
+
+To check whether restoring a deployed network changes IPv4 routes or next hops, set `NIKA_FIRECRACKER_VERIFY_FIB=1` for a working matrix or a release without an engine pin. For example, run
+
+```shell
+NIKA_FIRECRACKER_VERIFY_FIB=1 nika benchmark run --config benchmark/working/cases.yaml
+```
+
+The check selects separate lab and case images, so the first run may rebuild them. Pinned engines deploy the network after restore and skip this check.
+
+NIKA compares each supported router's Linux forwarding information base (FIB) with the routes and next hops saved for that image. It checks FRR and SONiC routers without sending traffic. A mismatch stops the trial and names the affected routers in the error and the `lab_image_restore` event. If the environment has no supported routers, NIKA records `unsupported`.
+
 ### Clock
 
-Before exposing a restored environment, NIKA aligns its UTC clock with the
-restore host. Guest uptime and monotonic protocol timers continue from the saved
-state. `run.json` records any clock difference between the agent and lab hosts
-as `remote_clock_offset_sec`.
+The guest resumes its saved UTC clock, uptime and protocol timers. Advancing the clock to host time can make a running service's PID file appear older than boot and prevent a restart. `run.json` records the difference between the agent and lab clocks as `remote_clock_offset_sec`.
 
 * Agent timing metrics use host timestamps only.
 * `nika inspect` shifts lab-host rows onto the host clock, so the timeline stays
@@ -276,14 +272,14 @@ nika:
 
 Lab images are keyed by:
 
-* environment variant;
+* environment variant, including the [telemetry](network-scenarios.md#telemetry) the task requests. Tasks that list the same telemetry in different orders share an image when their other deployment parameters match.
 * code that runs in the VM: `src/` and `pyproject.toml`, without host-only code
   (agents and their sandboxes, LLM clients, evaluation, `nika inspect`, the
   TUI and NIKA's Firecracker host code), so changing an agent keeps the lab images;
 * the host's lab deploy settings (`nika.lab`, `runtime_validation`,
   `static_validation`, `k8s`), which the image deploy uses;
 * base image;
-* VM size and huge-page setting;
+* VM size, huge-page setting and [forwarding state verification](#forwarding-state).
 * Firecracker binary, since a lab image restores only with the binary that saved
   it.
 
