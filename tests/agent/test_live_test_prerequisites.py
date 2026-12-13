@@ -49,6 +49,9 @@ def test_live_credentials_match_provider(
         monkeypatch.setenv(key, value)
     monkeypatch.setattr("nika.agents.sandbox.subscription.CODEX_LOGIN_HOME", tmp_path)
     monkeypatch.setattr(
+        "nika.agents.sandbox.subscription._LEGACY_CODEX_LOGIN_HOME", tmp_path / "old"
+    )
+    monkeypatch.setattr(
         "tests.agent.sandbox_support.resolve_sandbox_config",
         lambda: SimpleNamespace(env_file=tmp_path / ".env"),
     )
@@ -60,6 +63,9 @@ def test_live_credentials_use_the_host_login(
 ) -> None:
     """Every runtime uses NIKA's host login; the custom provider needs its endpoint."""
     monkeypatch.setattr("nika.agents.sandbox.subscription.CODEX_LOGIN_HOME", tmp_path)
+    monkeypatch.setattr(
+        "nika.agents.sandbox.subscription._LEGACY_CODEX_LOGIN_HOME", tmp_path / "old"
+    )
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("NIKA_TEST_CUSTOM_BASE_URL", raising=False)
     for backend in ("sbx", "e2b"):

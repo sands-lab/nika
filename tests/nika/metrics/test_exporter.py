@@ -186,7 +186,7 @@ def test_remote_write_pushes_only_nika_series_with_token_file(
     from nika.run_config.schema import RunConfig
 
     request.addfinalizer(reset_run_config)
-    monkeypatch.setattr(stack, "PROMETHEUS_DIR", tmp_path / "prometheus")
+    monkeypatch.setattr(stack, "metrics_home", lambda: tmp_path)
     set_run_config(
         RunConfig.model_validate(
             {
@@ -232,7 +232,7 @@ def test_remote_write_is_off_unless_enabled(
     from nika.run_config.schema import RunConfig
 
     request.addfinalizer(reset_run_config)
-    monkeypatch.setattr(stack, "PROMETHEUS_DIR", tmp_path / "prometheus")
+    monkeypatch.setattr(stack, "metrics_home", lambda: tmp_path)
     monkeypatch.delenv(stack.REMOTE_WRITE_TOKEN_ENV, raising=False)
     remote = {"url": "https://example.test/api/prom/push", "username": "123"}
     set_run_config(
@@ -266,3 +266,25 @@ def test_restarted_run_in_the_same_directory_owns_its_sessions(
     samples = _samples(SessionCollector(store, runs_dir=runs_dir))
 
     assert samples["nika_session_info"][0][0]["run_id"] == "new"
+
+
+def test_stack_state_follows_the_running_prometheus_mount(tmp_path: Path) -> None:
+    from nika.config import RUNTIME_DIR
+    from nika.metrics import stack
+
+    mounts = [
+        {"Destination": "/prometheus", "Source": "/var/lib/docker/volumes/x"},
+        {"Destination": "/etc/prometheus/targets", "Source": str(tmp_path / "targets")},
+    ]
+    assert stack._stack_home(mounts) == tmp_path
+    assert stack._stack_home(mounts[:1]) is None
+
+    stack.metrics_home.cache_clear()
+    try:
+        with patch(
+            "nika.runtime.shared.containers.docker_client",
+            side_effect=RuntimeError("no Docker"),
+        ):
+            assert stack.metrics_home() == RUNTIME_DIR / "metrics"
+    finally:
+        stack.metrics_home.cache_clear()

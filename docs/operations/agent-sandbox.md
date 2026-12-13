@@ -133,12 +133,15 @@ Subscriptions work with Codex and Claude agents only. OpenCode, DeepSeek Harness
   CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN
   ```
 
-- **ChatGPT / Codex subscription:** sign in to Codex with a Codex home reserved for NIKA. NIKA refreshes this login when it expires, so keeping it separate from `~/.codex` means a refresh never signs out your own Codex. Over SSH, prepare [callback port forwarding](#oauth-callback-opens-localhost-over-ssh) first:
+- **ChatGPT / Codex subscription:** install the Codex CLI on the NIKA host, then sign in with a Codex home reserved for NIKA, `runtime/codex` in the [state directory](configuration.md#state-directory). NIKA refreshes this login when it expires, so keeping it separate from `~/.codex` means a refresh never signs out your own Codex. Over SSH, prepare [callback port forwarding](#oauth-callback-opens-localhost-over-ssh) first. From the root of the main NIKA checkout, run the commands below. If you set `NIKA_STATE_DIR` in `.env`, export the same value in this shell first.
 
   ```bash
-  mkdir -p ~/.local/state/nika/codex
-  CODEX_HOME=~/.local/state/nika/codex codex login
+  codex_home="${NIKA_STATE_DIR:-$PWD}/runtime/codex"
+  mkdir -p "$codex_home"
+  CODEX_HOME="$codex_home" codex login
   ```
+
+  A login that earlier NIKA versions made in `~/.local/state/nika/codex` keeps working until you sign in again here.
 
 Use provider `anthropic` or `openai` with a model available to your subscription. The logins work on every runtime. If a login stops working, sign in again with the same command.
 

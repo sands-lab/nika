@@ -63,6 +63,7 @@ from nika.agents.sandbox.wheels import (
     venv_install_commands,
 )
 from nika.agents.sandbox.workspace import write_workspace_bytes
+from nika.config import RUNTIME_DIR
 from nika.utils.logger import elapsed_ms, log_event
 
 logger = logging.getLogger(__name__)
@@ -517,8 +518,7 @@ class E2bBackend(SandboxBackend):
         )
         opts = _connection_opts(self.config)
         api = get_api_client(ConnectionConfig(**opts)).get_httpx_client()
-        lock = Path.home() / ".local/state/nika/locks" / f"e2b-template-{name}.lock"
-        with host_file_lock(lock):
+        with host_file_lock(RUNTIME_DIR / "locks" / f"e2b-template-{name}.lock"):
             try:
                 entry = _template_entry(api, name)
             except httpx.RequestError as exc:

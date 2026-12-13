@@ -41,6 +41,7 @@ from nika.agents.endpoint_probe import (
 )
 from nika.cli.prompts import choose
 from nika.cli.utils import env_id_from_lab
+from nika.config import RUNTIME_DIR
 from nika.run_config.loader import ENV_RUN_CONFIG, resolve_run_config_path
 from nika.tui import art
 from nika.tui.data import (
@@ -1532,7 +1533,7 @@ def _credential_hint(provider: str) -> str:
 
 def _history() -> Any:
     try:
-        path = Path.home() / ".cache" / "nika" / "tui_history"
+        path = RUNTIME_DIR / "tui_history"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch(exist_ok=True)
         return FileHistory(str(path))
