@@ -54,7 +54,10 @@ def _abilene_nodes() -> frozenset[str]:
     routers = sorted(str(n["device"]) for n in isp_plan.inventory["nodes"])
     # Edge stubs are always attached for ISP Kathara labs.
     stubs = [f"pc_{r}" for r in routers]
-    return frozenset(routers + stubs)
+    # Plain eBGP plans also declare the customer site that max-prefix strands.
+    bgp = compile_bgp_plan(isp_plan, "ebgp")
+    assert bgp is not None and bgp.customer_site is not None
+    return frozenset([*routers, *stubs, bgp.customer_site.host_name])
 
 
 def _diagnosis_tool_names(messages: list[dict]) -> list[str]:
