@@ -12,9 +12,26 @@ The **frontend** is the NIKA CLI and its agent orchestration code. The **benchma
 | Frontend | Select tasks, schedule trials, launch agent sandboxes, enforce agent budgets, record provenance, evaluate validity, write trial metrics, and package results |
 | Benchmark engine | Read the release's task files and compute task IDs, deploy and close environments, inject and check failures, provide task descriptions and MCP gateways, validate submissions, and compute scores |
 
-The frontend also maps unstructured diagnosis reports through [`ReportMapper`](../../src/nika/evaluator/report_mapper.py), which owns the mapping prompt, the model client, and the submission traces. The engine's task tool validates and records the resulting answer. Moving the mapper into the release's engine remains follow-up work under [#292](https://github.com/sands-lab/nika/issues/292).
-
 A manifest with an `engine` block selects a separate engine container. A manifest without one uses the current NIKA's engine in process. Ad-hoc task matrices also use the in-process engine. An emulation backend, such as Kathará or Containerlab, runs the engine's environments; it is distinct from the benchmark engine.
+
+The four contracts below connect these components:
+
+```mermaid
+flowchart LR
+    accTitle: The four benchmark release contracts
+    accDescr: The release manifest (A) tells the frontend which engine to run and the evaluation policy. The frontend drives the engine through the lifecycle protocol (B) and receives tasks, task descriptions and scores. The agent reaches the engine's MCP gateway through the agent interface (C); the frontend switches the gateway to submission, receives the submission context, passes it to the agent in structured mode, and submits the mapped answer itself in unstructured mode. Both the frontend and the engine write trial results (D).
+    Manifest["A. Release manifest"] -->|Engine pin, task-file hashes,<br/>evaluation policy| Frontend["Frontend"]
+    Frontend -->|B. Lifecycle requests| Engine["Benchmark engine"]
+    Engine -->|Tasks, task descriptions, scores| Frontend
+    Frontend -->|Task description; submission<br/>context in structured mode| Agent["Agent"]
+    Agent -->|Diagnosis report| Frontend
+    Agent -->|C. MCP tool calls| Gateway["Engine's MCP gateway"]
+    Frontend -->|Submission phase,<br/>unstructured submit| Gateway
+    Gateway -->|Submission context| Frontend
+    Engine -->|Serves| Gateway
+    Frontend -->|Trial run.json, agent traces,<br/>eval_metrics.json| Results["D. Trial results"]
+    Engine -->|Ground truth, submission,<br/>tool calls, fault presence| Results
+```
 
 ## A. Release manifest
 
@@ -227,7 +244,20 @@ See [Remote execution](../operations/remote.md) and [Firecracker execution](../o
 
 The agent interface consists of the task description, MCP tools and their schemas, phase rules, diagnosis access policy, tool output limits, answer format, resource and fault catalogs, and telemetry. The release's engine serves its gateway and tools, so changes to the current frontend do not replace a pinned engine's tool implementations.
 
-During diagnosis, agents use the permitted network tools. During submission, the gateway allows only the task server, whose `submit` tool validates and records `{is_anomaly, root_causes}`. The frontend controls the phase transition and freezes the diagnosis report. In unstructured mode, the frontend's report mapper produces the answer from that report and the frozen catalogs.
+During diagnosis, agents use the permitted network tools. When the agent returns its final diagnosis report, the frontend sends [one request](../../src/nika/agents/mcp_config.py) to the trial's gateway at the `gateway_url` that `agent_endpoints` returned. The phase token comes from the same reply, and the frontend keeps it from the agent, so the agent cannot reach the submission catalogs during diagnosis:
+
+```http
+POST /gateway/sessions/<agent session ID>/phase
+X-Session-Id: <agent session ID>
+NIKA-Phase-Token: <phase token>
+Content-Type: application/json
+
+{"phase": "submission", "diagnosis_report": "<final report>"}
+```
+
+The [gateway](../../src/nika/mcp/gateway/app.py) freezes the report, switches to submission so that only the task server is available, and returns `submission_context`: the frozen `diagnosis_report`, the `fault_ontology`, and the `resources` catalog. A request without a matching session header or a valid phase token gets HTTP 403. The task server's `submit` tool validates and records `{is_anomaly, root_causes}`.
+
+In structured mode, the frontend passes the submission context to the agent, and the agent calls `submit`. In unstructured mode, the frontend's [`ReportMapper`](../../src/nika/evaluator/report_mapper.py) maps the report to an answer and calls `submit` itself. The mapper belongs to the frontend, not to the release: it owns the mapping prompt, the model client, and the submission traces.
 
 The tool output limit belongs to the release, because its engine serves the gateway. The current engine limits tool result text to 10,000 characters, with truncation notes and elision markers added outside the limit. See [Tool output limit](../agents/mcp-servers.md#tool-output-limit) for the retained text and list-item rules.
 
