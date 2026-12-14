@@ -1,0 +1,47 @@
+name: Dev Nightly status
+
+# Reports the Nightly and CI runs that main's scheduled Nightly starts on dev,
+# whose failures notify nobody because github-actions[bot] starts them. A failed
+# first attempt has its failed jobs rerun once; after that, one issue lists the
+# failed jobs of the latest finished runs and closes when both workflows pass.
+# A passing dev Nightly also reruns the Nightly gate in ci-ok for pull requests
+# into main on the same commit. workflow_run and schedule workflows run from
+# main only; dev keeps an identical copy so the two branches merge cleanly.
+# The schedule repeats the check in case a workflow_run event is not delivered.
+on:
+  workflow_run:
+    workflows: [Nightly, CI]
+    types: [completed]
+  schedule:
+    - cron: "40 */2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  reconcile:
+    name: update the dev Nightly status issue
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.head_branch == 'dev' &&
+      github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Each run derives the state from scratch, so a dropped pending run loses nothing.
+    concurrency:
+      group: dev-nightly-status
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Retry, then open, update, or close the status issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/dev_nightly.py reconcile

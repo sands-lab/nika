@@ -192,11 +192,25 @@ Merges into `dev` start no CI run, because the pull request already ran its sele
 gh workflow run ci.yml --repo sands-lab/nika --ref dev
 ```
 
+The runs that the scheduled Nightly starts on `dev` send no notification when they fail, because `github-actions[bot]` starts them. The [Dev Nightly status](../../.github/workflows/dev-nightly-status.yml) workflow reports failed Nightly and CI runs dispatched on `dev`, both the scheduled ones and those contributors start. When the first attempt of the latest run fails or times out, it tries to rerun the failed jobs once and reports the run only if the rerun also fails or cannot start, so a single flaky job raises no report. Other failures, such as a run cancelled after a job failed, are reported without a retry. A reported failure opens a `bug` issue, or updates the open one, listing the failed jobs with links, the `dev` commit, and whether each job also failed in the previous run. The workflow comments on the issue when a workflow fails again or passes, and closes the issue once the latest Nightly and CI runs on `dev` both pass. Watch the repository's issues to receive these reports.
+
 When `dev` lacks commits from `main`, the [Sync main into dev](../../.github/workflows/sync-main-to-dev.yml) workflow opens or updates a pull request from `main` into `dev` after each push to `main`. That pull request selects no CI jobs and no documentation review, because the push to `main` starts its own full CI run and eligible documentation changes were reviewed on the pull requests that brought them into `main`; check that push's CI run on `main` for the result.
 
 Unit and contract tests, failure checks, published-engine checks, and the SDN engine run on amd64 only. For why the SDN engine stays on amd64, see the [maintainer decision](https://github.com/sands-lab/nika/issues/309#issuecomment-6624618475). A pull request that changes dependencies, `ci.yml`, or another path that selects every standard job also requests these `link_down` checks; changed tasks come first under the planner's check limit, so the run summary shows which were scheduled.
 
 `ci-ok` passes when every job passed or was skipped; make it the required check instead of individual jobs. Light startup deploys each environment at size `s` and waits for startup verification at the configured `nika.runtime_validation.depth`, which defaults to `light`. Failure checks and light startups use published pool environments, not test-only fixtures.
+
+For a pull request into `main`, `ci-ok` also requires that the latest finished Nightly on the pull request's head commit passed, so `dev` reaches `main` only in a state that Nightly has checked. A Nightly cancelled before any job failed does not count. Pull requests that change only `.github/` are exempt, so a broken workflow on `main` can be fixed there without the Nightly it breaks. The `ci-ok` run summary names the Nightly run it used, a matching run that is still in progress, or the command to start one.
+
+To start Nightly, you need write access to `sands-lab/nika` and a branch in that repository that points at the head commit; for a pull request from `dev`, that branch is `dev`:
+
+```shell
+gh workflow run nightly.yml --repo sands-lab/nika --ref <branch>
+```
+
+For a pull request from a fork, a maintainer can push the same commit to a branch in `sands-lab/nika` and start Nightly there.
+
+When `ci-ok` failed only at the Nightly requirement, the Dev Nightly status workflow reruns it once the latest Nightly on `dev` passes on the same commit. Fix and rerun any other failed CI jobs yourself. If `ci-ok` is still failed after a Nightly passed on the head commit and the other CI jobs passed or were skipped, rerun the failed `ci-ok` job yourself.
 
 ### Maintain self-hosted review runners
 

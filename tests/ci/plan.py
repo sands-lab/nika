@@ -162,6 +162,10 @@ def _classify_path(plan: Plan, path: str) -> None:  # noqa: C901 - one rule tabl
     if p.startswith(("tests/support/", "config/")):
         plan.full(f"`{p}`")
         return
+    if p.startswith(".github/scripts/"):
+        # Workflow helper scripts have unit tests under tests/ci/.
+        plan.unit = True
+        return
     if p in {"scripts/install.sh", ".env.example"}:
         plan.install = plan.arm64 = True
         return
