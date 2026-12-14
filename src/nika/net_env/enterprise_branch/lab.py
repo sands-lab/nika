@@ -374,9 +374,18 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
         self._write_isp_configs()
         self._write_host_configs()
 
-        from nika.net_env.synthesis.parameters import apply_routing_parameters
+        from nika.net_env.synthesis.parameters import (
+            RoutingParameters,
+            apply_routing_parameters,
+        )
 
         apply_routing_parameters(self, routing_parameters)
+        # Readiness expects the forwarding paths these preferences select.
+        self._import_preferences = (
+            RoutingParameters.model_validate(routing_parameters).import_preferences
+            if routing_parameters is not None
+            else ()
+        )
 
         self.load_machines()
         self.desc = (
@@ -1095,7 +1104,10 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
             verify_enterprise_branch_lab_startup,
         )
 
-        return self._verify(verify_enterprise_branch_lab_startup, startup=True)
+        return self._verify(
+            verify_enterprise_branch_lab_startup,
+            import_preferences=self._import_preferences,
+        )
 
     def verify_lab(self) -> dict:
         from nika.net_env.enterprise_branch.verify import (
@@ -1106,7 +1118,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
             verify_enterprise_branch_lab, provider_routes=self._provider_routes()
         )
 
-    def _verify(self, verify, *, startup: bool = False, **extra) -> dict:
+    def _verify(self, verify, **extra) -> dict:
         runtime = self._build_runtime()
         kwargs = dict(
             scenario_name=self.LAB_NAME,
@@ -1119,22 +1131,6 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
             return verify(runtime, **kwargs)
         from nika.net_env.enterprise_branch.routeros import RouterOsEdgeView
         from nika.net_env.utils.routeros.common import with_routeros_config_check
-        from nika.net_env.verify import exec_or_empty
 
-        view = RouterOsEdgeView()
-        result = verify(runtime, edge_view=view, **kwargs)
-        if startup:
-            # RouterOS edges import their configs at different times after
-            # boot, so readiness also waits for every planned overlay session.
-            established = all(
-                {tunnel[1] for tunnel in edge.tunnels.values()}
-                <= view.bgp_peers.established_peers(
-                    exec_or_empty(
-                        runtime, edge.name, view.bgp_peers.command, timeout=20
-                    )
-                )
-                for edge in self._edges.values()
-            )
-            result["checks"]["overlay_sessions_established"] = established
-            result["verified"] = bool(result["verified"] and established)
+        result = verify(runtime, edge_view=RouterOsEdgeView(), **kwargs)
         return with_routeros_config_check(runtime, sorted(self.native_routers), result)

@@ -7,6 +7,8 @@ reads FRR and Linux state; vendor profiles subclass it with native commands.
 
 from __future__ import annotations
 
+import json
+
 from nika.net_env.enterprise_branch.topology import OverlayQosSpec, tc_rate
 from nika.net_env.verify import FRR_BGP_PEERS, BgpPeerQuery, ping_ok
 from nika.net_env.verify_collection import ping_command
@@ -42,6 +44,23 @@ class FrrEdgeView:
 
     def bgp_route(self, prefix: str) -> str:
         return f"vtysh -c 'show ip bgp {prefix}'"
+
+    def installed_route(self, prefix: str) -> str:
+        return f"vtysh -c 'show ip route {prefix} json'"
+
+    def installed_next_hops(self, prefix: str, output: str) -> set[str]:
+        """Next hops of the route to ``prefix`` in the forwarding table."""
+        try:
+            routes = json.loads(output).get(prefix, [])
+        except (AttributeError, ValueError):
+            return set()
+        return {
+            hop["ip"]
+            for route in routes
+            if route.get("selected") and route.get("installed")
+            for hop in route.get("nexthops", [])
+            if hop.get("fib") and hop.get("active") and "ip" in hop
+        }
 
     def qos(self, iface: str) -> tuple[str, ...]:
         return (f"tc qdisc show dev {iface}", f"tc class show dev {iface}")

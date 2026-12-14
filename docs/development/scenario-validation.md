@@ -119,6 +119,10 @@ The checks use each router's native query for mixed IOS XR or RouterOS deploymen
 
 `enterprise_branch` connects HQ, DC2, and branches through a dual-provider WireGuard and eBGP overlay while keeping CORP and shared SERVER traffic separate from GUEST and IOT VRFs. Branch-to-branch business traffic uses the overlay. Providers must not learn enterprise prefixes. Overlay interfaces carry the configured EF and BE QoS classes.
 
+At the default light depth, readiness requires every node to be deployed, the HQ CORP host to have its designed address, the HQ edge routing process to run, and every overlay BGP session in the design to be Established at both ends. Each branch's BGP table must contain the HQ CORP and SERVER prefixes. On each branch, the routes to the HQ CORP and SERVER prefixes must be installed through the next hop with the highest BGP local preference that the design's import policy assigns. By default, that next hop is the primary HQ tunnel; solved `import_preferences` can select another tunnel. Readiness also pings the HQ server from each branch CORP host, so an incident starts only after these sessions and branch routes to HQ have settled.
+
+At `full` depth, NIKA runs `verify_lab()` instead of these readiness checks. It checks the rows below. It omits the light-depth check that the installed next hop for the HQ CORP and SERVER prefixes is the one the import policy prefers.
+
 | Target | Measurement | Purpose | Expected result |
 | --- | --- | --- | --- |
 | All nodes and business hosts from `TopoSpec` | Compare deployed names; inspect each host IPv4 address | Confirm topology and LAN addressing | Every node exists; each host has its designed address |
@@ -132,7 +136,7 @@ The checks use each router's native query for mixed IOS XR or RouterOS deploymen
 | Provider routers | Inspect kernel and FRR routes | Prevent enterprise-prefix leakage | No advertised enterprise prefix appears |
 | GUEST/IOT hosts | Ping remote and same-site CORP hosts | Enforce data-plane isolation | Both probes receive no reply |
 | Every WireGuard interface | Inspect `tc qdisc` and `tc class` | Confirm overlay QoS | HTB qdisc, classes `1:10` and `1:20`, and designed rate exist |
-| Backup and dual-homed spoke sessions | Parse BGP summary and best path | Confirm resilience and primary preference | Backup peers establish; HQ CORP best path uses primary peer |
+| Backup and dual-homed spoke sessions | Parse BGP summary; query the HQ CORP prefix in BGP on each dual-homed spoke | Confirm resilience and that the primary peer advertises HQ CORP | Backup peers establish. On FRR, the primary peer's tunnel address appears anywhere in the HQ CORP BGP output, which does not show that the primary path is selected. On RouterOS, the query lists only active BGP routes, so the address shows that a primary-peer route is active |
 
 ### `sdn_l3_clos`
 

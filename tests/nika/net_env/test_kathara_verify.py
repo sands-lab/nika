@@ -7,6 +7,7 @@ import pytest
 from tests.support.net_env import stub_verify_collection  # noqa: F401
 from nika.net_env.dc_clos.lab import DCClos
 from nika.net_env.dc_clos.verify import verify_dc_clos_lab, verify_dc_clos_lab_startup
+from nika.net_env.enterprise_branch.topology import build_topo_spec
 from nika.net_env.enterprise_branch.verify import (
     verify_enterprise_branch_lab,
     verify_enterprise_branch_lab_startup,
@@ -198,6 +199,65 @@ def _dc_clos_lab(
             up, down, json_output=True
         )
     return lab, summaries
+
+
+def _enterprise_branch_tunnels(spec) -> list:
+    """Mirror the tunnel graph with sequential /30 tunnel IPs.
+
+    BGP peer checks and primary-path preference then line up with FakeRuntime.
+    """
+    from nika.net_env.enterprise_branch.topology import BuiltTunnel
+
+    tunnels = []
+    for tun_i, tspec in enumerate(spec.tunnels):
+        tunnels.append(
+            BuiltTunnel(
+                spoke=tspec.local_site,
+                hub=tspec.remote_site,
+                provider=tspec.provider,
+                primary=tspec.primary,
+                local_pref=tspec.local_pref,
+                spoke_iface=tspec.iface,
+                hub_iface=(
+                    f"wg_{tspec.local_site}"
+                    if tspec.primary
+                    else f"wg_{tspec.local_site}_b"
+                ),
+                spoke_tunnel_ip=f"172.30.0.{tun_i * 4 + 2}",
+                hub_tunnel_ip=f"172.30.0.{tun_i * 4 + 1}",
+                spoke_wan_ip="100.64.0.5",
+                hub_wan_ip="100.64.0.1",
+                listen_port_spoke=tspec.listen_port,
+                listen_port_hub=51820 + tun_i + 1,
+            )
+        )
+    return tunnels
+
+
+def _installed_hq_routes(spec, tunnels, via) -> dict[tuple[str, str], str]:
+    """FRR ``show ip route <prefix> json`` on each spoke for HQ CORP and SERVER."""
+    prefixes = [
+        lan.prefix for lan in spec.sites["hq"].lans if lan.role in ("corp", "server")
+    ]
+    return {
+        (f"{bt.spoke}_edge", f"vtysh -c 'show ip route {prefix} json'"): json.dumps(
+            {
+                prefix: [
+                    {
+                        "protocol": "bgp",
+                        "selected": True,
+                        "installed": True,
+                        "nexthops": [
+                            {"ip": bt.hub_tunnel_ip, "fib": True, "active": True}
+                        ],
+                    }
+                ]
+            }
+        )
+        for bt in tunnels
+        if bt.spoke in spec.branch_names() and via(bt)
+        for prefix in prefixes
+    }
 
 
 class FakeRuntime:
@@ -444,8 +504,6 @@ class KatharaVerifyUnitTest:
         assert_verify_success(verify_llmd_lab_startup(FakeRuntime(), scenario_name="x"))
 
     def test_enterprise_branch_startup_verify_passes(self) -> None:
-        from nika.net_env.enterprise_branch.topology import build_topo_spec
-
         spec = build_topo_spec("s")
         assert_verify_success(
             verify_enterprise_branch_lab_startup(
@@ -457,8 +515,6 @@ class KatharaVerifyUnitTest:
         )
 
     def test_enterprise_branch_startup_frr_failure(self) -> None:
-        from nika.net_env.enterprise_branch.topology import build_topo_spec
-
         spec = build_topo_spec("s")
         result = verify_enterprise_branch_lab_startup(
             FakeRuntime(
@@ -471,49 +527,91 @@ class KatharaVerifyUnitTest:
         assert not result["verified"]
         assert not result["checks"]["hq_edge_frr"]
 
-    def test_enterprise_branch_verify_passes(self) -> None:
-        from nika.net_env.enterprise_branch.topology import (
-            BuiltTunnel,
-            build_topo_spec,
+    def test_enterprise_branch_startup_waits_for_primary_hq_path(self) -> None:
+        """A branch with only its backup HQ session up is not ready (Nightly flake)."""
+        spec = build_topo_spec("s")
+        tunnels = _enterprise_branch_tunnels(spec)
+        installed = _installed_hq_routes(spec, tunnels, lambda bt: bt.primary)
+
+        def startup(overrides):
+            return verify_enterprise_branch_lab_startup(
+                FakeRuntime(overrides=overrides),
+                scenario_name="enterprise_branch",
+                topo_size="s",
+                built_tunnels=tunnels,
+                spec=spec,
+            )
+
+        assert_verify_success(startup(installed))
+
+        br1 = [bt for bt in tunnels if bt.spoke == "br1"]
+        backup = _installed_hq_routes(
+            spec, br1, lambda bt: bt.hub == "hq" and not bt.primary
+        )
+        summary = _bgp_summary(
+            [bt.hub_tunnel_ip for bt in br1 if not bt.primary], json_output=True
+        )
+        result = startup(
+            {
+                **installed,
+                **backup,
+                ("br1_edge", "vtysh -c 'show bgp summary json'"): summary,
+            }
+        )
+        assert not result["verified"]
+        assert {key for key, ok in result["checks"].items() if not ok} == {
+            "bgp_established_br1_edge_wg_hq",
+            "preferred_path_hq_corp_on_br1",
+            "preferred_path_hq_server_on_br1",
+        }
+
+    def test_enterprise_branch_startup_follows_solved_import_preferences(
+        self,
+    ) -> None:
+        from nika.net_env.synthesis.parameters import ImportPreference
+
+        spec = build_topo_spec("s")
+        tunnels = _enterprise_branch_tunnels(spec)
+        # br1 prefers its backup HQ tunnel; the other branches keep the default.
+        preferences = (
+            ImportPreference(
+                node="br1_edge", interface="wg_hq_b", local_preference=300
+            ),
         )
 
-        # Mirror the scale-s tunnel graph with sequential /30 tunnel IPs so BGP
-        # peer checks and primary-path preference line up with FakeRuntime.
+        def startup(prefer_backup_on_br1: bool):
+            installed = _installed_hq_routes(
+                spec,
+                tunnels,
+                lambda bt: (
+                    bt.hub == "hq"
+                    and bt.primary != (prefer_backup_on_br1 and bt.spoke == "br1")
+                ),
+            )
+            return verify_enterprise_branch_lab_startup(
+                FakeRuntime(overrides=installed),
+                scenario_name="enterprise_branch",
+                topo_size="s",
+                built_tunnels=tunnels,
+                spec=spec,
+                import_preferences=preferences,
+            )
+
+        assert_verify_success(startup(prefer_backup_on_br1=True))
+        failed = startup(prefer_backup_on_br1=False)
+        assert {key for key, ok in failed["checks"].items() if not ok} == {
+            "preferred_path_hq_corp_on_br1",
+            "preferred_path_hq_server_on_br1",
+        }
+
+    def test_enterprise_branch_verify_passes(self) -> None:
         spec = build_topo_spec("s")
-        tunnels: list[BuiltTunnel] = []
-        tun_i = 0
-        for tspec in spec.tunnels:
-            hub_ip = f"172.30.0.{tun_i * 4 + 1}"
-            spoke_ip = f"172.30.0.{tun_i * 4 + 2}"
-            tun_i += 1
-            hub_iface = (
-                f"wg_{tspec.local_site}"
-                if tspec.primary
-                else f"wg_{tspec.local_site}_b"
-            )
-            tunnels.append(
-                BuiltTunnel(
-                    spoke=tspec.local_site,
-                    hub=tspec.remote_site,
-                    provider=tspec.provider,
-                    primary=tspec.primary,
-                    local_pref=tspec.local_pref,
-                    spoke_iface=tspec.iface,
-                    hub_iface=hub_iface,
-                    spoke_tunnel_ip=spoke_ip,
-                    hub_tunnel_ip=hub_ip,
-                    spoke_wan_ip="100.64.0.5",
-                    hub_wan_ip="100.64.0.1",
-                    listen_port_spoke=tspec.listen_port,
-                    listen_port_hub=51820 + tun_i,
-                )
-            )
         assert_verify_success(
             verify_enterprise_branch_lab(
                 FakeRuntime(),
                 scenario_name="enterprise_branch",
                 topo_size="s",
-                built_tunnels=tunnels,
+                built_tunnels=_enterprise_branch_tunnels(spec),
                 spec=spec,
             )
         )
