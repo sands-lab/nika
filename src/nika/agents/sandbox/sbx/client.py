@@ -8,9 +8,9 @@ import subprocess
 import time
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
-from pathlib import Path
 
 from nika.agents.sandbox.locks import host_file_lock
+from nika.config import RUNTIME_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -20,8 +20,8 @@ _HUB_RETRY_DELAYS_S = (2.0, 4.0)
 
 
 def sbx_host_lock(name: str) -> AbstractContextManager[None]:
-    """Exclusive host-wide lock shared by every NIKA process and thread."""
-    return host_file_lock(Path.home() / f".local/state/sandboxes/nika-sbx-{name}.lock")
+    """Exclusive lock shared by every NIKA process and thread of this state directory."""
+    return host_file_lock(RUNTIME_DIR / "locks" / f"sbx-{name}.lock")
 
 
 def _sbx_env(env: dict[str, str] | None = None) -> dict[str, str]:

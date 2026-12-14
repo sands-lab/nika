@@ -122,7 +122,9 @@ Leaderboard trajectory submit reads `HF_TOKEN` from `.env` / the environment. Se
 
 ### State directory
 
-NIKA stores `runtime/` and `.nika_cache/` at the root of the main Git checkout (the parent of `git rev-parse --git-common-dir`), so every worktree of the same repository shares sessions and caches. When the source tree is not a Git checkout, they live at the repository root.
+By default, NIKA stores `runtime/` and `.nika_cache/` at the root of the main Git checkout (the parent of `git rev-parse --git-common-dir`), so every worktree of the same repository shares sessions and caches. When the source tree is not a Git checkout, they live at the repository root. To keep them elsewhere, set `NIKA_STATE_DIR` to an absolute path before NIKA starts; NIKA does not see sessions recorded under the previous state directory.
+
+NIKA writes new state, caches, and logs to the state directory and results to the results directory, not to other locations such as `~/.cache` or `~/.local/state`. Session state, logs, locks, the [resource monitoring](resource-monitoring.md) configuration, the `nika tui` history, and the [Codex subscription login](agent-sandbox.md#subscriptions) are created under `runtime/`. The monitoring and sandbox guides say how files made by earlier versions are handled; `nika tui` starts a new history.
 
 ### Lab lifecycle settings
 

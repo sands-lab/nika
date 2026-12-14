@@ -25,9 +25,13 @@ from typing import Any
 import httpx
 
 from nika.agents.sandbox.locks import host_file_lock
+from nika.config import RUNTIME_DIR
 from agent.runtime.contract import ENV_CLAUDE_CODE_OAUTH_TOKEN
 
-CODEX_LOGIN_HOME = Path.home() / ".local" / "state" / "nika" / "codex"
+CODEX_LOGIN_HOME = RUNTIME_DIR / "codex"
+# Earlier NIKA versions kept the login here; it is used while
+# CODEX_LOGIN_HOME has none, so older checkouts can keep sharing it.
+_LEGACY_CODEX_LOGIN_HOME = Path.home() / ".local" / "state" / "nika" / "codex"
 # Where Codex sends model calls for ChatGPT logins.
 CHATGPT_CODEX_URL = "https://chatgpt.com/backend-api/codex"
 SUBSCRIPTION_DOCS = "docs/operations/agent-sandbox.md#subscriptions"
@@ -56,7 +60,11 @@ class CodexLogin:
     @classmethod
     def load(cls, home: Path | None = None) -> CodexLogin | None:
         """The login in *home* (:data:`CODEX_LOGIN_HOME`), or None without one."""
-        path = (home or CODEX_LOGIN_HOME) / "auth.json"
+        if home is None:
+            home = CODEX_LOGIN_HOME
+            if not (home / "auth.json").exists():
+                home = _LEGACY_CODEX_LOGIN_HOME
+        path = home / "auth.json"
         try:
             return cls(path)
         except (OSError, ValueError, KeyError, TypeError):
