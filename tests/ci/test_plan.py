@@ -42,6 +42,13 @@ def test_docs_run_nothing() -> None:
     assert out["pipeline_kathara"] == "false"
 
 
+def test_workflow_scripts_run_unit_tests_only() -> None:
+    out = _jobs(".github/scripts/dev_nightly.py")
+    assert out["unit"] == "true"
+    assert out["has_images"] == "false"
+    assert out["has_engine"] == "false"
+
+
 def test_push_runs_everything_on_both_arches() -> None:
     plan = classify([], event="push")
     out = outputs(plan)

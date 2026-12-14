@@ -27,6 +27,8 @@ env:
 # - A changed failure module or benchmark case runs a targeted inject, verify,
 #   symptom, and recover case for each affected failure.
 # - ci-ok is the single required check; jobs skipped by the plan count as passing.
+#   For pull requests into main it also requires a passing Nightly on the head
+#   commit (.github/scripts/dev_nightly.py gate).
 # - Broad startup and failure checks live in nightly.yml.
 
 jobs:
@@ -456,7 +458,14 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
+      pull-requests: read
     steps:
+      - uses: actions/checkout@v5
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
       # Failed jobs never stop the others; this lists each one with the step that
       # failed and a log link. A summary error leaves the verdict below unchanged.
       - name: Summarize failed jobs
@@ -493,3 +502,18 @@ jobs:
               *) exit 1 ;;
             esac
           done
+      # dev reaches main only after a Nightly passes on the commit being merged.
+      # Pull requests that change only .github/ are exempt, so a broken workflow
+      # on main can be fixed without the Nightly it breaks.
+      - name: Require a passing Nightly for pull requests into main
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == 'main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          args=(--pr "$PR" --sha "$HEAD_SHA" --ref "$HEAD_REF")
+          if [ "$FORK" = true ]; then args+=(--fork); fi
+          python3 .github/scripts/dev_nightly.py gate "${args[@]}"
