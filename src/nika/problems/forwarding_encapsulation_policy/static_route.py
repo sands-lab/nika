@@ -12,6 +12,7 @@ from nika.problems.support.benchmark_targets import (
     require_role_member,
 )
 from nika.problems.support.inject_resolve import resolve_victim_host_ip
+from nika.problems.support.polling import wait_until
 from nika.problems.support.recovery import route_lines
 from nika.problems.support.router_ops import native_fault_ops
 
@@ -56,6 +57,30 @@ def _first_bgp_prefix(route_output: str) -> str | None:
 def _is_endpoint_host(name: str, *, kind: str = "") -> bool:
     lowered = kind.lower()
     return any(key in name for key in ("client", "pc", "host")) or lowered == "linux"
+
+
+# Kernel route protocols whose routes a routing daemon installs and reinstalls.
+_DAEMON_PROTOS = frozenset({"bgp", "ospf", "isis", "rip", "eigrp", "babel"})
+
+
+def _route_proto(route: str) -> str | None:
+    words = route.split()
+    return words[words.index("proto") + 1] if "proto" in words[:-1] else None
+
+
+def _routes_restored(current: list[str], saved: list[str]) -> bool:
+    """Other routes return exactly; a daemon route returns from the same protocol.
+
+    The routing daemon may select a different best path while the blackhole
+    hides its route, so its next hop is not compared.
+    """
+
+    def split(routes):
+        daemon = {_route_proto(r) for r in routes} & _DAEMON_PROTOS
+        other = sorted(r for r in routes if _route_proto(r) not in _DAEMON_PROTOS)
+        return daemon, other
+
+    return split(current) == split(saved)
 
 
 _BLACKHOLE_RE = re.compile(r"^blackhole (\d+\.\d+\.\d+\.\d+/\d+)", re.MULTILINE)
@@ -319,23 +344,30 @@ class StaticBlackHole(ProblemBase):
                         f"ip route del blackhole {network} table {table}",
                     )
                 for route in routes:
+                    # The routing daemon reinstalls its own route once the
+                    # blackhole is gone; replaying it would pin a stale path.
+                    if _route_proto(route) in _DAEMON_PROTOS:
+                        continue
                     self.runtime.exec(
                         params.host_name,
                         "ip route replace "
                         + shlex.join(route.split())
                         + f" table {table}",
                     )
-            ok = bool(original) and all(
-                sorted(
-                    route_lines(
-                        self.runtime.exec(
-                            params.host_name,
-                            f"ip -4 route show table {table} exact {network}",
-                        )
+            ok = bool(original) and wait_until(
+                lambda: all(
+                    _routes_restored(
+                        route_lines(
+                            self.runtime.exec(
+                                params.host_name,
+                                f"ip -4 route show table {table} exact {network}",
+                            )
+                        ),
+                        routes,
                     )
-                )
-                == sorted(routes)
-                for table, routes in original.items()
+                    for table, routes in original.items()
+                ),
+                10,
             )
         return build_verify_result(
             fault_type=self.root_cause_name,
