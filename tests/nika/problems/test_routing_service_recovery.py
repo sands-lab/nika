@@ -123,6 +123,24 @@ def test_receiver_quota_failure_is_reported_after_workload_cleanup(monkeypatch):
     cleanup.assert_called_once()
 
 
+def test_sender_contention_presence_survives_stale_process_listing(monkeypatch):
+    # docker top can return a PID list taken before every gzip worker turned
+    # over; the long-lived driver still shows the batch is running.
+    problem = object.__new__(transport.SenderResourceContention)
+    problem.runtime = object()
+    problem._injected_nano_cpus = 50_000_000
+    listing = [
+        f"python3 {transport._CPU_HTTP_SERVER} 80",
+        f"python3 {transport._ARCHIVE_JOB} run --duration 0",
+    ]
+    monkeypatch.setattr(transport, "container_commands", lambda *args: listing)
+    monkeypatch.setattr(transport, "read_nano_cpus", lambda *args: 50_000_000)
+    params = transport.SenderResourceContentionParams(host_name="web")
+    assert problem.verify_fault(params)["verified"] is True
+    listing.pop()
+    assert problem.verify_fault(params)["verified"] is False
+
+
 def test_service_recovery_requires_own_injection_snapshot():
     from nika.problems.management_orchestration_plane.sdn import (
         SDNControllerCrash,
