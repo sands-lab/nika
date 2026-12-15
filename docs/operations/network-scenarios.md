@@ -12,14 +12,20 @@ uv run nika env list
 
 | Backend | Needs |
 | --- | --- |
-| Kathará | Docker, Kathará Python package (`uv sync`) |
+| Kathará | Docker, `iptables`, Kathará 3.9 or later in the 3.x series and its [network plugins](installation.md#default-install) |
 | Containerlab | Docker, `clab`; `gnmic` for SR Linux routers and for telemetry; passwordless `sudo` for host `ip` and `tc` |
 
 Install with [`./scripts/install.sh`](../../scripts/install.sh). Installer options: [Installation](installation.md). Overview: root [README](../../README.md#-installation).
 
 Containerlab scenarios run Nokia SR Linux routers by default, which NIKA configures over gNMI with `gnmic`. `min3clos` is Containerlab-only. `isp_<topology>` scenarios use Containerlab when you pass `--backend containerlab`.
 
-Link failures must act outside the nodes, where an agent cannot see them. Kathara links already pass through host-side bridges. On Containerlab, NIKA deploys each link between two nodes as two veths into the host namespace and joins their host ends with a `tc` redirect, so link failures act on the host ends. Node interfaces keep their names and addresses, and the host ends disappear with the lab. Joining those host ends needs passwordless `sudo` for `ip` and `tc` on the Docker host; see [Allow passwordless sudo for Containerlab](installation.md#allow-passwordless-sudo-for-containerlab).
+Kathará gives each data interface a port on a Linux bridge on the Docker host. On two-endpoint links, NIKA uses `tc mirred` to redirect frames directly between the two host ports. If the kernel lacks redirect support, the bridge forwards the frames. Shared LANs use the bridge to flood frames to the other ports.
+
+NIKA disables transmit checksum offload on data interfaces so receivers detect packet corruption. On Kathará, each [telemetry](#telemetry) management link connects a device or the collector directly to `telemetry_switch` with a veth pair (P2P).
+
+Containerlab connects each pair of nodes through two veth pairs and joins their host ends with a `tc` redirect. This needs [passwordless sudo](installation.md#allow-passwordless-sudo-for-containerlab) on the Docker host.
+
+Both backends use the host ends of data links for [link impairments](failures.md#link--interface), including links between two RouterOS routers on Kathará. This keeps the injection rules outside the nodes that agents inspect.
 
 See [SONiC routers on Containerlab](#sonic-routers-on-containerlab) to select SONiC as the router platform and prepare its image. For workload image preparation on Kubernetes, see [Kubernetes scenarios](#kubernetes-scenarios). The [IOS XR environment](#ios-xr-simple-bgp-scenario) needs a Cisco XRd Control Plane image, and the [RouterOS environment](#routeros-simple-bgp-scenario) needs a MikroTik RouterOS image built with vrnetlab.
 
@@ -313,7 +319,7 @@ Campus distribution and server gateways stay FRR because they bridge access port
 
 Each XRd router uses about 2 GiB of memory and has a 3 GiB limit, so NIKA checks available memory before it creates any container and rejects larger `dc_clos` sizes. Install the image and raise inotify limits as described for [`iosxr_simple_bgp`](#ios-xr-simple-bgp-scenario). XR boots and applies its configuration in three to five minutes, which the readiness check waits for.
 
-The XRd image has no `tc`. XR traffic still passes the queueing disciplines of the container interfaces, so NIKA applies the enterprise provider WAN delay from a short-lived helper container in the router's network namespace. For [Link & Interface failures](failures.md#link--interface), NIKA applies capacity limits and packet corruption in a controller-owned VDE proxy; these injections do not require `tc` inside XRd.
+The XRd image has no `tc`. XR traffic still passes the queueing disciplines of the container interfaces, so NIKA applies the enterprise provider WAN delay from a short-lived helper container in the router's network namespace. For [Link & Interface failures](failures.md#link--interface), NIKA applies capacity limits and packet corruption on the Docker host.
 
 XRd does not observe the carrier state of its Linux interfaces. After `link_down`, `show interfaces` in XR still reports the port as up; the IGP or BGP session fails when its hold time expires (40 seconds for OSPF, 30 seconds for IS-IS, 180 seconds for BGP). Use `ip link` in the router container to see the carrier state.
 

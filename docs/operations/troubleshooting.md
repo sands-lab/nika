@@ -384,7 +384,7 @@ docker network rm nika-subnet-check
 
 ## Kathará network plugin runs out of file descriptors
 
-On long-running Linux benchmark hosts, the `kathara/katharanp_vde` Docker network plugin can exhaust its file descriptor limit. Kathará deployment or teardown can then stall while Docker waits for the plugin.
+On long-running Linux benchmark hosts, deployment or teardown can stall if a Docker network plugin exhausts its file descriptor limit. Check which [Kathará network plugin](network-scenarios.md#backend-requirements) serves the affected links before restarting it.
 
 ### Diagnose the stall
 
@@ -400,32 +400,41 @@ A plugin accept error identifies descriptor exhaustion:
 http: Accept error: accept unix /run/docker/plugins/katharanp.sock: accept4: too many open files
 ```
 
-Find the plugin process and compare its descriptor count with its limit. These commands assume one local `katharanp` process; if there are several, inspect the PID for the affected plugin.
+Find the affected network in `docker network ls`. Replace `NETWORK` with its name and match the driver to the plugin name in `docker plugin ls`.
 
 ```shell
-pgrep -a -x katharanp
-plugin_pid=$(pgrep -x katharanp)
-sudo ls "/proc/$plugin_pid/fd" | wc -l
-sudo cat "/proc/$plugin_pid/limits" | grep "open files"
-sudo ls -l "/proc/$plugin_pid/fd" | awk '{print $NF}' | sort | uniq -c | sort -rn | head
+docker network inspect --format '{{.Driver}}' NETWORK
+```
+
+Compare each process’s descriptor count with its limit. Match the plugin ID from `docker plugin ls` to the process’s control group.
+
+```shell
+docker plugin ls
+for plugin_pid in $(pgrep -x katharanp); do
+  echo "PID $plugin_pid"
+  sudo cat "/proc/$plugin_pid/cgroup"
+  sudo ls "/proc/$plugin_pid/fd" | wc -l
+  sudo grep "open files" "/proc/$plugin_pid/limits"
+  sudo ls -l "/proc/$plugin_pid/fd" | awk '{print $NF}' | sort | uniq -c | sort -rn | head
+done
 ```
 
 In one affected host, the plugin had 524288 descriptors, matching its hard limit, with most entries pointing to `anon_inode:[signalfd]`. Use your host's limit rather than this example as the threshold. A count that remains high after closing labs indicates retained descriptors; active labs also use descriptors for their interfaces.
 
 ### Recover the plugin
 
-Restarting the plugin interrupts networking for **all Kathará labs on the host**, including labs from other NIKA worktrees or users. Stop benchmark runs and coordinate with their owners before restarting. List sessions and close each affected session when teardown still works:
+Restarting a plugin interrupts networking for **every environment using that plugin on the host**, including those of other worktrees and users. Coordinate downtime with their owners. Stop affected benchmark runs, list sessions and close each affected session if teardown still works.
 
 ```shell
 uv run nika session ps
 uv run nika session close --session_id SESSION_ID
 ```
 
-If teardown hangs, restart the plugin after arranging downtime for the affected labs. Check the installed name and architecture tag with `docker plugin ls`. For an installation named `kathara/katharanp_vde:amd64`:
+If teardown hangs, restart the plugin after arranging downtime for the affected labs. Check the installed name and architecture tag with `docker plugin ls`. This example restarts the bridge plugin on an amd64 host.
 
 ```shell
-sudo docker plugin disable -f kathara/katharanp_vde:amd64
-sudo docker plugin enable kathara/katharanp_vde:amd64
+sudo docker plugin disable -f kathara/katharanp:amd64
+sudo docker plugin enable kathara/katharanp:amd64
 ```
 
 Use the installed name for both commands (for example, the `:arm64` tag on ARM hosts). Restarting the plugin does not close NIKA sessions or remove their containers. Retry closing the affected sessions, then redeploy labs that you need.
@@ -434,20 +443,30 @@ To resume a benchmark, use the original run configuration and result directory w
 
 ### Verify deployment and teardown
 
-Repeat the descriptor count command with the new plugin PID. After closing the affected labs, the count should be well below the limit. Deploy a small Kathará lab:
+Repeat the descriptor count check. After closing the affected sessions, the count should be well below the limit. Run the checks against the Docker daemon where you restarted the plugin. If you use [remote execution](remote.md), confirm that the configured lab host runs that daemon.
+
+To check the bridge plugin, deploy the small SDN Clos environment. Its switches, fabric manager and ONOS controller share a control LAN.
 
 ```shell
-uv run nika env run dc_clos --size s --backend kathara
+uv run nika env run sdn_l3_clos --size s
 ```
 
-Use the `session_id` printed by that command to inspect connectivity and close only this test session:
+Use the printed `session_id` to ping ONOS from the fabric manager, then close the test session.
 
 ```shell
-uv run nika exec --session_id SESSION_ID client_1_1 ping -c 3 10.0.2.11
+uv run nika exec --session_id SESSION_ID fabric_mgr ping -c 3 172.31.0.100
 uv run nika session close --session_id SESSION_ID
 ```
 
-The ping should succeed, and deployment and teardown should finish. Monitor the descriptor count between benchmark runs. If it keeps growing after teardown, arrange another plugin restart before reaching the limit. Treat the restart as a recovery workaround for plugin descriptor exhaustion.
+To check the P2P plugin, start a small environment with PingMesh. Use the new `session_id` to ping the telemetry collector over the management network, then close the session.
+
+```shell
+uv run nika env run dc_clos -s s --telemetry pingmesh
+uv run nika exec --session_id SESSION_ID client_1_1 ping -c 3 172.28.255.254
+uv run nika session close --session_id SESSION_ID
+```
+
+For each plugin you restarted, confirm that the ping succeeds and that deployment and teardown finish. Monitor the descriptor count between benchmark runs. If it keeps growing after teardown, arrange another plugin restart before reaching the limit. Treat the restart as a recovery workaround for plugin descriptor exhaustion.
 
 ## Still stuck?
 

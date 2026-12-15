@@ -129,9 +129,6 @@ class ProblemBase:
     # An empty set: the failure acts outside the router OS (for example on the
     # container interface), so every native profile can host it.
     native_router_operations: ClassVar[frozenset[str] | None] = None
-    # The failure inserts a controller-side VDE proxy on the target link, so
-    # one endpoint's port must be able to move (see ``proxy_can_attach``).
-    BENCHMARK_LINK_PROXY: ClassVar[bool] = False
     # Optional protocol whose adjacency effect this failure declares.
     effect_protocol: ClassVar[str | None] = None
     effect_property: ClassVar[str | None] = None
@@ -148,7 +145,7 @@ class ProblemBase:
     BENCHMARK_TARGETS: ClassVar[Literal["node", "link", "canonical"]] = "node"
     # Target role ("bgp_originators" / "access_routers") narrowing node targets.
     BENCHMARK_TARGET_ROLE: ClassVar[str | None] = None
-    # Inject needs a 2-endpoint link (Kathara VDE proxy faults).
+    # Injection requires a link with exactly two endpoints.
     BENCHMARK_POINT_TO_POINT: ClassVar[bool] = False
     # ``intf_name`` is a tunnel iface, not a topology link endpoint.
     BENCHMARK_TUNNEL_IFACE: ClassVar[bool] = False

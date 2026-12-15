@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -37,9 +37,6 @@ def _problem(cls, runtime, **attrs):
     problem._saved_addrs = []
     problem._saved_routes = []
     problem._controller_target = None
-    problem._host_veth = None
-    problem._capacity_mode = None
-    problem._link_down_target = None
     for key, value in attrs.items():
         setattr(problem, key, value)
     return problem
@@ -61,7 +58,7 @@ class _Host:
             raise RuntimeCapabilityError("host veth is absent")
         return self.peer
 
-    def peer_name(self, host: str, intf: str) -> str:
+    def peer_name(self, host: str, intf: str, *, states=None) -> str:
         del host, intf
         return self._require()
 
@@ -162,6 +159,55 @@ def test_host_link_faults_raise_when_the_host_peer_is_missing(
     problem = _problem(cls, runtime)
     with pytest.raises(RuntimeCapabilityError, match="absent"):
         getattr(problem, method)(params)
+
+
+def test_shared_lan_outage_isolates_only_the_selected_port(monkeypatch):
+    runtime = SimpleNamespace(backend="kathara")
+    problem = _problem(LinkFailure, runtime)
+    problem.net_env._target_links = [("lan", ("a:eth0", "b:eth1", "c:eth0"))]
+    controller = MagicMock()
+    readings = iter(["down", "up"])
+
+    def attachment(host, intf, *, states=None):
+        assert (host, intf) == ("b", "eth1")
+        if states is not None:
+            states[host, intf] = next(readings)
+        return "vethB"
+
+    controller.attachment_dev.side_effect = attachment
+    controller.link_peer_down.return_value = True
+    monkeypatch.setattr(link_mod, "HostTcController", lambda rt: controller)
+    params = LinkFailureParams(host_name="b", intf_name="eth1")
+
+    problem.inject_fault(params)
+    assert problem.verify_fault(params)["verified"]
+    assert problem.recover_fault(params)["verified"]
+    controller.attachment_dev.assert_any_call("b", "eth1")
+    assert controller.set_port_state.call_args_list == [
+        call("vethB", "down"),
+        call("vethB", "up"),
+    ]
+    controller.link_peer_down.assert_called_once_with("vethB")
+    controller.set_link_down.assert_not_called()
+    controller.set_link_up.assert_not_called()
+
+
+def test_direct_link_without_host_port_never_changes_node_state():
+    from Kathara.model.Lab import Lab
+
+    lab = Lab("direct")
+    for host in ("a", "b"):
+        lab.new_machine(host, image="base")
+        lab.connect_machine_to_link(host, "wire")
+    lab.links["wire"].add_meta("type", "p2p")
+    runtime = SimpleNamespace(backend="kathara", set_interface_state=MagicMock())
+    problem = _problem(LinkFailure, runtime)
+    problem.net_env.lab = lab
+    runtime._net_env = problem.net_env
+
+    with pytest.raises(RuntimeCapabilityError, match="No host attachment"):
+        problem.inject_fault(LinkFailureParams(host_name="b", intf_name="eth0"))
+    runtime.set_interface_state.assert_not_called()
 
 
 def _detach_runtime(*, intf_present: bool):
@@ -382,9 +428,26 @@ def test_link_down_uses_selected_backbone_and_restores_both_xrd_ports(monkeypatc
     problem.runtime = runtime
     runtime.exec.return_value = "XR_COMMIT_OK\n"
     runtime.get_interface_operstate.return_value = "down"
+    peer = link_mod._link_peer(problem.net_env, "berlin", "eth7")
+    assert peer is not None and peer[0] == "nuernberg"
+    controller = MagicMock()
+
+    def peer_name(host, intf, *, states=None):
+        assert (host, intf) == ("berlin", "eth7")
+        if states is not None:
+            state = runtime.get_interface_operstate(host, intf)
+            states[(host, intf)] = state
+            states[peer] = state
+        return "veth-berlin"
+
+    controller.peer_name.side_effect = peer_name
+    controller.wire_ends.return_value = ["veth-berlin", "veth-nuernberg"]
+    controller.link_peer_down.return_value = True
+    monkeypatch.setattr(link_mod, "HostTcController", lambda rt: controller)
     ops = MagicMock()
     monkeypatch.setattr(link_mod, "native_fault_ops", lambda *_: ops)
     problem.inject_fault(params)
+    controller.set_link_down.assert_called_once_with("berlin", "eth7")
     assert [call.args[0] for call in runtime.exec.call_args_list] == [
         "berlin",
         "nuernberg",
@@ -404,6 +467,7 @@ def test_link_down_uses_selected_backbone_and_restores_both_xrd_ports(monkeypatc
     runtime.get_interface_operstate.return_value = "up"
     runtime.exec.reset_mock()
     assert problem.recover_fault(params)["verified"]
+    controller.set_link_up.assert_called_once_with("veth-berlin")
     assert [
         call.args[0]
         for call in runtime.exec.call_args_list

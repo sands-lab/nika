@@ -205,7 +205,7 @@ def test_link_family_problems_share_inject_targets() -> None:
     ):
         options = enumerate_inject_params(problem, "campus_lan", "s", net_env=net_env)
         targets = {(row["host_name"], row["intf_name"]) for row in options}
-        # VDE proxy inject requires point-to-point LANs only.
+        # Host-side link faults require exactly two endpoints.
         assert targets < baseline_targets
         assert ("backend_web_0", "eth0") not in targets
         assert len(targets) > 1

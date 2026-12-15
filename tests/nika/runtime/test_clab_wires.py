@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -81,6 +81,22 @@ def test_wire_links_rewrites_node_pairs_and_leaves_other_links() -> None:
     }
     assert {by_node_end["leaf1:eth1"], by_node_end["spine:eth1"]} == set(wires[0])
     assert {by_node_end["leaf1:eth2"], by_node_end["client:eth1"]} == set(wires[1])
+
+
+def test_rejoin_repairs_only_missing_directions() -> None:
+    controller = Mock()
+    targets = {"left": "right", "right": "left"}
+    controller.ingress_redirect.side_effect = targets.get
+    wires = [("left", "right")]
+    assert not join_script(wires, existing=controller)
+    del targets["left"]
+    script = join_script(wires, existing=controller)
+    assert "redirect dev right" in script
+    assert "redirect dev left" not in script
+    assert "link set dev right" not in script
+    targets["right"] = "other"
+    with pytest.raises(RuntimeError, match="redirects to other"):
+        join_script(wires, existing=controller)
 
 
 def test_join_wires_pass_large_scripts_on_stdin() -> None:

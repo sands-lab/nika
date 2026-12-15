@@ -5,15 +5,20 @@ from __future__ import annotations
 import io
 import json
 import platform
+import shlex
+import subprocess
 import tarfile
+from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from nika.config import RUNTIME_DIR
 from nika.net_env.utils.kathara.docker_files.docker_images import (
     ensure_nika_docker_images,
     nika_image,
 )
 from nika.runtime.base import RuntimeCapabilityError
-from nika.runtime.kathara.vde_proxy import KatharaVdeFaultProxy
+from nika.runtime.shared.host_tc import HostTcController
 from nika.runtime.shared.containers import docker_client
 
 TC_BPF_IMAGE = nika_image("tc-bpf")
@@ -24,6 +29,41 @@ _OBJECT = "tc_egress"
 _PRIO = 10
 
 
+def _compiler(seed: int) -> list[str]:
+    machine = platform.machine()
+    return [
+        "clang",
+        "-O2",
+        "-target",
+        "bpf",
+        f"-D__TARGET_ARCH_{BPF_TARGET_ARCH.get(machine, machine)}",
+        f"-I/usr/include/{machine}-linux-gnu",
+        f"-DSEED={seed}",
+        "-c",
+    ]
+
+
+@lru_cache(maxsize=64)
+def _local_object(source: bytes, seed: int) -> bytes | None:
+    """Cache only the compiled bytes, never a lab handle or interface name."""
+    try:
+        version = subprocess.run(
+            ["tc", "-V"], capture_output=True, check=True, timeout=5
+        )
+        if b"libbpf" not in version.stdout:
+            return None
+        return subprocess.run(
+            [*_compiler(seed), "-x", "c", "-", "-o", "-"],
+            input=source,
+            capture_output=True,
+            check=True,
+            timeout=60,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        # Local clang, the BPF target and Linux headers are all optional.
+        return None
+
+
 class SwitchEgressClassifier:
     """Attach the egress classifier on the controller-owned end facing the peer."""
 
@@ -31,54 +71,62 @@ class SwitchEgressClassifier:
 
     def __init__(self, runtime, backend: str = "kathara") -> None:
         self.runtime = runtime
-        self._host_wires = backend == "containerlab"
-
-    def _wire(self):
-        from nika.service.containerlab.host_tc import HostTcController
-
-        return HostTcController(self.runtime)
+        self._kathara = backend == "kathara"
 
     def attach(self, node: str, intf: str, seed: int) -> None:
         """Attach the classifier to the selected egress."""
-        if self._host_wires:
-            dev = self._wire().egress_dev(node, intf)
-            # Wire ends already carry a clsact qdisc for their redirect.
-            self._load(dev, seed, network_mode="host", qdisc=False)
-            return
-        proxy = KatharaVdeFaultProxy(self.runtime)
-        state = proxy.insert(node, intf)
+        wire = HostTcController(self.runtime)
+        dev = wire.egress_dev(node, intf)
+        # Reuse a wire's ingress redirect. A plain bridge needs its own clsact.
+        created = False
+        if self._kathara:
+            redirect = wire.ingress_redirect(dev)
+            if redirect is None:
+                wire.add_clsact(dev)
+                created = True
+            elif redirect != wire.wire_partner(dev):
+                raise RuntimeCapabilityError(f"Unexpected ingress redirect on {dev}")
+        if not created and any(
+            item.get("pref") == _PRIO for item in self._egress_filters(wire, dev)
+        ):
+            raise RuntimeCapabilityError(f"Egress priority {_PRIO} is in use on {dev}")
         try:
-            self._load(
-                "eth1", seed, network_mode=f"container:{state.proxy_id}", qdisc=True
-            )
+            self._load(wire, dev, seed)
         except Exception:
-            proxy.remove(state)
+            if created and not wire.egress_filters(dev).strip():
+                self._remove_unused_clsact(wire, dev)
             raise
 
-    def _load(self, dev: str, seed: int, *, network_mode: str, qdisc: bool) -> None:
+    @staticmethod
+    def _remove_unused_clsact(wire: HostTcController, dev: str) -> None:
+        if not wire.ingress_filters(dev).strip():
+            wire.delete_clsact(dev)
+
+    def _load(self, wire: HostTcController, dev: str, seed: int) -> None:
         source = Path(__file__).with_name(self.SOURCE)
+        if not wire.uses_docker:
+            obj = _local_object(source.read_bytes(), seed)
+            if obj is not None:
+                RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(dir=RUNTIME_DIR) as directory:
+                    path = Path(directory) / f"{_OBJECT}.o"
+                    path.write_bytes(obj)
+                    wire.load_egress_bpf(dev, _PRIO, str(path))
+                return
+        # A short-lived loader supplies both clang and tc on Docker-only hosts.
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w") as tar:
             tar.add(source, arcname=f"{_OBJECT}.c")
-        # nika/tc-bpf is built for the host architecture.
-        machine = platform.machine()
-        # Lab images ship tc without libelf or clang, so a short-lived loader
-        # container builds the object and joins the target network namespace
-        # to attach it.
         ensure_nika_docker_images([TC_BPF_IMAGE])
         steps = [
-            "clang -O2 -target bpf "
-            f"-D__TARGET_ARCH_{BPF_TARGET_ARCH.get(machine, machine)} "
-            f"-I/usr/include/{machine}-linux-gnu "
-            f"-DSEED={seed} -c /tmp/{_OBJECT}.c -o /tmp/{_OBJECT}.o",
-            *([f"tc qdisc replace dev {dev} clsact"] if qdisc else []),
-            f"tc filter replace dev {dev} egress prio {_PRIO} "
+            f"{shlex.join(_compiler(seed))} /tmp/{_OBJECT}.c -o /tmp/{_OBJECT}.o",
+            f"tc filter replace dev {shlex.quote(dev)} egress prio {_PRIO} "
             f"bpf da obj /tmp/{_OBJECT}.o sec classifier",
         ]
         loader = docker_client().containers.create(
             TC_BPF_IMAGE,
             command=["sh", "-c", " && ".join(steps)],
-            network_mode=network_mode,
+            network_mode="host",
             privileged=True,
             labels={"nika.lab_name": self.runtime.lab_name},
         )
@@ -89,65 +137,51 @@ class SwitchEgressClassifier:
             if status:
                 output = loader.logs().decode(errors="replace").strip()
                 raise RuntimeCapabilityError(
-                    f"could not attach switch bitflip program on {dev}: {output}"
+                    f"could not attach switch classifier on {dev}: {output}"
                 )
         finally:
             loader.remove(force=True)
 
-    def _filters(self, node: str, intf: str) -> str:
-        if self._host_wires:
-            wire = self._wire()
-            return wire._run(
-                "tc",
-                "-j",
-                "filter",
-                "show",
-                "dev",
-                wire.egress_dev(node, intf),
-                "egress",
-            )
-        state = KatharaVdeFaultProxy(self.runtime).discover(node, intf)
-        if state is None:
-            return "[]"
-        result = (
-            docker_client()
-            .containers.get(state.proxy_id)
-            .exec_run(["tc", "-j", "filter", "show", "dev", "eth1", "egress"])
-        )
-        if result.exit_code:
-            raise RuntimeCapabilityError(
-                f"Cannot inspect VDE classifier at {node}:{intf}"
-            )
-        return result.output.decode()
-
     def attached(self, node: str, intf: str) -> bool:
-        output = self._filters(node, intf)
+        wire = HostTcController(self.runtime)
+        dev = wire.egress_dev(node, intf)
+        return self._has_classifier(self._egress_filters(wire, dev))
+
+    @staticmethod
+    def _egress_filters(wire: HostTcController, dev: str) -> list[dict]:
+        output = wire.egress_filters(dev, json=True)
         try:
             filters = json.loads(output)
         except ValueError as exc:
             raise RuntimeCapabilityError(
-                f"Cannot read egress filters on {node}:{intf}: {output!r}"
+                f"Cannot read egress filters on {dev}: {output!r}"
             ) from exc
         if not isinstance(filters, list):
-            raise RuntimeCapabilityError(
-                f"Invalid egress filters on {node}:{intf}: {output!r}"
-            )
+            raise RuntimeCapabilityError(f"Invalid egress filters on {dev}: {output!r}")
+        return filters
+
+    @staticmethod
+    def _has_classifier(filters: list[dict]) -> bool:
+        # tc emits a summary row for the priority and one row per program.
+        # The summary alone cannot distinguish a foreign classifier.
         return any(
-            item.get("kind") == "bpf" and item.get("pref") == _PRIO for item in filters
+            item.get("kind") == "bpf"
+            and item.get("pref") == _PRIO
+            and item.get("options", {}).get("bpf_name") == f"{_OBJECT}.o:[classifier]"
+            for item in filters
         )
 
-    def detach(self, node: str, intf: str) -> None:
-        """Remove this egress classifier."""
-        if self._host_wires:
-            wire = self._wire()
-            dev = wire.egress_dev(node, intf)
-            if "bpf" in wire.egress_filters(dev):
-                wire.delete_egress_filter(dev, _PRIO)
-            return
-        proxy = KatharaVdeFaultProxy(self.runtime)
-        state = proxy.discover(node, intf)
-        if state:
-            proxy.remove(state)
+    def detach(self, node: str, intf: str) -> bool:
+        """Remove and verify the classifier on the same resolved host port."""
+        wire = HostTcController(self.runtime)
+        dev = wire.egress_dev(node, intf)
+        if not self._has_classifier(self._egress_filters(wire, dev)):
+            return True
+        wire.delete_egress_filter(dev, _PRIO)
+        remaining = self._egress_filters(wire, dev)
+        if self._kathara and not remaining:
+            self._remove_unused_clsact(wire, dev)
+        return not self._has_classifier(remaining)
 
 
 class SwitchNamespaceBitflip(SwitchEgressClassifier):

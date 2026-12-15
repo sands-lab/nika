@@ -305,7 +305,7 @@
         "excerpt": "bpf_skb_store_bytes",
         "supports": "reference_implementation",
         "correspondence": "NIKA switch_internal_corruption.bpf.c flips a selected TCP payload byte and writes it with bpf_skb_store_bytes flags=0. The helper reference defines packet-byte replacement and optional checksum recomputation, matching deliberate payload mutation without repairing its TCP checksum.",
-        "limitation": "This is an eBPF reference implementation of corruption after forwarding. It does not reproduce a particular ASIC defect or physical bit-error distribution; Containerlab attaches on the external host-side wire.",
+        "limitation": "NIKA uses an eBPF classifier on the host to model corruption after forwarding. It does not reproduce a particular ASIC defect or physical bit-error distribution.",
         "accessed": "2026-11-10"
       }
     ]
@@ -1096,7 +1096,7 @@
         "locator": "DESCRIPTION; ALGORITHM; PARAMETERS (rate, burst, limit)",
         "excerpt": "ensure that the configured rate is not exceeded",
         "supports": "reference_implementation",
-        "correspondence": "NIKA shapes a link through a TBF in the controller-owned proxy or host-side wire. The documented token bucket limits sustained rate and queues packets up to its configured limit, matching low throughput and queue delay under load.",
+        "correspondence": "NIKA applies a token bucket filter to the host interface that transmits toward the peer. The documented token bucket limits sustained rate and queues packets up to its configured limit, matching low throughput and queue delay under load.",
         "limitation": "This is a software rate-limit model of an undersized circuit, not evidence of faulty physical media. Queue delay and losses depend on offered load.",
         "accessed": "2026-11-10"
       }
@@ -1130,8 +1130,8 @@
         "locator": "TLV IFLA_OPERSTATE, IF_OPER_DOWN; driver API",
         "excerpt": "Interface is unable to transfer data on L1",
         "supports": "mechanism",
-        "correspondence": "NIKA forces carrier/operational down on both logical-link attachments while preserving their administrative intent. The kernel defines operstate Down as inability to transfer L1 data, matching path failure and lost adjacencies.",
-        "limitation": "Emulated carrier loss is not evidence of a particular cable or transceiver defect; native interface and peer operations vary by backend.",
+        "correspondence": "Both backends disable the host ports so both endpoints lose carrier. On a shared Kathará LAN only the selected attachment loses carrier. The kernel defines operstate Down as inability to transfer L1 data, matching path failure and lost adjacencies.",
+        "limitation": "Emulated carrier loss does not identify a particular cable or transceiver defect. On IOS XR, NIKA also shuts down the router interface because XRd does not mirror Linux carrier changes.",
         "accessed": "2026-11-10"
       }
     ]
@@ -1147,8 +1147,8 @@
         "locator": "Querying from userspace; driver API netif_carrier_on/off",
         "excerpt": "notified of updates while the interface is admin up",
         "supports": "mechanism",
-        "correspondence": "NIKA Containerlab repeatedly toggles the host-side link so nodes see operational changes and periodic loss. The kernel documents carrier flags and link-state notifications independently of administrative state.",
-        "limitation": "Kathara uses a VDE proxy and models periodic packet loss without carrier events. This reference supports carrier transitions on Containerlab, not a claim that Kathara reproduces physical link flap logs.",
+        "correspondence": "On both backends, NIKA repeatedly brings both host interfaces down and back up. Nodes see carrier changes and periodic loss. The kernel documents carrier flags and link-state notifications independently of administrative state.",
+        "limitation": "The reference describes Linux carrier events. Physical devices can log different events and detect link changes at different intervals.",
         "accessed": "2026-11-10"
       }
     ]
@@ -1164,7 +1164,7 @@
         "locator": "OPTIONS, corrupt",
         "excerpt": "corrupt",
         "supports": "reference_implementation",
-        "correspondence": "NIKA applies netem corrupt to IP frames on the controller-side wire, matching the documented random bit-corruption operation. Non-IP frames are dropped at the same rate to represent receiver rejection.",
+        "correspondence": "NIKA applies netem corrupt to IP frames on the host interface facing the peer, matching the documented random bit-corruption operation. Non-IP frames are dropped at the same rate to represent receiver rejection.",
         "limitation": "Software bit corruption is a packet-impairment model. It does not reproduce physical cable BER, FCS counters or electrical faults.",
         "accessed": "2026-11-10"
       }
@@ -1624,7 +1624,7 @@
         "excerpt": "faulty interface",
         "supports": "mechanism",
         "correspondence": "Everflow identifies one interface silently dropping packets at random despite ordinary counters. NIKA drops a fraction of frames after the switch egress count on one transmit direction, preserving link and programmed state.",
-        "limitation": "The source establishes random interface loss and retransmissions. NIKA chooses a unidirectional external proxy model; the source does not identify an optics, SerDes or MAC root cause.",
+        "limitation": "The source establishes random interface loss and retransmissions. NIKA models loss in one direction on the host. The source does not identify an optics, SerDes or MAC root cause.",
         "accessed": "2026-11-10"
       }
     ]

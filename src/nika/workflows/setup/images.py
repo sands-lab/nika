@@ -13,6 +13,7 @@ from nika.net_env.utils.kathara.docker_files.docker_images import (
     IMAGE_LABEL,
     LEGACY_NIKA_IMAGE_NAMES,
     NIKA_IMAGE_DOCKERFILES,
+    _docker_image_ref,
     _get_client,
     dockerfile_parents,
     ensure_nika_docker_images,
@@ -163,9 +164,7 @@ def prune_stale_images() -> list[str]:
     client = _get_client()
     owned = owned_images()
     keep_tags = {_tag_ref(ref) for ref in owned}
-    keep_digests = {
-        f"{image_repository(ref)}@{ref.split('@', 1)[1]}" for ref in owned if "@" in ref
-    }
+    keep_digests = {_docker_image_ref(ref) for ref in owned if "@" in ref}
     legacy = set(legacy_images())
     in_use = {
         container.attrs.get("Image")
@@ -185,8 +184,15 @@ def prune_stale_images() -> list[str]:
         actions.append(f"removed stale image {ref}")
 
     for image in client.images.list():
-        tags = list(image.tags)
+        # Docker 29 can also list digest references in RepoTags. Removing one
+        # can drop the pinned image along with its current tag.
+        tags = []
         digests = set(image.attrs.get("RepoDigests") or [])
+        for ref in image.tags:
+            if "@" in ref:
+                digests.add(_docker_image_ref(ref))
+            else:
+                tags.append(ref)
         kept = bool(set(tags) & keep_tags or digests & keep_digests)
         stale = [
             tag

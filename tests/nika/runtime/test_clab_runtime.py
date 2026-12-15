@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -44,7 +44,8 @@ def test_deploy_rejoins_wires_from_wired_topology_when_lab_exists(
     )
     with patch("nika.runtime.containerlab.wires.join_wires") as join:
         assert runtime.deploy() is False
-    join.assert_called_once_with(wires)
+    join.assert_called_once_with(wires, existing=ANY)
+    assert join.call_args.kwargs["existing"].runtime is runtime
 
 
 def test_inspect_and_destroy_key_by_lab_name(
@@ -59,7 +60,7 @@ def test_inspect_and_destroy_key_by_lab_name(
 
     monkeypatch.setattr(runtime, "_run_clab", fake_clab)
     monkeypatch.setattr(
-        "nika.service.containerlab.host_tc.HostTcController.cleanup_lab",
+        "nika.runtime.shared.host_tc.HostTcController.cleanup_lab",
         lambda lab: None,
     )
     monkeypatch.setattr(
@@ -128,7 +129,7 @@ def test_destroy_runs_clab_when_netns_dir_is_unreadable(
 
     monkeypatch.setattr(runtime, "_run_clab", fake_clab)
     monkeypatch.setattr(
-        "nika.service.containerlab.host_tc.HostTcController.cleanup_lab",
+        "nika.runtime.shared.host_tc.HostTcController.cleanup_lab",
         lambda lab: None,
     )
     monkeypatch.setattr(

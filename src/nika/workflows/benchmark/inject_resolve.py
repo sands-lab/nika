@@ -342,28 +342,6 @@ def validate_benchmark_case(
             f"{problem} has no native implementation for target routers "
             f"{unsupported} in {scenario}."
         )
-    if (
-        problem_cls.BENCHMARK_LINK_PROXY
-        and _resolve_benchmark_backend(canonical, isp_options) == "kathara"
-        and inject.get("host_name")
-        and inject.get("intf_name")
-    ):
-        from nika.problems.rca.inventory import link_containing_endpoint, parse_endpoint
-        from nika.runtime.kathara.vde_proxy import proxy_can_attach
-
-        try:
-            link = link_containing_endpoint(
-                net_env, inject["host_name"], inject["intf_name"]
-            )
-        except Exception:  # noqa: BLE001 - other checks report bad endpoints
-            link = None
-        if link is not None:
-            nodes = [parse_endpoint(ep)[0] for ep in str(link.name).split("--")]
-            if not proxy_can_attach(net_env, nodes):
-                raise UnsupportedNativeTargetError(
-                    f"{problem} needs a movable port on {link.name}, but every "
-                    "endpoint is a RouterOS router."
-                )
     devices = _all_device_names(net_env)
     ifaces_by_device = _device_interfaces(net_env)
 

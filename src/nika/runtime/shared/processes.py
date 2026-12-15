@@ -196,6 +196,60 @@ def run_owned(path: str, command: list[str]) -> int:
         cancelled.unlink(missing_ok=True)
 
 
+def _record(path: str, pid: int) -> None:
+    temporary = Path(f"{path}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(process_identity(pid)))
+    temporary.replace(path)
+
+
+def _flap(path: str, down: str, up: str, *ends: str) -> None:
+    """Interrupt long flap periods immediately when the controller stops us."""
+    from threading import Event
+
+    stop_owned(read_identity(path))
+    Path(path).unlink(missing_ok=True)
+    # Keep the controller attached until the worker confirms both ports are
+    # down. A closed pipe also makes a late worker restore the ports and exit.
+    reader, writer = os.pipe()
+    pid = os.fork()
+    if pid:
+        os.close(writer)
+        try:
+            if select.select([reader], [], [], 10)[0] and os.read(reader, 1) == b"1":
+                return
+            stop_owned(process_identity(pid))
+            os.waitpid(pid, 0)
+            raise RuntimeError("Link flap worker failed to start")
+        finally:
+            os.close(reader)
+
+    os.close(reader)
+    os.setsid()
+    with open(os.devnull, "r+b") as sink:
+        for fd in (0, 1, 2):
+            os.dup2(sink.fileno(), fd)
+    stopped = Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stopped.set())
+    ready = False
+    try:
+        while not stopped.is_set():
+            for state, duration in (("down", down), ("up", up)):
+                for end in ends:
+                    subprocess.run(["ip", "link", "set", "dev", end, state], check=True)
+                if not ready:
+                    _record(path, os.getpid())
+                    os.write(writer, b"1")
+                    os.close(writer)
+                    ready = True
+                if stopped.wait(float(duration)):
+                    return
+    finally:
+        for end in ends:
+            subprocess.run(["ip", "link", "set", "dev", end, "up"], check=False)
+        Path(path).unlink(missing_ok=True)
+
+
 def main() -> None:
     operation, path, *args = sys.argv[1:]
     if operation == "run":
@@ -208,10 +262,8 @@ def main() -> None:
         raise SystemExit(
             run_in_node_netns(int(path), args, mount=operation == "netns-mount")
         )
-    if operation == "record":
-        temporary = Path(f"{path}.{os.getpid()}.tmp")
-        temporary.write_text(json.dumps(process_identity(int(args[0]))))
-        temporary.replace(path)
+    if operation == "flap":
+        _flap(path, *args)
     elif operation == "running":
         if signal_owned(read_identity(path), 0):
             print("running")

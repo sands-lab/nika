@@ -4,15 +4,17 @@ Audience: someone setting up NIKA on a Linux host for the first time.
 
 ## Default install
 
+Use a Linux host with the [`vrf` kernel module](troubleshooting.md#host-kernel-lacks-the-vrf-module-enterprise_branch). Install `curl`, `git`, `sudo`, `iptables` for Kathará bridges and [Docker Engine](https://docs.docker.com/engine/install/). NIKA uses Python 3.12 or later. If it is missing, uv can download it during installation.
+
 ```shell
 git clone https://github.com/sands-lab/nika.git
 cd nika
 ./scripts/install.sh
 ```
 
-You need Linux, Python 3.12+, `curl`, `git`, `sudo`, a usable Docker Engine, and the host `vrf` kernel module. The installer installs neither: it checks both before changing anything and stops with an error that lists what is missing. Follow [Install Docker Engine](https://docs.docker.com/engine/install/) first. Some scenarios, including `enterprise_branch` in the benchmark, create Linux VRF devices; on Ubuntu kernels that ship the module separately (cloud images and many servers), install it with `sudo apt-get install linux-modules-extra-$(uname -r)`. If your user cannot reach Docker yet, the installer adds it to the `docker` group and continues under that group.
+The installer checks Docker and the host `vrf` kernel module before changing anything and warns if `iptables` is missing. If your user cannot reach Docker yet, the installer adds it to the `docker` group and continues under that group.
 
-The installer does not use apt or other system package managers. It keeps what it installs inside the repository:
+The default installation keeps the following tools and files in the repository.
 
 | What | Where |
 | --- | --- |
@@ -36,11 +38,14 @@ Worktrees of the same repository share `runtime/` and `.nika_cache/` in the main
 
 Some parts still live outside the repository because they belong to the host:
 
+- NIKA installs or enables two Docker network plugins for Kathará. `kathara/katharanp` provides Linux bridges for data links and shared LANs. `kathara/katharanp_p2p` connects telemetry endpoints directly. Each plugin uses the host architecture tag (`amd64` or `arm64`).
 - Docker images and build cache, in Docker's data root (usually `/var/lib/docker`).
 - The `clab` binary in `.venv/bin` is owned by root and setuid, as in Containerlab's own installer. Members of the `clab_admins` group run it as root. The installer uses `sudo` once to set this up and to create the group and add you to it. Open a new login shell afterwards. If `.venv` sits on a `nosuid` mount or a network home that refuses root-owned setuid files, the installer stops; install Containerlab system-wide with its [own installer](https://containerlab.dev/install/) and re-run, and NIKA uses that copy.
 - The inotify, neighbor table, and `vrf` kernel settings described below, under `/etc`.
 
-The tools NIKA runs for fault injection and Kubernetes image preparation come in Docker images that `nika images prepare` builds: `nika/tc-bpf` compiles and attaches eBPF programs, and `nika/skopeo` fetches workload images. skopeo uses the proxy variables and the inline `docker login` credentials from `~/.docker/config.json`; credential helpers stay on the host. Every Containerlab environment uses the host's `tc`, `ip`, and `nsenter` to join node-to-node links and to inject link faults; most distributions ship those tools by default, and the installer warns if one is missing.
+For faster Kathará setup and fault injection, NIKA uses the Docker host's `ip`, `tc`, `nsenter`, and `ethtool` when available with sufficient privileges. It can also run these operations through Docker. Containerlab requires `tc`, `ip`, and `nsenter` on the host. The installer warns if one is missing.
+
+NIKA can compile eBPF classifiers locally with a BPF-capable `clang` and Linux headers. The `nika images prepare` command builds `nika/tc-bpf` for hosts without a local toolchain and `nika/skopeo` for fetching Kubernetes workload images. Skopeo uses the proxy variables and the inline `docker login` credentials from `~/.docker/config.json`. Credential helpers stay on the host.
 
 The installer also raises `fs.inotify.max_user_instances` and `fs.inotify.max_user_watches` to at least `64000` and persists them in `/etc/sysctl.d/99-nika-inotify.conf`. `k8s_lab`, `llmd_lab`, and `iosxr_simple_bgp` fail at the kernel default. If the installer cannot change them, follow [Host inotify limits too low](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd).
 
@@ -60,9 +65,9 @@ A release that pins its own benchmark engine builds that engine on first use, an
 uv run nika benchmark releases --all
 ```
 
-The check can pull some missing upstream images, and an engine builds or pulls any other missing images when it first deploys each environment, so a host that runs a pinned release may still need access to the container registries and package repositories then.
+The check can pull some missing upstream images. Keep registry and package repository access available for the first deployment. A pinned engine can require additional Docker network plugins, including VDE for benchmark release `0.2.0`.
 
-On a fresh 8-vCPU host, the whole first install takes about 20 minutes and uses about 16 GB of disk: 11 GB of Docker images, 4 GB of Docker build cache, and 1 GB under `.nika_cache/`. Pass `--skip-images` to the installer to skip runtime image preparation; labs then build or pull what they need on first deploy.
+Allow about 16 GB of disk space for the initial images and caches. Installation time depends on registry access and local build speed. Pass `--skip-images` to defer runtime images and network plugins to the first deployment that needs them.
 
 List the images the step ensures:
 
@@ -71,6 +76,8 @@ uv run nika images list
 ```
 
 ## Upgrade an existing install
+
+If your previous checkout used VDE for Kathará links, close its active sessions with that checkout before updating. Existing Docker networks keep their original driver. Start fresh sessions after upgrading to use [Linux bridges and direct telemetry links](network-scenarios.md#backend-requirements).
 
 Re-run `./scripts/install.sh` after `git pull` or on a host with an older or partial install. Each run brings the host to what the current checkout needs and prints one line per change:
 
@@ -176,7 +183,7 @@ The installer ends with the steps it cannot do itself, such as a reboot. See [Se
 
 ## Allow passwordless sudo for Containerlab
 
-Every Containerlab environment joins node-to-node links through host veths with `ip` and `tc`, then applies link faults (packet loss, corruption, rate limits, link down, and link flaps) on those host ends. NIKA runs `tc`, `ip`, `nsenter`, and `sh` on the host through `sudo -n`, so your user needs passwordless `sudo` for those commands. Kathará environments do not need this.
+Every Containerlab environment joins node-to-node links through host veths with `ip` and `tc`, then applies link faults (packet loss, corruption, rate limits, link down, and link flaps) on those host ends. NIKA runs `tc`, `ip`, `nsenter`, and `sh` on the host through `sudo -n`, so your user needs passwordless `sudo` for those commands. Kathará can run link operations in a Docker container with access to the host network when passwordless `sudo` is unavailable.
 
 Check whether `sudo` asks for a password:
 
@@ -207,7 +214,7 @@ The last command now prints the loopback qdisc without a password prompt.
 | --- | --- |
 | Running sessions, Kathará and Containerlab labs, the Batfish container, the AgentENV container | Docker and your docker group membership; sbx and your kvm group membership |
 | Docker images NIKA built or pulled, including vendor router images, build parents such as `debian:bookworm-slim`, and legacy tags | A uv installed outside the repository |
-| The Kathará Docker network plugin and `~/.config/kathara.conf` | apt packages that installers added: btrfs-progs, and clang and skopeo from older ones |
+| The Kathará Docker network plugins and `~/.config/kathara.conf` | apt packages that installers added: btrfs-progs, and clang and skopeo from older ones |
 | `/etc/sysctl.d/99-nika-inotify.conf` and `/etc/sysctl.d/99-nika-neigh.conf`, with the original limits restored | The source tree |
 | `/etc/sudoers.d/nika-host-tc` | `.env` and `config/` |
 | The [Firecracker](firecracker.md) host settings: the userfaultfd udev rule, `/etc/sysctl.d/99-nika-hugepages.conf` with the original huge-page reservation restored, and the GRUB huge-pages file of older manual setups (its huge pages stay reserved until the next reboot) | |

@@ -43,23 +43,6 @@ class _SupportsBase(Protocol):
     def _require_machine_inventory(self) -> MachineInventory: ...
 
 
-def _static_lab_from_session(session_meta: dict | None, lab_name: str) -> "Lab | None":
-    """Rebuild immutable machine metadata when Kathara's live parser is transiently unavailable."""
-    if not session_meta or not session_meta.get("scenario_name"):
-        return None
-    from nika.net_env.net_env_pool import get_net_env_instance
-    from nika.runtime.factory import net_env_kwargs_for_session
-
-    net_env = get_net_env_instance(
-        str(session_meta["scenario_name"]),
-        backend="kathara",
-        lab_name=lab_name,
-        **net_env_kwargs_for_session(session_meta),
-    )
-    net_env.load_machines()
-    return net_env.lab
-
-
 class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
     """
     Base interfaces to interact with the Kathara.
@@ -78,15 +61,7 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
             ]
             if len(matches) == 1:
                 session_meta = store.get_session(str(matches[0]["session_id"]))
-        try:
-            self.lab = self.instance.get_lab_from_api(lab_name=lab_name)
-        except KeyError:
-            # A controller-owned VDE fault proxy temporarily replaces a Docker
-            # network.  Kathara's live-lab parser follows that network ID and
-            # can raise KeyError before returning the otherwise healthy lab.
-            # Commands only require the lab name; use the persisted scenario
-            # definition for machine metadata until the proxy is removed.
-            self.lab = _static_lab_from_session(session_meta, lab_name)
+        self.lab = self.instance.get_lab_from_api(lab_name=lab_name)
         if self.lab is None:
             raise ValueError(f"Lab {lab_name} not found.")
         self._shell = ShellResolver()

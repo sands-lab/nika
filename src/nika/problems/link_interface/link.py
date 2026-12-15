@@ -50,11 +50,11 @@ from nika.problems.support.benchmark_targets import (
 )
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
 from nika.runtime.base import RuntimeCapabilityError
-from nika.runtime.kathara.vde_proxy import KatharaVdeFaultProxy
+from nika.runtime.shared.host_tc import HostTcController
 from nika.runtime.shared.containers import isolated_container_pid, run_labelled_helper
-from nika.service.containerlab.host_tc import HostTcController
 from nika.traffic.workload import BULK_TRANSIT
 from nika.utils.logger import system_logger
+from nika.utils.network_change_log import log_network_change
 
 
 _SKIP_ROUTE_PROTOS = frozenset(
@@ -356,7 +356,8 @@ class LinkFailure(ProblemBase):
     description = "Carrier or operational link is down on the selected attachment."
     TAGS: str = ["link"]
     supported_backends = ("kathara", "containerlab")
-    # XRd does not mirror Linux carrier changes.
+    # The host port controls carrier; XRd also needs native shutdown because
+    # it does not mirror Linux carrier changes.
     native_router_operations = frozenset()
     RECORDED_ATTRS = ("faulty_intf",)
 
@@ -383,107 +384,99 @@ class LinkFailure(ProblemBase):
             link_containing_endpoint(self.net_env, params.host_name, params.intf_name)
         ]
 
-    def _peer_endpoint(self, host: str, intf: str) -> tuple[str, str] | None:
-        peer = _link_peer(self.net_env, host, intf)
-        # BMv2 keeps packet sockets bound to its interfaces. Only disable
-        # the endpoint attachment so the switch process keeps running.
-        if not peer or not all(peer) or peer[0] in (self.net_env.bmv2_switches or []):
-            return None
-        return peer
+    def _shared_lan(self, host: str, intf: str) -> bool:
+        """Only the selected attachment should lose carrier on a shared LAN."""
+        return self.lab_backend == "kathara" and any(
+            len(ends) > 2 and f"{host}:{intf}" in ends
+            for _, ends in iter_link_termination_points(self.net_env)
+        )
 
-    def _set_link_state(self, host: str, intf: str, state: str) -> None:
-        self.runtime.set_interface_state(host, intf, state)
-        if native_router_profile(self.net_env, host) == "iosxr":
-            from nika.net_env.utils.iosxr.common import (
-                build_xr_config_command,
-                iosxr_interface,
-            )
+    def _iosxr_endpoints(
+        self, host: str, intf: str, *, shared: bool
+    ) -> list[tuple[str, str]]:
+        endpoints = [(host, intf)]
+        if not shared and (peer := _link_peer(self.net_env, host, intf)) is not None:
+            endpoints.append(peer)
+        return [
+            endpoint
+            for endpoint in endpoints
+            if native_router_profile(self.net_env, endpoint[0]) == "iosxr"
+        ]
 
-            action = "shutdown" if state == "down" else "no shutdown"
-            command = build_xr_config_command(
-                [f"interface {iosxr_interface(intf)}", f" {action}"]
-            )
-            # Native commits can take minutes on a busy XRd instance.
-            output = self.runtime.exec(
-                host, f"{command} && echo XR_COMMIT_OK", timeout=300
-            )
-            if "XR_COMMIT_OK" not in output.splitlines():
-                raise RuntimeError(f"IOS XR failed to set {host}:{intf} {state}")
+    def _set_iosxr_state(self, host: str, intf: str, state: str) -> None:
+        from nika.net_env.utils.iosxr.common import (
+            build_xr_config_command,
+            iosxr_interface,
+        )
 
-    def _operstate(self, host: str, intf: str) -> str:
-        state = self.runtime.get_interface_operstate(host, intf)
-        if native_router_profile(self.net_env, host) == "iosxr":
-            ops = native_fault_ops(self, host, "interface_up")
-            if ops.interface_up(intf) != (state == "up"):
-                return "inconsistent"
-        return state
+        action = "shutdown" if state == "down" else "no shutdown"
+        command = build_xr_config_command(
+            [f"interface {iosxr_interface(intf)}", f" {action}"]
+        )
+        # Native commits can take minutes on a busy XRd instance.
+        output = self.runtime.exec(host, f"{command} && echo XR_COMMIT_OK", timeout=300)
+        if "XR_COMMIT_OK" not in output.splitlines():
+            raise RuntimeError(f"IOS XR failed to set {host}:{intf} {state}")
 
-    def inject_fault(self, params: LinkFailureParams):
-        match self.lab_backend:
-            case "kathara":
-                self._inject_link_down_kathara(params)
-            case "containerlab":
-                self._inject_link_down_containerlab(params)
-            case backend:
-                raise RuntimeCapabilityError(
-                    f"{type(self).__name__} cannot inject_fault: unsupported backend {backend!r}."
-                )
+    def _iosxr_state_matches(self, host: str, intf: str, *, up: bool) -> bool:
+        ops = native_fault_ops(self, host, "interface_up")
+        return ops.interface_up(intf) == up
 
-    def _inject_link_down_kathara(self, params: LinkFailureParams) -> None:
-        intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
-        self.faulty_intf = intf
-        self._set_link_state(params.host_name, intf, "down")
-        self._link_down_peer = self._peer_endpoint(params.host_name, intf)
-        if self._link_down_peer is not None:
-            peer_host, peer_intf = self._link_down_peer
-            self._set_link_state(peer_host, peer_intf, "down")
-
-    def _inject_link_down_containerlab(self, params: LinkFailureParams) -> None:
-        intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
+    def inject_fault(self, params: LinkFailureParams) -> None:
+        host = params.host_name
+        intf = resolve_default_intf(params.intf_name, self.net_env, host)
         self.faulty_intf = intf
         controller = HostTcController(self.runtime)
-        self._link_down_mode, self._link_down_target = controller.set_link_down(
-            params.host_name, intf
-        )
+        shared = self._shared_lan(host, intf)
+        if shared:
+            dev = controller.attachment_dev(host, intf)
+            controller.set_port_state(dev, "down")
+            log_network_change(
+                f"host_tc link down on shared LAN for {host}:{intf}",
+                mechanism="host_tc",
+                host=host,
+                intf=intf,
+                peer=dev,
+                action="link_down",
+                mode="host_peer",
+            )
+        else:
+            controller.set_link_down(host, intf)
+        for endpoint_host, endpoint_intf in self._iosxr_endpoints(
+            host, intf, shared=shared
+        ):
+            self._set_iosxr_state(endpoint_host, endpoint_intf, "down")
 
     def verify_fault(self, params: LinkFailureParams) -> dict:
-        """Verify the attachment reports operational link down."""
-        match self.lab_backend:
-            case "kathara":
-                return self._verify_link_down_kathara(params)
-            case "containerlab":
-                return self._verify_link_down_containerlab(params)
-            case backend:
-                raise RuntimeCapabilityError(
-                    f"{type(self).__name__} cannot verify_fault: unsupported backend {backend!r}."
-                )
-
-    def _verify_link_down_kathara(self, params: LinkFailureParams) -> dict:
-        intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
-        operstate = self._operstate(params.host_name, intf)
-        peer = getattr(self, "_link_down_peer", None) or self._peer_endpoint(
-            params.host_name, intf
-        )
-        peer_ok = peer is None or self._operstate(*peer) == "down"
-        return self._verify_link_down(params, intf, operstate, peer_ok)
-
-    def _verify_link_down_containerlab(self, params: LinkFailureParams) -> dict:
-        intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
+        """Check host ports and verify carrier loss on the selected attachment."""
+        host = params.host_name
+        intf = resolve_default_intf(params.intf_name, self.net_env, host)
         controller = HostTcController(self.runtime)
-        operstate = self.runtime.get_interface_operstate(params.host_name, intf)
-        target = getattr(self, "_link_down_target", None)
-        peer = target or controller.peer_name(params.host_name, intf)
-        artifact_ok = controller.link_peer_down(peer)
-        return self._verify_link_down(params, intf, operstate, artifact_ok)
-
-    def _verify_link_down(
-        self,
-        params: LinkFailureParams,
-        intf: str,
-        operstate: str,
-        artifact_ok: bool,
-    ) -> dict:
-        verified = operstate == "down" and artifact_ok
+        states = {}
+        shared = self._shared_lan(host, intf)
+        if shared:
+            ports = [controller.attachment_dev(host, intf, states=states)]
+        else:
+            near = controller.peer_name(host, intf, states=states)
+            ports = controller.wire_ends(near)
+        # Bridge resolution read both endpoints in this same verification.
+        operstate = states.get((host, intf)) or self.runtime.get_interface_operstate(
+            host, intf
+        )
+        verified = operstate == "down" and all(
+            controller.link_peer_down(dev) for dev in ports
+        )
+        if self.lab_backend == "kathara" and (
+            peer := _link_peer(self.net_env, host, intf)
+        ):
+            verified = verified and states.get(peer) == "down"
+        iosxr_endpoints = self._iosxr_endpoints(host, intf, shared=shared)
+        if iosxr_endpoints and not all(
+            self._iosxr_state_matches(ep_host, ep_intf, up=False)
+            for ep_host, ep_intf in iosxr_endpoints
+        ):
+            operstate = "inconsistent"
+            verified = False
         return build_verify_result(
             fault_type=self.root_cause_name,
             verified=verified,
@@ -518,7 +511,7 @@ class LinkFailure(ProblemBase):
             )
 
         steps = [down(host, intf, evidence=True)]
-        peer = self._peer_endpoint(host, intf)
+        peer = _link_peer(self.net_env, host, intf)
         if peer is not None:
             steps.append(down(*peer, evidence=False))
         return OraclePlaybook(
@@ -527,37 +520,40 @@ class LinkFailure(ProblemBase):
         )
 
     def recover_fault(self, params: LinkFailureParams) -> dict:
-        """Restore carrier on the selected attachment."""
-        intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
+        """Restore carrier without replacing node-side routes or neighbors."""
+        host = params.host_name
+        intf = resolve_default_intf(params.intf_name, self.net_env, host)
+        controller = HostTcController(self.runtime)
+        shared = self._shared_lan(host, intf)
+        if shared:
+            dev = controller.attachment_dev(host, intf)
+            controller.set_port_state(dev, "up")
+        else:
+            dev = controller.peer_name(host, intf)
+            controller.set_link_up(dev)
+        iosxr_endpoints = self._iosxr_endpoints(host, intf, shared=shared)
+        for endpoint_host, endpoint_intf in iosxr_endpoints:
+            self._set_iosxr_state(endpoint_host, endpoint_intf, "up")
         if self.lab_backend == "kathara":
-            self._set_link_state(params.host_name, intf, "up")
-            peer = getattr(self, "_link_down_peer", None) or self._peer_endpoint(
-                params.host_name, intf
+            # Recheck the attachment identity and both live carrier states
+            # together after the change, never reuse pre-recovery states.
+            states = {}
+            resolve = controller.attachment_dev if shared else controller.peer_name
+            restored = (
+                resolve(host, intf, states=states) == dev
+                and len(states) == (1 if shared else 2)
+                and all(state == "up" for state in states.values())
             )
-            if peer is not None:
-                self._set_link_state(*peer, "up")
-            restore_endpoint_network(self.runtime, self.net_env, params.host_name)
-            if peer is not None:
-                restore_endpoint_network(self.runtime, self.net_env, peer[0])
-            restore_routes = getattr(self.net_env, "restore_link_routes", None)
-            if restore_routes is not None:
-                restore_routes(self.runtime, params.host_name, intf)
-                if peer is not None:
-                    restore_routes(self.runtime, *peer)
+        else:
+            restored = self.runtime.get_interface_operstate(host, intf) == "up"
+        if restored and iosxr_endpoints:
             restored = wait_until(
-                lambda: (
-                    self._operstate(params.host_name, intf) == "up"
-                    and (peer is None or self._operstate(*peer) == "up")
+                lambda: all(
+                    self._iosxr_state_matches(ep_host, ep_intf, up=True)
+                    for ep_host, ep_intf in iosxr_endpoints
                 ),
                 15,
             )
-        else:
-            controller = HostTcController(self.runtime)
-            target = getattr(self, "_link_down_target", None)
-            peer = target or controller.peer_name(params.host_name, intf)
-            controller.set_link_up(peer)
-            operstate = self.runtime.get_interface_operstate(params.host_name, intf)
-            restored = operstate == "up"
         return {
             "verified": restored,
             "details": {"host": params.host_name, "intf": intf},
@@ -567,6 +563,21 @@ class LinkFailure(ProblemBase):
 # ==========================================
 # Problem: Link flapping from controller-owned link endpoints
 # ==========================================
+
+
+# A RouterOS VM can take most of the first second after carrier returns
+# to forward packets again. Leave a measurable healthy interval each cycle.
+_ROUTEROS_FLAP_UP_SEC = 3
+
+
+def routeros_flap_peer(net_env, host: str, intf: str) -> tuple[str, str] | None:
+    """Return the other endpoint of a link between two RouterOS VMs."""
+    if native_router_profile(net_env, host) != "routeros":
+        return None
+    peer = _link_peer(net_env, host, intf)
+    if peer and native_router_profile(net_env, peer[0]) == "routeros":
+        return peer
+    return None
 
 
 class LinkFlapParams(BaseModel):
@@ -602,9 +613,8 @@ class LinkFlap(ProblemBase):
     root_cause_name: str = "link_flap"
     description = "Logical link flaps between up and down."
     TAGS: str = ["link"]
-    # Acts on the link through a controller-side proxy, outside the router OS.
+    # Acts on the host veth, outside the router OS.
     native_router_operations = frozenset()
-    BENCHMARK_LINK_PROXY = True
     supported_backends = ("kathara", "containerlab")
     RECORDED_ATTRS = ("faulty_intf", "_controller_target")
 
@@ -623,6 +633,10 @@ class LinkFlap(ProblemBase):
             params["up_time"] = (
                 CARRIER_FLAP_UP_SEC if ctx.backend == "containerlab" else "1"
             )
+            if routeros_flap_peer(
+                ctx.net_env, params["host_name"], params["intf_name"]
+            ):
+                params["up_time"] = str(_ROUTEROS_FLAP_UP_SEC)
             return params
         return resolve_link_flap_params(
             ctx.scenario,
@@ -638,7 +652,20 @@ class LinkFlap(ProblemBase):
         # Only the SR Linux client-facing port recovers between flap cycles.
         if ctx.scenario == "min3clos":
             return [base]
-        return super().benchmark_inject_options(ctx, base)
+        rows = super().benchmark_inject_options(ctx, base)
+        for row in rows:
+            if routeros_flap_peer(ctx.net_env, row["host_name"], row["intf_name"]):
+                row["up_time"] = str(_ROUTEROS_FLAP_UP_SEC)
+        return rows
+
+    def resolve_params(self, params=None, **overrides) -> LinkFlapParams:
+        resolved = self.parse_params(params, **overrides)
+        if "up_time" not in resolved.model_fields_set and routeros_flap_peer(
+            self.net_env, resolved.host_name, resolved.intf_name
+        ):
+            resolved = resolved.model_copy(update={"up_time": _ROUTEROS_FLAP_UP_SEC})
+            self._resolved_params = resolved
+        return resolved
 
     symptom_desc = "Users report connectivity issues to other hosts."
 
@@ -652,40 +679,17 @@ class LinkFlap(ProblemBase):
             link_containing_endpoint(self.net_env, params.host_name, params.intf_name)
         ]
 
-    def inject_fault(self, params: LinkFlapParams):
-        match self.lab_backend:
-            case "kathara":
-                self._inject_link_flap_kathara(params)
-            case "containerlab":
-                self._inject_link_flap_containerlab(params)
-            case backend:
-                raise RuntimeCapabilityError(
-                    f"{type(self).__name__} cannot inject_fault: unsupported backend {backend!r}."
-                )
-
-    def _inject_link_flap_kathara(self, params: LinkFlapParams) -> None:
-        intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
-        self._inject_link_flap(params, intf, backend="kathara")
-
-    def _inject_link_flap_containerlab(self, params: LinkFlapParams) -> None:
-        intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
-        self._inject_link_flap(params, intf, backend="containerlab")
-
-    def _inject_link_flap(
-        self, params: LinkFlapParams, intf_name: str, *, backend: str
-    ) -> None:
+    def inject_fault(self, params: LinkFlapParams) -> None:
+        intf_name = resolve_default_intf(
+            params.intf_name, self.net_env, params.host_name
+        )
         self.faulty_intf = intf_name
         if params.down_time <= 0 or params.up_time <= 0:
             raise ValueError("down_time and up_time must be positive integers")
-        if backend == "kathara":
-            controller = KatharaVdeFaultProxy(self.runtime)
-            self._proxy = controller.insert(params.host_name, intf_name)
-            controller.start_link_flap(self._proxy, params.down_time, params.up_time)
-        else:
-            controller = HostTcController(self.runtime)
-            peer = controller.peer_name(params.host_name, intf_name)
-            controller.start_link_flap(peer, params.down_time, params.up_time)
-            self._controller_target = peer
+        controller = HostTcController(self.runtime)
+        peer = controller.peer_name(params.host_name, intf_name)
+        controller.start_link_flap(peer, params.down_time, params.up_time)
+        self._controller_target = peer
         system_logger.info(
             f"Injected link flap on {params.host_name}:{intf_name} "
             f"(down_time={params.down_time}, up_time={params.up_time})"
@@ -693,35 +697,12 @@ class LinkFlap(ProblemBase):
 
     def verify_fault(self, params: LinkFlapParams) -> dict:
         """Verify controller-side flap state without exposing it to lab nodes."""
-        match self.lab_backend:
-            case "kathara":
-                return self._verify_link_flap_kathara(params)
-            case "containerlab":
-                return self._verify_link_flap_containerlab(params)
-            case backend:
-                raise RuntimeCapabilityError(
-                    f"{type(self).__name__} cannot verify_fault: unsupported backend {backend!r}."
-                )
-
-    def _verify_link_flap_kathara(self, params: LinkFlapParams) -> dict:
-        intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
-        return self._verify_link_flap(params, intf)
-
-    def _verify_link_flap_containerlab(self, params: LinkFlapParams) -> dict:
-        intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
-        return self._verify_link_flap(params, intf)
-
-    def _verify_link_flap(self, params: LinkFlapParams, intf_name: str) -> dict:
-        if self.lab_backend == "kathara":
-            controller = KatharaVdeFaultProxy(self.runtime)
-            proxy = getattr(self, "_proxy", None) or controller.discover(
-                params.host_name, intf_name
-            )
-            running = proxy is not None and controller.link_flap_running(proxy)
-        else:
-            controller = HostTcController(self.runtime)
-            target = self._containerlab_flap_target(params.host_name, intf_name)
-            running = controller.link_flap_running(target)
+        intf_name = resolve_default_intf(
+            params.intf_name, self.net_env, params.host_name
+        )
+        controller = HostTcController(self.runtime)
+        target = self._flap_target(controller, params.host_name, intf_name)
+        running = controller.link_flap_running(target)
         return build_verify_result(
             fault_type=self.root_cause_name,
             verified=running,
@@ -745,13 +726,18 @@ class LinkFlap(ProblemBase):
         period = params.down_time + params.up_time
         state_seconds = max(8, 2 * period)
         probe_seconds = max(12, 3 * period)
+        routeros_pair = routeros_flap_peer(self.net_env, host, intf)
         # Kathara flaps take the carrier down, as native and SR Linux ports show.
         if (
             self.lab_backend == "kathara"
             or native_router_profile(self.net_env, host)
             or srl_cli(self.net_env, host)
         ):
-            for up in (True, False):
+            # RouterOS fabric traffic can take another ECMP path. Observe
+            # two complete outages directly on the guest port in that case.
+            for up in (
+                (True, False, True, False, True) if routeros_pair else (True, False)
+            ):
                 steps.append(
                     carrier_read(
                         self.net_env,
@@ -778,6 +764,11 @@ class LinkFlap(ProblemBase):
                     evidence=True,
                     timeout=state_seconds + 10,
                 )
+            )
+        if routeros_pair:
+            return OraclePlaybook(
+                finding=f"The carrier on {host}:{intf} repeatedly drops and recovers.",
+                steps=steps,
             )
         src = params.symptom_host or params.observer_device
         purpose = (
@@ -846,31 +837,21 @@ class LinkFlap(ProblemBase):
     def recover_fault(self, params: LinkFlapParams) -> dict:
         """Stop controller-side flapping and restore the logical link."""
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
-        if self.lab_backend == "kathara":
-            controller = KatharaVdeFaultProxy(self.runtime)
-            proxy = getattr(self, "_proxy", None) or controller.discover(
-                params.host_name, intf
-            )
-            if proxy is not None:
-                controller.remove(proxy)
-            restored = (
-                proxy is None or controller.discover(params.host_name, intf) is None
-            )
-        else:
-            controller = HostTcController(self.runtime)
-            target = self._containerlab_flap_target(params.host_name, intf)
-            controller.stop_link_flap(target)
-            restored = not controller.link_flap_running(target)
+        controller = HostTcController(self.runtime)
+        target = self._flap_target(controller, params.host_name, intf)
+        controller.stop_link_flap(target)
+        restored = not controller.link_flap_running(target)
         return {
             "verified": restored,
             "details": {"host": params.host_name, "intf": intf},
         }
 
-    def _containerlab_flap_target(self, host: str, intf: str) -> str:
-        recorded = getattr(self, "_controller_target", None)
-        if recorded:
-            return recorded
-        return HostTcController(self.runtime).peer_name(host, intf)
+    def _flap_target(self, controller: HostTcController, host: str, intf: str) -> str:
+        # Kathara's veth names are assigned at deploy time. Resolve both ends
+        # on the current bridge before operating on a recorded worker.
+        if self.lab_backend == "containerlab" and self._controller_target:
+            return self._controller_target
+        return controller.peer_name(host, intf)
 
 
 # ==========================================
@@ -1004,9 +985,8 @@ class LinkCapacityBottleneck(ProblemBase):
     root_cause_name: str = "link_capacity_bottleneck"
     description = "Logical link capacity is bottlenecked below demand."
     TAGS: str = ["link"]
-    # Acts on the link through a controller-side proxy, outside the router OS.
+    # Acts on the host veth, outside the router OS.
     native_router_operations = frozenset()
-    BENCHMARK_LINK_PROXY = True
     supported_backends = ("kathara", "containerlab")
     RECORDED_ATTRS = ("faulty_intf",)
 
@@ -1077,75 +1057,23 @@ class LinkCapacityBottleneck(ProblemBase):
             link_containing_endpoint(self.net_env, params.host_name, params.intf_name)
         ]
 
-    def inject_fault(self, params: LinkCapacityBottleneckParams):
-        match self.lab_backend:
-            case "kathara":
-                self._inject_capacity_kathara(params)
-            case "containerlab":
-                self._inject_capacity_containerlab(params)
-            case backend:
-                raise RuntimeCapabilityError(
-                    f"{type(self).__name__} cannot inject_fault: unsupported backend {backend!r}."
-                )
-
-    def _inject_capacity_kathara(self, params: LinkCapacityBottleneckParams) -> None:
-        intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
-        self.faulty_intf = intf
-        controller = KatharaVdeFaultProxy(self.runtime)
-        self._proxy = controller.insert(params.host_name, intf)
-        controller.set_tbf(
-            self._proxy, rate=params.rate, burst=params.burst, limit=params.limit
-        )
-
-    def _inject_capacity_containerlab(
-        self, params: LinkCapacityBottleneckParams
-    ) -> None:
+    def inject_fault(self, params: LinkCapacityBottleneckParams) -> None:
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
         self.faulty_intf = intf
         controller = HostTcController(self.runtime)
-        peer = controller.set_tbf(
+        controller.set_tbf(
             params.host_name,
             intf,
             rate=params.rate,
             burst=params.burst,
             limit=params.limit,
         )
-        self._host_veth = peer
-        self._capacity_mode = "host_peer"
 
     def verify_fault(self, params: LinkCapacityBottleneckParams) -> dict:
         """Verify the controller-side TBF without exposing it to lab nodes."""
-        match self.lab_backend:
-            case "kathara":
-                return self._verify_capacity_kathara(params)
-            case "containerlab":
-                return self._verify_capacity_containerlab(params)
-            case backend:
-                raise RuntimeCapabilityError(
-                    f"{type(self).__name__} cannot verify_fault: unsupported backend {backend!r}."
-                )
-
-    def _verify_capacity_kathara(self, params: LinkCapacityBottleneckParams) -> dict:
-        intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
-        controller = KatharaVdeFaultProxy(self.runtime)
-        proxy = getattr(self, "_proxy", None) or controller.discover(
-            params.host_name, intf
-        )
-        verified = proxy is not None and controller.tbf_configured(proxy)
-        return build_verify_result(
-            fault_type=self.root_cause_name,
-            verified=verified,
-            details={"host": params.host_name, "intf": intf},
-        )
-
-    def _verify_capacity_containerlab(
-        self, params: LinkCapacityBottleneckParams
-    ) -> dict:
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
         controller = HostTcController(self.runtime)
-        peer = getattr(self, "_host_veth", None) or controller.egress_dev(
-            params.host_name, intf
-        )
+        peer = controller.egress_dev(params.host_name, intf)
         verified = "tbf" in controller.qdisc(peer).lower()
         return build_verify_result(
             fault_type=self.root_cause_name,
@@ -1276,23 +1204,9 @@ class LinkCapacityBottleneck(ProblemBase):
     def recover_fault(self, params: LinkCapacityBottleneckParams) -> dict:
         """Remove controller-side capacity limiting and restore the logical link."""
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
-        if self.lab_backend == "kathara":
-            controller = KatharaVdeFaultProxy(self.runtime)
-            proxy = getattr(self, "_proxy", None) or controller.discover(
-                params.host_name, intf
-            )
-            if proxy is not None:
-                controller.remove(proxy)
-            restored = (
-                proxy is None or controller.discover(params.host_name, intf) is None
-            )
-        else:
-            controller = HostTcController(self.runtime)
-            peer = getattr(self, "_host_veth", None) or controller.egress_dev(
-                params.host_name, intf
-            )
-            controller.clear(peer)
-            restored = "tbf" not in controller.qdisc(peer).lower()
+        controller = HostTcController(self.runtime)
+        peer = controller.egress_dev(params.host_name, intf)
+        restored = "tbf" not in controller.clear(peer).lower()
         return {
             "verified": restored,
             "details": {"host": params.host_name, "intf": intf},

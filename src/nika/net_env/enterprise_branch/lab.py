@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from ipaddress import IPv4Address, IPv4Interface, IPv4Network
+from ipaddress import IPv4Interface, IPv4Network
 
 from Kathara.manager.Kathara import Kathara, Machine
 from Kathara.model.Lab import Lab
@@ -1052,29 +1052,6 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
     def remote_prefixes_for_spoke(self, spoke: str) -> list[str]:
         """Advertised CORP/SERVER prefixes not owned by ``spoke``."""
         return remote_advertised_prefixes_for_spoke(self._target_size(), spoke)
-
-    def restore_link_routes(self, runtime, host: str, interface: str) -> None:
-        """Restore authored kernel routes flushed when a Linux attachment goes down."""
-        if host in self.native_routers:
-            return
-        startup = self.lab.fs.readtext(f"{host}.startup")
-        networks = [
-            IPv4Interface(cidr).network
-            for cidr in re.findall(
-                rf"^ip addr add (\S+) dev {re.escape(interface)}$", startup, re.M
-            )
-        ]
-        for line in startup.splitlines():
-            if not line.startswith("ip route add "):
-                continue
-            gateway = re.search(r"\bvia (\S+)", line)
-            if gateway and any(
-                IPv4Address(gateway[1]) in network for network in networks
-            ):
-                command = line.removesuffix(" || true").replace(
-                    "ip route add ", "ip route replace ", 1
-                )
-                runtime.exec(host, command)
 
     def bgp_hijack_targets(self) -> list[HijackTarget]:
         """Originations that divert another site's traffic to the hijacker."""

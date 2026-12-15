@@ -13,7 +13,7 @@ missing or stale, as a native deploy would. Then:
    --skip-images`` as the guest's ubuntu user, and fills the guest's Docker with
    this host's runtime images: digest-pinned images are pulled by the guest
    (keeping their digests), locally built and vendor ones are copied with
-   ``docker save`` / ``docker load``, plus the Kathara plugin and the k8s caches. The guest reaches
+   ``docker save`` / ``docker load``, plus the Kathara plugins and the k8s caches. The guest reaches
    the network only through a host proxy over vsock.
 """
 
@@ -52,7 +52,6 @@ from nika.firecracker.vmm import (
 GUEST_REPO = "/home/ubuntu/nika"
 SYNCED_FILES = ".nika-files"  # files of the last code sync, NUL-separated
 PROXY_PORT = 3128  # host CONNECT proxy, reached over vsock while building
-# Bump when the base image's contents change, to rebuild existing bases.
 # Longest a guest command fed from a host file (e.g. ``docker load``) may take.
 STREAM_TIMEOUT_SEC = 1800
 UBUNTU_IMAGE = "ubuntu:24.04"
@@ -158,25 +157,26 @@ def _copy_caches(uds: Path) -> None:
 
 def _host_plugins() -> list[str]:
     """Guest network plugins, including image-only host Docker stores."""
+    from nika.runtime.kathara import NETWORK_PLUGINS
+
     out = subprocess.run(
         ["docker", "plugin", "ls", "--format", "{{.Name}} {{.Enabled}}"],
         capture_output=True,
         text=True,
         check=True,
     ).stdout.splitlines()
-    plugins = [
+    plugins = {
         line.split()[0]
         for line in out
-        if line.startswith("kathara/katharanp") and line.endswith("true")
-    ]
-    if plugins:
-        return plugins
-    # The host needs no network plugin when every lab runs inside Firecracker.
-    # Use the installer's standard plugin in the guest without activating it here.
+        if line.endswith(" true") and line.split(":", 1)[0] in NETWORK_PLUGINS
+    }
+    # Offline lab images need every architecture-tagged driver, even if the
+    # host has deployed only a subset of the link types or uses custom tags.
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
     if arch is None:
         raise VmmError("Unsupported host architecture for the guest network plugin")
-    return [f"kathara/katharanp_vde:{arch}"]
+    plugins.update(f"{driver}:{arch}" for driver in NETWORK_PLUGINS)
+    return sorted(plugins)
 
 
 def _start_docker_proxy(uds: Path) -> None:
@@ -263,8 +263,7 @@ def _finish_in_firecracker(
         for ref in pinned:
             _log(f"  docker pull {ref}")
             guest_exec(uds, f"docker pull -q {ref}")
-        # Kathara attaches lab links through this Docker plugin; Docker would
-        # otherwise fetch it on first use, and lab images have no network.
+        # Docker can pull plugins only while the build proxy is running.
         plugins = _host_plugins()
         for plugin in plugins:
             _log(f"  docker plugin install {plugin}")
@@ -321,13 +320,14 @@ def _finish_in_firecracker(
     )
 
 
+# Kathara uses the guest's ethtool to prepare all sender interfaces at deployment.
 GUEST_SETUP = r"""
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends systemd systemd-sysv udev dbus kmod \
   linux-image-generic initramfs-tools ca-certificates curl git socat sudo iproute2 \
-  iptables iputils-ping python3 e2fsprogs >/dev/null
+  iptables iputils-ping ethtool python3 e2fsprogs >/dev/null
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
 echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \

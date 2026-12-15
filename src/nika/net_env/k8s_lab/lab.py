@@ -421,18 +421,6 @@ class K8sFatTreeBGP(K8sTrafficPods, NetworkEnvBase):
                 }
         return None
 
-    def restore_link_routes(self, runtime, host: str, interface: str) -> None:
-        """Restore authored kernel routes flushed by an attachment outage."""
-        startup = self.lab.fs.readtext(f"{host}.startup")
-        routes = runtime.exec(host, "ip -4 route show").splitlines()
-        for line in startup.splitlines():
-            match = re.fullmatch(
-                rf"ip route (?:add|append|replace) (.+ dev {re.escape(interface)})",
-                line,
-            )
-            if match and match[1] not in routes:
-                runtime.exec(host, f"ip route append {match[1]}")
-
     def http_backend_request(self, url: str) -> dict[str, str]:
         parsed = urlsplit(url)
         if parsed.path == "/weather" and not parsed.query:

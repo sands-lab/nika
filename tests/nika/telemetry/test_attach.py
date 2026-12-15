@@ -60,6 +60,10 @@ _SRL_TOPOLOGY = {
 def test_management_nodes_stay_off_the_topology(scenario: str) -> None:
     net_env = get_net_env_instance(scenario, backend="kathara", topo_size="s")
     management.attach(net_env, ("netflow", "prometheus"))
+    switch = net_env.lab.machines[management.TELEMETRY_SWITCH]
+    assert switch.interfaces
+    for port in switch.interfaces.values():
+        assert port.link.is_p2p() and len(port.link.machines) == 2
     topology = str(net_env.get_topology())
     assert management.TELEMETRY_COLLECTOR not in topology
     assert management.TELEMETRY_SWITCH not in topology

@@ -581,6 +581,39 @@ def test_forwarding_corruption_runs_on_containerlab_wire_ends() -> None:
     assert corruption.runs_on_device_profile("routeros")
 
 
+def test_routeros_pairs_accept_host_side_link_faults() -> None:
+    from nika.workflows.benchmark.inject_resolve import validate_benchmark_case
+
+    profile = {"device_profile": "routeros"}
+    cases, _ = build_failure_cases(
+        problem="link_flap", scenario="dc_clos", topo_size="s", isp_options=profile
+    )
+    fabric_port = {"host_name": "leaf_1", "intf_name": "eth3"}
+    pair = next(
+        case["inject"]
+        for case in cases
+        if fabric_port.items() <= case["inject"].items()
+    )
+    problem = get_problem_class("link_flap")(
+        "dc_clos", topo_size="s", device_profile="routeros", offline=True
+    )
+    assert problem.resolve_params(fabric_port).up_time == int(pair["up_time"]) == 3
+    assert problem.resolve_params(fabric_port, up_time=1).up_time == 1
+    assert (
+        problem.resolve_params({"host_name": "leaf_1", "intf_name": "eth0"}).up_time
+        == 1
+    )
+    # The opposite port on this same link carries both egress classifiers.
+    for failure in ("device_forwarding_packet_corruption", "device_flow_blackhole"):
+        validate_benchmark_case(
+            "dc_clos",
+            failure,
+            {"forwarding_device": "spine_1", "intf_name": "eth0", "seed": "42"},
+            "s",
+            isp_options=profile,
+        )
+
+
 def test_containerlab_isp_size_follows_platform_memory() -> None:
     from nika.workflows.benchmark.e2e_validation import containerlab_isp_supported
 

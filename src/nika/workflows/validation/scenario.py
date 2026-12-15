@@ -5,7 +5,6 @@ import json
 import shlex
 import time
 from pathlib import Path
-from ipaddress import IPv4Address, IPv4Interface
 from uuid import uuid4
 import docker
 from docker.errors import NotFound
@@ -21,11 +20,7 @@ from nika.problems.support.polling import wait_until
 from nika.runtime.factory import runtime_for_session
 from nika.utils.session import Session
 from nika.utils.logger import system_logger
-from nika.validation.batfish.kathara import (
-    build_kathara_snapshot,
-    startup_addresses,
-    startup_static_routes,
-)
+from nika.validation.batfish.kathara import build_kathara_snapshot
 from nika.validation.batfish.service import (
     BATFISH_CONTAINER_NAME,
     ensure_batfish_service,
@@ -44,38 +39,6 @@ from nika.workflows.validation.impact import assess_fault_impact
 
 # XR commits and configuration replacement can take a minute on a loaded host.
 NATIVE_CONFIG_TIMEOUT_SEC = 300
-
-
-def restore_link_routes(env, backend, host_name: str, intf_name: str):
-    """Restore declared kernel routes removed by administrative interface-down.
-
-    Only routes whose original gateway is on the restored link are reapplied.
-    No service startup commands or unrelated interface routes are replayed.
-    """
-    machine = env.lab.machines[host_name]
-    link = machine.interfaces[int(intf_name.removeprefix("eth"))].link
-    restored = []
-    for node in link.machines:
-        if not env.lab.fs.exists(f"{node}.startup"):
-            continue
-        startup = env.lab.fs.readtext(f"{node}.startup")
-        interfaces = {
-            f"eth{number}"
-            for number, interface in env.lab.machines[node].interfaces.items()
-            if interface.link.name == link.name
-        }
-        networks = [
-            IPv4Interface(address).network
-            for address, interface in startup_addresses(startup)
-            if interface in interfaces
-        ]
-        for prefix, gateway in startup_static_routes(startup):
-            if any(IPv4Address(gateway) in network for network in networks):
-                backend.exec(
-                    node, shlex.join(["ip", "route", "replace", prefix, "via", gateway])
-                )
-                restored.append({"node": node, "prefix": prefix, "gateway": gateway})
-    return restored
 
 
 def validate_scenario_design(
@@ -992,16 +955,9 @@ def validate_scenario_design(
                     spec.convergence_timeout_sec,
                 ):
                     raise RuntimeError("Link recovery failed")
-                restored = (
-                    []
-                    if native_srl
-                    else restore_link_routes(
-                        env, backend, incident.host_name, incident.intf_name
-                    )
-                )
-                (output / f"recovery-{incident.name}.json").write_text(
-                    json.dumps(restored, indent=2) + "\n"
-                )
+                # Carrier recovery preserves static routes. Record that the
+                # validator replayed none and check routing as observed.
+                (output / f"recovery-{incident.name}.json").write_text("[]\n")
                 check(incident.name + "-recovered", spec.healthy)
                 if spec.runtime_requirements:
                     check(

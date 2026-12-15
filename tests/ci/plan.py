@@ -32,7 +32,6 @@ FULL_IMAGES = (
     "nika/p4",
     "nika/tc-bpf",
     "nika/skopeo",
-    "nika/vde-switch",
     "nika/routinator",
 )
 
@@ -71,7 +70,7 @@ _SCENARIO_FAILURES = {
 # Environments that need a licensed vendor image GitHub-hosted runners lack.
 _VENDOR_SCENARIOS = ("iosxr_simple_bgp", "routeros_simple_bgp")
 _DOCKERFILE_DIR = "src/nika/net_env/utils/kathara/docker_files/"
-_DOCKERFILE_EXTRAS = {"onos-entrypoint.sh": "nika/onos", "vde": "nika/vde-switch"}
+_DOCKERFILE_EXTRAS = {"onos-entrypoint.sh": "nika/onos"}
 # Images built FROM another nika/* image rebuild with their parent.
 _IMAGE_CHILDREN = {"nika/base": ("nika/fabric-controller", "nika/telemetry-collector")}
 

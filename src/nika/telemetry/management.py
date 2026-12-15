@@ -79,11 +79,9 @@ def address_plan(subnet: str, devices: list[str]) -> tuple[str, int, dict[str, s
 def attach(net_env: NetworkEnvBase, kinds: tuple[str, ...]) -> dict[str, Any]:
     """Wire the collector and the management LAN into the built, not yet deployed, lab.
 
-    The LAN is a star: ``telemetry_switch`` bridges, in its kernel, one
-    point-to-point link per device and one to the collector. Kathara links are
-    userspace hubs that copy every frame to every port, so one shared link
-    would not scale to large labs. Every device joins on an interface after
-    its scenario interfaces; none is configured yet.
+    Each device and the collector connect to the kernel bridge on
+    ``telemetry_switch`` through a dedicated veth pair. The management
+    interface follows the device's data interfaces.
     """
     lab = net_env.lab
     devices = _exporting_devices(net_env, kinds)
@@ -211,6 +209,7 @@ def _connect_last(lab: Lab, name: str) -> str:
     number = max(lab.machines[name].interfaces, default=-1) + 1
     lab.connect_machine_to_link(name, link, machine_iface_number=number)
     lab.connect_machine_to_link(TELEMETRY_SWITCH, link)
+    lab.links[link].add_meta("type", "p2p")
     return f"eth{number}"
 
 

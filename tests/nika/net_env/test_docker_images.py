@@ -195,6 +195,35 @@ def test_ensure_skips_when_all_present_and_current() -> None:
     pull.assert_not_called()
 
 
+def test_prune_preserves_pinned_images_listed_as_tags() -> None:
+    from nika.workflows.setup import images
+
+    repo = "ghcr.io/nokia/srlinux"
+    pinned = f"{repo}:24.10@sha256:{'a' * 64}"
+    digest = di._docker_image_ref(pinned)
+    parent = f"rancher/k3s:v1@sha256:{'b' * 64}"
+    client = MagicMock()
+    client.images.list.side_effect = [
+        [
+            SimpleNamespace(
+                id="srl",
+                tags=[f"{repo}:24.10", digest, f"{repo}:old"],
+                attrs={"RepoDigests": [digest]},
+            ),
+            SimpleNamespace(id="parent", tags=[parent], attrs={}),
+        ],
+        [],
+    ]
+    with (
+        patch.object(images, "_get_client", return_value=client),
+        patch.object(images, "owned_images", return_value=[pinned, parent]),
+        patch.object(images, "legacy_images", return_value=[]),
+    ):
+        images.prune_stale_images()
+
+    client.images.remove.assert_called_once_with(f"{repo}:old")
+
+
 @pytest.mark.parametrize("label", ["current", "unversioned"])
 def test_ensure_retags_identical_previous_build(label: str) -> None:
     existing = {"nika/base:latest"}

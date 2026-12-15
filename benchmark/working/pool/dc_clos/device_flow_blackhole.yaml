@@ -36,13 +36,13 @@ failure:
       pattern: uniform
       load_mbps: 1.0
     inject:
-      forwarding_device: leaf_2
+      forwarding_device: leaf_4
       intf_name: eth0
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: leaf_2
+        node: leaf_4
       fault_type: device_flow_blackhole
   - topo_size: s
     backend: containerlab

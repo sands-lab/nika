@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 from nika.problems.support.polling import wait_until
 from nika.validation.symptom.custom import evaluate_custom_baseline
 from nika.net_env.verify import ping_ok
-from nika.runtime.kathara.vde_proxy import KatharaVdeFaultProxy
+from nika.runtime.shared.host_tc import HostTcController
 
 
 @dataclass
@@ -73,6 +74,17 @@ def _qdisc(runtime, node: str, intf: str) -> str:
     return runtime.exec(node, f"tc qdisc show dev {intf} 2>/dev/null || true").lower()
 
 
+def assert_link_down(ctx: FailureE2EContext) -> None:
+    from nika.problems.link_interface.link import _link_peer
+
+    endpoint = ctx.parsed.host_name, _ctx_intf(ctx)
+    peer = _link_peer(ctx.problem.net_env, *endpoint)
+    for node, intf in [endpoint, peer] if peer is not None else [endpoint]:
+        link = json.loads(ctx.runtime.exec(node, f"ip -j link show dev {intf}"))[0]
+        assert "UP" in link["flags"] and "LOWER_UP" not in link["flags"], link
+        assert link["operstate"] == "DOWN", link
+
+
 def assert_link_down_recover(ctx: FailureE2EContext) -> None:
     assert (
         ctx.runtime.get_interface_operstate(ctx.parsed.host_name, _ctx_intf(ctx))
@@ -109,23 +121,6 @@ def assert_link_flap(ctx: FailureE2EContext) -> None:
     assert ctx.symptom is not None
     comparison = ctx.symptom["details"]["comparison"]
     assert comparison["periodic_loss"] or comparison.get("rerouted"), ctx.symptom
-
-
-def _link_peer(runtime, host: str, intf: str, net_env=None) -> tuple[str, str] | None:
-    env = net_env or getattr(runtime, "_net_env", None)
-    if env is not None:
-        from nika.problems.link_interface.link import _link_peer as peer_from_env
-
-        return peer_from_env(env, host, intf)
-    if getattr(runtime, "backend", None) == "containerlab":
-        return None
-    controller = KatharaVdeFaultProxy(runtime)
-    state = controller.discover(host, intf)
-    if state is None:
-        return None
-    if state.endpoint.node == host and state.endpoint.intf == intf:
-        return state.peer.node, state.peer.intf
-    return state.endpoint.node, state.endpoint.intf
 
 
 def assert_link_capacity_bottleneck_pre(ctx: FailureE2EContext) -> None:
@@ -165,6 +160,7 @@ def assert_link_capacity_bottleneck_pre(ctx: FailureE2EContext) -> None:
 
 def assert_link_capacity_bottleneck(ctx: FailureE2EContext) -> None:
     from nika.net_env.verify import iperf_throughput_bps, ping_stats
+    from nika.problems.link_interface.link import _link_peer
 
     baseline = ctx.before
     path = baseline["path"]
@@ -174,27 +170,15 @@ def assert_link_capacity_bottleneck(ctx: FailureE2EContext) -> None:
     host_qdisc = _qdisc(ctx.runtime, ctx.parsed.host_name, resolved_intf)
     assert "tbf" not in host_qdisc and "netem" not in host_qdisc, host_qdisc
 
-    peer_ep = _link_peer(
-        ctx.runtime,
-        ctx.parsed.host_name,
-        resolved_intf,
-        net_env=ctx.problem.net_env,
-    )
+    peer_ep = _link_peer(ctx.problem.net_env, ctx.parsed.host_name, resolved_intf)
     assert peer_ep is not None
     peer_qdisc = _qdisc(ctx.runtime, peer_ep[0], peer_ep[1])
     assert "tbf" not in peer_qdisc and "netem" not in peer_qdisc, peer_qdisc
 
-    if getattr(ctx.runtime, "backend", None) == "containerlab":
-        from nika.service.containerlab.host_tc import HostTcController
-
-        host_tc = HostTcController(ctx.runtime)
-        shaped = host_tc.egress_dev(ctx.parsed.host_name, resolved_intf)
-        assert "tbf" in host_tc.qdisc(shaped).lower(), host_tc.qdisc(shaped)
-    else:
-        controller = KatharaVdeFaultProxy(ctx.runtime)
-        proxy = controller.discover(ctx.parsed.host_name, resolved_intf)
-        assert proxy is not None
-        assert controller.tbf_configured(proxy)
+    host_tc = HostTcController(ctx.runtime)
+    shaped = host_tc.egress_dev(ctx.parsed.host_name, resolved_intf)
+    assert shaped == host_tc.peer_name(*peer_ep)
+    assert "tbf" in host_tc.qdisc(shaped).lower(), host_tc.qdisc(shaped)
 
     # The symptom probe has already filled the 30kbit TBF queue. ICMP may be
     # dropped while the receiver's byte counter still proves traffic flows.
@@ -212,6 +196,8 @@ def assert_link_capacity_bottleneck(ctx: FailureE2EContext) -> None:
         duration_sec=_IPERF_DURATION_SEC,
         port=15212,
     )
+    limited = host_tc.tbf_overlimits(shaped)
+    assert limited is not None and limited > 0, (shaped, limited)
     if injected_bps is not None:
         assert float(injected_bps) < _LOW_BPS_MAX or (
             float(injected_bps) < float(baseline_bps) * 0.5
@@ -756,7 +742,10 @@ HOOKS: dict[str, dict[str, Any]] = {
     "bgp_max_prefix_exceeded": {"post_recover": assert_max_prefix_recover},
     "bgp_ttl_security_mismatch": {"post_recover": assert_bgp_adjacencies_recover},
     "bgp_md5_password_mismatch": {"post_recover": assert_bgp_md5_recover},
-    "link_down": {"post_recover": assert_link_down_recover},
+    "link_down": {
+        "post_inject": assert_link_down,
+        "post_recover": assert_link_down_recover,
+    },
     "link_detach": {
         "pre_inject": assert_link_detach_pre,
         "post_recover": assert_link_detach_recover,

@@ -11,7 +11,6 @@ from nika.problems.rca import node_resource
 from nika.problems.rca.inventory import (
     interfaces_for_node,
     link_containing_endpoint,
-    net_env_backend,
     kernel_data_interface,
     iter_link_termination_points,
     parse_endpoint,
@@ -381,7 +380,7 @@ class DeviceForwardingPacketCorruption(ProblemBase):
         if unsupported_native_targets(cls, ctx.net_env, [node]):
             return params
         endpoints = cls._link_nodes(ctx.net_env, node, intf)
-        if not cls._can_attach(ctx.net_env, endpoints) or unsupported_native_targets(
+        if len(endpoints) != 2 or unsupported_native_targets(
             cls, ctx.net_env, endpoints
         ):
             port = server_facing_port(ctx)
@@ -408,7 +407,7 @@ class DeviceForwardingPacketCorruption(ProblemBase):
                 f"forwarding interface {target_intf!r} is not on {target!r}"
             )
 
-        if not cls._can_attach(net_env, cls._link_nodes(net_env, target, target_intf)):
+        if len(cls._link_nodes(net_env, target, target_intf)) != 2:
             raise ValueError(
                 f"No attachable point-to-point link at {target}:{target_intf}"
             )
@@ -417,14 +416,6 @@ class DeviceForwardingPacketCorruption(ProblemBase):
     def _link_nodes(net_env, node, intf):
         link = link_containing_endpoint(net_env, node, intf)
         return [parse_endpoint(tp)[0] for tp in link.name.split("--")]
-
-    @staticmethod
-    def _can_attach(net_env, nodes):
-        from nika.runtime.kathara.vde_proxy import proxy_can_attach
-
-        return len(nodes) == 2 and (
-            net_env_backend(net_env) != "kathara" or proxy_can_attach(net_env, nodes)
-        )
 
     def root_cause_resources(self, params: SwitchInternalPacketCorruptionParams):
         # Credit the forwarding devices on the link, never the end host it serves.
@@ -451,10 +442,10 @@ class DeviceForwardingPacketCorruption(ProblemBase):
             raise RuntimeCapabilityError(
                 f"{self.root_cause_name} requires a router or switch target"
             )
-        if not self._can_attach(
-            self.net_env,
-            self._link_nodes(self.net_env, params.forwarding_device, params.intf_name),
-        ):
+        endpoints = self._link_nodes(
+            self.net_env, params.forwarding_device, params.intf_name
+        )
+        if len(endpoints) != 2:
             raise RuntimeCapabilityError(
                 f"No attachable point-to-point link at {params.forwarding_device}:{params.intf_name}"
             )
@@ -551,10 +542,8 @@ class DeviceForwardingPacketCorruption(ProblemBase):
         )
 
     def recover_fault(self, params: SwitchInternalPacketCorruptionParams) -> dict:
-        injector = self._classifier()
-        injector.detach(params.forwarding_device, params.intf_name)
         return {
-            "verified": not injector.attached(
+            "verified": self._classifier().detach(
                 params.forwarding_device, params.intf_name
             ),
             "details": {

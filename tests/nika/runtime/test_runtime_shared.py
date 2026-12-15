@@ -13,7 +13,8 @@ from nika.runtime.containerlab.runtime import ContainerlabRuntime
 from nika.runtime.base import RuntimeCapabilityError
 from nika.runtime.shared.containers import isolated_container_pid, run_labelled_helper
 from nika.runtime.shared.execution import merge_exec_output
-from nika.service.containerlab.host_tc import HostTcController, host_veth_for
+from nika.runtime.shared.host_tc import HostTcController
+from nika.runtime.shared.link_faults import host_veth_for
 from nika.service.kathara.docker_utils import link_neighbors
 
 pytestmark = pytest.mark.unit
@@ -59,7 +60,7 @@ def test_host_controller_rejects_pid_in_host_network_namespace(monkeypatch) -> N
     controller = HostTcController(SimpleNamespace(get_container=lambda _: container))
     monkeypatch.setattr(controller, "_run", lambda *args: "4026531840\n4026531840\n")
     with pytest.raises(RuntimeCapabilityError, match="host network namespace"):
-        controller.set_node_link_down("pc1", "eth0")
+        controller.set_link_down("pc1", "eth0")
 
 
 def test_exec_output_merges_streams_without_markers() -> None:

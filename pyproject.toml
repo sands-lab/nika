@@ -115,7 +115,7 @@ agents = [
 # Both lab backends, installed by default (see `tool.uv.default-groups`). Kathara also
 # covers the Kubernetes scenarios. Containerlab needs the external `clab` binary, plus
 # `gnmic` for SR Linux. Agent-only hosts skip this group with `uv sync --no-group labs`.
-labs = ["kathara>=3.8.3,<4", "kubernetes>=35.0.0,<36", "docker>=7.1.0,<8"]
+labs = ["kathara>=3.9.0,<4", "kubernetes>=35.0.0,<36", "docker>=7.1.0,<8"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
