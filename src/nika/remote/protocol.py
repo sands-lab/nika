@@ -112,6 +112,12 @@ class SessionRebindResponse(BaseModel):
     session: dict[str, Any] = Field(default_factory=dict)
 
 
+class SessionVerifyRequest(BaseModel):
+    """Verify a session and optionally establish its initial healthy baseline."""
+
+    initial_baseline: bool = False
+
+
 class SessionLogResponse(BaseModel):
     """Complete lines appended to a session log since ``offset``."""
 

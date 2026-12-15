@@ -103,6 +103,100 @@ def test_recovered_protocols_require_complete_verification(restored):
     verify.assert_called_once_with(env, full=restored)
 
 
+@pytest.mark.parametrize(
+    "snapshot,exporters_ready,scrape_at,ready",
+    [
+        (
+            {
+                "summary": {"observed_targets": 2, "latency_status": "verified"},
+                "anomalies": [],
+            },
+            True,
+            11,
+            True,
+        ),
+        (
+            {
+                "summary": {"observed_targets": 2, "latency_status": "unverified"},
+                "anomalies": [],
+            },
+            True,
+            11,
+            True,
+        ),
+        ({"summary": {"observed_targets": 2}, "anomalies": []}, True, 9, False),
+        ({"summary": {"observed_targets": 2}, "anomalies": []}, False, 11, False),
+        (
+            {"summary": {"anomaly_count": 1}, "anomalies": ["unreachable"]},
+            True,
+            11,
+            False,
+        ),
+        (RuntimeError("No recorded probe samples are available yet."), True, 11, False),
+    ],
+)
+def test_restored_mesh_requires_readable_healthy_history(
+    snapshot, exporters_ready, scrape_at, ready
+):
+    from nika.remote import handlers
+
+    api = object()
+    with (
+        patch.object(handlers, "SessionStore") as store,
+        patch.object(handlers, "bind_session_dir"),
+        patch.object(handlers, "log_event"),
+        patch.object(handlers.time, "time", return_value=10),
+        patch("nika.workflows.session.close.session_net_env"),
+        patch("nika.net_env.verify.verify_lab_with_retry", return_value={}),
+        patch("nika.telemetry.telemetry_ready_timeout", return_value=0),
+        patch("nika.telemetry.telemetry_running", return_value=exporters_ready),
+        patch(
+            "nika.service.pingmesh.baseline.capture_latency_baseline", return_value={}
+        ),
+        patch("nika.service.lab.host_api.create_host_api", return_value=api),
+        patch(
+            "nika.service.kathara.prometheus_api.prometheus_query_for",
+            return_value=[{"value": scrape_at}],
+        ) as fresh,
+        patch("nika.service.pingmesh.recorded.recorded_mesh") as read,
+    ):
+        store.return_value.get_session.return_value = {
+            "status": "running",
+            "session_dir": "/owned",
+            "lab_name": "owned-lab",
+            "backend": "kathara",
+            "runtime_restored": True,
+            "scenario_params": {"telemetry": ["pingmesh"]},
+            "metadata": {"telemetry": {"devices": {}}},
+        }
+        # A new completed scrape can report failure after saved successes were read.
+        read.return_value = {"anomalies": []}
+
+        def completed_scrape(*_args, **_kwargs):
+            if isinstance(snapshot, Exception):
+                read.side_effect = snapshot
+            else:
+                read.return_value = snapshot
+            return [{"value": scrape_at}]
+
+        fresh.side_effect = completed_scrape
+        if ready:
+            result = handlers.handle_session_verify("owned")
+            assert result["ready"] is True
+            assert result["verified"] is (
+                snapshot["summary"]["latency_status"] == "verified"
+            )
+            if not result["verified"]:
+                assert result["checks"]["pingmesh_latency"] is None
+        else:
+            with pytest.raises(RuntimeError, match="Pingmesh is not ready"):
+                handlers.handle_session_verify("owned")
+        if exporters_ready and scrape_at >= 10:
+            assert read.call_args.args == (api,)
+        else:
+            read.assert_not_called()
+
+
 @pytest.fixture(autouse=True)
 def _clear_run_config(monkeypatch: pytest.MonkeyPatch) -> None:
     reset_run_config()
@@ -315,6 +409,10 @@ def test_every_daemon_route_but_health_requires_the_token(monkeypatch) -> None:
     assert client.get("/health").json()["status"] == "ok"
     routes = [route for route in app.routes if isinstance(route, Route)]
     assert len(routes) > 20
+    assert {
+        "/v1/sessions/{session_id}/symptom",
+        "/v1/sessions/{session_id}/symptom/baseline",
+    } <= {route.path for route in routes}
     for route in routes:
         if route.path == "/health":
             continue
@@ -344,6 +442,33 @@ def test_remote_app_health_and_token() -> None:
         resp = client.post("/v1/env/start", json={"scenario": "x"})
     assert resp.status_code == 200
     assert resp.json()["session_id"] == "sess-1"
+
+
+def test_authenticated_snapshot_routes_use_build_baseline_after_rebind():
+    from nika.remote import handlers
+
+    task = {"scenario": "campus_lan", "problem": "dns_service_down"}
+    with (
+        TestClient(create_remote_app(token=LAB_TOKEN), headers=AUTH) as client,
+        patch.object(handlers, "SessionStore") as store,
+        patch(
+            "nika.validation.symptom.snapshot.capture_task_baseline",
+            return_value={"ok": True},
+        ) as capture,
+        patch(
+            "nika.validation.symptom.snapshot.evaluate_on_snapshot",
+            return_value={"ok": False},
+        ) as check,
+    ):
+        store.return_value.get_session.return_value = {"status": "running"}
+        result = client.post("/v1/sessions/build/symptom/baseline", json={"task": task})
+        assert result.json() == {"ok": True}
+        capture.assert_called_once_with("build", task)
+        result = client.post(
+            "/v1/sessions/trial/symptom", json={"baseline_session": "build"}
+        )
+        assert result.json() == {"ok": False}
+        check.assert_called_once_with("trial", "build")
 
 
 def test_remote_fault_artifact_endpoint() -> None:
@@ -531,3 +656,66 @@ def test_attach_preserves_controller_policy_and_budget():
     }
     with pytest.raises(ValueError):
         McpAttachRequest(tool_call_limits={"diagnosis": -1})
+
+
+@pytest.mark.parametrize("initial_baseline", [False, True])
+@pytest.mark.parametrize("verified", [False, True])
+def test_verification_seals_only_an_initial_verified_baseline(
+    initial_baseline, verified
+):
+    from nika.remote import handlers
+
+    env = MagicMock()
+    with (
+        patch.object(handlers, "SessionStore") as store,
+        patch.object(handlers, "bind_session_dir"),
+        patch.object(handlers, "log_event"),
+        patch.object(handlers, "bound_injected_problem", return_value=None),
+        patch("nika.workflows.session.close.session_net_env", return_value=env),
+        patch(
+            "nika.net_env.verify.verify_lab_with_retry",
+            return_value={} if verified else None,
+        ) as verify,
+    ):
+        store.return_value.get_session.return_value = {
+            "status": "running",
+            "session_dir": "/owned",
+            "runtime_restored": False,
+        }
+        handlers.handle_session_verify("owned", initial_baseline=initial_baseline)
+    verify.assert_called_once_with(env, full=initial_baseline)
+    assert env.seal_baseline.call_count == int(initial_baseline and verified)
+
+
+def test_initial_baseline_verification_preserves_an_injected_episode():
+    from nika.remote import handlers
+
+    with (
+        patch.object(handlers, "SessionStore") as store,
+        patch.object(
+            handlers, "bound_injected_problem", return_value=(object(), object())
+        ),
+        patch("nika.workflows.session.close.session_net_env") as get_env,
+        patch("nika.net_env.verify.verify_lab_with_retry") as verify,
+    ):
+        store.return_value.get_session.return_value = {"status": "running"}
+        with pytest.raises(ValueError, match="injected failure"):
+            handlers.handle_session_verify("owned", initial_baseline=True)
+    verify.assert_not_called()
+    get_env.assert_not_called()
+
+
+@pytest.mark.parametrize("body", [None, {}, {"initial_baseline": True}])
+def test_session_verification_api_accepts_initial_baseline_and_empty_requests(body):
+    from nika.remote import api
+
+    with patch.object(
+        api, "handle_session_verify", return_value={"verified": True}
+    ) as verify:
+        with TestClient(create_remote_app(token=LAB_TOKEN), headers=AUTH) as client:
+            kwargs = {} if body is None else {"json": body}
+            response = client.post("/v1/sessions/owned/verify", **kwargs)
+    assert response.status_code == 200
+    verify.assert_called_once_with(
+        "owned", initial_baseline=bool(body and body.get("initial_baseline"))
+    )
