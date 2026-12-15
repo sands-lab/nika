@@ -9,6 +9,7 @@ from typing import Any
 from nika.problems.base import build_verify_result
 from nika.problems.support.polling import wait_until
 from nika.problems.support.router_ops import router_fault_ops
+from nika.validation.symptom.tcp_counters import tcp_ext_counters
 from nika.validation.symptom.routing_probes import (
     bgp_baseline,
     host_addresses,
@@ -18,18 +19,9 @@ from nika.validation.symptom.routing_probes import (
 
 
 def tcp_md5_counters(netstat: str) -> dict[str, int]:
-    """Read TCP MD5 receive errors from the kernel's paired netstat rows."""
-    lines = netstat.splitlines()
-    for header, values in zip(lines, lines[1:]):
-        keys, counts = header.split(), values.split()
-        if keys[:1] == ["TcpExt:"] and counts[:1] == ["TcpExt:"]:
-            fields = dict(zip(keys[1:], counts[1:]))
-            return {
-                key: int(fields[key])
-                for key in ("TCPMD5NotFound", "TCPMD5Unexpected", "TCPMD5Failure")
-                if fields.get(key, "").isdigit()
-            }
-    return {}
+    return tcp_ext_counters(
+        netstat, "TCPMD5NotFound", "TCPMD5Unexpected", "TCPMD5Failure"
+    )
 
 
 def _kernel_errors(problem: Any, host: str) -> dict[str, int]:
