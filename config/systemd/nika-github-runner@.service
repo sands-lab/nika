@@ -17,6 +17,9 @@ Restart=on-failure
 RestartSec=10
 Nice=10
 UMask=0077
+# Setuid containerlab inherits this umask. Create its netns directory
+# first so NIKA, running as the runner user, can read it.
+ExecStartPre=+/usr/bin/install -d -m 0755 /run/netns
 
 [Install]
 WantedBy=multi-user.target

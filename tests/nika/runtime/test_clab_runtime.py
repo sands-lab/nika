@@ -95,3 +95,50 @@ def test_exists_counts_only_running_nodes(
     assert not runtime.exists()
     nodes["b"] = SimpleNamespace(status="running")
     assert runtime.exists()
+
+
+def test_destroy_runs_clab_when_netns_dir_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mode-0700 /var/run/netns must not stop the lab from being destroyed."""
+    from types import SimpleNamespace
+
+    runtime, _ = _runtime(tmp_path)
+    node = SimpleNamespace(name="clab-demo-a", id="c1", removed=False)
+    node.remove = lambda **_: setattr(node, "removed", True)
+    containers = SimpleNamespace(list=lambda **_: [] if node.removed else [node])
+    monkeypatch.setattr(
+        ContainerlabRuntime,
+        "_docker",
+        property(lambda self: SimpleNamespace(containers=containers)),
+    )
+    is_symlink = Path.is_symlink
+
+    def unreadable_netns(path: Path) -> bool:
+        if path.parent == Path("/var/run/netns"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return is_symlink(path)
+
+    monkeypatch.setattr(Path, "is_symlink", unreadable_netns)
+    calls: list[tuple[str, ...]] = []
+
+    def fake_clab(*args: str) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(["clab", *args], 0, stdout="", stderr="")
+
+    monkeypatch.setattr(runtime, "_run_clab", fake_clab)
+    monkeypatch.setattr(
+        "nika.service.containerlab.host_tc.HostTcController.cleanup_lab",
+        lambda lab: None,
+    )
+    monkeypatch.setattr(
+        "nika.runtime.shared.containers.remove_lab_helpers",
+        lambda lab: None,
+    )
+    monkeypatch.setattr(
+        "nika.runtime.containerlab.wires.remove_leftover_wire_ends",
+        lambda ends: [],
+    )
+    runtime.destroy()
+    assert calls[0][:3] == ("destroy", "--name", "demo")
+    assert not runtime.has_leftover_resources()

@@ -328,7 +328,10 @@ class ContainerlabRuntime(LabRuntime):
                         path.readlink(),
                         path.lstat().st_ino,
                     )
-            except FileNotFoundError:
+            # Setuid clab creates /var/run/netns with the caller's umask, so
+            # it can be unreadable (mode 0700). Cleanup must still reach
+            # ``clab destroy``, which removes clab's own links as root.
+            except (FileNotFoundError, PermissionError):
                 pass
 
     def _owned_netns(self) -> Iterator[Path]:
@@ -340,7 +343,7 @@ class ContainerlabRuntime(LabRuntime):
                     and path.readlink() == target
                 ):
                     yield path
-            except FileNotFoundError:
+            except (FileNotFoundError, PermissionError):
                 pass
 
     def exists(self) -> bool:
