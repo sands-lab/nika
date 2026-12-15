@@ -94,6 +94,23 @@ def test_enterprise_routeros_keeps_vrf_leaking_tunnels_and_guest_nat():
 
 
 @pytest.mark.unit
+def test_enterprise_routeros_reads_the_installed_overlay_next_hop():
+    """Startup readiness reads the active BGP route, as RouterOS 7.21 prints it."""
+    from nika.net_env.enterprise_branch.routeros import RouterOsEdgeView
+
+    output = (
+        "Ab afi=ip contribution=active dst-address=10.0.10.0/24 "
+        "routing-table=overlay gateway=172.30.0.9@overlay "
+        "immediate-gw=172.30.0.9%wg_hq distance=20 scope=40 target-scope=10 "
+        "belongs-to=bgp-IP-172.30.0.9@*3 bgp.session=wg_hq-1 bgp.as-path=65000 "
+        "bgp.local-pref=200 bgp.origin=incomplete\n"
+    )
+    view = RouterOsEdgeView()
+    assert view.installed_next_hops("10.0.10.0/24", output) == {"172.30.0.9"}
+    assert view.installed_next_hops("10.0.20.0/24", output) == set()
+
+
+@pytest.mark.unit
 def test_translation_rejects_policies_routeros_cannot_keep():
     from nika.net_env.utils.routeros.frr import translate_frr_router
 

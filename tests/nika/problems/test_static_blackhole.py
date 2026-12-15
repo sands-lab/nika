@@ -51,3 +51,67 @@ def test_blackhole_selects_the_release_prefix(monkeypatch, release, expected):
     params = StaticBlackHoleParams(host_name="router")
     assert problem.attached_hosts(params) == ["local"]
     assert problem.blackhole_network(params) == expected
+
+
+class _Router:
+    """Kernel routes for one prefix; the daemon reinstalls its best path."""
+
+    def __init__(self, tables, daemon_route):
+        self.tables = tables
+        self.daemon_route = daemon_route
+
+    def exec(self, _host, command):
+        table = command.split(" table ")[1].split()[0]
+        if command.startswith("ip route del blackhole"):
+            self.tables[table] = [self.daemon_route] if self.daemon_route else []
+        elif command.startswith("ip route replace "):
+            route = command.removeprefix("ip route replace ")
+            self.tables[table].append(route.removesuffix(f" table {table}"))
+        return "\n".join(self.tables[table])
+
+
+@pytest.mark.parametrize(
+    ("saved", "daemon_route", "verified"),
+    [
+        # BGP moved to its preferred path while the blackhole hid the route.
+        (
+            "10.0.10.0/24 nhid 92 via 172.30.0.13 dev wg_hq_b proto bgp metric 20",
+            "10.0.10.0/24 nhid 47 via 172.30.0.9 dev wg_hq proto bgp metric 20",
+            True,
+        ),
+        # The protocol that owned the prefix did not install it again.
+        (
+            "10.0.10.0/24 nhid 92 via 172.30.0.13 dev wg_hq_b proto bgp metric 20",
+            None,
+            False,
+        ),
+    ],
+)
+def test_blackhole_recovery_accepts_the_daemons_current_route(
+    monkeypatch, saved, daemon_route, verified
+):
+    monkeypatch.setattr(StaticBlackHole, "init_runtime", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "nika.problems.forwarding_encapsulation_policy.static_route.wait_until",
+        lambda predicate, *_args, **_kwargs: predicate(),
+    )
+    problem = StaticBlackHole("enterprise_branch")
+    problem.runtime = _Router(
+        {"main": ["blackhole 10.0.10.0/24"]}, daemon_route=daemon_route
+    )
+    problem._blackhole_network = "10.0.10.0/24"
+    problem._original_routes = {"main": [saved]}
+    result = problem.recover_fault(StaticBlackHoleParams(host_name="br1_edge"))
+    assert result["verified"] is verified
+    assert "blackhole 10.0.10.0/24" not in problem.runtime.tables["main"]
+
+
+def test_blackhole_recovery_restores_a_static_route_exactly(monkeypatch):
+    monkeypatch.setattr(StaticBlackHole, "init_runtime", lambda *args, **kwargs: None)
+    problem = StaticBlackHole("dc_clos")
+    problem.runtime = _Router({"main": ["blackhole 10.0.10.0/24"]}, daemon_route=None)
+    problem._blackhole_network = "10.0.10.0/24"
+    problem._original_routes = {"main": ["10.0.10.0/24 via 10.0.0.1 dev eth0"]}
+    result = problem.recover_fault(StaticBlackHoleParams(host_name="r1"))
+    assert result["verified"] is True
+    assert problem.runtime.tables["main"] == ["10.0.10.0/24 via 10.0.0.1 dev eth0"]

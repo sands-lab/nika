@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Sequence
+from ipaddress import IPv4Network
+from typing import TYPE_CHECKING, Any
 
 from nika.net_env.enterprise_branch.addressing import (
     edge_name_for,
@@ -37,6 +39,9 @@ from nika.net_env.verify_collection import (
     http_command,
 )
 
+if TYPE_CHECKING:
+    from nika.net_env.synthesis.parameters import ImportPreference
+
 FRR_EDGES = FrrEdgeView()
 
 
@@ -67,6 +72,53 @@ def _rib_has_prefix(rib: str, prefix: str) -> bool:
     return net in rib
 
 
+def _overlay_sessions(tunnels: list[BuiltTunnel]) -> dict[str, dict[str, str]]:
+    """Every designed overlay BGP session: edge -> tunnel interface -> peer."""
+    sessions: dict[str, dict[str, str]] = {}
+    for bt in tunnels:
+        sessions.setdefault(edge_name_for(bt.spoke), {})[bt.spoke_iface] = (
+            bt.hub_tunnel_ip
+        )
+        sessions.setdefault(edge_name_for(bt.hub), {})[bt.hub_iface] = (
+            bt.spoke_tunnel_ip
+        )
+    return sessions
+
+
+def _preferred_peers(
+    tunnels: list[BuiltTunnel],
+    spoke: str,
+    prefix: str,
+    import_preferences: Sequence[ImportPreference] = (),
+) -> set[str]:
+    """Peers whose designed import local preference for ``prefix`` is highest.
+
+    Every hub re-advertises enterprise prefixes, so the spoke selects among
+    these peers on local preference. Solved import preferences replace the
+    tunnel's default; a denied prefix is not learned from that peer.
+    """
+    candidates: dict[str, int] = {}
+    for bt in tunnels:
+        if bt.spoke != spoke:
+            continue
+        preference: int | None = bt.local_pref
+        for solved in import_preferences:
+            if (solved.node, solved.interface) != (
+                edge_name_for(spoke),
+                bt.spoke_iface,
+            ):
+                continue
+            if solved.prefix is None:
+                preference = solved.local_preference
+            elif IPv4Network(solved.prefix) == IPv4Network(prefix):
+                preference = solved.local_preference if solved.permit else None
+                break
+        if preference is not None:
+            candidates[bt.hub_tunnel_ip] = preference
+    best = max(candidates.values(), default=None)
+    return {peer for peer, value in candidates.items() if value == best}
+
+
 # Provider routing-table query; native provider routers supply their own.
 FRR_PROVIDER_ROUTES = "vtysh -c 'show ip route'"
 
@@ -88,8 +140,12 @@ def _collect(
     if not full:
         add(hq_corp.host_name, "ip -4 -o addr show dev eth0", 10)
         add(edge_name_for("hq"), view.routing_process, 10)
+        for edge in _overlay_sessions(tunnels):
+            add(edge, view.bgp_peers.command)
         for spoke in spec.branch_names():
             add(edge_name_for(spoke), view.bgp_rib)
+            for lan in (hq_corp, hq_srv):
+                add(edge_name_for(spoke), view.installed_route(lan.prefix))
             ping(_corp_lan(spec, spoke).host_name, srv_ip)
         return collect_verify_commands(runtime, commands)
     for site in spec.sites.values():
@@ -166,12 +222,19 @@ def verify_enterprise_branch_lab_startup(
     built_tunnels: list[BuiltTunnel] | None = None,
     spec: TopoSpec | None = None,
     edge_view: FrrEdgeView = FRR_EDGES,
+    import_preferences: Sequence[ImportPreference] = (),
     **_kwargs: Any,
 ) -> dict[str, Any]:
-    """Bounded readiness: nodes, HQ edge routing, and every branch overlay to HQ."""
+    """Bounded readiness: nodes, HQ edge routing, and every branch overlay to HQ.
+
+    Every designed overlay BGP session must be Established, and each branch
+    must forward to HQ through its preferred peer, so a late primary session
+    cannot change the best path after readiness.
+    """
     spec = spec or build_topo_spec(topo_size)
     view = edge_view
-    runtime = _collect(runtime, spec, list(built_tunnels or []), view, full=False)
+    tunnels = list(built_tunnels or [])
+    runtime = _collect(runtime, spec, tunnels, view, full=False)
     hq_corp = _corp_lan(spec, "hq")
     hq_srv = _server_lan(spec, "hq")
     hq_srv_ip = _lan_host_ip(hq_srv)
@@ -186,14 +249,46 @@ def verify_enterprise_branch_lab_startup(
         ),
     }
 
-    def spoke_overlay_checks(spoke: str) -> dict[str, bool]:
-        rib = exec_or_empty(runtime, edge_name_for(spoke), view.bgp_rib, timeout=20)
-        corp = _corp_lan(spec, spoke)
+    def session_checks(item: tuple[str, dict[str, str]]) -> dict[str, bool]:
+        edge, peers = item
+        established = view.bgp_peers.established_peers(
+            exec_or_empty(runtime, edge, view.bgp_peers.command, timeout=20)
+        )
         return {
+            f"bgp_established_{edge}_{iface}": peer in established
+            for iface, peer in sorted(peers.items())
+        }
+
+    for session_result in bounded_parallel_map(
+        session_checks, _overlay_sessions(tunnels).items()
+    ):
+        checks.update(session_result)
+
+    def spoke_overlay_checks(spoke: str) -> dict[str, bool]:
+        edge = edge_name_for(spoke)
+        rib = exec_or_empty(runtime, edge, view.bgp_rib, timeout=20)
+        corp = _corp_lan(spec, spoke)
+        result = {
             f"overlay_hq_corp_on_{spoke}": _rib_has_prefix(rib, hq_corp.prefix),
             f"overlay_hq_server_on_{spoke}": _rib_has_prefix(rib, hq_srv.prefix),
-            f"e2e_{spoke}_to_hq_server": ping_ok(runtime, corp.host_name, hq_srv_ip),
         }
+        for role, lan in (("corp", hq_corp), ("server", hq_srv)):
+            preferred = _preferred_peers(tunnels, spoke, lan.prefix, import_preferences)
+            if not preferred:
+                continue
+            installed = view.installed_next_hops(
+                lan.prefix,
+                exec_or_empty(
+                    runtime, edge, view.installed_route(lan.prefix), timeout=20
+                ),
+            )
+            result[f"preferred_path_hq_{role}_on_{spoke}"] = (
+                bool(installed) and installed <= preferred
+            )
+        result[f"e2e_{spoke}_to_hq_server"] = ping_ok(
+            runtime, corp.host_name, hq_srv_ip
+        )
+        return result
 
     for spoke_result in bounded_parallel_map(spoke_overlay_checks, spec.branch_names()):
         checks.update(spoke_result)

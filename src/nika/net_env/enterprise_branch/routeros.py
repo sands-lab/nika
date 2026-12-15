@@ -490,6 +490,25 @@ class RouterOsEdgeView(FrrEdgeView):
             f"and active and dst-address={prefix}"
         )
 
+    def installed_route(self, prefix: str) -> str:
+        return self.bgp_route(prefix)
+
+    def installed_next_hops(self, prefix: str, output: str) -> set[str]:
+        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+
+        try:
+            rows = routeros_terse_rows(output)
+        except ValueError:
+            return set()
+        # ``immediate-gw`` reads ``address%interface``; ``gateway`` reads
+        # ``address@vrf``.
+        return {
+            re.split("[%@]", row.get("immediate-gw") or row["gateway"])[0]
+            for row in rows
+            if row.get("dst-address") == prefix
+            and (row.get("immediate-gw") or row.get("gateway"))
+        }
+
     def qos(self, iface: str) -> tuple[str, ...]:
         return (
             _cli(f"/queue/tree/print terse where parent={iface}"),
