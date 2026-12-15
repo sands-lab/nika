@@ -168,7 +168,7 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
         shard:
           - name: baseline
-            select: "not link_flap and not (k8s_lab or llmd_lab)"
+            select: "not link_flap and not (k8s_lab or llmd_lab or containerlab)"
           # Kubernetes workloads get fresh runners and separate image caches.
           - name: baseline-k8s
             select: "not link_flap and k8s_lab"
@@ -183,6 +183,12 @@ jobs:
               link_flap and (p4_dc_fabric or p4_dc_gateway or sdn_l3_clos)
           - name: platform-flap
             select: "link_flap and (k8s_lab or min3clos)"
+        include:
+          # SR Linux ISP labs use 14-18 GiB of memory each, more than a hosted runner has.
+          - os: nika-heavy-lab
+            shard:
+              name: baseline-srlinux
+              select: "not link_flap and containerlab"
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/docker-registry-mirror
@@ -210,9 +216,13 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
-      - name: Install containerlab for min3clos cases
-        if: matrix.shard.name == 'baseline' || matrix.shard.name == 'platform-flap'
+      - name: Install containerlab
+        if: matrix.shard.name == 'baseline' || matrix.shard.name == 'baseline-srlinux' || matrix.shard.name == 'platform-flap'
         run: |
+          # Self-hosted runners keep their system-wide containerlab.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ] && command -v clab >/dev/null; then
+            exit 0
+          fi
           for attempt in 1 2 3; do
             if bash -c "$(curl -fsSL https://get.containerlab.dev)"; then
               exit 0
@@ -220,9 +230,13 @@ jobs:
             sleep $((attempt * 5))
           done
           exit 1
-      - name: Install gnmic for min3clos cases
-        if: matrix.shard.name == 'baseline' || matrix.shard.name == 'platform-flap'
-        run: curl -fsSL https://get-gnmic.openconfig.net | bash -s -- --version "${GNMIC_VERSION}"
+      - name: Install gnmic
+        if: matrix.shard.name == 'baseline' || matrix.shard.name == 'baseline-srlinux' || matrix.shard.name == 'platform-flap'
+        run: |
+          if command -v gnmic >/dev/null && gnmic version | grep -q "version : ${GNMIC_VERSION}$"; then
+            exit 0
+          fi
+          curl -fsSL https://get-gnmic.openconfig.net | bash -s -- --version "${GNMIC_VERSION}"
       - name: Install (labs)
         run: uv sync --group labs --group dev
       - name: Failure inject + artifact verify (${{ matrix.shard.name }})

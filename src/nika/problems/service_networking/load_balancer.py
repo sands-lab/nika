@@ -98,13 +98,17 @@ def _vip_slower_than_control(output: str) -> bool:
         times[label].append(float(seconds))
     if not times["vip"] or not times["control"]:
         return False
-    if any(code != "200" for code in codes["control"]):
-        return False
-    # A failed VIP request counts at the client's 10 s timeout.
-    vip = statistics.median(
-        t if c == "200" else 10.0 for t, c in zip(times["vip"], codes["vip"])
+    # A failed request counts at the client's 10 s timeout on either path. The
+    # parallel web server serves business browsing one request at a time, so
+    # in a large campus a healthy control probe can wait seconds and sometimes
+    # time out. A control path that mostly fails has a 10 s median and fails.
+    vip, control = (
+        statistics.median(
+            t if c == "200" else 10.0 for t, c in zip(times[label], codes[label])
+        )
+        for label in ("vip", "control")
     )
-    return vip >= _ORACLE_VIP_SLOWDOWN * max(statistics.median(times["control"]), 0.01)
+    return vip >= _ORACLE_VIP_SLOWDOWN * max(control, 0.01)
 
 
 def _vip_recovered(vip: AbSummary, control: AbSummary) -> bool:
@@ -292,13 +296,14 @@ class LoadBalancerOverload(ProblemBase):
                     f"From {client}, time requests through the VIP ({params.vip_url}) "
                     f"and to the parallel web server ({params.control_url}).",
                     Check(
-                        f"the VIP is at least {_ORACLE_VIP_SLOWDOWN:g}x slower than "
-                        "the parallel web path, which answers 200",
+                        f"the VIP median is at least {_ORACLE_VIP_SLOWDOWN:g}x the "
+                        "parallel web path's, counting a failed request at the "
+                        "10 s timeout",
                         _vip_slower_than_control,
                     ),
                     evidence=True,
                     timeout=120,
-                    attempts=2,
+                    attempts=3,
                 ),
                 shell(
                     params.backend_probe_host,

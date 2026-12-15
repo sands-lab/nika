@@ -91,9 +91,21 @@ def _launch_archive_job(runtime: Any, host: str) -> None:
     )
 
 
+def _archive_driver_running(commands: list[str]) -> bool:
+    """Whether the batch driver runs.
+
+    ``docker top`` lists the processes Docker collected before ``ps`` ran, and
+    containerd can stall in between while an ``exec`` starts in the starved
+    container, so every short-lived gzip worker may already have been replaced.
+    The driver lives for the whole batch and exits when a worker fails, so
+    checks after the launch read the driver alone.
+    """
+    return any(f"{_ARCHIVE_JOB} run" in cmd for cmd in commands)
+
+
 def _archive_job_running(commands: list[str]) -> bool:
     """Whether the batch driver and at least one gzip worker are running."""
-    return any(f"{_ARCHIVE_JOB} run" in cmd for cmd in commands) and any(
+    return _archive_driver_running(commands) and any(
         cmd.split()[:1] == ["gzip"] for cmd in commands
     )
 
@@ -660,7 +672,7 @@ class SenderResourceContention(ProblemBase):
     def verify_fault(self, params: SenderResourceContentionParams) -> dict:
         """Verify the archive batch and CPU quota are injected (artifact gate)."""
         commands = container_commands(self.runtime, params.host_name)
-        stress_running = _archive_job_running(commands)
+        stress_running = _archive_driver_running(commands)
         cpu_http_running = any(
             cmd.startswith("python3") and _CPU_HTTP_SERVER in cmd for cmd in commands
         )
@@ -732,7 +744,7 @@ class SenderResourceContention(ProblemBase):
         _remove_archive_job(self.runtime, params.host_name, self._archive or {})
         deadline = time.monotonic() + 8.0
         while (
-            stress_running := _archive_job_running(
+            stress_running := _archive_driver_running(
                 container_commands(self.runtime, params.host_name)
             )
         ) and time.monotonic() < deadline:
@@ -755,7 +767,7 @@ class SenderResourceContention(ProblemBase):
             restore_ratio = restored_bps / baseline_bps
             perf_restored = restore_ratio >= _RECOVER_THROUGHPUT_MIN_RATIO
 
-        stress_gone = stress_gone and not _archive_job_running(
+        stress_gone = stress_gone and not _archive_driver_running(
             container_commands(self.runtime, params.host_name)
         )
         ok = bool(stress_gone and quota_restored and perf_restored)
@@ -1088,7 +1100,7 @@ class ReceiverResourceContention(ProblemBase):
                 and status.get("workers") == params.archive_workers,
                 details={"host": params.host_name, **status},
             )
-        running = _archive_job_running(
+        running = _archive_driver_running(
             container_commands(self.runtime, params.host_name)
         )
         return build_verify_result(
@@ -1171,7 +1183,7 @@ class ReceiverResourceContention(ProblemBase):
                 quota_error = str(exc)
         _remove_archive_job(self.runtime, params.host_name, self._archive or {})
         time.sleep(1.0)
-        gone = not _archive_job_running(
+        gone = not _archive_driver_running(
             container_commands(self.runtime, params.host_name)
         )
         return {

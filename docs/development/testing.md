@@ -69,7 +69,7 @@ Workflows live under [`.github/workflows/`](../../.github/workflows/):
 | Workflow | When | Runners | What |
 |----------|------|---------|------|
 | [`ci.yml`](../../.github/workflows/ci.yml) | PR, push to `main`, daily on `dev`, manual | `ubuntu-24.04`; `ubuntu-24.04-arm` as described below | `unit`+`contract` (including the published release preflight); `nika/*` images; Kathará light startups; one-shot install through user CLI benchmark completion; `dc_clos` and Containerlab `min3clos` mock-agent pipelines; engine oracle jobs covering Kathará, Containerlab, P4, and SDN; available published-engine checks; [failure checks](../../GLOSSARY.md#runs) |
-| [`nightly.yml`](../../.github/workflows/nightly.yml) | daily on `main` and on `dev`, manual | dual-arch startup/artifact suites; amd64 benchmark shards | All dev and test tasks from the latest benchmark release through the current engine and in process. Existing startup/artifact suites remain. |
+| [`nightly.yml`](../../.github/workflows/nightly.yml) | daily on `main` and on `dev`, manual | dual-arch startup/artifact suites; amd64 benchmark shards; `nika-heavy-lab` for the `baseline-srlinux` failure artifact shard | All dev and test tasks from the latest benchmark release through the current engine and in process. Existing startup/artifact suites remain. |
 
 A pull request runs only the jobs its changed paths need. The `changes` job runs the planner, [`tests/ci/plan.py`](../../tests/ci/plan.py), which holds the path-to-job mapping, and writes the selected jobs, architectures, and failure checks to the run summary. To preview the selection locally, fetch your pull request's target branch and pass it:
 
@@ -208,40 +208,60 @@ To start Nightly, you need write access to `sands-lab/nika` and a branch in that
 gh workflow run nightly.yml --repo sands-lab/nika --ref <branch>
 ```
 
-For a pull request from a fork, a maintainer can push the same commit to a branch in `sands-lab/nika` and start Nightly there.
+For a pull request from a fork, a maintainer can push the same commit to a branch in `sands-lab/nika` and start Nightly there after reviewing it, because Nightly runs it on a [self-hosted runner](#maintain-self-hosted-runners).
 
 When `ci-ok` failed only at the Nightly requirement, the Dev Nightly status workflow reruns it once the latest Nightly on `dev` passes on the same commit. Fix and rerun any other failed CI jobs yourself. If `ci-ok` is still failed after a Nightly passed on the head commit and the other CI jobs passed or were skipped, rerun the failed `ci-ok` job yourself.
 
-### Maintain self-hosted review runners
+### Maintain self-hosted runners
 
-Documentation review and submission review use separate GitHub Actions runner registrations. They can share a host with enough CPU, memory, and disk space. Each registration accepts one job at a time; simultaneous jobs use separate working directories.
+Documentation review, submission review, and the Nightly `baseline-srlinux` failure artifact shard use separate GitHub Actions runner registrations. The review and audit instances can share a host with enough CPU, memory, and disk space; `heavy-lab` needs its own host, as described below. Each registration accepts one job at a time; simultaneous jobs use separate working directories.
 
 | Instance | Repository | Routing label |
 | --- | --- | --- |
 | `docs-review` | `sands-lab/nika` | `nika-docs-fallback` |
 | `nika-audit` | `sands-lab/nika` | `nika-audit` |
 | `leaderboard-audit` | `sands-lab/nika-leaderboard` | `nika-audit` |
+| `heavy-lab` | `sands-lab/nika` | `nika-heavy-lab` |
+
+The `heavy-lab` instance runs the Nightly `baseline-srlinux` failure artifact shard. Each passed test shows that one SR Linux failure was injected and its artifacts verified; the shard does not check symptoms or recovery. Its SR Linux ISP labs need about 18 GiB of memory, more than a GitHub-hosted runner has, so give the host at least 32 GiB.
+
+The `heavy-lab` runner user needs:
+
+- access to the Docker daemon on the same Linux host, because NIKA runs `ip`, `tc`, and `nsenter` on that host;
+- `clab` on the service's `PATH`, with permission to deploy;
+- `gnmic` at the version set by `GNMIC_VERSION` in [`nightly.yml`](../../.github/workflows/nightly.yml), on the service's `PATH`;
+- [passwordless `sudo` for the host commands NIKA runs](../operations/installation.md#allow-passwordless-sudo-for-containerlab), and for `modprobe`.
+
+With those binaries preinstalled, Nightly skips the Containerlab and gnmic installers, which would otherwise write to `/usr/local/bin` with `sudo`.
+
+A `heavy-lab` job runs the code of the branch that started Nightly with Docker access and passwordless `sudo`, so it can read everything on its host, including other runner instances' CLI logins. Register `heavy-lab` on a host that holds no reviewer, audit, or GitHub CLI logins, and start Nightly only on commits you have reviewed.
 
 The documentation fallback needs Python 3.10 or later and at least one reviewer CLI logged in with a subscription for the runner user. It tries Codex CLI, then Claude Code (`claude`), then Antigravity CLI (`agy`), and moves to the next when the current one is not installed or reports exhausted quota or credits. Any other reviewer failure fails the review. If you install Codex, run `codex --no-daemon exec --help` to check its support and update Codex if it rejects the option, and on Linux install the [Codex sandbox prerequisites](https://developers.openai.com/codex/concepts/sandboxing#prerequisites), including `bubblewrap`.
 
-Choose a runner user and a runner root on the host's local disk that the user owns, for example `/srv/nika`. Keep the root off network-mounted home directories: runner work directories, tool caches, and reviewer CLI state grow with every job. The service sets the user's `HOME` to `<root>/home`, so log the reviewer CLIs and GitHub CLI in with that `HOME`.
+Choose a runner user and a runner root on the host's local disk that the user owns, for example `/srv/nika`. Keep the root off network-mounted home directories: runner work directories, tool caches, and reviewer CLI state grow with every job. The service sets the user's `HOME` to `<root>/home`. On a host with review or audit instances, log the CLIs those instances need in with that `HOME`; on the `heavy-lab` host, log nothing in, and start Nightly from another machine.
 
-Configure each runner in `<root>/github-runners/<instance>` using GitHub's runner registration instructions. Audit registrations use `--no-default-labels --labels nika-audit` so ordinary self-hosted jobs cannot select them. Keep registration credentials outside the repository. Install Git, Python 3, `uv`, and GitHub CLI for the runner user. Audit runners also need Codex CLI; run `codex login status` to check model access, and authenticate GitHub CLI for audit proposal publication. The documentation runner needs the reviewer CLIs described above. Both audit registrations need the auditor's dependencies; the workflow installs its selected NIKA checkout. Model access and repository secrets remain separate from runner registration.
+Configure each runner in `<root>/github-runners/<instance>` using GitHub's runner registration instructions. Audit and `heavy-lab` registrations use `--no-default-labels` with their routing label so ordinary self-hosted jobs cannot select them. Keep registration credentials outside the repository. Install Git, Python 3, `uv`, and GitHub CLI for the runner user. Audit runners also need Codex CLI; run `codex login status` to check model access, and authenticate GitHub CLI for audit proposal publication. The documentation runner needs the reviewer CLIs described above. Both audit registrations need the auditor's dependencies; the workflow installs its selected NIKA checkout. Model access and repository secrets remain separate from runner registration.
 
-If a reviewer CLI is installed outside `<root>/home/.local/bin`, `/usr/local/bin`, `/usr/bin`, and `/bin`, set a complete `PATH` line in `<root>/github-runner.env`, such as `PATH=/opt/codex/bin:/srv/nika/home/.local/bin:/usr/local/bin:/usr/bin:/bin` with your runner root; it replaces the template's `PATH`. To change it later, restart each instance after its current job finishes.
+If a reviewer CLI, `clab`, or `gnmic` is installed outside `<root>/home/.local/bin`, `/usr/local/bin`, `/usr/bin`, and `/bin`, set a complete `PATH` line in `<root>/github-runner.env`, such as `PATH=/opt/codex/bin:/srv/nika/home/.local/bin:/usr/local/bin:/usr/bin:/bin` with your runner root; it replaces the template's `PATH`. To change it later, restart each instance after its current job finishes.
 
-Install the shared [systemd service template](../../config/systemd/nika-github-runner@.service) for all instances. It runs as a system service, so the runners start at boot without a login session:
+Install the shared [systemd service template](../../config/systemd/nika-github-runner@.service) for all instances on the host. It runs as a system service, so the runners start at boot without a login session. Run this block from a NIKA checkout on the runner host:
 
 ```shell
 RUNNER_USER=nika-runner  # the account you chose
 RUNNER_ROOT=/srv/nika    # a local-disk directory that account owns
-sed -e "s|@RUNNER_USER@|$RUNNER_USER|g" -e "s|@RUNNER_ROOT@|$RUNNER_ROOT|g" \
-  config/systemd/nika-github-runner@.service |
-  sudo tee /etc/systemd/system/nika-github-runner@.service >/dev/null
-sudo systemctl daemon-reload
-sudo systemctl enable --now nika-github-runner@docs-review.service \
-  nika-github-runner@nika-audit.service nika-github-runner@leaderboard-audit.service
+INSTANCE=heavy-lab       # an instance registered on this host
+unit_dir=$(mktemp -d) &&
+  sed -e "s|@RUNNER_USER@|$RUNNER_USER|g" -e "s|@RUNNER_ROOT@|$RUNNER_ROOT|g" \
+    config/systemd/nika-github-runner@.service > "$unit_dir/nika-github-runner@.service" &&
+  sudo install -m 644 "$unit_dir/nika-github-runner@.service" /etc/systemd/system/ &&
+  sudo systemctl daemon-reload &&
+  sudo systemctl enable --now "nika-github-runner@$INSTANCE.service"
+rm -rf "$unit_dir"
 ```
+
+For each other instance registered on that host, run `sudo systemctl enable --now nika-github-runner@<instance>.service`.
+
+After registering `heavy-lab`, start Nightly with the `gh workflow run` command in [How the planner selects jobs](#how-the-planner-selects-jobs) on a reviewed branch that contains the `baseline-srlinux` shard, such as `dev`, and confirm that the pytest summary of `failure artifact e2e baseline-srlinux (nika-heavy-lab)` reports every selected test as passed. Tests skip when a prerequisite is unavailable, and a job with skipped tests still succeeds.
 
 Inspect an instance with `systemctl status nika-github-runner@<instance>` and `journalctl -u nika-github-runner@<instance>`. Before moving a registration, wait for its current job to finish and stop its service. Verify the replacement with a real workflow before removing the old registration and service. A repository-scoped runner accepts jobs only from its registered repository, including jobs in a reusable workflow called by that repository.
 
@@ -255,7 +275,7 @@ The shared workflow defaults `publish_proposals` to `false`. A trusted manual di
 
 To diagnose a failed review, inspect `review/scan-calls.jsonl` in its evidence artifact. It preserves completed trial-sample attempts and failed replies; `review/scan.jsonl` contains the current result for each sample. Failed CLI samples receive one failed-only retry when retries are enabled. Remaining errors or unsupported source checks keep proposal publication blocked. CI runs up to eight model calls concurrently, limited by the runner's CPU count.
 
-Configure the caller repository's `HF_TOKEN` secret for restricted trajectories. The leaderboard caller uses `pull_request_target` so fork scores can be read as data while PR-supplied tests run separately without audit credentials. Only the trusted NIKA checkout is executed. Runner authentication and service setup are described in [Maintain self-hosted review runners](#maintain-self-hosted-review-runners).
+Configure the caller repository's `HF_TOKEN` secret for restricted trajectories. The leaderboard caller uses `pull_request_target` so fork scores can be read as data while PR-supplied tests run separately without audit credentials. Only the trusted NIKA checkout is executed. Runner authentication and service setup are described in [Maintain self-hosted runners](#maintain-self-hosted-runners).
 
 ### Read the documentation check on a PR
 
@@ -278,7 +298,7 @@ gh pr edit <number> --add-label run-docs-review
 
 #### Review documentation before pushing
 
-From the repository root, run the same reviewer as the CI fallback on your committed branch. Use Git 2.38 or later with your commit identity configured, Python 3.10 or later, and at least one of the [reviewer CLIs listed under runner setup](#maintain-self-hosted-review-runners), logged in. To use Codex on Linux, also install the [Codex sandbox prerequisites listed under runner setup](#maintain-self-hosted-review-runners).
+From the repository root, run the same reviewer as the CI fallback on your committed branch. Use Git 2.38 or later with your commit identity configured, Python 3.10 or later, and at least one of the [reviewer CLIs listed under runner setup](#maintain-self-hosted-runners), logged in. To use Codex on Linux, also install the [Codex sandbox prerequisites listed under runner setup](#maintain-self-hosted-runners).
 
 Fetch the PR's target branch from the receiving repository. For example, to review against this repository’s `dev` branch:
 

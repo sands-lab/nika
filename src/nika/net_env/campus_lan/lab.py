@@ -57,6 +57,11 @@ class CampusLan(NativeRouterEnv, NetworkEnvBase):
 
             use_rendered_configs(self)
 
+    def post_deploy(self) -> None:
+        from nika.net_env.utils.archive_jobs import prepare_archive_jobs
+
+        prepare_archive_jobs(self._build_runtime(), self.target_roles()["hosts"])
+
     def seal_baseline(self) -> None:
         super().seal_baseline()
         self._build_runtime().exec("dhcp_server", "rm -f /var/lib/dhcp/dhcpd.leases~")

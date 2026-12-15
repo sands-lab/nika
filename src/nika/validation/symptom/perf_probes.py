@@ -15,6 +15,7 @@ import shlex
 from typing import Any
 
 from nika.net_env.verify import (
+    exec_or_empty,
     http_download_stats,
     iperf_throughput_bps,
     median_float,
@@ -27,6 +28,7 @@ from nika.problems.service_networking.load_balancer import (
 from nika.problems.endpoint_application.transport import (
     _THROUGHPUT_MAX_RATIO as SENDER_MAX_RATIO,
 )
+from nika.validation.symptom.tcp_counters import tcp_ext_counters
 
 # A service counts as degraded when its median latency grows this much.
 _SLOWDOWN_FACTOR = 5.0
@@ -249,30 +251,60 @@ def sender_contention(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
 
 # ----------------------------------------------- receiver CPU contention
 
-# The receiving application: it reads a TCP stream and discards it. It runs on
-# the receiver before inject, so the starved host needs no command afterwards;
-# the peer measures how fast the receiver drains the stream.
+# Start before injection. An empty connection asks the sink for a snapshot,
+# so reading counters never requires starting a process on the starved host.
 _SINK_PORT = 19620
-_SINK_SRC = (
-    "import socket\n"
-    "s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\n"
-    f"s.bind(('0.0.0.0',{_SINK_PORT})); s.listen(4)\n"
-    "while True:\n"
-    "  c,_=s.accept()\n"
-    "  while c.recv(65536): pass\n"
-    "  c.close()\n"
-)
+_SINK_SRC = """
+import socket, sys, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(('0.0.0.0', int(sys.argv[1])))
+s.listen(4)
+stalled = duration = 0
+while True:
+    c, _ = s.accept()
+    with c:
+        try:
+            if 'measure' not in sys.argv:
+                while c.recv(65536):
+                    pass
+                continue
+            if not c.recv(65536):
+                with open('/proc/net/netstat') as f:
+                    rows = ''.join(line for line in f if line.startswith('TcpExt:'))
+                c.sendall((f'STALLED {stalled} {duration}\\n' + rows).encode())
+                continue
+            # A quiet network wakes the read after 10 ms. A much longer
+            # wait means the receiving process could not run on time.
+            c.settimeout(0.01)
+            while True:
+                start = time.monotonic_ns()
+                try:
+                    if not c.recv(65536):
+                        break
+                except socket.timeout:
+                    pass
+                elapsed = time.monotonic_ns() - start
+                duration += elapsed
+                if elapsed >= 50_000_000:
+                    stalled += elapsed - 10_000_000
+        except OSError:
+            pass
+"""
 _STREAM_BYTES = 64 * 1024 * 1024
 _STREAM_SEC = 15
 _STREAM_RUNS = 3
 # Share of the sender's busy time spent waiting on the receiver's advertised
-# window (Linux tcp_info ``tcpi_rwnd_limited / tcpi_busy_time``). A receiver
-# that drains its socket keeps the window open whatever the path or host load
-# does to the rate; a starved one lets it fill. Per stream, measured 0.35-0.84
-# under the dc_clos and llmd faults (lowest on a heavily loaded host, where
-# the sender slows too) and 0.00-0.02 healthy, also on a 10 Mbit or 20 ms path.
+# window (Linux tcp_info ``tcpi_rwnd_limited / tcpi_busy_time``).
 _RECEIVER_MIN_RWND_SHARE = 0.2
 _HEALTHY_RWND_SHARE_MAX = 0.1
+# On slower paths the receiver can keep its window open but delay ACKs.
+# On a quiet path we observed 0-1 per stream healthy and 57-264 under load.
+# Compare equal batches because the counter covers the whole network namespace.
+_HEALTHY_DELAYED_ACKS_MAX = 2 * _STREAM_RUNS
+_RECEIVER_MIN_EXTRA_DELAYED_ACKS = 20 * _STREAM_RUNS
+_HEALTHY_STALL_SHARE_MAX = 0.05
+_RECEIVER_MIN_STALL_SHARE = 0.3
 # Offset of tcpi_busy_time, tcpi_rwnd_limited, tcpi_sndbuf_limited (u64 us)
 # in struct tcp_info (include/uapi/linux/tcp.h, Linux >= 4.10).
 _TCP_INFO_LIMITS_OFFSET = 168
@@ -316,20 +348,53 @@ def _stream(runtime: Any, sender: str, receiver_ip: str) -> dict[str, Any]:
     }
 
 
-def _start_sink(runtime: Any, host: str) -> None:
+def _start_sink(runtime: Any, host: str, *, measure: bool = False) -> None:
     """(Re)start the draining sink on ``host`` and wait until it listens."""
     # Two calls: `pkill -f` in the same shell line as the sink's command line
     # matches that shell and kills it before the sink starts.
     runtime.exec(host, f"pkill -f '[s]ink-{_SINK_PORT}' 2>/dev/null")
     runtime.exec(
         host,
-        f"nohup python3 -c {shlex.quote(_SINK_SRC)} sink-{_SINK_PORT} "
-        "</dev/null >/dev/null 2>&1 & "
+        f"nohup python3 -c {shlex.quote(_SINK_SRC)} {_SINK_PORT} sink-{_SINK_PORT} "
+        f"{'measure' if measure else ''} </dev/null >/dev/null 2>&1 & "
         # Wait until it listens, so the first stream is not refused.
         f"for _ in $(seq 50); do ss -Hltn 'sport = :{_SINK_PORT}' | grep -q . "
         "&& break; sleep 0.2; done",
         timeout=20,
     )
+
+
+def _receiver_snapshot(
+    runtime: Any, sender: str, ip: str
+) -> tuple[int | None, tuple[int, int] | None]:
+    src = (
+        "import socket\n"
+        f"s=socket.create_connection(({ip!r},{_SINK_PORT}),timeout=15)\n"
+        "s.shutdown(socket.SHUT_WR)\n"
+        "print(s.makefile().read())\n"
+    )
+    raw = exec_or_empty(runtime, sender, f"python3 -c {shlex.quote(src)}", timeout=35)
+    match = re.search(r"^STALLED (\d+) (\d+)$", raw, re.MULTILINE)
+    timing = (int(match[1]), int(match[2])) if match else None
+    return tcp_ext_counters(raw, "DelayedACKs").get("DelayedACKs"), timing
+
+
+def _receiver_streams(
+    runtime: Any, sender: str, receiver_ip: str
+) -> tuple[list[dict[str, Any]], dict[str, int | None], float | None]:
+    before, start = _receiver_snapshot(runtime, sender, receiver_ip)
+    streams = [_stream(runtime, sender, receiver_ip) for _ in range(_STREAM_RUNS)]
+    after, end = _receiver_snapshot(runtime, sender, receiver_ip)
+    delta = None
+    if before is not None and after is not None and after >= before:
+        delta = after - before
+    stall_share = None
+    if start and end:
+        stalled = end[0] - start[0]
+        elapsed = end[1] - start[1]
+        if elapsed > 0 and 0 <= stalled <= elapsed:
+            stall_share = round(stalled / elapsed, 3)
+    return streams, {"before": before, "after": after, "delta": delta}, stall_share
 
 
 def receiver_baseline(problem: Any, params: Any) -> tuple[bool, dict] | None:
@@ -339,17 +404,28 @@ def receiver_baseline(problem: Any, params: Any) -> tuple[bool, dict] | None:
         )
         return bool(bps and seconds), {"downloads": problem._last_downloads}
     runtime = problem.runtime
-    peers = problem._resolve_peer_hosts(params)
+    peers = [
+        host for host in problem._resolve_peer_hosts(params) if host != params.host_name
+    ]
+    if not peers:
+        # The receiver can itself be the only HTTP server.
+        peers = [
+            host
+            for host in problem.net_env.target_roles().get("web", [])
+            if host != params.host_name
+        ]
     receiver_ip = runtime.get_host_ip(params.host_name, with_prefix=False)
     if not peers or not receiver_ip:
         return False, {"error": "no_sender_peer_or_receiver_ip"}
-    _start_sink(runtime, params.host_name)
-    streams = [_stream(runtime, peers[0], receiver_ip) for _ in range(_STREAM_RUNS)]
+    _start_sink(runtime, params.host_name, measure=True)
+    streams, acks, stalls = _receiver_streams(runtime, peers[0], receiver_ip)
     rates = [s["bps"] for s in streams if s.get("bps")]
     ping = ping_stats(runtime, peers[0], receiver_ip, count=10, interval_sec=0.2)
     sample = {
         "sender": peers[0],
         "receiver_ip": receiver_ip,
+        "delayed_acks": acks,
+        "receiver_stall_share": stalls,
         "streams": streams,
         "median_bps": median_float(rates),
         "rwnd_limited_share": _median_rwnd_share(streams),
@@ -410,7 +486,7 @@ def _receiver_campus(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
 
 
 def receiver_contention(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    """The receiver's closed window holds a TCP stream back; its path is healthy.
+    """The receiver stalls, delays ACKs or limits the window on a healthy path.
 
     Throughput against the healthy reading is reported but not judged: host
     load and the scenario's own traffic into the receiver move it both ways.
@@ -421,12 +497,16 @@ def receiver_contention(problem: Any, params: Any) -> tuple[bool, dict[str, Any]
     if not base or not base.get("median_bps"):
         return False, {"error": "no_healthy_baseline"}
     runtime = problem.runtime
-    streams = [
-        _stream(runtime, base["sender"], base["receiver_ip"])
-        for _ in range(_STREAM_RUNS)
-    ]
+    streams, acks, stalls = _receiver_streams(
+        runtime, base["sender"], base["receiver_ip"]
+    )
     if not all(s["ok"] for s in streams):
-        return False, {"error": "stream_failed", "streams": streams}
+        return False, {
+            "error": "stream_failed",
+            "streams": streams,
+            "delayed_acks": acks,
+            "receiver_stall_share": stalls,
+        }
     bps = median_float([s["bps"] or 0.0 for s in streams])
     ratio = bps / base["median_bps"] if bps is not None else None
     rwnd_share = _median_rwnd_share(streams)
@@ -438,15 +518,32 @@ def receiver_contention(problem: Any, params: Any) -> tuple[bool, dict[str, Any]
     control_ok = (
         ping.loss_percent is not None and ping.loss_percent <= _MAX_LOSS_PERCENT
     )
-    verified = bool(
-        rwnd_share is not None and rwnd_share >= _RECEIVER_MIN_RWND_SHARE and control_ok
+    window_limited = rwnd_share is not None and rwnd_share >= _RECEIVER_MIN_RWND_SHARE
+    baseline_delta = base.get("delayed_acks", {}).get("delta")
+    ack_increase = (
+        baseline_delta is not None
+        and baseline_delta <= _HEALTHY_DELAYED_ACKS_MAX
+        and acks["delta"] is not None
+        and acks["delta"] - baseline_delta >= _RECEIVER_MIN_EXTRA_DELAYED_ACKS
     )
+    # On paths with naturally frequent delayed ACKs, look for the sink
+    # missing its own read deadlines throughout the transfer.
+    baseline_stalls = base.get("receiver_stall_share")
+    receiver_stalled = (
+        baseline_stalls is not None
+        and baseline_stalls <= _HEALTHY_STALL_SHARE_MAX
+        and stalls is not None
+        and stalls >= _RECEIVER_MIN_STALL_SHARE
+    )
+    verified = control_ok and (window_limited or ack_increase or receiver_stalled)
     return verified, build_verify_result(
         fault_type=problem.root_cause_name,
         verified=verified,
         details={
             "host": params.host_name,
             "baseline": base,
+            "delayed_acks": acks,
+            "receiver_stall_share": stalls,
             "streams": streams,
             "median_bps": bps,
             "throughput_ratio": ratio,
