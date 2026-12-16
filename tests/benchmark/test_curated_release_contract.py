@@ -37,11 +37,11 @@ from tests.leaderboard.helpers import _fill_staging, _write_mocked_trial
 pytestmark = pytest.mark.contract
 
 
-def test_curated_rows_are_subset_of_0_2_0_test_split(published_test_split) -> None:
+def test_curated_rows_are_subset_of_0_2_0_test_split(published_release) -> None:
     curated = load_curated_cases()
     assert len(curated) == 3
 
-    release_cases = published_test_split("0.2.0").cases
+    release_cases = published_release("0.2.0", "test").cases
     release_ids = {case_identity(row) for row in release_cases}
     for row in curated:
         assert case_identity(row) in release_ids, (
@@ -70,8 +70,8 @@ def run_curated(tmp_path: Path, monkeypatch):
     result_dir = tmp_path / "results"
     monkeypatch.setattr("nika.release.catalog.RELEASES_DIR", releases_root)
     monkeypatch.setattr(
-        "nika.metrics.run_progress.BENCHMARK_RUNS_DIR",
-        tmp_path / "benchmark_runs",
+        "nika.metrics.run_progress.benchmark_runs_dir",
+        lambda: tmp_path / "benchmark_runs",
     )
 
     def run(worker, *, batch_size, case_timeout):

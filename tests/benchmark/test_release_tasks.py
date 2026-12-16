@@ -126,10 +126,10 @@ def test_engine_refuses_unknown_task_ids_and_release_rows_before_deploying() -> 
 
 @pytest.mark.unit
 def test_frontend_refuses_a_task_list_from_another_split_file(
-    tmp_path, published_test_split
+    tmp_path, published_release
 ) -> None:
     with (
-        published_engine(published_test_split("0.2.0")) as engine,
+        published_engine(published_release("0.2.0", "test")) as engine,
         patch("nika.workflows.benchmark.run.run_benchmark_trials") as runner,
     ):
         engine.list_tasks.return_value = engine.list_tasks.return_value.model_copy(
@@ -156,7 +156,7 @@ def test_resume_stops_interrupted_pinned_trial(tmp_path):
 
     from nika.benchmark_engine import benchmark_engine
     from nika.benchmark_engine.protocol import TrialHandle
-    from nika.config import SESSIONS_DIR
+    from nika.config import sessions_dir
     from nika.workflows.benchmark.engine_lifecycle import release_engine
     from nika.workflows.benchmark.resume import cleanup_benchmark_session
     from nika.workflows.benchmark.trial_record import TrialRecord, engine_record
@@ -202,10 +202,10 @@ def test_resume_stops_interrupted_pinned_trial(tmp_path):
     try:
         assert cleanup_benchmark_session(sid, path)
         assert not path.exists()
-        assert not (SESSIONS_DIR / f"{sid}.json").exists()
+        assert not (sessions_dir() / f"{sid}.json").exists()
         assert not kathara_lab_resources(lab)
     finally:
-        if (SESSIONS_DIR / f"{sid}.json").exists() or kathara_lab_resources(lab):
+        if (sessions_dir() / f"{sid}.json").exists() or kathara_lab_resources(lab):
             with release_engine(
                 release.manifest["engine"], results_root=tmp_path, name="resume"
             ):
@@ -243,18 +243,14 @@ def test_resume_uses_saved_image_after_release_default_changes(tmp_path, monkeyp
         "nika.benchmark_engine.container.resolve_engine_image", resolver
     )
     monkeypatch.setattr("nika.benchmark_engine.container.image_id", lambda image: image)
-    monkeypatch.setattr(
-        "nika.benchmark_engine.container._image_label", lambda *_: "aaa"
-    )
+    monkeypatch.setattr("nika.benchmark_engine.container.image_label", lambda *_: "aaa")
     with release_engine(
         current, recorded=saved, results_root=tmp_path, name="0.2.0"
     ) as pin:
         assert pin == {"tag": "build-a", "image": saved["image"]}
         assert benchmark_engine().base_url == "http://test"
     start.assert_called_once_with(saved["image"], run_id="0.2.0", results_root=tmp_path)
-    monkeypatch.setattr(
-        "nika.benchmark_engine.container._image_label", lambda *_: "bbb"
-    )
+    monkeypatch.setattr("nika.benchmark_engine.container.image_label", lambda *_: "bbb")
     with pytest.raises(EngineUnsupported, match="commit"):
         with release_engine(
             current, recorded=saved, results_root=tmp_path, name="0.2.0"
@@ -393,7 +389,7 @@ def test_pinned_engine_capabilities_preflight_for_010_and_020(
                 check_run_settings(first, agent_type="byo.langgraph")
             check_run_settings(unknown_pin, agent_type="byo.langgraph")
             check_run_settings(unknown_pin, agent_type="oracle")
-            with pytest.raises(ReleaseError, match=r"5abbbbc3d90f.*tool_call_limits"):
+            with pytest.raises(ReleaseError, match=r"e0d61cc7be62.*tool_call_limits"):
                 check_run_settings(release_020, agent_type="byo.langgraph")
-            with pytest.raises(ReleaseError, match=r"5abbbbc3d90f.*tool_call_limits"):
+            with pytest.raises(ReleaseError, match=r"e0d61cc7be62.*tool_call_limits"):
                 check_run_settings(release_020, agent_type="oracle")

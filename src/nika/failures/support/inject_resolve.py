@@ -24,7 +24,7 @@ def derive_incorrect_ip(runtime: LabRuntime, host: str, intf: str = "eth0") -> s
     host_int = int(network.ip)
     edges = {network.network.network_address, network.network.broadcast_address}
     in_use = lab_ipv4_addresses(runtime)
-    for offset in (1, 2, 3, -1, -2):
+    for offset in (1, 2, 3, -1, -2, *range(4, 21)):
         candidate = ipaddress.ip_address(host_int + offset)
         if candidate.is_multicast or candidate.is_reserved or candidate.is_loopback:
             continue

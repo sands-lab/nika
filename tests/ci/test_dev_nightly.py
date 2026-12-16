@@ -126,7 +126,9 @@ def test_issue_lifecycle_tracks_new_and_still_failing_jobs() -> None:
     api.job_lists[1] = [_job("isp", "failure")]
     api.job_lists[2] = [_job("isp", "failure"), _job("clab", "failure")]
 
-    dn.reconcile(api)
+    summary = dn.reconcile(api)
+    assert "Nightly failed" in summary and "https://example.test/runs/2" in summary
+    assert "CI passed" in summary and "https://example.test/runs/10" in summary
     assert api.writes == [("create",)]
     assert (
         "| still failing |" in api.issue["body"]
@@ -183,6 +185,8 @@ def test_gate_exempts_pull_requests_that_change_only_github_files() -> None:
     api = FakeGitHub()
     api.files = [".github/workflows/nightly.yml", ".github/scripts/dev_nightly.py"]
     assert dn.gate(api, 7, "d" * 40, "fix", True)[0] is True
+    api.files.append("src/nika/config.py")
+    assert dn.gate(api, 7, "d" * 40, "fix", True)[0] is False
 
 
 def test_passing_nightly_reruns_only_a_ci_ok_that_the_gate_failed() -> None:

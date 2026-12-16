@@ -62,10 +62,13 @@ def test_ibgp_rr_stable_and_roles(tiny_isp_plan) -> None:
     assert plan.inventory == plan2.inventory
 
 
-def test_ebgp_partition_and_session_structure(tiny_isp_plan) -> None:
-    u = tiny_isp_plan
-    plan = compile_bgp_plan(u, "ebgp")
+def test_ebgp_partition_and_session_structure(tiny_isp_plan, subtests) -> None:
+    plan = compile_bgp_plan(tiny_isp_plan, "ebgp")
     assert plan is not None
+    with subtests.test(msg="default eBGP profile"):
+        assert not plan.inventory.get("rpki")
+        assert any(s.session_type == "ebgp" for s in plan.sessions)
+        assert any(s.session_type == "ibgp" for s in plan.sessions)
     asns = {n.asn for n in plan.nodes}
     assert asns == {65001, 65002, 65003}
     asn_of = {n.device_name: n.asn for n in plan.nodes}
@@ -103,15 +106,18 @@ def test_frr_merge_only_when_bgp(tiny_isp_plan) -> None:
     assert "route-reflector-client" in merged or "neighbor" in merged
 
 
-def test_abilene_ebgp_rpki_profile(abilene_isis_plan) -> None:
-    isp_plan = abilene_isis_plan
-    plan = compile_bgp_plan(isp_plan, "ebgp", rpki=True)
+def test_abilene_ebgp_rpki_profile(abilene_isis_plan, subtests) -> None:
+    plan = compile_bgp_plan(abilene_isis_plan, "ebgp", rpki=True)
+    with subtests.test(rpki=False):
+        without = compile_bgp_plan(abilene_isis_plan, "ebgp", rpki=False)
+        assert without is not None
+        assert not without.inventory.get("rpki")
     assert plan is not None
     assert plan.mode == "ebgp"
     inv = plan.inventory
     assert inv.get("rpki") is True
-    leaker = inv.get("leaker_device")
-    rov = inv.get("rov_observer")
+    leaker = inv["leaker_device"]
+    rov = inv["rov_observer"]
     non_rov = inv.get("non_rov_observer")
     assert leaker and rov and non_rov
     assert leaker != rov and leaker != non_rov
@@ -190,29 +196,9 @@ def test_dfn_bwin_ebgp_rtbh_profile() -> None:
     assert inv.get("leaker_to_rtbh_neighbor_ip")
 
 
-def test_rpki_flag_enables_profile(abilene_isis_plan) -> None:
-    isp_plan = abilene_isis_plan
-    with_rpki = compile_bgp_plan(isp_plan, "ebgp", rpki=True)
-    without = compile_bgp_plan(isp_plan, "ebgp", rpki=False)
-    assert with_rpki is not None and without is not None
-    assert with_rpki.inventory.get("rpki") is True
-    assert not without.inventory.get("rpki")
-    assert with_rpki.inventory["leaker_device"]
-    assert with_rpki.inventory["rov_observer"]
-
-
 def test_rpki_requires_ebgp_mode(tiny_isp_plan) -> None:
     with pytest.raises(BgpConfigError, match="requires bgp_mode 'ebgp'"):
         compile_bgp_plan(tiny_isp_plan, "ibgp_rr", rpki=True)
-
-
-def test_non_abilene_ebgp_unchanged(tiny_isp_plan) -> None:
-    u = tiny_isp_plan
-    plan = compile_bgp_plan(u, "ebgp")
-    assert plan is not None
-    assert not plan.inventory.get("rpki")
-    assert any(s.session_type == "ebgp" for s in plan.sessions)
-    assert any(s.session_type == "ibgp" for s in plan.sessions)
 
 
 def test_ebgp_as_regions_are_connected_and_boundaries_are_igp_passive(

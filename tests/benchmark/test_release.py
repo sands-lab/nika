@@ -62,13 +62,13 @@ def test_sha256_ref_rejected() -> None:
         load_release("nika-bench@sha256:" + "a" * 64, split="dev")
 
 
-def test_published_0_2_0_release_preflight(published_test_split) -> None:
+def test_published_0_2_0_release_preflight(published_release) -> None:
     """The documented release must load and pass its complete contract gate."""
     release = load_release("0.2.0", split="test", read_tasks=None)
     assert release.case_count == 85
     assert release.n_trials == 3
     with (
-        published_engine(published_test_split("0.2.0")),
+        published_engine(published_release("0.2.0", "test")),
         patch("nika.release.catalog.ensure_nika_docker_images") as build,
     ):
         assert preflight_release(release, check_images=False) == 85
@@ -79,9 +79,9 @@ def test_published_0_2_0_release_preflight(published_test_split) -> None:
 
 @pytest.mark.parametrize("selection", ["core", "vendor", "legacy-vendor"])
 def test_pinned_run_leaves_lab_images_to_engine_but_checks_licenses(
-    tmp_path: Path, selection: str, published_test_split
+    tmp_path: Path, selection: str, published_release
 ) -> None:
-    release = published_test_split("0.2.0")
+    release = published_release("0.2.0", "test")
     with (
         published_engine(release) as engine,
         patch("nika.workflows.benchmark.release_plan.release_task_rows") as rows,
@@ -131,11 +131,11 @@ def test_pinned_run_leaves_lab_images_to_engine_but_checks_licenses(
 
 
 def test_vm_plan_releases_preflight_before_decorating_grid(
-    tmp_path: Path, published_test_split
+    tmp_path: Path, published_release
 ) -> None:
     from nika.benchmark_engine import benchmark_engine
 
-    release = published_test_split("0.2.0")
+    release = published_release("0.2.0", "test")
     with (
         published_engine(release) as engine,
         patch("nika.workflows.benchmark.run.firecracker_enabled", return_value=True),
@@ -215,7 +215,7 @@ def test_build_provenance_accepts_observed_host_facts_without_remote_probe() -> 
 
 
 def test_timed_release_faults_cover_the_default_trial_budget(
-    published_test_split,
+    published_release,
 ) -> None:
     """Worker expiry must not invalidate a legitimate long benchmark trial."""
     from nika.failures.registry import get_failure_class
@@ -227,7 +227,8 @@ def test_timed_release_faults_cover_the_default_trial_budget(
         "tcp_syn_flood_attack",
     }
     timeout = BenchmarkSettings.model_fields["case_timeout_sec"].default
-    for release in (load_release("0.2.0", split="dev"), published_test_split("0.2.0")):
+    for split in ("dev", "test"):
+        release = published_release("0.2.0", split)
         for row in release.cases:
             if row["failure"] in timed_faults:
                 cls = get_failure_class(row["failure"])
@@ -475,6 +476,18 @@ class TestManifestContracts:
             with pytest.raises(ReleaseError, match=message):
                 check_run_settings(release, agent_type="byo.langgraph")
 
+    def test_remote_engine_refuses_agents_that_read_local_ground_truth(
+        self, release_dir
+    ) -> None:
+        from nika.workflows.benchmark.run_settings import check_run_settings
+
+        _edit_manifest(release_dir, engine={"tag": "abc123", "api": {"version": 1}})
+        release = load_release_from_dir(release_dir, split="dev")
+        with patch("nika.remote.config.is_remote_enabled", return_value=True):
+            with pytest.raises(ReleaseError, match="without NIKA Remote"):
+                check_run_settings(release, agent_type="oracle")
+            check_run_settings(release, agent_type="byo.langgraph")
+
 
 class TestFreezeRelease:
     def test_freeze_writes_versioned_manifest(self, frozen_release) -> None:
@@ -672,8 +685,8 @@ def test_run_from_release_writes_job_metadata(tmp_path, release, case_timeout):
             side_effect=_capture_written,
         ) as run_trials,
         patch(
-            "nika.metrics.run_progress.BENCHMARK_RUNS_DIR",
-            runs_dir,
+            "nika.metrics.run_progress.benchmark_runs_dir",
+            lambda: runs_dir,
         ),
     ):
         run_benchmark_from_release(

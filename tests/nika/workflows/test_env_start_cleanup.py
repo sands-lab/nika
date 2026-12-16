@@ -437,12 +437,23 @@ def test_startup_cleanup_releases_session_only_after_teardown(tmp_path, leftover
             "nika.execution.session_close.close_session",
             side_effect=OSError("disk full"),
         ),
-        pytest.raises(OSError, match="contract failed"),
+        pytest.raises(OSError, match="contract failed") as failed,
     ):
         start_net_env(
             "simple_bgp", None, session_id="failed", session_dir=str(tmp_path / "run")
         )
     if leftovers:
+        from tests.support.failure_e2e import FailureE2ECase, run_failure_case
+
+        # A later successful deployment must not hide this failed rollback.
+        with (
+            patch(
+                "tests.support.integration_base.start_net_env", side_effect=failed.value
+            ) as start,
+            pytest.raises(OSError, match="contract failed"),
+        ):
+            run_failure_case(FailureE2ECase("link_flap", "k8s_lab"))
+        start.assert_called_once()
         env.undeploy.assert_called_once()
         assert store.get_session("failed")["lab_name"] == env.name
         assert store.get_unique_running_session()["session_id"] == "failed"

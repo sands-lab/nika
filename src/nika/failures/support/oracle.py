@@ -537,10 +537,15 @@ def srl_cli(net_env, node: str) -> bool:
 
 
 def addr_step(node: str, intf: str, key: str) -> OracleStep:
-    """Read the IPv4 address of ``node:intf`` for later probes (saved as ``key``)."""
+    """Read the IPv4 address of ``node:intf`` for later probes (saved as ``key``).
+
+    A bridge port holds no address, so its bridge's address follows.
+    """
     return shell(
         node,
-        f"ip -4 -br addr show dev {intf}",
+        f"ip -4 -br addr show dev {intf}; "
+        f"m=$(readlink /sys/class/net/{intf}/master) "
+        "&& ip -4 -br addr show dev ${m##*/} || true",
         f"Read the IPv4 address of {node}:{intf} for the probes that follow.",
         contains(r"\d+\.\d+\.\d+\.\d+/\d+", f"{node}:{intf} has an IPv4 address"),
         save_as=key,

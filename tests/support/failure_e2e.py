@@ -51,8 +51,10 @@ def run_failure_case(case: FailureE2ECase) -> dict[str, float]:
             try:
                 session_id = lab._start_env(case.scenario, list(case.env_run_args))
                 lab._assert_session_ready(session_id, case.scenario)
-            except Exception:
-                if not retry:
+            except Exception as exc:
+                # Startup attaches secondary errors, including incomplete
+                # rollback, to the original exception before returning an ID.
+                if not retry or getattr(exc, "__notes__", None):
                     raise
                 retry = False
                 continue

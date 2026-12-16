@@ -12,7 +12,7 @@ import yaml
 from nika.benchmark_engine import container, use_engine
 from nika.benchmark_engine.client import EngineClient
 from nika.engine_protocol import Scores, TrialHandle
-from nika.release.catalog import ReleaseError, load_release
+from nika.release.catalog import ReleaseError
 from nika.release.official import PUBLISHED_COMMITS, ReleaseDrift, ReleaseReference
 from nika.release.provenance import merge_run_config
 from nika.remote import engines
@@ -36,7 +36,7 @@ IMAGE = "sha256:" + "a" * 64
 
 @pytest.mark.parametrize("scenario", ["local", "remote", "replace", "missing", "live"])
 def test_interrupted_grade(tmp_path, monkeypatch, capsys, scenario):
-    monkeypatch.setattr("nika.config.CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr("nika.config.cache_dir", lambda: tmp_path / "cache")
     path = tmp_path / "trials" / "case"
     path.mkdir(parents=True)
     engine = {"image": IMAGE, "commit": COMMIT, "release": "0.2.0"}
@@ -69,7 +69,7 @@ def test_interrupted_grade(tmp_path, monkeypatch, capsys, scenario):
     monkeypatch.setattr(
         container, "image_id", lambda image: None if scenario == "missing" else image
     )
-    monkeypatch.setattr(container, "_image_label", lambda *_: COMMIT)
+    monkeypatch.setattr(container, "image_label", lambda *_: COMMIT)
     seen = []
 
     def score(client, handle, **kwargs):
@@ -120,7 +120,7 @@ def test_interrupted_grade(tmp_path, monkeypatch, capsys, scenario):
 
 
 @pytest.mark.parametrize(
-    "pin", [{"tag": "489acb5e74e4"}, {"tag": "5abbbbc3d90f"}, {"image": IMAGE}]
+    "pin", [{"tag": "489acb5e74e4"}, {"tag": "e0d61cc7be62"}, {"image": IMAGE}]
 )
 def test_remote_uses_engine_image_recipes(tmp_path, monkeypatch, pin):
     host = engines.EngineHost(staging_root=tmp_path / "stage")
@@ -156,8 +156,10 @@ def test_remote_uses_engine_image_recipes(tmp_path, monkeypatch, pin):
 
 
 @pytest.mark.parametrize("state", ["unavailable", "drift", "verified"])
-def test_launch_permission_is_independent_of_verification(monkeypatch, state):
-    release = load_release("0.2.0", split="dev", read_tasks=False)
+def test_launch_permission_is_independent_of_verification(
+    monkeypatch, state, published_dev_manifest
+):
+    release = published_dev_manifest
     ref = ReleaseReference(release.version, "official", commit=COMMIT)
     drift = ReleaseDrift([], [], ["engine"] if state == "drift" else [])
     monkeypatch.setattr(
@@ -175,8 +177,10 @@ def test_launch_permission_is_independent_of_verification(monkeypatch, state):
     assert proceed and (verified is ref) == (state == "verified")
 
 
-def test_unreadable_local_split_requires_drift_confirmation(tmp_path, monkeypatch):
-    release = load_release("0.2.0", split="dev", read_tasks=False)
+def test_unreadable_local_split_requires_drift_confirmation(
+    tmp_path, monkeypatch, published_dev_manifest
+):
+    release = published_dev_manifest
     ref = ReleaseReference(release.version, "official", commit=COMMIT)
     monkeypatch.setattr(
         "nika.release.official.load_reference_release",
@@ -192,11 +196,13 @@ def test_unreadable_local_split_requires_drift_confirmation(tmp_path, monkeypatc
         assert "dev.yaml (unreadable)" in confirm.call_args.args[0]
 
 
-def test_resume_upgrades_legacy_identity_then_rejects_drift(monkeypatch, capsys):
+def test_resume_upgrades_legacy_identity_then_rejects_drift(
+    monkeypatch, capsys, published_dev_manifest
+):
     from nika.run_config import default_run_config
     from nika.run_config.loader import use_run_config
 
-    release = load_release("0.2.0", split="dev", read_tasks=False)
+    release = published_dev_manifest
     monkeypatch.setattr("nika.remote.host_info.engine_host_info", lambda: None)
 
     def job():
@@ -285,11 +291,11 @@ def test_pack_and_validate_verify_executed_engine(tmp_path, monkeypatch):
     )
 
 
-def test_historical_engine_evidence_is_checked_across_resumes():
+def test_historical_engine_evidence_is_checked_across_resumes(published_dev_manifest):
     from nika.workflows.leaderboard.issues import IssueCollector
     from nika.workflows.leaderboard.release_check import run_commit_changes
 
-    release = load_release("0.2.0", split="dev", read_tasks=False)
+    release = published_dev_manifest
     reference = ReleaseReference(release.version, "official", commit=COMMIT)
     first = PUBLISHED_COMMITS[release.version][1]
 

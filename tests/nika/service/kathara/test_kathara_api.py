@@ -16,7 +16,7 @@ ROUTER = "router1"
 ROUTER2 = "router2"
 INTF = "eth0"
 FRR_CONF = "/etc/frr/frr.conf"
-EXPECTED_NODES = frozenset({"pc1", "pc2", "router1", "router2"})
+EXPECTED_NODES = frozenset({HOST, HOST2, ROUTER, ROUTER2})
 
 
 @pytest.mark.usefixtures("docker_daemon")

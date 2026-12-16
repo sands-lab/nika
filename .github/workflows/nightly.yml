@@ -1,4 +1,5 @@
 name: Nightly
+run-name: Nightly · ${{ github.ref_name }}
 
 on:
   schedule:
@@ -33,13 +34,22 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
     steps:
-      - name: Run Nightly and CI on dev
+      - name: Run Nightly and CI on dev unless dev's head already passed
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run nightly.yml --repo "$GITHUB_REPOSITORY" --ref dev
-          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref dev
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/dev" --jq .sha)
+          for workflow in nightly.yml ci.yml; do
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=dev&head_sha=$sha&status=success&per_page=1" --jq .total_count)
+            # Sunday reruns an unchanged head to catch drift in pulled images and packages.
+            if [ "$passed" = 0 ] || [ "$(date -u +%u)" = 7 ]; then
+              gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev
+            else
+              echo "dev $sha already passed $workflow; not starting it again." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
 
   full-scenario-verify:
     name: scenario startup (${{ matrix.os }})
@@ -50,39 +60,12 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/docker-registry-mirror
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - name: Load lab kernel modules
-        run: |
-          sudo modprobe wireguard || true
-          # Azure GitHub runners often lack vrf.ko; probe create instead of failing.
-          if sudo modprobe vrf 2>/dev/null || sudo ip link add nika_vrf_probe type vrf table 110 2>/dev/null; then
-            sudo ip link del nika_vrf_probe 2>/dev/null || true
-            echo "NIKA_CI_VRF=1" >> "$GITHUB_ENV"
-          else
-            echo "NIKA_CI_VRF=0" >> "$GITHUB_ENV"
-            echo "Linux VRF unavailable on this runner; enterprise_branch VRF cases will skip."
-          fi
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: ./.github/actions/lab-host
+      - uses: ./.github/actions/setup-locked-uv
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Prepare dependency lock
-        run: |
-          if [[ -f uv.lock ]]; then
-            uv lock --check
-          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
-            # Match the engine's resolution cutoff for revisions without a lock.
-            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
-          else
-            uv lock
-          fi
+          uv-version: ${{ env.UV_VERSION }}
       - name: Install (labs)
         run: uv sync --frozen --group labs --group dev
       - name: Kathara scenario light startup (artifact)
@@ -100,38 +83,12 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/docker-registry-mirror
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - name: Load lab kernel modules
-        run: |
-          sudo modprobe wireguard || true
-          if sudo modprobe vrf 2>/dev/null || sudo ip link add nika_vrf_probe type vrf table 110 2>/dev/null; then
-            sudo ip link del nika_vrf_probe 2>/dev/null || true
-            echo "NIKA_CI_VRF=1" >> "$GITHUB_ENV"
-          else
-            echo "NIKA_CI_VRF=0" >> "$GITHUB_ENV"
-            echo "Linux VRF unavailable on this runner; enterprise_branch VRF cases will skip."
-          fi
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: ./.github/actions/lab-host
+      - uses: ./.github/actions/setup-locked-uv
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Prepare dependency lock
-        run: |
-          if [[ -f uv.lock ]]; then
-            uv lock --check
-          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
-            # Match the engine's resolution cutoff for revisions without a lock.
-            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
-          else
-            uv lock
-          fi
+          uv-version: ${{ env.UV_VERSION }}
       - name: Install (labs)
         run: uv sync --frozen --group labs --group dev
       - name: Kathara failure inject contract
@@ -146,40 +103,15 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/docker-registry-mirror
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: ./.github/actions/lab-host
+      - uses: ./.github/actions/setup-locked-uv
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
+          uv-version: ${{ env.UV_VERSION }}
+      - uses: ./.github/actions/nightly-containerlab
         with:
-          python-version-file: .python-version
-      - name: Install containerlab
-        run: |
-          for attempt in 1 2 3; do
-            if bash -c "$(curl -fsSL https://get.containerlab.dev)"; then
-              exit 0
-            fi
-            echo "containerlab install attempt ${attempt} failed; retrying..."
-            sleep $((attempt * 5))
-          done
-          exit 1
-      - name: Install gnmic
-        run: curl -fsSL https://get-gnmic.openconfig.net | bash -s -- --version "${GNMIC_VERSION}"
-      - name: Prepare dependency lock
-        run: |
-          if [[ -f uv.lock ]]; then
-            uv lock --check
-          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
-            # Match the engine's resolution cutoff for revisions without a lock.
-            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
-          else
-            uv lock
-          fi
+          gnmic-version: ${{ env.GNMIC_VERSION }}
       - name: Install (labs)
         run: uv sync --frozen --group labs --group dev
       - name: Clab failure inject contract
@@ -193,94 +125,58 @@ jobs:
 
   failure-e2e:
     name: failure artifact e2e ${{ matrix.shard.name }} (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # A manual run on a contributor branch must stay on hosted runners.
+    runs-on: >-
+      ${{ github.repository == 'sands-lab/nika' &&
+          (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') &&
+          matrix.os == 'ubuntu-24.04' && matrix.shard.amd64_runner || matrix.os }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        # Start long deployments on both architectures first. Keep link-flap
+        # cases with their platform so they can reuse the same images.
         shard:
-          - name: baseline
-            select: "not link_flap and not (k8s_lab or llmd_lab or containerlab)"
-          # Kubernetes workloads get fresh runners and separate image caches.
           - name: baseline-k8s
-            select: "not link_flap and k8s_lab"
+            select: k8s_lab
+          # SR Linux ISP labs can exceed the memory on hosted x64 runners.
+          - name: baseline-srlinux
+            amd64_runner: nika-heavy-lab
+            select: containerlab
+          - name: baseline
+            select: >-
+              not (k8s_lab or llmd_lab or containerlab or isp_ or
+              p4_dc_ or sdn_l3_clos)
           - name: baseline-llmd
-            select: "not link_flap and llmd_lab"
-          - name: routing-flap
-            select: >-
-              link_flap and (simple_bgp or dc_clos or campus_lan or
-              enterprise_branch or isp_)
-          - name: programmable-flap
-            select: >-
-              link_flap and (p4_dc_fabric or p4_dc_gateway or sdn_l3_clos)
-          - name: platform-flap
-            select: "link_flap and (k8s_lab or min3clos)"
-        include:
-          # SR Linux ISP labs use 14-18 GiB of memory each, more than a hosted runner has.
-          - os: nika-heavy-lab
-            shard:
-              name: baseline-srlinux
-              select: "not link_flap and containerlab"
+            select: llmd_lab
+          - name: isp
+            select: isp_ and not containerlab
+          - name: programmable
+            select: p4_dc_ or sdn_l3_clos
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/docker-registry-mirror
-      - name: Free unused tools for Kubernetes labs
-        if: runner.environment == 'github-hosted' && (matrix.shard.name == 'baseline-k8s' || matrix.shard.name == 'baseline-llmd')
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift "$RUNNER_TOOL_CACHE/CodeQL"
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - name: Load lab kernel modules
-        run: |
-          sudo modprobe wireguard || true
-          # Azure GitHub runners often lack vrf.ko; probe create instead of failing.
-          if sudo modprobe vrf 2>/dev/null || sudo ip link add nika_vrf_probe type vrf table 110 2>/dev/null; then
-            sudo ip link del nika_vrf_probe 2>/dev/null || true
-            echo "NIKA_CI_VRF=1" >> "$GITHUB_ENV"
-          else
-            echo "NIKA_CI_VRF=0" >> "$GITHUB_ENV"
-            echo "Linux VRF unavailable on this runner; enterprise_branch VRF cases will skip."
-          fi
-      - uses: astral-sh/setup-uv@v10.1.0
+      - if: matrix.shard.name == 'baseline-k8s' || matrix.shard.name == 'baseline-llmd'
+        uses: ./.github/actions/disk-space
+      - uses: ./.github/actions/lab-host
+      - uses: ./.github/actions/setup-locked-uv
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
+          uv-version: ${{ env.UV_VERSION }}
+      - name: Check the heavy lab runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          test "$RUNNER_ARCH" = X64
+          if [[ ! -r /run/netns || ! -x /run/netns ]]; then
+            echo "::error::The heavy lab runner needs a readable /run/netns directory for cleanup."
+            exit 1
+          fi
+      - uses: ./.github/actions/nightly-containerlab
+        if: matrix.shard.name == 'baseline' || matrix.shard.name == 'baseline-srlinux'
         with:
-          python-version-file: .python-version
-      - name: Install containerlab
-        if: matrix.shard.name == 'baseline' || matrix.shard.name == 'baseline-srlinux' || matrix.shard.name == 'platform-flap'
-        run: |
-          # Self-hosted runners keep their system-wide containerlab.
-          if [ "$RUNNER_ENVIRONMENT" = self-hosted ] && command -v clab >/dev/null; then
-            exit 0
-          fi
-          for attempt in 1 2 3; do
-            if bash -c "$(curl -fsSL https://get.containerlab.dev)"; then
-              exit 0
-            fi
-            sleep $((attempt * 5))
-          done
-          exit 1
-      - name: Install gnmic
-        if: matrix.shard.name == 'baseline' || matrix.shard.name == 'baseline-srlinux' || matrix.shard.name == 'platform-flap'
-        run: |
-          if command -v gnmic >/dev/null && gnmic version | grep -q "version : ${GNMIC_VERSION}$"; then
-            exit 0
-          fi
-          curl -fsSL https://get-gnmic.openconfig.net | bash -s -- --version "${GNMIC_VERSION}"
-      - name: Prepare dependency lock
-        run: |
-          if [[ -f uv.lock ]]; then
-            uv lock --check
-          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
-            # Match the engine's resolution cutoff for revisions without a lock.
-            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
-          else
-            uv lock
-          fi
+          gnmic-version: ${{ env.GNMIC_VERSION }}
       - name: Install (labs)
         run: uv sync --frozen --group labs --group dev
       - name: Failure inject + artifact verify (${{ matrix.shard.name }})
@@ -305,11 +201,15 @@ jobs:
           monitor_pid=$!
           trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" || true' EXIT
           uv run --frozen pytest --require-docker tests/nika/failures/test_failure_e2e.py \
-            -v -ra --durations=15 -k "$PYTEST_SELECT"
+            -v -ra --durations=15 -o faulthandler_timeout=900 -k "$PYTEST_SELECT"
 
   isp-integration:
     name: ISP integration ${{ matrix.shard.name }} (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # A manual run on a contributor branch must stay on hosted runners.
+    runs-on: >-
+      ${{ github.repository == 'sands-lab/nika' &&
+          (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') &&
+          matrix.amd64_runner || matrix.os }}
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -320,66 +220,32 @@ jobs:
             select: "not IspClabReprSmokeTest"
         include:
           # SR Linux ISP labs use 14-18 GiB of memory each, more than a hosted runner has.
-          - os: nika-heavy-lab
+          - os: ubuntu-24.04
+            amd64_runner: nika-heavy-lab
             shard:
               name: srlinux
               select: "IspClabReprSmokeTest"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/docker-registry-mirror
-      - name: Enable amd64 binfmt (ONOS foreign stage)
-        if: matrix.os == 'ubuntu-24.04-arm'
-        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-      - name: Load lab kernel modules
-        run: |
-          sudo modprobe wireguard || true
-          # Azure GitHub runners often lack vrf.ko; probe create instead of failing.
-          if sudo modprobe vrf 2>/dev/null || sudo ip link add nika_vrf_probe type vrf table 110 2>/dev/null; then
-            sudo ip link del nika_vrf_probe 2>/dev/null || true
-            echo "NIKA_CI_VRF=1" >> "$GITHUB_ENV"
-          else
-            echo "NIKA_CI_VRF=0" >> "$GITHUB_ENV"
-            echo "Linux VRF unavailable on this runner; enterprise_branch VRF cases will skip."
-          fi
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: ./.github/actions/lab-host
+      - uses: ./.github/actions/setup-locked-uv
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
+          uv-version: ${{ env.UV_VERSION }}
+      - name: Check the heavy lab runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          test "$RUNNER_ARCH" = X64
+          if [[ ! -r /run/netns || ! -x /run/netns ]]; then
+            echo "::error::The heavy lab runner needs a readable /run/netns directory for cleanup."
+            exit 1
+          fi
+      - uses: ./.github/actions/nightly-containerlab
+        if: matrix.shard.name == 'srlinux'
         with:
-          python-version-file: .python-version
-      - name: Install containerlab
-        if: matrix.shard.name == 'srlinux'
-        run: |
-          # Self-hosted runners keep their system-wide containerlab.
-          if [ "$RUNNER_ENVIRONMENT" = self-hosted ] && command -v clab >/dev/null; then
-            exit 0
-          fi
-          for attempt in 1 2 3; do
-            if bash -c "$(curl -fsSL https://get.containerlab.dev)"; then
-              exit 0
-            fi
-            echo "containerlab install attempt ${attempt} failed; retrying..."
-            sleep $((attempt * 5))
-          done
-          exit 1
-      - name: Install gnmic
-        if: matrix.shard.name == 'srlinux'
-        run: |
-          if command -v gnmic >/dev/null && gnmic version | grep -q "version : ${GNMIC_VERSION}$"; then
-            exit 0
-          fi
-          curl -fsSL https://get-gnmic.openconfig.net | bash -s -- --version "${GNMIC_VERSION}"
-      - name: Prepare dependency lock
-        run: |
-          if [[ -f uv.lock ]]; then
-            uv lock --check
-          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
-            # Match the engine's resolution cutoff for revisions without a lock.
-            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
-          else
-            uv lock
-          fi
+          gnmic-version: ${{ env.GNMIC_VERSION }}
       - name: Install (labs)
         run: uv sync --frozen --group labs --group dev
       - name: ISP artifact matrix (${{ matrix.shard.name }})
@@ -411,51 +277,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/docker-registry-mirror
-      - name: Free unused tools on the ephemeral runner
-        if: runner.environment == 'github-hosted'
-        # Remove preinstalled SDKs and CodeQL that NIKA does not use.
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift "$RUNNER_TOOL_CACHE/CodeQL"
-      - name: Require disk headroom for heavy labs
-        run: |
-          docker_root=$(docker info --format '{{.DockerRootDir}}')
-          available=$(df -B1 --output=avail "$docker_root" | tail -n 1)
-          df -h "$docker_root"
-          if [ "$available" -lt 32212254720 ]; then
-            echo "::error::NIKA heavy labs require at least 30 GiB free on the Docker filesystem to avoid Kubernetes DiskPressure and pod eviction. Use a runner with more disk space."
-            exit 1
-          fi
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: ./.github/actions/disk-space
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
+          require: "true"
+      - uses: ./.github/actions/setup-locked-uv
         with:
-          python-version-file: .python-version
-      - name: Prepare dependency lock
-        run: |
-          if [[ -f uv.lock ]]; then
-            uv lock --check
-          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
-            # Match the engine's resolution cutoff for revisions without a lock.
-            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
-          else
-            uv lock
-          fi
+          uv-version: ${{ env.UV_VERSION }}
       - name: Install (labs)
         run: uv sync --frozen --group labs --group dev
       - name: k8s_lab + llmd_lab light startup (serial)
-        run: |
-          docker_root=$(docker info --format '{{.DockerRootDir}}')
-          available=$(df -B1 --output=avail "$docker_root" | tail -n 1)
-          df -h "$docker_root"
-          if [ "$available" -lt 32212254720 ]; then
-            echo "::error::NIKA heavy labs require at least 30 GiB free on the Docker filesystem to avoid Kubernetes DiskPressure and pod eviction. Use a runner with more disk space."
-            exit 1
-          fi
-          uv run --frozen pytest --require-docker tests/nika/net_env/test_scenario_e2e.py::K8sScenarioE2ETest -q -ra --maxfail=1
+        run: uv run --frozen pytest --require-docker tests/nika/net_env/test_scenario_e2e.py::K8sScenarioE2ETest -q -ra --maxfail=1
 
   benchmark-failures:
-    name: all release tasks (pinned engine and native replay)
+    name: every failure on the current engine
     uses: ./.github/workflows/release-engine-verify.yml
+    with:
+      build_current: true

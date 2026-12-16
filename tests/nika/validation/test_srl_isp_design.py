@@ -6,10 +6,7 @@ from nika.failures.rca.inventory import load_offline_net_env
 from nika.net_env.isp.igp.plan import active_igp_links
 from nika.net_env.net_env_pool import get_net_env_instance
 from nika.net_env.synthesis.requirements import resolve_routing_requirements
-from nika.workflows.validation.benchmark_routing import (
-    build_benchmark_isp_experiment,
-    isp_catalog_profiles,
-)
+from nika.workflows.validation.benchmark_routing import build_benchmark_isp_experiment
 from tests.nika.validation.routing_profiles import BENCHMARK_PROFILES, benchmark_design
 
 NATIVE = {
@@ -70,15 +67,14 @@ def test_native_isp_metric_binding_and_controls_preserve_original_sketch(key):
 
 
 @pytest.mark.contract
-def test_isp_catalog_profiles_cover_registered_defaults():
+def test_isp_catalog_profiles_cover_registered_defaults(isp_catalog):
     from nika.net_env.isp.identity import is_isp_scenario
     from nika.net_env.net_env_pool import list_all_net_envs
 
-    catalog = isp_catalog_profiles()
-    assert {p["scenario"] for p in catalog.values()} == {
+    assert {p["scenario"] for p in isp_catalog.values()} == {
         n for n in list_all_net_envs() if is_isp_scenario(n)
     }
-    profile = catalog["isp_aarnet--isis--none--kathara"]
+    profile = isp_catalog["isp_aarnet--isis--none--kathara"]
     assert not profile["benchmark_cases"]
     spec = build_benchmark_isp_experiment(profile)
     assert spec.scenario == "isp_aarnet"

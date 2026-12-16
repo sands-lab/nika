@@ -86,6 +86,10 @@ def _lb_agent_steps(
             f"Read the L4 connection learner's live status on {gateway}.",
             status_check,
             evidence=True,
+            # A client opens its next connection within 30 s; learning it can
+            # take another 8 s.
+            attempts=9,
+            interval_sec=5,
         ),
     ]
     if peer:
@@ -194,7 +198,8 @@ def snat_port_pool_oracle_playbook(net_env, params) -> OraclePlaybook:
                     f"({routeros_connection_address_match('reply-dst-address', public)})"
                 ),
                 evidence=True,
-                attempts=3,
+                # Guests open connections in bursts up to 15 s apart.
+                attempts=6,
                 interval_sec=10,
             ),
         ],
@@ -274,6 +279,9 @@ def nat_mapping_removed_oracle_playbook(net_env, params) -> OraclePlaybook:
                         f"({routeros_connection_address_match('reply-dst-address', address)})"
                     ),
                     evidence=True,
+                    # The next burst of guest connections creates the new mappings.
+                    attempts=6,
+                    interval_sec=5,
                 )
                 for address, count, description in (
                     (old, "0", f"no mapping remains on {old}"),

@@ -242,10 +242,12 @@ def test_lower_pin_survives_remote_fence_vm_and_offline_scoring(tmp_path, monkey
 
 
 @pytest.mark.parametrize("advertised", [True, None])
-def test_runner_prefers_override_capabilities_to_legacy_tag(tmp_path, advertised):
+def test_runner_prefers_override_capabilities_to_legacy_tag(
+    tmp_path, advertised, published_release
+):
     from nika.workflows.benchmark.run import run_benchmark_from_release
 
-    original = load_release("0.2.0", split="test")
+    original = published_release("0.2.0", "test")
     pin = dict(original.manifest["engine"], image="nika:override")
     release = replace(original, manifest=dict(original.manifest, engine=pin))
     config = default_run_config()
@@ -281,14 +283,16 @@ def test_runner_prefers_override_capabilities_to_legacy_tag(tmp_path, advertised
 
 @pytest.mark.parametrize("image", ["sha256:" + "a" * 64, "nika:5abbbbc3d90f"])
 @pytest.mark.parametrize("advertised", [True, False])
-def test_local_startup_uses_negotiated_capabilities(tmp_path, image, advertised):
+def test_local_startup_uses_negotiated_capabilities(
+    tmp_path, image, advertised, published_release
+):
     from unittest.mock import Mock
 
     from nika.benchmark_engine.container import EngineContainer
     from nika.workflows.agent import run as agent_run
     from nika.workflows.benchmark import engine_lifecycle, release_plan
 
-    release = load_release("0.2.0", split="dev")
+    release = published_release("0.2.0", "dev")
     config = default_run_config()
     config.agent.tool_call_limits = {"diagnosis": 1}
     record = Mock(
@@ -336,8 +340,8 @@ def test_local_startup_uses_negotiated_capabilities(tmp_path, image, advertised)
         engine.describe.assert_called_once_with(release.version)
 
 
-def test_advertised_capabilities_control_preflight():
-    original = load_release("0.2.0", read_tasks=False)
+def test_advertised_capabilities_control_preflight(published_dev_manifest):
+    original = published_dev_manifest
     description = BenchmarkEngine().describe(original.version)
     assert description.capabilities == {
         "tool_call_limits": True,
@@ -403,8 +407,8 @@ def test_freeze_hashes_published_bytes_and_validates_pin(tmp_path):
 
 
 @pytest.mark.parametrize("version", ["0.1.0", "0.2.0"])
-def test_list_pairs_reordered_engine_tasks_by_id(version):
-    release = load_release(version, split="dev")
+def test_list_pairs_reordered_engine_tasks_by_id(version, published_release):
+    release = published_release(version, "dev")
     with published_engine(release) as engine:
         tasks = engine.list_tasks.return_value.tasks
         tasks.reverse()

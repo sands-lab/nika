@@ -83,7 +83,7 @@ def test_docs_run_nothing() -> None:
         "docs/README.md",
         "specs/README.md",
         "README.md",
-        ".github/workflows/nightly.yml",
+        ".github/workflows/claude-issue-triage.yml",
     )
     assert out["unit"] == "false"
     assert out["has_images"] == "false"
@@ -93,7 +93,15 @@ def test_docs_run_nothing() -> None:
 
 def test_offline_contract_inputs_select_only_unit_job() -> None:
     for path in (
+        ".github/workflows/nightly.yml",
         ".github/workflows/release-admission.yml",
+        ".github/workflows/release-engine-verify.yml",
+        "VERSIONING.md",
+        "docs/agents/agent-reference.md",
+        "docs/benchmarks/leaderboard-submission.md",
+        "docs/development/creating-benchmark-tasks.md",
+        "docs/operations/configuration.md",
+        "scripts/compile_agent_requirements.sh",
         ".github/scripts/dev_nightly.py",
         "scripts/release_admission/matrix.py",
         "specs/failure-sources.json",
@@ -138,12 +146,15 @@ def test_scenario_change_starts_that_scenario() -> None:
 
 def test_every_scenario_package_has_an_explicit_startup_route() -> None:
     from nika.net_env.net_env_pool import list_all_net_envs
+    from tests.ci.failure_cases import case_from_dict
+    from tests.support.failure_catalog import FAILURE_CASES
 
     specs = list_all_net_envs()
     for name in STARTUP_SCENARIOS:
         assert "kathara" in specs[name].supported_backends, name
 
-    root = Path(__file__).resolve().parents[2] / "src/nika/net_env"
+    repo = Path(__file__).resolve().parents[2]
+    root = repo / "src/nika/net_env"
     for declaration in root.glob("*/scenario.py"):
         package = declaration.parent.name
         module = import_module(f"nika.net_env.{package}.scenario")
@@ -154,10 +165,10 @@ def test_every_scenario_package_has_an_explicit_startup_route() -> None:
         if package in _VENDOR_SCENARIOS:
             assert plan.notes and all(spec.licensed_images for spec in module.SCENARIOS)
         elif package in _FAILURE_STARTUPS:
-            # One representative graph starts the whole ISP package's workflow.
-            representative, failure = _FAILURE_STARTUPS[package]
-            assert representative in names
-            assert {"failure": failure, "scenario": representative} in plan.failures
+            resolve(plan, base=None, repo=repo)
+            (case,) = plan.failures
+            assert case["scenario"] in names
+            assert case_from_dict(case) in FAILURE_CASES
         elif names:
             # The shared-code fallback runs existing jobs even for an unknown package.
             assert package in _SCENARIO_JOBS, f"Declare a CI route for {package}"
@@ -171,18 +182,25 @@ def test_dockerfile_builds_image_and_starts_labs_on_both_arches() -> None:
     assert plan.arm64 and plan.startup and plan.pipelines
 
 
-def test_deleted_dockerfile_builds_no_image(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-    docker_files = "src/nika/net_env/utils/kathara/docker_files/"
+def _classify_files(tmp_path, monkeypatch, paths, *, needs_base: bool):
     changed = tmp_path / "changed.txt"
-    changed.write_text(
-        f"{docker_files}Dockerfile.frr\n{docker_files}Dockerfile.removed\n"
-    )
+    changed.write_text("\n".join(paths))
     state = tmp_path / "plan.json"
+    output = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     main(["classify", "--files", str(changed), "--state", str(state)])
-    plan = json.loads(state.read_text())
+    assert f"needs_base={str(needs_base).lower()}" in output.read_text().splitlines()
+    return json.loads(state.read_text())
+
+
+def test_deleted_dockerfile_builds_no_image(tmp_path, monkeypatch) -> None:
+    docker_files = "src/nika/net_env/utils/kathara/docker_files/"
+    plan = _classify_files(
+        tmp_path,
+        monkeypatch,
+        [f"{docker_files}Dockerfile.frr", f"{docker_files}Dockerfile.removed"],
+        needs_base=False,
+    )
     assert plan["images"] == ["nika/frr"]
     assert plan["startup"]
 
@@ -201,20 +219,37 @@ def test_routinator_dockerfile_builds_routinator() -> None:
     assert "nika/routinator" in plan.images
 
 
+def test_per_architecture_downloads_run_on_both() -> None:
+    plan = classify(["scripts/download-release.sh"])
+    assert plan.install and plan.arm64 and plan.published_engine
+    assert classify(["src/nika/benchmark_engine/docker/Dockerfile"]).arm64
+
+
 def test_setup_action_runs_everything() -> None:
     plan = classify([".github/actions/nika-setup/action.yml"])
     assert plan.install and plan.arm64 and plan.engine
+    combined = classify(
+        [
+            ".github/actions/nika-setup/action.yml",
+            ".github/workflows/ci.yml",
+            "src/nika/probes/example.py",
+        ]
+    )
+    assert combined.failures == plan.failures
 
 
-def test_benchmark_case_files_select_changed_rows() -> None:
-    plan = classify(
+def test_benchmark_case_files_select_changed_rows(tmp_path, monkeypatch) -> None:
+    plan = _classify_files(
+        tmp_path,
+        monkeypatch,
         [
             "benchmark/working/cases.yaml",
             "benchmark/working/pool/dc_clos/link_down.yaml",
             "benchmark/releases/0.2.0/README.md",
-        ]
+        ],
+        needs_base=True,
     )
-    assert plan.case_files == {
+    assert set(plan["case_files"]) == {
         "benchmark/working/cases.yaml",
         "benchmark/working/pool/dc_clos/link_down.yaml",
     }
@@ -223,10 +258,14 @@ def test_benchmark_case_files_select_changed_rows() -> None:
 def test_changed_multi_failure_and_healthy_rows_resolve(tmp_path: Path) -> None:
     cases = tmp_path / "benchmark/working/cases.yaml"
     cases.parent.mkdir(parents=True)
-    cases.write_text("cases: []\n")
+    cases.write_text(
+        "cases:\n"
+        "- {scenario: dc_clos, topo_size: s, problems: [link_flap, link_detach]}\n"
+    )
     _init_git_repo(tmp_path)
     cases.write_text(
         "cases:\n"
+        "- {scenario: dc_clos, topo_size: s, failures: [link_flap, link_detach]}\n"
         "- {scenario: dc_clos, topo_size: s, failures: [link_down, bgp_acl_block]}\n"
         "- {scenario: dc_clos, topo_size: s, failure: healthy, inject: {}}\n"
     )
@@ -270,10 +309,12 @@ def test_sdn_only_engine_builds_on_amd64() -> None:
 def test_engine_matrix_preserves_each_runtime_and_one_topology_run_per_arch(
     monkeypatch, tmp_path
 ) -> None:
+    from nika.config import BENCHMARK_DIR
     from nika.release.catalog import (
         load_release,
         verify_local_release_tasks,
     )
+    from nika.release.load_config import load_benchmark_input
     from nika.task_identity import task_id_for_row
     from tests.benchmark.test_engine_container_e2e import _fixed_checks
     from tests.ci.engine import freeze_engine_tasks
@@ -298,6 +339,16 @@ def test_engine_matrix_preserves_each_runtime_and_one_topology_run_per_arch(
     }
     assert release.case_count == len(by_id) == len(runtimes) + 1
     assert by_id[tasks["sdn_rest"]] == ("sdn_l3_clos", "healthy", "m")
+    nightly = tmp_path / "nightly"
+    nightly.mkdir()
+    assert freeze_engine_tasks(nightly, "0123456789ab", every_failure=True) == tasks
+    release = load_release(str(nightly / "ci-working"), split="dev")
+    assert by_id.keys() <= {task_id_for_row(row) for row in release.cases}
+    working = load_benchmark_input(BENCHMARK_DIR / "working/cases.yaml")
+    assert {row["failure"] for row in release.cases} == {
+        row["failure"] for row in working
+    }
+    assert all(row.get("topo_size") != "l" for row in release.cases)
     assert classify([], event="push").engine == set(runtimes)
     for path, published in (
         ("tests/ci/engine.py", False),
@@ -370,17 +421,32 @@ def test_engine_shards_preserve_tasks_and_run_fixed_checks_once(monkeypatch, rel
     )
     monkeypatch.setenv("NIKA_CI_ENGINE_SPLIT", "dev,test")
     monkeypatch.setenv("NIKA_CI_ENGINE_TASK_ID", "all")
-    for count in (1, 8):
+    order = {task: index for index, task in enumerate(release_tasks)}
+    for count in (1, 8, 16):
+        plan = checks.release_plan(release, count)
         monkeypatch.setenv("NIKA_CI_ENGINE_SHARD_COUNT", str(count))
         assigned = []
         fixed = []
+        loads = []
         for index in range(count):
             monkeypatch.setenv("NIKA_CI_ENGINE_SHARD_INDEX", str(index))
-            for case in checks._engine_cases():
-                split, task = case.values
-                assigned.append((split, task.task_id))
+            shard = [case.values for case in checks._engine_cases()]
+            ids = [(split, task.task_id) for split, task in shard]
+            assert plan[index] == [f"{split}-{task}" for split, task in ids]
+            assert ids and ids == sorted(ids, key=order.__getitem__)
+            assigned.extend(ids)
             fixed.extend(checks._fixed_checks())
+            groups = Counter()
+            for _, task in shard:
+                groups[task.resource_class] += 1
+                groups[task.resource_class, task.scenario] += 1
+            loads.append(groups)
+        for group in set().union(*loads):
+            sizes = [load[group] for load in loads]
+            assert max(sizes) - min(sizes) <= 1, (group, sizes)
         assert Counter(assigned) == Counter(release_tasks)
+        if ("test", checks.TOPOLOGY_TASK) in assigned:
+            fixed.append("topology")
         assert Counter(fixed) == {"topology": 1, "sdn_rest": 1}
 
 
@@ -423,12 +489,22 @@ def test_each_explicit_ci_test_selects_its_tier():
 
 
 def test_changed_task_file_referenced_by_a_matrix_resolves(tmp_path: Path) -> None:
+    from tests.ci.failure_cases import changed_case_rows
+
     working = tmp_path / "benchmark/working"
     (working / "tasks").mkdir(parents=True)
     task = working / "tasks/a.yaml"
     task.write_text("scenario: dc_clos\ntopo_size: s\nproblem: link_down\n")
     (working / "cases.yaml").write_text("cases: [tasks/a.yaml]\n")
     _init_git_repo(tmp_path)
+    matrix = "benchmark/working/cases.yaml"
+    renamed = "scenario: dc_clos\ntopo_size: s\nfailure: link_down\n"
+    task.write_text(renamed)
+    assert not changed_case_rows(matrix, base="HEAD", repo=tmp_path)
+    task.write_text(renamed + "inject: {host_name: leaf1}\n")
+    assert changed_case_rows(matrix, base="HEAD", repo=tmp_path) == [
+        yaml.safe_load(task.read_text())
+    ]
     task.write_text("scenario: dc_clos\ntopo_size: s\nfailure: bgp_acl_block\n")
     for path in ("benchmark/working/cases.yaml", "benchmark/working/tasks/a.yaml"):
         plan = classify([path])
@@ -503,13 +579,18 @@ def test_changed_task_keeps_its_inject_parameters(tmp_path: Path) -> None:
     cases.write_text(
         "cases:\n- {scenario: dc_clos, topo_size: s, failures: [link_down],"
         " inject: {host_name: spine_router_0_0}}\n"
+        "- {scenario: dc_clos, topo_size: s, failures: [link_down],"
+        " inject: {host_name: spine_router_0_1}}\n"
     )
     plan = classify(["benchmark/working/cases.yaml", "src/nika/failures/support/x.py"])
     resolve(plan, base="HEAD", repo=tmp_path)
     injects = [
         c.get("inject_params") for c in plan.failures if c["id"] == "link_down@dc_clos"
     ]
-    assert {"host_name": "spine_router_0_0"} in injects
+    assert injects == [
+        {"host_name": "spine_router_0_0"},
+        {"host_name": "spine_router_0_1"},
+    ]
 
 
 def test_explicit_default_device_profile_keeps_inject_parameters() -> None:

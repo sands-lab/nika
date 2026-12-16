@@ -93,10 +93,6 @@ def deepseek_api_key_available() -> bool:
     return bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
 
 
-def anthropic_api_key_available() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY"))
-
-
 def tool_text_list(result: object) -> list[str]:
     if isinstance(result, str):
         try:
@@ -150,5 +146,4 @@ class CommonPipelineSteps:
 
 class ClabCommonPipelineSteps(CommonPipelineSteps):
     PIPELINE_SCENARIO = CLAB_SCENARIO
-    PIPELINE_FAILURE = DEFAULT_FAILURE
     PIPELINE_INJECT_PARAMS = CLAB_INJECT_PARAMS

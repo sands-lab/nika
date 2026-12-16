@@ -1,8 +1,28 @@
-"""Shared prerequisites for real scenario synthesis and verification."""
+"""Shared inputs and prerequisites for scenario synthesis and verification."""
+
+from copy import deepcopy
 
 import pytest
 
 from tests.support.prerequisites import docker_available
+
+
+@pytest.fixture(scope="session")
+def isp_catalog():
+    """Read registered ISP defaults once. Copy a profile before changing it."""
+    from nika.workflows.validation.benchmark_routing import isp_catalog_profiles
+
+    return isp_catalog_profiles()
+
+
+@pytest.fixture
+def isp_profile(isp_catalog, topology, igp, bgp_mode, vendor):
+    default = next(
+        p for p in isp_catalog.values() if p["scenario"] == f"isp_{topology}"
+    )
+    profile = deepcopy(default)
+    profile["deployment"].update(igp=igp, bgp_mode=bgp_mode, device_profile=vendor)
+    return profile
 
 
 @pytest.fixture(scope="session")

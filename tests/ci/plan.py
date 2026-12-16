@@ -67,13 +67,12 @@ STARTUP_SCENARIOS = tuple(
         for scenario in jobs.get("startup", ())
     )
 )
-# Start a representative deployment through a failure job instead, as
-# (scenario, failure). llmd_lab is one shared LAN, so it has no
-# point-to-point link for link_flap.
+# Start these deployments with a curated failure. The shared LAN in llm-d
+# has no point-to-point link for link_flap.
 _FAILURE_STARTUPS = {
-    "isp": ("isp_abilene", "link_flap"),
-    "k8s_lab": ("k8s_lab", "link_flap"),
-    "llmd_lab": ("llmd_lab", "k8s_service_selector_mismatch"),
+    "isp": ("link_flap", "isp_abilene"),
+    "k8s_lab": ("link_flap", "k8s_lab"),
+    "llmd_lab": ("k8s_service_selector_mismatch", "llmd_lab"),
 }
 # Environments that need a licensed vendor image GitHub-hosted runners lack.
 _VENDOR_SCENARIOS = ("iosxr_simple_bgp", "routeros_simple_bgp")
@@ -101,14 +100,22 @@ class Plan:
     notes: list[str] = field(default_factory=list)
     reasons: dict[str, str] = field(default_factory=dict)
 
+    def request_failure(self, failure: str, scenario: str | None = None) -> None:
+        """Preserve first-request order when several paths select the same check."""
+        request = {"failure": failure}
+        if scenario is not None:
+            request["scenario"] = scenario
+        if request not in self.failures:
+            self.failures.append(request)
+
     def full(self, reason: str) -> None:
         self.unit = self.install = self.published_engine = True
         self.images.update(FULL_IMAGES)
         self.startup.update(STARTUP_SCENARIOS)
         self.pipelines.update(PIPELINES)
         self.engine.update(ENGINE_TASKS)
-        self.failures.append({"failure": "link_down"})
-        self.failures.append({"failure": "link_down", "scenario": "min3clos"})
+        self.request_failure("link_down")
+        self.request_failure("link_down", "min3clos")
         self.reasons.setdefault("full", reason)
 
     def core_e2e(self) -> None:
@@ -121,9 +128,8 @@ class Plan:
         jobs = _SCENARIO_JOBS.get(name)
         if jobs is None:
             self.unit = True
-            if startup := _FAILURE_STARTUPS.get(name):
-                lab, failure = startup
-                self.failures.append({"failure": failure, "scenario": lab})
+            if case := _FAILURE_STARTUPS.get(name):
+                self.request_failure(*case)
             elif name in _VENDOR_SCENARIOS:
                 self.notes.append(
                     f"`{name}` needs a licensed vendor image; PR CI does not start it."
@@ -184,7 +190,8 @@ def _classify_path(plan: Plan, path: str) -> None:
         plan.install = plan.arm64 = True
         return
     if p == "scripts/download-release.sh":
-        plan.published_engine = True
+        # The installer and the engine images fetch per-architecture archives.
+        plan.install = plan.arm64 = plan.published_engine = True
         plan.engine.add("kathara")
         return
 
@@ -213,7 +220,7 @@ def _classify_path(plan: Plan, path: str) -> None:
         elif p == "tests/ci/test_benchmark_startup.py":
             plan.install = True
         elif p in {"tests/ci/test_failure_case.py", "tests/ci/failure_cases.py"}:
-            plan.failures.append({"failure": "link_down"})
+            plan.request_failure("link_down")
         elif p.startswith("tests/nika/workflows/integration/"):
             plan.pipelines.update(PIPELINES)
         elif p == "tests/ci/engine.py":
@@ -226,7 +233,15 @@ def _classify_path(plan: Plan, path: str) -> None:
         return
 
     if p in {
+        ".github/workflows/nightly.yml",
         ".github/workflows/release-admission.yml",
+        ".github/workflows/release-engine-verify.yml",
+        "VERSIONING.md",
+        "docs/agents/agent-reference.md",
+        "docs/benchmarks/leaderboard-submission.md",
+        "docs/development/creating-benchmark-tasks.md",
+        "docs/operations/configuration.md",
+        "scripts/compile_agent_requirements.sh",
         "specs/failure-sources.json",
         "specs/failure-reference.md",
         "specs/generated/coverage-matrix.md",
@@ -279,6 +294,8 @@ def _classify_path(plan: Plan, path: str) -> None:
     ):
         if p == "src/nika/net_env/isp/options.py":
             plan.scenario("isp")
+        if p.startswith("src/nika/benchmark_engine/docker/"):
+            plan.arm64 = True
         plan.core_e2e()
         plan.engine.update(ENGINE_TASKS)
         plan.published_engine = True
@@ -310,18 +327,18 @@ def _classify_path(plan: Plan, path: str) -> None:
         domain = parts[3] if len(parts) > 4 else None
         if domain is None or domain in {"support", "rca"}:
             # Shared failure machinery: one representative failure per backend.
-            plan.failures.append({"failure": "link_down"})
+            plan.request_failure("link_down")
             plan.pipelines.update(PIPELINES)
         elif p.endswith(".py"):
             plan.failure_modules.add(p)
         return
     if p.startswith("src/nika/probes/"):
         plan.all_scenarios()
-        plan.failures.append({"failure": "link_down"})
+        plan.request_failure("link_down")
         return
     if p.startswith("src/nika/validation/"):
         plan.unit = True
-        plan.failures.append({"failure": "link_down"})
+        plan.request_failure("link_down")
         plan.pipelines.add("kathara")
         return
 
@@ -429,7 +446,8 @@ def resolve(plan: Plan, *, base: str | None, repo: Path) -> Plan:
         requested.extend({"failure": n} for n in failures_in_package(module))
 
     cases: dict[str, dict] = {}
-    for request in requested:
+    selected_ids: set[str] = set()
+    for index, request in enumerate(requested):
         case = select_failure_case(**request)
         if case is None:
             plan.notes.append(
@@ -440,9 +458,10 @@ def resolve(plan: Plan, *, base: str | None, repo: Path) -> Plan:
             continue
         # A changed task keeps its own check even when another request picked
         # the same failure and environment; other requests reuse that check.
-        inject = case.get("inject_params") if request in changed else None
-        if inject is not None or not any(c["id"] == case["id"] for c in cases.values()):
+        inject = case.get("inject_params") if index < len(changed) else None
+        if inject is not None or case["id"] not in selected_ids:
             cases.setdefault(f"{case['id']} {json.dumps(inject, sort_keys=True)}", case)
+            selected_ids.add(case["id"])
     selected = list(cases.values())
     if len(selected) > MAX_FAILURE_CASES:
         skipped = ", ".join(f"`{c['id']}`" for c in selected[MAX_FAILURE_CASES:])
@@ -509,7 +528,7 @@ def summary(plan: Plan, paths: list[str]) -> str:
         ("images", ", ".join(sorted(plan.images))),
         ("light startup", ", ".join(sorted(plan.startup))),
         ("mock-agent pipeline", ", ".join(sorted(plan.pipelines))),
-        ("pinned engine", ", ".join(sorted(plan.engine))),
+        ("current engine", ", ".join(sorted(plan.engine))),
         ("published engines", plan.published_engine),
         ("failure checks", ", ".join(c["id"] for c in plan.failures)),
     ]
@@ -599,7 +618,12 @@ def main(argv: list[str] | None = None) -> int:
         state = {k: sorted(v) if isinstance(v, set) else v for k, v in state.items()}
         args.state.write_text(json.dumps({**state, "paths": paths}))
         needs = bool(plan.failure_modules or plan.case_files or plan.failures)
-        _emit({"needs_resolve": "true" if needs else "false"})
+        _emit(
+            {
+                "needs_resolve": "true" if needs else "false",
+                "needs_base": "true" if plan.case_files else "false",
+            }
+        )
         return 0
 
     plan = resolve(plan, base=args.base, repo=repo)

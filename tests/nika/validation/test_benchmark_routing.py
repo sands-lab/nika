@@ -228,13 +228,12 @@ def test_as_import_completion_keeps_special_policy_scope_explicit(working_profil
 
 @pytest.mark.contract
 @pytest.mark.parametrize("inventory", ["benchmark", "catalogue"])
-def test_default_completion_covers_routing_capabilities(inventory, subtests):
+def test_default_completion_covers_routing_capabilities(
+    inventory, subtests, isp_catalog
+):
     from nika.net_env.isp.bgp.policy import fixed_policy_prefixes
-    from nika.workflows.validation.benchmark_routing import isp_catalog_profiles
 
-    profiles = (
-        isp_catalog_profiles() if inventory == "catalogue" else BENCHMARK_PROFILES
-    )
+    profiles = isp_catalog if inventory == "catalogue" else BENCHMARK_PROFILES
     completed_bgp = False
     for key, profile in profiles.items():
         with subtests.test(profile=key):
@@ -301,31 +300,25 @@ def test_as_selection_predicates_follow_original_order_before_synthesis():
 
 @pytest.mark.contract
 def test_benchmark_profiles_preserve_protocol_and_backend_choices():
-    profiles = benchmark_isp_profiles(
-        [
-            BENCHMARK_DIR / "working/cases.yaml",
-            BENCHMARK_DIR / "working/pool/isp_janos-us/ospf_area_misconfiguration.yaml",
-            BENCHMARK_DIR / "releases/0.2.0/dev.yaml",
-            BENCHMARK_DIR / "releases/0.2.0/test.yaml",
-        ]
-    )
-    native = next(
-        profile
-        for profile in profiles.values()
+    native_key = next(
+        key
+        for key, profile in BENCHMARK_PROFILES.items()
         if profile["deployment"]["backend"] == "containerlab"
         and profile["deployment"]["device_profile"] == "nokia_srlinux"
         and profile["deployment"]["igp"] == "isis"
         and profile["deployment"]["bgp_mode"] == "ibgp_rr"
     )
-    assert native["supported"]
-    assert build_benchmark_isp_experiment(native).routing_model == "srl-isp"
-    fixed = profiles["isp_abilene_ebgp_rpki--ospf--ebgp--kathara"]
+    assert BENCHMARK_PROFILES[native_key]["supported"]
+    assert benchmark_design(native_key).routing_model == "srl-isp"
+    fixed_key = "isp_abilene_ebgp_rpki--ospf--ebgp--kathara"
+    fixed = BENCHMARK_PROFILES[fixed_key]
     assert fixed["deployment"]["rpki"] is True
     assert fixed["features"] == ["rpki"]
     assert fixed["supported"]
-    assert build_benchmark_isp_experiment(fixed).failure_checks[0].static_edits
+    assert benchmark_design(fixed_key).failure_checks[0].static_edits
     # This topology retains intermediate paths after its anchor is isolated.
-    profile = profiles["isp_janos-us--ospf--none--kathara"]
+    pool = BENCHMARK_DIR / "working/pool/isp_janos-us/ospf_area_misconfiguration.yaml"
+    profile = benchmark_isp_profiles([pool])["isp_janos-us--ospf--none--kathara"]
     spec = build_benchmark_isp_experiment(profile)
     assert spec.deployment.igp == "ospf"
     assert spec.deployment.bgp_mode == "none"

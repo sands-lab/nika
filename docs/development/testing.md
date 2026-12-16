@@ -95,7 +95,7 @@ NIKA_CI_ENGINE_COMPARE=1 \
   uv run pytest tests/benchmark/test_engine_container_e2e.py::test_pinned_release_runs_on_engine_container -q -ra
 ```
 
-For all splits, see [Release engine verification](../../.github/workflows/release-engine-verify.yml). Use a separate Docker daemon for each pinned engine version.
+To verify every task of a release on its pinned engine, start [Release engine verification](../../.github/workflows/release-engine-verify.yml) manually. [Nightly](../../.github/workflows/nightly.yml) uses the same workflow to run one working task per failure on an engine built from the tested commit. Use a separate Docker daemon for each pinned engine version.
 
 ## Agent tests
 
@@ -128,4 +128,6 @@ If the check reports no matching run, start Nightly on the branch that points to
 gh workflow run nightly.yml --repo sands-lab/nika --ref <branch>
 ```
 
-[Dev Nightly status](../../.github/workflows/dev-nightly-status.yml) reports failures on `dev` and retries `ci-ok` when Nightly was the only blocker and passes on the same commit. Fix and rerun other failed jobs. If the gate is still red after all required checks pass, rerun `ci-ok`.
+In Actions, open **Nightly · dev** to see the test results for `dev`. [Report dev CI failures](../../.github/workflows/dev-nightly-status.yml) retries failed jobs once and tracks remaining failures in an issue. Its summary links to the latest completed Nightly and CI runs. Check each result there, even when the reporting workflow is green.
+
+When Nightly passes on the same commit on `dev`, the reporting workflow retries `ci-ok` if Nightly was the only blocker. Fix and rerun other failed jobs. If the gate is still red after all required checks pass, rerun `ci-ok`.

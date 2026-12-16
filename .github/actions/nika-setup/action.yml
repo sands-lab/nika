@@ -13,27 +13,15 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/docker-registry-mirror
-    - name: Enable amd64 binfmt (ONOS foreign stage)
-      if: runner.arch == 'ARM64'
+    - uses: ./.github/actions/lab-host
+    - name: Set installer dependency policy
       shell: bash
-      run: docker run --privileged --rm tonistiigi/binfmt --install amd64
-    - name: Load lab kernel modules
-      shell: bash
-      run: |
-        sudo modprobe wireguard || true
-        # Azure GitHub runners often lack vrf.ko; probe create instead of failing.
-        if sudo modprobe vrf 2>/dev/null || sudo ip link add nika_vrf_probe type vrf table 110 2>/dev/null; then
-          sudo ip link del nika_vrf_probe 2>/dev/null || true
-          echo "NIKA_CI_VRF=1" >> "$GITHUB_ENV"
-        else
-          echo "NIKA_CI_VRF=0" >> "$GITHUB_ENV"
-          echo "Linux VRF unavailable on this runner; enterprise_branch VRF cases will skip."
-        fi
-    - uses: astral-sh/setup-uv@v10.1.0
+      run: bash "$GITHUB_ACTION_PATH/uv-policy.sh"
+    - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
       with:
         version: ${{ inputs.uv-version }}
         enable-cache: true
-    - uses: actions/setup-python@v6
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
       with:
         python-version-file: .python-version
     - name: Install Containerlab and gnmic
@@ -45,6 +33,8 @@ runs:
           sudo apt-get install -y "linux-modules-extra-$(uname -r)"
         fi
         ./scripts/install.sh --skip-images
+    # install.sh already syncs the default groups, including labs and dev.
     - name: Install NIKA (labs)
+      if: inputs.containerlab != 'true'
       shell: bash
       run: uv sync --group labs --group dev

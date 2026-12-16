@@ -3,10 +3,10 @@ name: Release engine verification
 on:
   workflow_call:
     inputs:
-      release:
-        description: Benchmark release to verify; empty selects the latest release
-        type: string
-        default: ""
+      build_current:
+        description: Verify one working task per failure on an engine built from this commit
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       release:
@@ -14,6 +14,9 @@ on:
         required: false
         default: ""
         type: string
+
+permissions:
+  contents: read
 
 concurrency:
   group: engine-verify-${{ github.workflow }}-${{ github.ref }}-${{ inputs.release }}
@@ -27,49 +30,33 @@ jobs:
     name: prepare benchmark engine (amd64)
     outputs:
       release: ${{ steps.engine.outputs.release }}
+      splits: ${{ steps.engine.outputs.splits }}
+      shards: ${{ steps.engine.outputs.shards }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
       - uses: ./.github/actions/docker-registry-mirror
-      - name: Free unused tools on the ephemeral runner
-        if: runner.environment == 'github-hosted'
-        # Remove preinstalled SDKs and CodeQL that NIKA does not use.
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift "$RUNNER_TOOL_CACHE/CodeQL"
-      - name: Require disk headroom for engine and lab images
-        run: |
-          docker_root=$(docker info --format '{{.DockerRootDir}}')
-          available=$(df -B1 --output=avail "$docker_root" | tail -n 1)
-          df -h "$docker_root"
-          if [ "$available" -lt 32212254720 ]; then
-            echo "::error::NIKA heavy labs require at least 30 GiB free on the Docker filesystem to avoid Kubernetes DiskPressure and pod eviction. Use a runner with more disk space."
-            exit 1
-          fi
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: ./.github/actions/disk-space
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
+          require: "true"
+      - uses: ./.github/actions/setup-locked-uv
         with:
-          python-version-file: .python-version
-      - name: Prepare dependency lock
-        run: |
-          if [[ -f uv.lock ]]; then
-            uv lock --check
-          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
-            # Match the engine's resolution cutoff for revisions without a lock.
-            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
-          else
-            uv lock
-          fi
+          uv-version: ${{ env.UV_VERSION }}
       - name: Install (labs)
         run: uv sync --frozen --group labs --group dev
+      - name: Build this commit's engine with its working tasks
+        if: inputs.build_current
+        run: |
+          commit=$(git rev-parse --short=12 HEAD)
+          uv run --frozen nika engine build "$commit"
+          uv run --frozen python -m tests.ci.engine "$RUNNER_TEMP/current" "$commit" --every-failure
       - name: Prepare the selected engine once
         id: engine
         env:
-          NIKA_CI_ENGINE_RELEASE: ${{ inputs.release }}
+          RELEASE: ${{ inputs.build_current && format('{0}/current/ci-working', runner.temp) || inputs.release }}
         run: |
           uv run --frozen python - <<'PYTHON'
           import json
@@ -79,30 +66,38 @@ jobs:
           from nika.benchmark_engine.container import resolve_engine_image
           from packaging.version import Version
           from nika.release import list_releases, load_release
+          from tests.benchmark.test_engine_container_e2e import release_plan
 
-          release = load_release(
-              os.environ["NIKA_CI_ENGINE_RELEASE"] or max(list_releases(), key=Version),
-              read_tasks=False,
-          )
+          temp = Path(os.environ["RUNNER_TEMP"])
+          release_ref = os.environ["RELEASE"] or max(list_releases(), key=Version)
+          release = load_release(release_ref, read_tasks=False)
           engine = release.manifest.get("engine")
           if not engine:
               raise ValueError("Release manifest has no pinned engine")
           image = resolve_engine_image(engine)
           canonical = f"nika/benchmark-engine:{engine['tag']}"
+          plan = release_plan(release_ref, max_shards=16)
+          (temp / "release-plan.json").write_text(json.dumps(plan))
+          shards = list(range(len(plan)))
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"release={release.version}\n")
+              output.write(f"splits={','.join(release.manifest['splits'])}\n")
+              output.write(f"shards={json.dumps(shards)}\n")
           subprocess.run(["docker", "image", "tag", image, canonical], check=True)
           metadata = json.loads(subprocess.check_output(
               ["docker", "image", "inspect", canonical], text=True
           ))[0]
           tags = sorted(set(metadata.get("RepoTags") or []) | {canonical})
-          archive = Path(os.environ["RUNNER_TEMP"]) / "release-engine.tar"
+          archive = temp / "release-engine.tar"
           subprocess.run(["docker", "image", "save", "-o", str(archive), *tags], check=True)
           PYTHON
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-engine-image
-          path: ${{ runner.temp }}/release-engine.tar
+          path: |
+            ${{ runner.temp }}/release-engine.tar
+            ${{ runner.temp }}/release-plan.json
+            ${{ runner.temp }}/current/ci-working
           compression-level: 0
           retention-days: 1
 
@@ -113,21 +108,22 @@ jobs:
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 8
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: ${{ fromJSON(needs.engine-build.outputs.shards) }}
     env:
-      NIKA_CI_ENGINE_RELEASE: ${{ needs.engine-build.outputs.release }}
       # Do not inherit the artifact-only depth used by the startup suites.
       NIKA_CI_VERIFY_DEPTH: full
       NIKA_CI_ENGINE_TASK_ID: all
-      NIKA_CI_ENGINE_SPLIT: dev,test
-      # The 0.1.0 native runner can only run a complete split.
-      NIKA_CI_ENGINE_COMPARE: ${{ needs.engine-build.outputs.release != '0.1.0' && '1' || '0' }}
+      NIKA_CI_ENGINE_SPLIT: ${{ needs.engine-build.outputs.splits }}
+      # The 0.1.0 native runner can only run a complete split. Other CI jobs
+      # cover this commit's in-process engine.
+      NIKA_CI_ENGINE_COMPARE: ${{ !inputs.build_current && needs.engine-build.outputs.release != '0.1.0' && '1' || '0' }}
       NIKA_CI_ENGINE_SHARD_INDEX: ${{ matrix.shard }}
-      NIKA_CI_ENGINE_SHARD_COUNT: "8"
+      NIKA_CI_ENGINE_SHARD_COUNT: ${{ strategy.job-total }}
     steps:
-      - uses: actions/checkout@v5
+      - name: Reserve time for cleanup and result uploads
+        run: echo "TRIAL_DEADLINE=$(( $(date +%s) + 345 * 60 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           # Published engine tags and their commit provenance must resolve.
           fetch-depth: 0
@@ -140,47 +136,29 @@ jobs:
               exit 1
             fi
           done
-      - name: Free unused tools on the ephemeral runner
-        if: runner.environment == 'github-hosted'
-        # Remove preinstalled SDKs and CodeQL that NIKA does not use.
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift "$RUNNER_TOOL_CACHE/CodeQL"
-      - name: Require disk headroom for engine and lab images
-        run: |
-          docker_root=$(docker info --format '{{.DockerRootDir}}')
-          available=$(df -B1 --output=avail "$docker_root" | tail -n 1)
-          df -h "$docker_root"
-          if [ "$available" -lt 32212254720 ]; then
-            echo "::error::NIKA heavy labs require at least 30 GiB free on the Docker filesystem to avoid Kubernetes DiskPressure and pod eviction. Use a runner with more disk space."
-            exit 1
-          fi
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: ./.github/actions/disk-space
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-      - uses: actions/setup-python@v6
+          require: "true"
+      - uses: ./.github/actions/setup-locked-uv
         with:
-          python-version-file: .python-version
-      - name: Prepare dependency lock
-        run: |
-          if [[ -f uv.lock ]]; then
-            uv lock --check
-          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
-            # Match the engine's resolution cutoff for revisions without a lock.
-            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
-          else
-            uv lock
-          fi
+          uv-version: ${{ env.UV_VERSION }}
       - name: Install (labs)
         run: uv sync --frozen --group labs --group dev
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-engine-image
           path: ${{ runner.temp }}/release-engine
       - name: Load the release engine with its original tags
+        env:
+          RELEASE: ${{ needs.engine-build.outputs.release }}
         run: |
+          if [ "$RELEASE" = ci-working ]; then
+            RELEASE="$RUNNER_TEMP/release-engine/current/ci-working"
+          fi
+          echo "NIKA_CI_ENGINE_RELEASE=$RELEASE" >> "$GITHUB_ENV"
           docker image load -i "$RUNNER_TEMP/release-engine/release-engine.tar"
           rm "$RUNNER_TEMP/release-engine/release-engine.tar"
-      - name: Prepare lab images with the pinned engine before checking free space
+      - name: Prepare lab images with the selected engine before checking free space
         run: |
           uv run --frozen python - <<'PYTHON'
           import os
@@ -193,48 +171,62 @@ jobs:
           )
           PYTHON
       - name: Require disk headroom before trial deployment
+        uses: ./.github/actions/disk-space
+        with:
+          free: "false"
+          require: "true"
+      - name: Verify engine trials and compare in-process replays where supported
+        id: trials
         run: |
-          docker_root=$(docker info --format '{{.DockerRootDir}}')
-          available=$(df -B1 --output=avail "$docker_root" | tail -n 1)
-          df -h "$docker_root"
-          if [ "$available" -lt 32212254720 ]; then
-            echo "::error::NIKA heavy labs require at least 30 GiB free on the Docker filesystem to avoid Kubernetes DiskPressure and pod eviction. Use a runner with more disk space."
+          remaining=$((TRIAL_DEADLINE - $(date +%s)))
+          if (( remaining <= 0 )); then
+            echo "::error::Setup exhausted the shard budget before trials started."
             exit 1
           fi
-      - name: Verify pinned trials and compare native replays where supported
-        # Each runner executes one trial at a time, including heavy labs.
-        run: >-
-          uv run --frozen pytest --require-docker tests/benchmark/test_engine_container_e2e.py
-          -v -ra --basetemp "$RUNNER_TEMP/release-engine-trials"
-          --junitxml "$RUNNER_TEMP/release-engine-results.xml"
+          # SIGINT lets pytest finish teardown and write the partial JUnit report.
+          timeout --signal=INT --kill-after=5m "$remaining" \
+            .venv/bin/python -m pytest --require-docker tests/benchmark/test_engine_container_e2e.py \
+            -v -ra --durations=10 --basetemp "$RUNNER_TEMP/release-engine-trials" \
+            --junitxml "$RUNNER_TEMP/release-engine-results.xml"
       - name: Require a passing result for every assigned task
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.trials.outcome != 'skipped' }}
         run: |
-          uv run --frozen python - <<'PYTHON'
+          python3 - <<'PYTHON'
+          import json
           import os
           from collections import Counter
           from pathlib import Path
           from xml.etree import ElementTree
-          from tests.benchmark.test_engine_container_e2e import _engine_cases
 
-          assigned = _engine_cases()
+          temp = Path(os.environ["RUNNER_TEMP"])
+          plan = json.loads((temp / "release-engine/release-plan.json").read_text())
+          assigned = plan[int(os.environ["NIKA_CI_ENGINE_SHARD_INDEX"])]
           expected = Counter(
-              f"test_pinned_release_runs_on_engine_container[{case.id}]"
-              for case in assigned
+              f"test_pinned_release_runs_on_engine_container[{case_id}]"
+              for case_id in assigned
           )
-          report = Path(os.environ["RUNNER_TEMP"]) / "release-engine-results.xml"
+          report = temp / "release-engine-results.xml"
+          try:
+              root = ElementTree.parse(report)
+          except (OSError, ElementTree.ParseError) as exc:
+              raise SystemExit(f"Cannot verify {len(assigned)} assigned tasks without a valid JUnit report: {exc}")
           cases = [
-              case for case in ElementTree.parse(report).iter("testcase")
-              if case.attrib["name"].startswith("test_pinned_release_runs_on_engine_container[")
+              case for case in root.iter("testcase")
+              if case.get("name", "").startswith("test_pinned_release_runs_on_engine_container[")
           ]
           actual = Counter(case.attrib["name"] for case in cases)
-          assert expected and all(count == 1 for count in expected.values()), expected
-          assert actual == expected, {"missing": expected - actual, "unexpected": actual - expected}
           rejected = [
               case.attrib["name"] for case in cases
               if any(case.find(status) is not None for status in ("skipped", "failure", "error"))
           ]
-          assert not rejected, f"Tasks without a passing engine run: {rejected}"
+          if not expected or any(count != 1 for count in expected.values()):
+              raise SystemExit(f"Invalid task plan: {expected}")
+          if actual != expected or rejected:
+              raise SystemExit({
+                  "missing": list((expected - actual).elements()),
+                  "unexpected": list((actual - expected).elements()),
+                  "unsuccessful": rejected,
+              })
           summary = (
               f"Shard {os.environ['NIKA_CI_ENGINE_SHARD_INDEX']}: "
               f"{len(cases)}/{len(assigned)} tasks passed; no skips.\n"
@@ -245,7 +237,7 @@ jobs:
           PYTHON
       - name: Upload per-trial results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: benchmark-engine-shard-${{ matrix.shard }}
           path: |

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -74,15 +75,14 @@ def test_routing_workflow_rejects_unsupported_required_analysis(
 
 
 def test_live_batfish_node_name_with_reserved_location_prefix(
-    tmp_path, batfish_verifier
+    tmp_path, batfish_verifier, isp_catalog
 ):
     from nika.workflows.validation.benchmark_routing import (
         build_benchmark_isp_experiment,
-        isp_catalog_profiles,
     )
 
     env = Isp(topo="istar", igp="ospf", bgp_mode="none")
-    profile = isp_catalog_profiles()["isp_istar--isis--none--kathara"]
+    profile = deepcopy(isp_catalog["isp_istar--isis--none--kathara"])
     profile["deployment"]["igp"] = "ospf"
     original = build_benchmark_isp_experiment(profile).healthy
     intent = next(

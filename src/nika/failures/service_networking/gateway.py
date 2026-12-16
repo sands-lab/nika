@@ -129,6 +129,9 @@ class LbConnectionStateExhaustion(HostFailure):
                     lambda o: o.count('"set_lb_dip"') >= limit,
                 ),
                 evidence=True,
+                # Connections learned before the limit close within 40 s.
+                attempts=9,
+                interval_sec=5,
             ),
         ]
         return OraclePlaybook(

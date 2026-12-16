@@ -90,9 +90,9 @@ def test_task_and_trial_selectors_preserve_trial_major_order():
 
 class TestReleaseTaskIdGate:
     def test_unknown_task_id_fails_before_any_trial(
-        self, tmp_path: Path, published_test_split
+        self, tmp_path: Path, published_release
     ) -> None:
-        release = published_test_split("0.2.0")
+        release = published_release("0.2.0", "test")
         result_dir = tmp_path / "run"
         with (
             published_engine(release),
@@ -119,9 +119,9 @@ class TestReleaseTaskIdGate:
         assert not (result_dir / "run.json").exists()
 
     def test_scoped_run_keeps_full_job_scope(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], published_test_split
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], published_release
     ) -> None:
-        release = published_test_split("0.2.0")
+        release = published_release("0.2.0", "test")
         task_id = task_id_for_row(release.cases[0])
         result_dir = tmp_path / "run"
         with (
@@ -131,8 +131,8 @@ class TestReleaseTaskIdGate:
                 return_value=[],
             ) as runner,
             patch(
-                "nika.metrics.run_progress.BENCHMARK_RUNS_DIR",
-                tmp_path / "benchmark_runs",
+                "nika.metrics.run_progress.benchmark_runs_dir",
+                lambda: tmp_path / "benchmark_runs",
             ),
         ):
             run_benchmark_from_release(
@@ -167,11 +167,11 @@ class TestReleaseTaskIdGate:
 @pytest.mark.parametrize("version,count", [("0.1.0", 150), ("0.2.0", 85)])
 @pytest.mark.parametrize("by_path", [False, True])
 def test_pinned_catalog_uses_the_engines_ids(
-    version, count, by_path, published_test_split
+    version, count, by_path, published_release
 ):
     from nika.benchmark_engine.container import EngineContainerError
 
-    release = published_test_split(version)
+    release = published_release(version, "test")
     source = (
         ["--config", str(release.cases_path)]
         if by_path

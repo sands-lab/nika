@@ -330,7 +330,7 @@ def render(repo: str, results: dict[str, tuple[Result | None, Result | None]]) -
         f"<!-- {MARKER} {json.dumps(state, sort_keys=True)} -->",
         "The scheduled Nightly on `main` starts Nightly and CI on `dev` each day. This issue shows "
         "the latest finished run of each. A failed first attempt is retried once before it is "
-        f"reported. The [Dev Nightly status]({workflow_url}) workflow updates this issue after each "
+        f"reported. [Report dev CI failures]({workflow_url}) updates this issue after each "
         "run and closes it when both workflows pass.",
         "",
     ]
@@ -354,7 +354,7 @@ def summary_line(repo: str, current: Result, previous: Result | None) -> str:
     return f"{current.workflow} failed in {where}: {detail}."
 
 
-def reconcile(api: GitHub, *, retry: bool = True) -> None:
+def reconcile(api: GitHub, *, retry: bool = True) -> str:
     results = {w: finished(api, w, retry=retry) for w in WORKFLOWS}
     issue = api.status_issue()
     state = stored_state(issue)
@@ -395,6 +395,12 @@ def reconcile(api: GitHub, *, retry: bool = True) -> None:
     nightly = current.get("Nightly")
     if nightly is not None and nightly.ok:
         rerun_gates(api, nightly.run["head_sha"])
+    return "\n".join(
+        f"- {summary_line(api.repo, cur, prev)}"
+        if cur
+        else f"- {name} has no finished run yet."
+        for name, (cur, prev) in results.items()
+    )
 
 
 def rerun_gates(api: GitHub, sha: str) -> None:
@@ -473,7 +479,7 @@ def gate(api: GitHub, pr: int, sha: str, ref: str, same_repo: bool) -> tuple[boo
             "and start Nightly on it with `gh workflow run nightly.yml --ref <branch>`."
         )
     lines.append(
-        "When a Nightly on `dev` passes on this commit, the Dev Nightly status workflow reruns "
+        "When Nightly passes on this commit on `dev`, the reporting workflow reruns "
         "this job. After a Nightly on another branch passes, rerun the failed `ci-ok` job yourself."
     )
     return False, "\n\n".join(lines)
@@ -502,15 +508,18 @@ def main(argv: list[str] | None = None) -> int:
 
     api = (DryRun if args.dry_run else GitHub)(args.repo)
     if args.command == "reconcile":
-        reconcile(api)
-        return 0
-    ok, message = gate(api, args.pr, args.sha, args.ref, not args.fork)
-    print(message)
+        title = "Latest completed checks on `dev`"
+        message = reconcile(api)
+        ok = True
+    else:
+        title = "Nightly gate for `main`"
+        ok, message = gate(api, args.pr, args.sha, args.ref, not args.fork)
+        print(message)
+        first = message.splitlines()[0]
+        print(f"::notice::{first}" if ok else f"::error::{first}")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as fh:
-            fh.write(f"### Nightly gate for `main`\n\n{message}\n")
-    first = message.splitlines()[0]
-    print(f"::notice::{first}" if ok else f"::error::{first}")
+            fh.write(f"### {title}\n\n{message}\n")
     return 0 if ok else 1
 
 

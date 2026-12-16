@@ -15,17 +15,28 @@ def _environment(topology: str = "abilene") -> Isp:
     return Isp(topo=topology, igp="ospf", bgp_mode="none", lab_name="snapshot-test")
 
 
-def test_snapshot_embeds_exact_deployment_configs_and_standard_supplemental_data(
-    tmp_path,
-) -> None:
-    env = _environment()
-    snapshot = build_isp_snapshot(
-        root=tmp_path,
+def _snapshot(env: Isp, root):
+    return build_isp_snapshot(
+        root=root,
         contract=env.validation_contract,
         plan=env.plan,
         traffic=env.traffic,
         deployment_configs=env.deployment_configs,
     )
+
+
+def test_snapshot_identity_and_deployment_data(tmp_path, subtests) -> None:
+    env = _environment("abilene")
+    snapshot = _snapshot(env, tmp_path / "one")
+    with subtests.test(msg="deployment files and metadata"):
+        _assert_deployment_data(env, snapshot)
+    with subtests.test(msg="stable ID across directories"):
+        assert _snapshot(env, tmp_path / "two").snapshot_id == snapshot.snapshot_id
+    other = _snapshot(_environment("polska"), tmp_path / "other")
+    assert other.snapshot_id != snapshot.snapshot_id
+
+
+def _assert_deployment_data(env, snapshot):
     for device, deployed in env.deployment_configs.items():
         snapshot_config = (snapshot.path / "configs" / f"{device}.cfg").read_text()
         assert snapshot_config.endswith(deployed)
@@ -52,14 +63,7 @@ def test_snapshot_embeds_exact_deployment_configs_and_standard_supplemental_data
 def test_analysis_normalizes_passive_interfaces_without_rewriting_evidence(tmp_path):
     from nika.validation.batfish.snapshot import analysis_input
 
-    env = _environment()
-    snapshot = build_isp_snapshot(
-        root=tmp_path,
-        contract=env.validation_contract,
-        plan=env.plan,
-        traffic=env.traffic,
-        deployment_configs=env.deployment_configs,
-    )
+    snapshot = _snapshot(_environment(), tmp_path)
     raw = {
         file.name: file.read_bytes()
         for file in (snapshot.path / "configs").glob("*.cfg")
@@ -76,35 +80,6 @@ def test_analysis_normalizes_passive_interfaces_without_rewriting_evidence(tmp_p
         file.name: file.read_bytes()
         for file in (snapshot.path / "configs").glob("*.cfg")
     } == raw
-
-
-def test_snapshot_is_deterministic_and_changes_with_topology(tmp_path) -> None:
-    first = _environment("abilene")
-    one = build_isp_snapshot(
-        root=tmp_path / "one",
-        contract=first.validation_contract,
-        plan=first.plan,
-        traffic=first.traffic,
-        deployment_configs=first.deployment_configs,
-    )
-    two = build_isp_snapshot(
-        root=tmp_path / "two",
-        contract=first.validation_contract,
-        plan=first.plan,
-        traffic=first.traffic,
-        deployment_configs=first.deployment_configs,
-    )
-    assert one.snapshot_id == two.snapshot_id
-
-    second = _environment("polska")
-    other = build_isp_snapshot(
-        root=tmp_path / "other",
-        contract=second.validation_contract,
-        plan=second.plan,
-        traffic=second.traffic,
-        deployment_configs=second.deployment_configs,
-    )
-    assert other.snapshot_id != one.snapshot_id
 
 
 def test_all_isp_catalog_topologies_have_unique_deterministic_intents() -> None:

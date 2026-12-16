@@ -18,14 +18,15 @@ from nika.benchmark_engine.container import (
     ENV_ENGINE_TOKEN,
     RUN_LABEL,
     EngineContainer,
-    _image_label,
     engine_container,
     image_id,
+    image_label,
     resolve_engine_image,
 )
 from nika.benchmark_engine.protocol import TaskInfo
-from nika.config import SESSIONS_DIR
+from nika.config import sessions_dir
 from nika.evaluator.validity import FAULT_ABSENT_AT_CLEANUP, detect_trial_validity
+from nika.mcp.gateway.tool_log import is_tool_timeout
 from nika.release.catalog import load_release
 from nika.runtime.factory import runtime_for_session
 from nika.workflows.benchmark.run import run_benchmark_from_release
@@ -36,23 +37,46 @@ from tests.benchmark.trial_helpers import kathara_lab_resources
 pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("docker_daemon")]
 
 TASK = "dc_clos__receiver_resource_c__ha2be5b357067"
+TOPOLOGY_TASK = "dc_clos_bgp__link_down__1f4505f8"  # Published 0.1.0 test split.
 
 
-def _engine_shard(items: list) -> list:
+def _shard_position() -> tuple[int, int]:
     shard_index = int(os.environ.get("NIKA_CI_ENGINE_SHARD_INDEX", "0"))
     shard_count = int(os.environ.get("NIKA_CI_ENGINE_SHARD_COUNT", "1"))
     if not 0 <= shard_index < shard_count:
         raise ValueError("Engine shard index must be in [0, shard count)")
-    return items[shard_index::shard_count]
+    return shard_index, shard_count
+
+
+def _release_shards(cases: list, count: int) -> list[list]:
+    # Spread similar deployments across runners, then restore release order.
+    def group(i: int):
+        task = cases[i].values[1]
+        return task.resource_class, task.scenario
+
+    ranked = sorted(range(len(cases)), key=group)
+    return [[cases[i] for i in sorted(ranked[index::count])] for index in range(count)]
+
+
+def _selected_splits() -> list[str]:
+    return [
+        s.strip() for s in os.environ.get("NIKA_CI_ENGINE_SPLIT", "test").split(",")
+    ]
 
 
 def _fixed_checks() -> list[str]:
-    """Distribute the fixed checks independently of the release task list."""
+    """Distribute checks that still need a separate deployment."""
     selected = os.environ.get("NIKA_CI_ENGINE_TASK_ID", "").strip()
-    checks = [] if selected == "light" else ["topology"]
+    includes_topology = (
+        selected in {"all", TOPOLOGY_TASK}
+        and os.environ.get("NIKA_CI_ENGINE_RELEASE") == "0.1.0"
+        and "test" in _selected_splits()
+    )
+    checks = [] if selected == "light" or includes_topology else ["topology"]
     if selected in {"", "all"} or selected.startswith("sdn_l3_clos__"):
         checks.append("sdn_rest")
-    return _engine_shard(checks)
+    index, count = _shard_position()
+    return checks[index::count]
 
 
 def _light_task(tasks: list[TaskInfo], where: str) -> TaskInfo:
@@ -74,13 +98,8 @@ def _light_task(tasks: list[TaskInfo], where: str) -> TaskInfo:
     return candidates[0]
 
 
-def _engine_cases() -> list:
-    selected = os.environ.get("NIKA_CI_ENGINE_TASK_ID", TASK).strip()
+def _selected_cases(release_ref: str, splits: list[str], selected: str) -> list:
     cases = []
-    release_ref = os.environ.get("NIKA_CI_ENGINE_RELEASE", "0.2.0")
-    splits = [
-        s.strip() for s in os.environ.get("NIKA_CI_ENGINE_SPLIT", "test").split(",")
-    ]
     if selected in {"all", "sample", "light"}:
         for split in splits:
             release = load_release(release_ref, split=split, read_tasks=False)
@@ -99,7 +118,29 @@ def _engine_cases() -> list:
         cases = [
             pytest.param(split, selected, id=f"{split}-{selected}") for split in splits
         ]
-    return _engine_shard(cases)
+    return cases
+
+
+def release_plan(release_ref: str, max_shards: int) -> list[list[str]]:
+    """Freeze the expected JUnit parameter IDs before distributing the image."""
+    splits = load_release(release_ref, read_tasks=False).manifest["splits"]
+    cases = _selected_cases(release_ref, sorted(splits), "all")
+    if len({case.id for case in cases}) != len(cases):
+        raise ValueError(f"Duplicate release task IDs in {release_ref}")
+    shards = _release_shards(cases, min(len(cases), max_shards))
+    return [[case.id for case in shard] for shard in shards]
+
+
+def _engine_cases() -> list:
+    selected = os.environ.get("NIKA_CI_ENGINE_TASK_ID", TASK).strip()
+    release_ref = os.environ.get("NIKA_CI_ENGINE_RELEASE", "0.2.0")
+    cases = _selected_cases(release_ref, _selected_splits(), selected)
+    if selected == "sample":
+        return cases
+    index, count = _shard_position()
+    if selected == "all":
+        return _release_shards(cases, count)[index]
+    return cases[index::count]
 
 
 def _execute_in_image(service: EngineContainer, script: str, **options) -> None:
@@ -148,6 +189,7 @@ def prepare_lab_images(release_ref: str, root: Path) -> None:
             client.list_tasks(release.version, release.split)
             _execute_in_image(
                 service,
+                'release.manifest.pop("engine", None)\n'
                 "preflight_release(release, check_images=True)",
                 release_ref=release.version,
                 split=release.split,
@@ -192,7 +234,7 @@ def _run_task(
     finally:
         for run_path in (result_dir / "trials").glob("*/run.json"):
             run_meta = json.loads(run_path.read_text())
-            assert not (SESSIONS_DIR / f"{run_meta['session_id']}.json").exists()
+            assert not (sessions_dir() / f"{run_meta['session_id']}.json").exists()
             if run_meta.get("engine"):
                 run_meta = run_meta["engine"]["environment"]
             if run_meta.get("lab_name"):
@@ -245,6 +287,9 @@ def _assert_trial_record(run: dict, task: TaskInfo, *, native: bool) -> None:
     engine = run["engine"]
     assert engine["api_version"] == 1 and engine["release_version"]
     assert engine["environment"]["lab_name"]
+    if task.task_id == TOPOLOGY_TASK:
+        for node in ("pc_0_0", "leaf_router_0_0", "super_spine_router_0"):
+            assert node in run["task_description"]
     # Environment facts live only in the engine's record.
     assert not {"lab_name", "backend", "metadata", "scenario_params"} & set(run)
 
@@ -271,8 +316,19 @@ def _assert_trial(
         (cause["resource_id"], cause["fault_type"])
         for cause in submission["root_causes"]
     }
-    assert bool(injected) is anomalous
-    assert submitted == injected
+    assert bool(injected) is bool(submitted) is anomalous
+    # rca_f1 rejects missing causes; some failures accept any one of several.
+    assert submitted <= injected
+    if anomalous:
+        from nika.evaluator.scoring import _truth_groups, parse_root_causes
+
+        gt_causes = parse_root_causes(ground_truth)
+        assert gt_causes is not None
+        gt_groups = _truth_groups(gt_causes, ground_truth["root_causes"])
+        assert len(submitted) == len(gt_groups)
+        for group in gt_groups:
+            group_pairs = {cause.pair_key() for cause in group}
+            assert submitted & group_pairs, (submitted, group_pairs)
     events = [
         json.loads(line) for line in (trial / "nika.jsonl").read_text().splitlines()
     ]
@@ -292,7 +348,7 @@ def _assert_trial(
         for event in events
         if event.get("event") == "fault_presence_recheck"
     ]
-    if agent == "oracle":
+    if native or run["engine"]["release_version"] != "0.1.0":
         assert {"post_inject", "during_agent", "before_cleanup"} <= {
             check["phase"] for check in presence
         }
@@ -313,7 +369,10 @@ def _assert_trial(
         json.loads(line)
         for line in (trial / "tool_calls.jsonl").read_text().splitlines()
     ]
-    assert calls and all(not call["is_error"] for call in calls)
+    # A timed-out probe is a valid observation of an overloaded service.
+    assert calls and all(
+        not call["is_error"] or is_tool_timeout(call["output"]) for call in calls
+    )
     # Each oracle verdict must have evidence from the trial's diagnosis tools.
     diagnosis_tools = {call["tool"] for call in calls if call["phase"] == "diagnosis"}
     assert diagnosis_tools
@@ -346,11 +405,13 @@ def test_pinned_release_runs_on_engine_container(
     release = load_release(release_ref, split=split, read_tasks=False)
     pin = release.manifest["engine"]
     image = resolve_engine_image(pin)
-    # Some 0.1.0 failures have no Oracle playbook in their published engine.
-    agent = "mock" if release.version == "0.1.0" else "oracle"
     if isinstance(task, str):
         listed = pinned_release_tasks(release)
         task = {info.task_id: info for info in listed.tasks}[task]
+    # Some 0.1.0 failures have no Oracle playbook in their published engine. The
+    # current engine's Oracle confirms a healthy task only from PingMesh telemetry.
+    unconfirmed = Path(release_ref).name == "ci-working" and task.faults == ["healthy"]
+    agent = "mock" if release.version == "0.1.0" or unconfirmed else "oracle"
     errors = []
     results = {}
     reference = None
@@ -373,7 +434,7 @@ def test_pinned_release_runs_on_engine_container(
                 trial, task, agent=agent, native=mode == "in_process"
             )
             provenance = json.loads((result_dir / "run.json").read_text())["provenance"]
-            assert provenance["engine"]["commit"] == _image_label(image, COMMIT_LABEL)
+            assert provenance["engine"]["commit"] == image_label(image, COMMIT_LABEL)
             assert provenance["engine"]["dirty"] is False
             assert provenance["engine"]["api"] == 1
             if mode == "engine":
@@ -441,25 +502,16 @@ def test_pinned_release_runs_on_engine_container(
 
 def test_published_release_preserves_device_names(tmp_path: Path) -> None:
     if "topology" not in _fixed_checks():
-        pytest.skip("Another shard checks the published topology")
+        pytest.skip("No separate topology deployment on this shard")
     release_ref = "0.1.0"
     listed = pinned_release_tasks(
         load_release(release_ref, split="test", read_tasks=False)
     )
-    task = next(
-        task
-        for task in listed.tasks
-        if task.scenario == "dc_clos_bgp"
-        and task.faults == ["link_down"]
-        and task.topo_size == "s"
-    )
+    task = next(task for task in listed.tasks if task.task_id == TOPOLOGY_TASK)
     trial = _run_task(
         tmp_path / "topology-run", release_ref, "test", task, agent="mock"
     )
     _assert_trial(trial, task, agent="mock")
-    meta = json.loads((trial / "run.json").read_text())
-    for node in ("pc_0_0", "leaf_router_0_0", "super_spine_router_0"):
-        assert node in meta["task_description"]
 
 
 def test_engine_container_preserves_sdn_rest_results_and_errors(tmp_path):

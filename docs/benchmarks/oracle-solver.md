@@ -12,7 +12,7 @@ Run the following command on a host prepared by the [installation guide](../oper
 uv run nika benchmark run --release 0.2.0 --split test --agent oracle
 ```
 
-To run one trial, append `--task-id {task_id}__t01`. For a session where you injected the failure yourself, use `uv run nika agent run --agent oracle`. That session uses your installed playbooks.
+To run one trial, append `--task-id {task_id}__t01`. For a session where you injected the failure yourself, use `uv run nika agent run --agent oracle`. That session uses your installed playbooks. To check a healthy network this way, start the environment with [PingMesh telemetry](../operations/network-scenarios.md#telemetry), because the oracle reads the recorded probes.
 
 [Release 0.1.0](../compat/release-0.1.0.md) does not include an oracle solver, so `--agent oracle` fails during preflight on `0.1.0`; evaluate `0.1.0` with a sandboxed diagnosis agent or `mock` instead. For remote or Firecracker execution, use a sandboxed agent.
 

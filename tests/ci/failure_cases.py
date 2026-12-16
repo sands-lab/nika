@@ -142,7 +142,14 @@ def changed_case_rows(path: str, *, base: str, repo: Path = REPO) -> list[dict]:
                 tasks.extend(rows(ref, rev))
         return tasks
 
-    before = {json.dumps(row, sort_keys=True) for row in rows(path, base)}
+    # Old base revisions used different keys for the same incident. Keep
+    # the head rows untouched so they still go through current validation.
+    before = set()
+    for row in rows(path, base):
+        for old, new in (("problem", "failure"), ("problems", "failures")):
+            if old in row and new not in row:
+                row[new] = row.pop(old)
+        before.add(json.dumps(row, sort_keys=True))
     return [
         row for row in rows(path, None) if json.dumps(row, sort_keys=True) not in before
     ]

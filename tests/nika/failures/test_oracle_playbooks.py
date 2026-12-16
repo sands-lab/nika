@@ -312,6 +312,28 @@ def test_sonic_netmask_oracle_confirms_the_provisioned_subnet_on_the_gateway():
 
 
 @pytest.mark.unit
+def test_incorrect_ip_oracle_uses_the_lease_of_a_dhcp_host():
+    from nika.agents.oracle.plan import fault_plan
+
+    step = fault_plan(
+        "host_incorrect_ip",
+        "campus_lan",
+        {"backend": "kathara", "topo_size": "s"},
+        {"host_name": "pc_1_1_1_1"},
+        offline=True,
+    ).playbook.steps[0]
+    observed = (
+        "66: eth0    inet 10.1.1.11/24 scope global eth0\n"
+        "--- boot config\ndhclient=running\n  fixed-address 10.1.1.10;\n"
+        "  option subnet-mask 255.255.255.0;"
+    )
+    assert "fixed-address" in step.args["command"]
+    assert step.expect(observed)
+    assert not step.expect(observed.replace("inet 10.1.1.11", "inet 10.1.1.10"))
+    assert not step.expect(observed.split("dhclient")[0] + "lease=none")
+
+
+@pytest.mark.unit
 def test_oracle_reports_unknown_failure(monkeypatch):
     from types import SimpleNamespace
 

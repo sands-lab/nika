@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
+from nika.failures.support.inject_resolve import derive_incorrect_ip
 from nika.net_env.clos.design import build_clos_fabric_model
 from nika.net_env.p4_dc_gateway.topology_model import build_gateway_fabric_model
 from nika.workflows.benchmark.inject_enumerate import enumerate_inject_params
@@ -749,3 +752,24 @@ def test_device_flow_blackhole_targets_server_facing_port(topo_size: str) -> Non
     validate_benchmark_case(
         "enterprise_branch", "device_flow_blackhole", inject, topo_size
     )
+
+
+def test_incorrect_ip_skips_a_run_of_used_neighbor_addresses() -> None:
+    used = "\n".join(f"inet 200.0.0.{host}/24" for host in range(1, 12))
+    runtime = SimpleNamespace(
+        get_host_ip=lambda *_, **__: "200.0.0.7/24",
+        list_nodes=lambda: ["lab"],
+        exec=lambda node, *_, **__: used if node == "lab" else "",
+    )
+    assert derive_incorrect_ip(runtime, "client") == "200.0.0.12/24"
+
+
+def test_ground_truth_needs_resolved_parameters() -> None:
+    from nika.failures.rca import UnresolvedRootCauseError
+    from nika.failures.registry import get_failure_class
+
+    cls = get_failure_class("link_down")
+    failure = cls.__new__(cls)
+    failure._resolved_params = None
+    with pytest.raises(UnresolvedRootCauseError, match="resolve_params"):
+        failure.get_ground_truth()

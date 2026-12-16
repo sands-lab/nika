@@ -27,6 +27,17 @@ def test_workload_owned_service_is_probed_across_the_affected_egress(plan):
     assert "sock.connect((address, 8080))" in probe["command"]
 
 
+def test_containerlab_service_address_comes_from_the_data_interface():
+    steps = fault_plan(
+        "device_flow_blackhole",
+        "min3clos",
+        {"backend": "containerlab"},
+        {"forwarding_device": "leaf2", "intf_name": "e1-2", "seed": "42"},
+        offline=True,
+    ).playbook.steps
+    assert "dev eth1 " in steps[0].args["command"]
+
+
 def test_evidence_requires_stable_handshake_loss_with_successful_control_flows(plan):
     check = plan.steps[1].expect
     results = {str(port): ["connected"] * 2 for port in range(40000, 40048)}

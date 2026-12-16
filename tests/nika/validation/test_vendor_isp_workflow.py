@@ -1,13 +1,8 @@
 """Native vendors execute the shared ISP synthesis and verification workflow."""
 
-from copy import deepcopy
-
 import pytest
 
-from nika.workflows.validation.benchmark_routing import (
-    build_benchmark_isp_experiment,
-    isp_catalog_profiles,
-)
+from nika.workflows.validation.benchmark_routing import build_benchmark_isp_experiment
 from tests.support.scenario_validation import assert_scenario_acceptance
 
 NATIVE_ISP_CASES = [
@@ -25,7 +20,7 @@ NATIVE_ISP_CASES = [
 @pytest.mark.e2e
 @pytest.mark.parametrize("vendor,topology,bgp_mode,igp", NATIVE_ISP_CASES)
 def test_native_isp_synthesis_execution_and_recovery(
-    vendor, topology, bgp_mode, igp, tmp_path, netcomplete_image, batfish_verifier
+    vendor, tmp_path, netcomplete_image, batfish_verifier, isp_profile
 ):
     import docker
     from docker.errors import ImageNotFound
@@ -42,15 +37,7 @@ def test_native_isp_synthesis_execution_and_recovery(
             pytest.skip(f"Install the licensed {vendor} image first")
     finally:
         client.close()
-    profile = deepcopy(
-        next(
-            p
-            for p in isp_catalog_profiles().values()
-            if p["scenario"] == f"isp_{topology}"
-        )
-    )
-    profile["deployment"].update(igp=igp, bgp_mode=bgp_mode, device_profile=vendor)
-    spec = build_benchmark_isp_experiment(profile)
+    spec = build_benchmark_isp_experiment(isp_profile)
     summary = validate_scenario_design(
         spec,
         tmp_path,

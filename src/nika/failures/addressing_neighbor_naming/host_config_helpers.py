@@ -39,13 +39,13 @@ _BOOT_MARK = "--- boot config"
 
 
 def running_vs_boot_cmd(intf: str = "eth0") -> str:
-    """Print the live IPv4 address and default route, then the boot config."""
+    """Print the live IPv4 address and default route, then the boot config and lease."""
     return (
         f"ip -br link show dev {intf}; "
         f"ip -4 -o addr show dev {intf} scope global; ip -4 route show default; "
         f"echo '{_BOOT_MARK}'; "
         f"grep -E '^\\++ *ip .*(addr|address|route) (add|replace) ' {BOOT_LOG} "
-        "2>/dev/null | head -20"
+        f"2>/dev/null | head -20; {DHCP_LEASE_CMD}"
     )
 
 
@@ -59,12 +59,18 @@ def live_ipv4(output: str) -> ipaddress.IPv4Interface | None:
 
 
 def boot_ipv4(output: str, intf: str = "eth0") -> ipaddress.IPv4Interface | None:
+    """Address from the boot config, or from the DHCP lease when boot sets none."""
+    boot = _split(output)[1]
     m = re.search(
         rf"ip (?:-4 )?addr(?:ess)? (?:add|replace) (\d+\.\d+\.\d+\.\d+/\d+)"
         rf"(?: \S+ \S+)* dev {re.escape(intf)}\b",
-        _split(output)[1],
+        boot,
     )
-    return ipaddress.IPv4Interface(m.group(1)) if m else None
+    if m:
+        return ipaddress.IPv4Interface(m.group(1))
+    leased = re.search(r"fixed-address ([\d.]+);", boot)
+    mask = lease_option(boot, "subnet-mask")
+    return ipaddress.IPv4Interface(f"{leased[1]}/{mask}") if leased and mask else None
 
 
 def boot_gateway(output: str) -> str | None:
@@ -276,7 +282,7 @@ def netmask_oracle_playbook(net_env, host: str, prefix: int) -> OraclePlaybook:
     steps = [
         shell(
             host,
-            f"{running_vs_boot_cmd()}; {DHCP_LEASE_CMD}",
+            running_vs_boot_cmd(),
             f"Compare the running prefix of {host}:eth0 with its boot config.",
             Check(
                 f"eth0 runs /{prefix} instead of its provisioned prefix, "

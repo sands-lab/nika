@@ -95,15 +95,29 @@ def _wait(predicate, timeout=60):
     raise AssertionError("Scheduled runtime condition did not become true")
 
 
+_CLI = (sys.executable, "-m", "nika.cli.main")
+
+
 def _exec(sid, host, command):
     result = subprocess.run(
-        ["uv", "run", "nika", "exec", "--session_id", sid, host, command],
+        [*_CLI, "exec", "--session_id", sid, host, command],
         capture_output=True,
         text=True,
         timeout=20,
         check=True,
     )
     return result.stdout
+
+
+def _close_session_cli(sid):
+    closed = subprocess.run(
+        [*_CLI, "session", "close", "--yes", "--session_id", sid],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=90,
+    )
+    assert closed.returncode == 0, closed.stdout + closed.stderr
 
 
 def test_remote_schedule_defers_business_traffic_and_restores_the_link(
@@ -313,22 +327,7 @@ def test_remote_schedule_defers_business_traffic_and_restores_the_link(
                         ).upper()
                     )
                 )
-                subprocess.run(
-                    [
-                        "uv",
-                        "run",
-                        "nika",
-                        "session",
-                        "close",
-                        "--yes",
-                        "--session_id",
-                        cancelled_sid,
-                    ],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
-                )
+                _close_session_cli(cancelled_sid)
                 worker.join(timeout=60)
                 assert not worker.is_alive()
                 assert any(
@@ -590,14 +589,7 @@ def test_session_timing_cancellation_and_bursts_are_isolated(tmp_path, fabric):
             ),
             timeout=10,
         )
-        closed = subprocess.run(
-            ["uv", "run", "nika", "session", "close", "--yes", "--session_id", sid_a],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=90,
-        )
-        assert closed.returncode == 0, closed.stdout + closed.stderr
+        _close_session_cli(sid_a)
         workers[0].join(timeout=60)
         assert not workers[0].is_alive()
         assert any(

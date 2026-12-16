@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 from typing import Any
+from uuid import uuid4
 
 
 def _docker_mod() -> Any | None:
@@ -26,10 +28,6 @@ def docker_available() -> bool:
 
 def commands_available(*commands: str) -> bool:
     return all(shutil.which(command) for command in commands)
-
-
-def containerlab_prerequisites() -> bool:
-    return docker_available() and commands_available("clab", "gnmic")
 
 
 def docker_image_available(image: str) -> bool:
@@ -71,26 +69,17 @@ def linux_vrf_available() -> bool:
     if forced == "1":
         return True
 
-    import subprocess
-
-    name = "nika_vrf_probe"
-    create = subprocess.run(
-        ["ip", "link", "add", name, "type", "vrf", "table", "110"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if create.returncode != 0:
+    name = f"nika_{uuid4().hex[:10]}"
+    for prefix in ([], ["sudo", "-n"]):
+        if prefix and not shutil.which("sudo"):
+            break
+        link = [*prefix, "ip", "link"]
         create = subprocess.run(
-            ["sudo", "-n", "ip", "link", "add", name, "type", "vrf", "table", "110"],
+            [*link, "add", name, "type", "vrf", "table", "110"],
             capture_output=True,
-            text=True,
             check=False,
         )
-    if create.returncode != 0:
-        return False
-    subprocess.run(["ip", "link", "del", name], capture_output=True, check=False)
-    subprocess.run(
-        ["sudo", "-n", "ip", "link", "del", name], capture_output=True, check=False
-    )
-    return True
+        if create.returncode == 0:
+            subprocess.run([*link, "del", name], check=True)
+            return True
+    return False

@@ -1,0 +1,41 @@
+name: Install Containerlab and gNMIc
+description: Install the lab tools for Nightly.
+
+inputs:
+  gnmic-version:
+    description: Version of gNMIc to install.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install containerlab
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        version=$(sed -n 's/^CLAB_VERSION=.*:-\([0-9.]*\).*/\1/p' scripts/install.sh)
+        archive="containerlab_${version}_linux_$(dpkg --print-architecture).tar.gz"
+        scripts/download-release.sh srl-labs/containerlab "v${version}" "$archive" "$RUNNER_TEMP/$archive"
+        sudo tar -xzf "$RUNNER_TEMP/$archive" --no-same-owner -C /usr/local/bin containerlab
+        sudo chmod 4755 /usr/local/bin/containerlab
+        sudo ln -sf containerlab /usr/local/bin/clab
+    - name: Install gnmic
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      env:
+        GNMIC_VERSION: ${{ inputs.gnmic-version }}
+      run: |
+        archive="gnmic_${GNMIC_VERSION}_Linux_$(uname -m).tar.gz"
+        scripts/download-release.sh openconfig/gnmic "v${GNMIC_VERSION}" "$archive" "$RUNNER_TEMP/$archive"
+        sudo tar -xzf "$RUNNER_TEMP/$archive" -C /usr/local/bin gnmic
+    - name: Check lab tools
+      shell: bash
+      env:
+        GNMIC_VERSION: ${{ inputs.gnmic-version }}
+      run: |
+        command -v clab
+        version=$(gnmic version | sed -n 's/^ *version *: *//p')
+        if [[ "$version" != "$GNMIC_VERSION" ]]; then
+          echo "::error::Expected gNMIc $GNMIC_VERSION, found '$version'."
+          exit 1
+        fi

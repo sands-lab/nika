@@ -56,20 +56,31 @@ for module in ("docker", "Kathara", "kubernetes"):
     )
 
 
-@pytest.mark.parametrize("workflow", ["ci", "nightly", "release-engine-verify"])
-def test_current_checkout_sync_is_frozen(workflow):
-    # Both release verification jobs install today's frontend. The historical
-    # engine is built separately from its own archived Dockerfile.
-    text = (ROOT / ".github/workflows" / f"{workflow}.yml").read_text()
+def _workflow_yaml(path: Path):
+    text = path.read_text()
     anchors = [
         tok
         for tok in yaml.scan(text)
         if isinstance(tok, (yaml.AnchorToken, yaml.AliasToken))
     ]
-    assert not anchors, f"{workflow}.yml uses unsupported YAML anchors/aliases"
+    assert not anchors, f"{path} uses unsupported YAML anchors/aliases"
+    return yaml.safe_load(text)
+
+
+@pytest.mark.parametrize("workflow", ["ci", "nightly", "release-engine-verify"])
+def test_current_checkout_sync_is_frozen(workflow):
+    # Both release verification jobs install today's frontend. The historical
+    # engine is built separately from its own archived Dockerfile.
+    setup = "./.github/actions/setup-locked-uv"
+    lock_steps = _workflow_yaml(ROOT / setup / "action.yml")["runs"]["steps"]
+    jobs = _workflow_yaml(ROOT / ".github/workflows" / f"{workflow}.yml")["jobs"]
     syncs = 0
-    for job in yaml.safe_load(text)["jobs"].values():
-        commands = "\n".join(step.get("run", "") for step in job.get("steps", []))
+    for job in jobs.values():
+        commands = "\n".join(
+            command.get("run", "")
+            for step in job.get("steps", [])
+            for command in (lock_steps if step.get("uses") == setup else [step])
+        )
         for match in re.finditer(r"\buv sync\b(.*)", commands):
             syncs += 1
             assert "--frozen" in match[1].split()

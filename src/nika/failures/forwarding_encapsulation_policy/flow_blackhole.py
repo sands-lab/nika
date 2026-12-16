@@ -14,6 +14,7 @@ from nika.failures.forwarding_encapsulation_policy.switch_internal_corruption im
 from nika.failures.forwarding_encapsulation_policy.switch_internal_corruption_bpf import (
     SwitchEgressClassifier,
 )
+from nika.failures.rca.inventory import kernel_data_interface
 from nika.failures.support.oracle import (
     Check,
     OraclePlaybook,
@@ -120,7 +121,7 @@ print(json.dumps(results))
         steps = [
             shell(
                 web,
-                "ip -4 -o addr show scope global",
+                f"ip -4 -o addr show dev {kernel_data_interface(self.net_env, web)} scope global",
                 f"Read the live address of TCP service host {web}.",
                 save_as="flow_server",
             ),

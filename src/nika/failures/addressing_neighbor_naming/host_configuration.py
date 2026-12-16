@@ -151,7 +151,9 @@ class HostMissingIP(_HostInterfaceIPv4Failure):
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
-        identity = (ctx.net_env.machine_identities or {}).get(inject.get("host_name"))
+        identity = (ctx.net_env.machine_identities or {}).get(
+            inject.get("host_name", "")
+        )
         if identity is not None and "dhcp_client" in identity.capabilities:
             raise ValueError(
                 f"{cls.root_cause_name} on {inject['host_name']}: the next DHCP "
@@ -235,7 +237,7 @@ class HostMissingIP(_HostInterfaceIPv4Failure):
                             lambda o: live_ipv4(o) is None,
                         ),
                         Check(
-                            f"the boot config assigns {intf} a static address",
+                            f"{intf} was provisioned with an address",
                             lambda o: boot_ipv4(o, intf) is not None,
                         ),
                     ),
@@ -691,7 +693,7 @@ class HostIncorrectGateway(HostFailure):
             steps=[
                 shell(
                     host,
-                    f"{running_vs_boot_cmd()}; {DHCP_LEASE_CMD}",
+                    running_vs_boot_cmd(),
                     f"Compare the default route of {host} with its boot config and "
                     "any DHCP lease.",
                     Check(
