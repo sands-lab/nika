@@ -16,7 +16,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_2
+        node: router_core_1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     traffic:
@@ -31,7 +31,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_1
+        node: router_core_2
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     traffic:
@@ -62,7 +62,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_2
+        node: router_core_1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     device_profile: iosxr
@@ -78,7 +78,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_1
+        node: router_core_2
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     device_profile: iosxr
@@ -110,7 +110,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_2
+        node: router_core_1
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     device_profile: routeros
@@ -126,7 +126,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_1
+        node: router_core_2
       fault_type: ospf_duplicate_router_id
   - topo_size: s
     device_profile: routeros
@@ -157,7 +157,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_2
+        node: router_dist_1_2
       fault_type: ospf_duplicate_router_id
   - topo_size: m
     traffic:
@@ -172,7 +172,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_2
+        node: router_dist_1_1
       fault_type: ospf_duplicate_router_id
   - topo_size: m
     traffic:
@@ -187,7 +187,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_1
+        node: router_dist_2_2
       fault_type: ospf_duplicate_router_id
   - topo_size: m
     traffic:
@@ -202,7 +202,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_1
+        node: router_dist_2_1
       fault_type: ospf_duplicate_router_id
   - topo_size: m
     traffic:
@@ -232,7 +232,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_2
+        node: router_dist_1_2
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     traffic:
@@ -247,7 +247,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_2
+        node: router_dist_1_1
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     traffic:
@@ -262,7 +262,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_2
+        node: router_dist_1_1
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     traffic:
@@ -277,7 +277,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_2
+        node: router_dist_1_1
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     traffic:
@@ -292,7 +292,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_1
+        node: router_dist_2_2
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     traffic:
@@ -307,7 +307,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_1
+        node: router_dist_2_1
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     traffic:
@@ -322,7 +322,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_1
+        node: router_dist_2_1
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     traffic:
@@ -337,7 +337,7 @@ failure:
       fault_type: ospf_duplicate_router_id
     - resource:
         kind: node
-        node: router_core_1
+        node: router_dist_2_1
       fault_type: ospf_duplicate_router_id
   - topo_size: l
     traffic:
