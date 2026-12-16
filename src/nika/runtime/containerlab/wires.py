@@ -155,11 +155,13 @@ def join_script(
     wires: list[tuple[str, str]], *, existing: HostTcController | None = None
 ) -> str:
     """Shell that brings each host end up and redirects it to its partner."""
-    directions = [pair for wire in wires for pair in (wire, wire[::-1])]
+    directions: list[tuple[str, str]] = [
+        pair for near, far in wires for pair in ((near, far), (far, near))
+    ]
     if existing is not None:
         # matchall rejects even an identical replacement. Keep live ports
         # (including a fault's down state) and repair only missing directions.
-        missing = []
+        missing: list[tuple[str, str]] = []
         for src, dst in directions:
             current = existing.ingress_redirect(src)
             if current is None:

@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 from nika.net_env.campus_lan.verify import PROBE_HOST
-from nika.problems.base import build_verify_result
+from nika.probes.results import build_verify_result
 from nika.runtime.base import LabRuntime
 
 _NAME = "web0.local"
@@ -87,8 +87,8 @@ def _lease_complete(state: dict[str, Any] | None) -> bool:
     return bool(state and state["address"] and state["gateway"] and state["dns"])
 
 
-def _healthy(problem: Any, params: Any, *, discover: bool) -> tuple[bool, dict]:
-    runtime = problem.runtime
+def _healthy(failure: Any, params: Any, *, discover: bool) -> tuple[bool, dict]:
+    runtime = failure.runtime
     client = _client(params)
     evidence: dict[str, Any] = {"client": client}
     state = _client_state(runtime, client)
@@ -100,7 +100,7 @@ def _healthy(problem: Any, params: Any, *, discover: bool) -> tuple[bool, dict]:
         time.sleep(_RENEWAL_REREAD_SEC)
         state = _client_state(runtime, client)
     evidence["state"] = state
-    if not _lease_complete(state):
+    if state is None or not _lease_complete(state):
         return False, {**evidence, "error": "client_lease_unreadable"}
     evidence["gateway_replies"] = _ping(runtime, client, state["gateway"])
     evidence["dns_server_replies"] = _ping(runtime, client, state["dns"][0])
@@ -127,32 +127,30 @@ def _healthy(problem: Any, params: Any, *, discover: bool) -> tuple[bool, dict]:
             observed = _discover(runtime, client)
         evidence["discover"] = observed
         ok = ok and bool(observed and observed["offer"])
-    problem._audit_dhcp_baseline = evidence
+    failure._audit_dhcp_baseline = evidence
     return ok, evidence
 
 
-def dhcp_client_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    return _healthy(problem, params, discover=False)
+def dhcp_client_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    return _healthy(failure, params, discover=False)
 
 
-def dhcp_offer_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    return _healthy(problem, params, discover=True)
+def dhcp_offer_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    return _healthy(failure, params, discover=True)
 
 
 def _result(
-    problem: Any, verified: bool, details: dict[str, Any]
+    failure: Any, verified: bool, details: dict[str, Any]
 ) -> tuple[bool, dict[str, Any]]:
-    return verified, build_verify_result(
-        fault_type=problem.root_cause_name, verified=verified, details=details
-    )
+    return verified, build_verify_result(failure, verified, details)
 
 
-def _observe(problem: Any, params: Any) -> tuple[dict | None, dict]:
-    base = getattr(problem, "_audit_dhcp_baseline", None) or {}
+def _observe(failure: Any, params: Any) -> tuple[dict | None, dict]:
+    base = getattr(failure, "_audit_dhcp_baseline", None) or {}
     if not base.get("state"):
         return None, {"error": "no_baseline_lease"}
     client = _client(params)
-    state = _client_state(problem.runtime, client)
+    state = _client_state(failure.runtime, client)
     # Campus leases last 30 s, so dhclient renews every ~15 s and briefly
     # removes the route while it reapplies the lease. Re-read before trusting
     # a missing route; a client that really lost its lease stays without one.
@@ -160,18 +158,18 @@ def _observe(problem: Any, params: Any) -> tuple[dict | None, dict]:
         if state is None or state["gateway"] is not None:
             break
         time.sleep(_RENEWAL_REREAD_SEC)
-        state = _client_state(problem.runtime, client)
+        state = _client_state(failure.runtime, client)
     if state is None:
         return None, {"error": "client_lease_unreadable", "client": client}
     return base, {"client": client, "baseline_state": base["state"], "state": state}
 
 
-def dhcp_spoofed_gateway(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def dhcp_spoofed_gateway(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The client routes via the leased gateway and loses off-subnet hosts."""
-    base, details = _observe(problem, params)
+    base, details = _observe(failure, params)
     if base is None:
         return False, details
-    runtime, client = problem.runtime, details["client"]
+    runtime, client = failure.runtime, details["client"]
     remote = _ping(runtime, client, base["state"]["dns"][0])
     control = _ping(runtime, client, base["state"]["gateway"])
     if remote is None or control is None:
@@ -180,7 +178,7 @@ def dhcp_spoofed_gateway(problem: Any, params: Any) -> tuple[bool, dict[str, Any
     changed = gateway is not None and gateway != base["state"]["gateway"]
     control_ok = control > 0
     return _result(
-        problem,
+        failure,
         changed and remote == 0 and control_ok,
         {
             **details,
@@ -192,12 +190,12 @@ def dhcp_spoofed_gateway(problem: Any, params: Any) -> tuple[bool, dict[str, Any
     )
 
 
-def dhcp_spoofed_dns(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def dhcp_spoofed_dns(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The client queries the leased resolver and names stop resolving."""
-    base, details = _observe(problem, params)
+    base, details = _observe(failure, params)
     if base is None:
         return False, details
-    runtime, client = problem.runtime, details["client"]
+    runtime, client = failure.runtime, details["client"]
     resolved = _resolve(runtime, client)
     control = _resolve(runtime, client, base["state"]["dns"][0])
     if resolved is None or control is None:
@@ -205,7 +203,7 @@ def dhcp_spoofed_dns(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     changed = details["state"]["dns"] != base["state"]["dns"]
     control_ok = bool(base["resolved"]) and control == base["resolved"]
     return _result(
-        problem,
+        failure,
         changed and not resolved and control_ok,
         {
             **details,
@@ -217,29 +215,29 @@ def dhcp_spoofed_dns(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     )
 
 
-def dhcp_spoofed_subnet(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def dhcp_spoofed_subnet(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The leased prefix no longer covers the gateway, so it is unreachable."""
-    base, details = _observe(problem, params)
+    base, details = _observe(failure, params)
     if base is None:
         return False, details
-    gateway = _ping(problem.runtime, details["client"], base["state"]["gateway"])
+    gateway = _ping(failure.runtime, details["client"], base["state"]["gateway"])
     if gateway is None:
         return False, {**details, "error": "ping_unparsed"}
     address = details["state"]["address"]
     changed = address is not None and address != base["state"]["address"]
     return _result(
-        problem,
+        failure,
         changed and gateway == 0,
         {**details, "address_changed": changed, "gateway_replies": gateway},
     )
 
 
-def _no_offer(problem: Any, params: Any, details: dict) -> tuple[bool, dict]:
-    relay_ip = (problem._audit_dhcp_baseline.get("discover") or {}).get("offer_from")
+def _no_offer(failure: Any, params: Any, details: dict) -> tuple[bool, dict]:
+    relay_ip = (failure._audit_dhcp_baseline.get("discover") or {}).get("offer_from")
     if not relay_ip:
         return False, {**details, "error": "no_baseline_offer"}
-    discover = _discover(problem.runtime, details["client"])
-    relay = _ping(problem.runtime, params.host_name, relay_ip)
+    discover = _discover(failure.runtime, details["client"])
+    relay = _ping(failure.runtime, params.host_name, relay_ip)
     if discover is None or relay is None:
         return False, {**details, "error": "discover_or_ping_unparsed"}
     control_ok = relay > 0
@@ -251,20 +249,20 @@ def _no_offer(problem: Any, params: Any, details: dict) -> tuple[bool, dict]:
     }
 
 
-def dhcp_unleased(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def dhcp_unleased(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The client segment gets no offer, holds no address and loses its gateway."""
-    base, details = _observe(problem, params)
+    base, details = _observe(failure, params)
     if base is None:
         return False, details
-    no_offer, details = _no_offer(problem, params, details)
+    no_offer, details = _no_offer(failure, params, details)
     if "error" in details:
         return False, details
-    gateway = _ping(problem.runtime, details["client"], base["state"]["gateway"])
+    gateway = _ping(failure.runtime, details["client"], base["state"]["gateway"])
     if gateway is None:
         return False, {**details, "error": "ping_unparsed"}
     unleased = details["state"]["address"] is None
     return _result(
-        problem,
+        failure,
         no_offer and unleased and gateway == 0,
         {**details, "unleased": unleased, "gateway_replies": gateway},
     )

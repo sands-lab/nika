@@ -4,40 +4,40 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from nika.benchmark_engine import use_engine
+from nika.benchmark_engine.client import EngineClient
 from nika.benchmark_engine.engine import BenchmarkEngine
 from nika.benchmark_engine.protocol import FaultCheck, TrialHandle
 from nika.evaluator.validity import detect_trial_validity
-from nika.validation import presence
-from nika.validation.presence import (
+from nika.execution import presence
+from nika.execution.presence import (
     PresenceWatch,
-    bind_injected_problem,
-    clear_injected_problem,
+    bind_injected_failure,
+    clear_injected_failure,
     record_injection_verify,
 )
 
 pytestmark = pytest.mark.unit
 
 
-class _ArtifactFault:
-    def __init__(self, *, present: bool = True, asn: int | None = 65000) -> None:
-        self.root_cause_name = "bgp_asn_misconfig"
-        self._wrong_asn = asn
-        self.present = present
-        self.calls: list[object] = []
-
-    def recheck_artifact(self, params: object = None) -> dict:
-        self.calls.append(params)
-        ok = self.present and self._wrong_asn == 65000
-        return {
-            "present": ok,
-            "fault": self.root_cause_name,
-            "scope": "artifact",
-            "evidence": {"wrong_asn": self._wrong_asn},
-            "error": None if ok else "fault artifact absent",
-        }
+@pytest.fixture
+def injected(monkeypatch):
+    """Bind two independent sessions and skip the retry delay on failed reads."""
+    monkeypatch.setattr(presence, "time", Mock())
+    fault = Mock(root_cause_name="bgp_asn_misconfig", dynamic_artifact=False)
+    other = Mock(root_cause_name="bgp_asn_misconfig")
+    bind_injected_failure("s-local", fault, {"host": "r1"})
+    bind_injected_failure("s-other", other, None)
+    try:
+        yield fault
+        other.recheck_artifact.assert_not_called()
+    finally:
+        clear_injected_failure("s-local")
+        clear_injected_failure("s-other")
 
 
 def _engine_watch(
@@ -62,41 +62,40 @@ def logged(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     return checks
 
 
-def test_fast_agent_records_one_final_read(tmp_path: Path, logged: list[dict]) -> None:
-    fault = _ArtifactFault()
-    bind_injected_problem("s-fast", fault, {"host": "r1"})
+def test_fast_agent_reads_only_the_injected_instance_before_cleanup(
+    tmp_path, logged, injected
+):
+    injected.recheck_artifact.return_value = {
+        "present": True,
+        "evidence": {"wrong_asn": 65000},
+    }
     record_injection_verify(
         fault="bgp_asn_misconfig",
         verify_result={"verified": True, "details": {"running_asn": 65000}},
     )
-    (tmp_path / "ground_truth.json").write_text(
-        json.dumps({"is_anomaly": True}), encoding="utf-8"
-    )
-    watch = _engine_watch("s-fast", tmp_path)
+    (tmp_path / "ground_truth.json").write_text('{"is_anomaly":true}')
+    watch = _engine_watch("s-local", tmp_path)
     watch.start()
     watch.finish()
-    clear_injected_problem("s-fast")
-    assert [item["phase"] for item in logged] == [
-        "post_inject",
-        "before_cleanup",
-    ]
-    assert all(item["result"] == "present" for item in logged[1:])
-    assert len(fault.calls) == 1
+    assert [item["phase"] for item in logged] == ["post_inject", "before_cleanup"]
     assert logged[0]["check"] == "verify_fault"
+    assert logged[-1]["result"] == "present"
+    assert logged[-1]["evidence"]["wrong_asn"] == 65000
+    injected.recheck_artifact.assert_called_once_with({"host": "r1"})
 
 
-def test_absent_artifact_is_only_logged(tmp_path: Path, logged: list[dict]) -> None:
-    fault = _ArtifactFault(present=False)
-    bind_injected_problem("s-absent", fault, None)
-    (tmp_path / "ground_truth.json").write_text(
-        json.dumps({"is_anomaly": True}), encoding="utf-8"
-    )
-    watch = _engine_watch("s-absent", tmp_path)
+def test_absent_artifact_is_only_logged(tmp_path, logged, injected):
+    injected.recheck_artifact.return_value = {
+        "present": False,
+        "error": "fault artifact absent",
+    }
+    (tmp_path / "ground_truth.json").write_text('{"is_anomaly":true}')
+    watch = _engine_watch("s-local", tmp_path)
     watch.start()
     assert watch.finish() is None
-    clear_injected_problem("s-absent")
+    assert injected.recheck_artifact.call_count == 2
     assert [item["result"] for item in logged] == ["absent"]
-    assert all(item["error"] == "fault artifact absent" for item in logged)
+    assert logged[0]["error"] == "fault artifact absent"
 
 
 def test_remote_artifact_is_checked_during_and_before_cleanup(
@@ -135,8 +134,7 @@ def test_remote_artifact_is_checked_during_and_before_cleanup(
 @pytest.mark.parametrize(
     ("result", "phases", "details"),
     [
-        # Release 0.1.0 answers every fault_check with an error.
-        ("error", [], {"fault_presence": "unverified"}),
+        ("error", ["during_agent", "before_cleanup"], {"fault_presence": "unverified"}),
         (
             "absent",
             ["during_agent", "before_cleanup"],
@@ -144,7 +142,7 @@ def test_remote_artifact_is_checked_during_and_before_cleanup(
         ),
     ],
 )
-def test_frontend_fallback_logs_no_error_reads(
+def test_engine_fault_checks_preserve_unverified_and_absent_reads(
     tmp_path: Path,
     logged: list[dict],
     monkeypatch: pytest.MonkeyPatch,
@@ -152,15 +150,23 @@ def test_frontend_fallback_logs_no_error_reads(
     phases: list[str],
     details: dict,
 ) -> None:
-    monkeypatch.setattr(
-        presence,
-        "_engine_fault_check",
-        lambda _session_id, _session_dir: FaultCheck(result=result, fault="link_down"),
+    engine = EngineClient("http://test", token="test")
+    calls = []
+
+    def read_fault(handle):
+        calls.append(handle)
+        return FaultCheck(result=result, fault="link_down")
+
+    monkeypatch.setattr(engine, "fault_check", read_fault)
+    with use_engine(engine):
+        watch = PresenceWatch("s-remote-engine", tmp_path, delay_sec=0)
+        watch.start()
+        watch._thread.join(timeout=5)
+        watch.finish()
+    assert (
+        calls
+        == [TrialHandle(session_id="s-remote-engine", trial_dir=str(tmp_path))] * 2
     )
-    watch = PresenceWatch("s-legacy", tmp_path, delay_sec=0)
-    watch.start()
-    watch._thread.join(timeout=5)
-    watch.finish()
     assert [item["phase"] for item in logged] == phases
 
     (tmp_path / "ground_truth.json").write_text(json.dumps({"is_anomaly": True}))
@@ -215,50 +221,129 @@ def test_stop_trial_reads_presence_before_recovery(
     assert order == expected
 
 
-def test_recheck_uses_the_injected_instance() -> None:
-    injected = _ArtifactFault(asn=65000)
-    other = _ArtifactFault(asn=None)
-    bind_injected_problem("s-instance", injected, {"host": "r1"})
-    raw_calls_before = len(other.calls)
-    from nika.validation.presence import recheck_bound_artifact
-
-    result = recheck_bound_artifact("s-instance")
-    clear_injected_problem("s-instance")
+def test_recheck_retries_once_on_exception(injected):
+    injected.recheck_artifact.side_effect = [
+        RuntimeError("Timed out running `ip -j route` on r1"),
+        {"present": True, "evidence": {"wrong_asn": 65000}},
+    ]
+    result = presence.recheck_bound_artifact("s-local")
     assert result["present"] is True
     assert result["evidence"]["wrong_asn"] == 65000
-    assert other.calls == [] or len(other.calls) == raw_calls_before
-    assert injected.calls
-
-
-def test_recheck_retries_once_on_exception(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(presence.time, "sleep", lambda _sec: None)
-
-    class _TimeoutThenPresent:
-        root_cause_name = "arp_cache_poisoning"
-
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def recheck_artifact(self, params: object = None) -> dict:
-            self.calls += 1
-            if self.calls == 1:
-                raise RuntimeError("Timed out running `ip -j route` on client_10_1")
-            return {
-                "present": True,
-                "fault": self.root_cause_name,
-                "scope": "artifact",
-                "evidence": {},
-                "error": None,
-            }
-
-    fault = _TimeoutThenPresent()
-    bind_injected_problem("s-timeout", fault, {"host_name": "client_10_1"})
-    from nika.validation.presence import recheck_bound_artifact
-
-    result = recheck_bound_artifact("s-timeout")
-    clear_injected_problem("s-timeout")
-    assert result["present"] is True
-    assert fault.calls == 2
+    assert injected.recheck_artifact.call_count == 2
     assert result["error"] is None
+
+
+def test_presence_finish_bounds_blocked_during_check_and_suppresses_late_publish(
+    tmp_path: Path, logged: list[dict]
+) -> None:
+    """P1.15c: blocked during_agent check times out finish() as error and never publishes late."""
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked_check() -> FaultCheck:
+        entered.set()
+        release.wait(timeout=5.0)
+        return FaultCheck(result="present", fault="link_down")
+
+    watch = PresenceWatch("s-blocked", tmp_path, delay_sec=0.0, check=blocked_check)
+    watch.start()
+    assert entered.wait(timeout=2.0)
+
+    watch.finish(timeout_sec=0.1)
+    assert len(logged) == 1
+    assert logged[0]["phase"] == "before_cleanup"
+    assert logged[0]["result"] == "error"
+    assert "Timed out" in str(logged[0]["error"])
+
+    # Unblocking the wedged during_agent thread must NOT publish late evidence.
+    release.set()
+    assert watch._thread is not None
+    watch._thread.join(timeout=2.0)
+    assert len(logged) == 1
+
+
+def test_presence_cancel_and_replacement_suppress_late_publication(
+    tmp_path: Path, logged: list[dict]
+) -> None:
+    """P1.15c: cancel() or replacement run.json suppresses late publication."""
+    import threading
+
+    # 1. Cancel while check is in flight suppresses publication.
+    entered = threading.Event()
+    release = threading.Event()
+
+    def in_flight_check() -> FaultCheck:
+        entered.set()
+        release.wait(timeout=5.0)
+        return FaultCheck(result="present", fault="link_down")
+
+    watch = PresenceWatch("s-cancel", tmp_path, delay_sec=0.0, check=in_flight_check)
+    watch.start()
+    assert entered.wait(timeout=2.0)
+    watch.cancel()
+    release.set()
+    assert watch._thread is not None
+    watch._thread.join(timeout=2.0)
+    assert logged == []
+
+    # 2. Replacing run.json before check finishes prevents writing to the new attempt.
+    run_path = tmp_path / "run.json"
+    run_path.write_text(
+        json.dumps(
+            {
+                "session_id": "s-slot",
+                "agent_session_id": "agent-old",
+                "created_at": "2026-01-01T00:00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    entered2 = threading.Event()
+    release2 = threading.Event()
+
+    def slow_check() -> FaultCheck:
+        entered2.set()
+        release2.wait(timeout=5.0)
+        return FaultCheck(result="present", fault="link_down")
+
+    watch2 = PresenceWatch("s-slot", tmp_path, delay_sec=0.0, check=slow_check)
+    watch2.start()
+    assert entered2.wait(timeout=2.0)
+    run_path.write_text(
+        json.dumps(
+            {
+                "session_id": "s-slot",
+                "agent_session_id": "agent-new",
+                "created_at": "2026-01-01T00:05:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    release2.set()
+    assert watch2._thread is not None
+    watch2._thread.join(timeout=2.0)
+    assert logged == []
+
+
+def test_presence_finish_bounds_blocked_before_cleanup_check(
+    tmp_path: Path, logged: list[dict]
+) -> None:
+    """P1.15c: a blocked before_cleanup check times out cleanly as error."""
+    import threading
+
+    release = threading.Event()
+
+    def stuck_final() -> FaultCheck:
+        release.wait(timeout=5.0)
+        return FaultCheck(result="present", fault="link_down")
+
+    watch = PresenceWatch("s-stuck-final", tmp_path, delay_sec=30.0, check=stuck_final)
+    watch.start()
+    watch.finish(timeout_sec=0.1)
+    release.set()
+    assert len(logged) == 1
+    assert logged[0]["phase"] == "before_cleanup"
+    assert logged[0]["result"] == "error"
+    assert "Timed out" in str(logged[0]["error"])

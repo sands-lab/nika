@@ -19,7 +19,7 @@ def _parse_ts(value: str | None) -> datetime | None:
         ts = datetime.fromisoformat(text)
     except ValueError:
         return None
-    # Normalize so mixed naive (legacy) and aware (UTC writers) logs can sort.
+    # Normalize so mixed naive and aware (UTC writers) logs can sort.
     if ts.tzinfo is None:
         return ts.replace(tzinfo=UTC)
     return ts.astimezone(UTC)
@@ -31,20 +31,13 @@ def merge_timelines(
 ) -> list[CanonicalTraceEvent]:
     """Stable time-ordered merge; undated events keep relative source order at end."""
 
-    dated: list[tuple[datetime, int, int, CanonicalTraceEvent]] = []
-    undated: list[CanonicalTraceEvent] = []
+    # Stable sort preserves source order, with NIKA first on ties. The tuple
+    # keeps undated rows last even for the largest representable timestamp.
+    def time_key(event: CanonicalTraceEvent) -> tuple[bool, datetime | None]:
+        stamp = _parse_ts(event.timestamp)
+        return stamp is None, stamp
 
-    for source_rank, events in ((0, nika_events), (1, agent_events)):
-        for idx, event in enumerate(events):
-            ts = _parse_ts(event.timestamp)
-            if ts is None:
-                undated.append(event)
-            else:
-                # Prefer NIKA before agent on exact timestamp ties (injection before tool).
-                dated.append((ts, source_rank, idx, event))
-
-    dated.sort(key=lambda item: (item[0], item[1], item[2]))
-    return [item[3] for item in dated] + undated
+    return sorted([*nika_events, *agent_events], key=time_key)
 
 
 def build_session_timeline(

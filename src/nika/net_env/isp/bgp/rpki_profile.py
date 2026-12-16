@@ -7,7 +7,7 @@ capability (``bgp_mode=ebgp`` + ``rpki=true``).
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import replace
 from ipaddress import IPv4Network
 from typing import Any
@@ -15,11 +15,14 @@ from typing import Any
 from nika.net_env.isp.bgp.config import EBGP_BASE_ASN
 from nika.net_env.isp.bgp.errors import BgpConfigError
 from nika.net_env.isp.bgp.plan import (
-    as_reachable,
     BgpNodePlan,
     BgpOriginatedPrefix,
     BgpPlan,
     BgpSession,
+    _build_plan,
+    _ebgp_topology,
+    _index_routes,
+    as_reachable,
 )
 
 PROFILE_NAME = "isp_rpki"
@@ -72,26 +75,18 @@ def apply_rpki_profile(plan: BgpPlan) -> BgpPlan:
             topology=plan.topology_name,
         )
 
-    members: dict[int, list[str]] = defaultdict(list)
-    for device, asn in asn_of.items():
-        members[asn].append(device)
-    for asn in members:
-        members[asn].sort()
+    members, ebgp_by_local, as_adj = _ebgp_topology(plan, asn_of)
 
-    ebgp_by_local: dict[str, list[BgpSession]] = defaultdict(list)
-    as_adj: dict[int, set[int]] = defaultdict(set)
-    for sess in plan.sessions:
-        if sess.session_type != "ebgp":
-            continue
-        ebgp_by_local[sess.local_device].append(sess)
-        as_adj[sess.local_asn].add(sess.remote_asn)
-
-    leaker_device = _pick_leaker(members[LEAKER_ASN], ebgp_by_local)
-    rov_observer = _pick_rov_observer(
-        members[ROV_OBSERVER_ASN], ebgp_by_local, LEAKER_ASN
+    leaker_device = _pick_border(members[LEAKER_ASN], ebgp_by_local)
+    rov_observer = _pick_border(
+        members[ROV_OBSERVER_ASN],
+        ebgp_by_local,
+        prefer=lambda peer: peer.remote_asn == LEAKER_ASN,
     )
-    non_rov_observer = _pick_non_rov_observer(
-        members[LEGITIMATE_ORIGIN_ASN], ebgp_by_local, leaker_device
+    non_rov_observer = _pick_border(
+        members[LEGITIMATE_ORIGIN_ASN],
+        ebgp_by_local,
+        prefer=lambda peer: peer.remote_device == leaker_device,
     )
     origin_device = _pick_origin(
         plan.originated, members[LEGITIMATE_ORIGIN_ASN], avoid=non_rov_observer
@@ -104,8 +99,6 @@ def apply_rpki_profile(plan: BgpPlan) -> BgpPlan:
         non_rov_observer=non_rov_observer,
         asn_of=asn_of,
     )
-
-    sessions = list(plan.sessions)
 
     def content(device: str) -> list[BgpOriginatedPrefix]:
         return [
@@ -120,16 +113,11 @@ def apply_rpki_profile(plan: BgpPlan) -> BgpPlan:
     originated = tuple(plan.originated) + tuple(content(origin_device))
     internal = content(leaker_device)
 
-    by_dev_sessions: dict[str, list[BgpSession]] = {
-        n.device_name: [] for n in plan.nodes
-    }
-    for sess in sessions:
-        by_dev_sessions[sess.local_device].append(sess)
-    by_dev_orig: dict[str, list[BgpOriginatedPrefix]] = {
-        n.device_name: [] for n in plan.nodes
-    }
-    for pref in (*originated, *internal):
-        by_dev_orig[pref.device].append(pref)
+    by_dev_sessions, by_dev_orig = _index_routes(
+        [node.device_name for node in plan.nodes],
+        plan.sessions,
+        (*originated, *internal),
+    )
 
     nodes: list[BgpNodePlan] = []
     for node in plan.nodes:
@@ -160,79 +148,37 @@ def apply_rpki_profile(plan: BgpPlan) -> BgpPlan:
             )
         )
 
-    sessions_t = tuple(sessions)
-    from nika.net_env.isp.bgp.plan import _inventory
-
-    refreshed = _inventory(
+    return _build_plan(
         mode="ebgp",
         topology_name=plan.topology_name,
         nodes=nodes,
-        sessions=sessions_t,
+        sessions=plan.sessions,
         originated=originated,
         expect_reachable=plan.expect_reachable,
         deny_prefixes=plan.deny_prefixes,
-    )
-    refreshed.update(
-        _profile_inventory(
+        profile=_profile_inventory(
             nodes,
             leaker_device=leaker_device,
             origin_device=origin_device,
             rov_observer=rov_observer,
             non_rov_observer=non_rov_observer,
-        )
-    )
-
-    return BgpPlan(
-        mode="ebgp",
-        topology_name=plan.topology_name,
-        nodes=tuple(nodes),
-        sessions=sessions_t,
-        originated=originated,
-        expect_reachable=plan.expect_reachable,
-        deny_prefixes=plan.deny_prefixes,
-        inventory=refreshed,
+        ),
     )
 
 
-def _pick_leaker(members: list[str], ebgp_by_local: dict[str, list[BgpSession]]) -> str:
-    borders = [d for d in members if ebgp_by_local.get(d)]
-    pool = borders if borders else members
-    return sorted(pool)[0]
-
-
-def _pick_rov_observer(
+def _pick_border(
     members: list[str],
     ebgp_by_local: dict[str, list[BgpSession]],
-    leaker_asn: int,
+    *,
+    prefer: Callable[[BgpSession], bool] | None = None,
 ) -> str:
-    peer_leaker = [
-        d
-        for d in members
-        if any(s.remote_asn == leaker_asn for s in ebgp_by_local.get(d, []))
-    ]
-    if peer_leaker:
-        return sorted(peer_leaker)[0]
+    """Prefer a direct peer, then any border, then any member in device order."""
     borders = [d for d in members if ebgp_by_local.get(d)]
-    pool = borders if borders else members
-    return sorted(pool)[0]
-
-
-def _pick_non_rov_observer(
-    members: list[str],
-    ebgp_by_local: dict[str, list[BgpSession]],
-    leaker_device: str,
-) -> str:
-    """A router peering the leaker itself, so it receives the leaked routes."""
-    peer_leaker = [
-        d
-        for d in members
-        if any(s.remote_device == leaker_device for s in ebgp_by_local.get(d, []))
-    ]
-    if peer_leaker:
-        return sorted(peer_leaker)[0]
-    borders = [d for d in members if ebgp_by_local.get(d)]
-    pool = borders if borders else members
-    return sorted(pool)[0]
+    if prefer is not None:
+        for device in borders:
+            if any(prefer(peer) for peer in ebgp_by_local[device]):
+                return device
+    return (borders or members)[0]
 
 
 def _pick_origin(

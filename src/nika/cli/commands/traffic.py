@@ -9,13 +9,13 @@ from typing import Any, Literal
 
 import typer
 
-from nika.traffic.od_flows import ODFLowGenerator
-from nika.traffic.web_access import WebBrowsingTrafficGenerator
+from nika.net_env.isp.identity import ISP_NET_ENV_PARAM_KEYS
 from nika.net_env.net_env_pool import get_net_env_instance, scenario_requires_topo_size
 from nika.runtime.factory import runtime_for_net_env
+from nika.traffic.od_flows import ODFLowGenerator
+from nika.traffic.web_access import WebBrowsingTrafficGenerator
 from nika.utils.session_resolve import resolve_running_session_id
 from nika.utils.session_store import SessionStore
-from nika.net_env.isp.identity import ISP_NET_ENV_PARAM_KEYS
 
 traffic_app = typer.Typer(help="Generate traffic in the Kathará lab.")
 
@@ -323,12 +323,12 @@ def traffic_run(
         runtime_lab_name = lab or _active_runtime_lab_name(scenario, session_id)
         if runtime_lab_name:
             kwargs["lab_name"] = runtime_lab_name
+        net_env = get_net_env_instance(scenario, **kwargs)
         gen = WebBrowsingTrafficGenerator(
-            scenario_name=scenario,
+            net_env,
             request_delay_range=(request_delay_min, request_delay_max),
             pages_per_session_range=(pages_min, pages_max),
             loop_forever=not no_loop,
-            **kwargs,
         )
         asyncio.run(gen.generate_traffic())
         return
@@ -424,13 +424,13 @@ def _run_matrix_replay(
     server_args: str,
     client_args: str,
 ) -> None:
-    from nika.traffic.sndlib_replay import SndlibTrafficReplayer
-    from nika.net_env.isp.traffic import resolve_traffic_series
-    from nika.net_env.isp.traffic.models import DEFAULT_TRAFFIC_SCALE
     from nika.net_env.isp.identity import (
         is_isp_scenario,
         isp_topo_from_scenario,
     )
+    from nika.net_env.isp.traffic import resolve_traffic_series
+    from nika.net_env.isp.traffic.models import DEFAULT_TRAFFIC_SCALE
+    from nika.traffic.sndlib_replay import SndlibTrafficReplayer
 
     if not is_isp_scenario(scenario):
         raise typer.BadParameter(

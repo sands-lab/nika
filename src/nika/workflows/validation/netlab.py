@@ -95,7 +95,7 @@ def _bind_routeros_runtime(controls, configs):
     return tuple(bound)
 
 
-def check_netlab_scope(spec, env):
+def check_netlab_scope(env):
     """Check the same supported construction scope in preparation and execution."""
     from nika.net_env.isp.igp.plan import IspPlan
     from nika.net_env.isp.netlab import netlab_topology
@@ -166,7 +166,7 @@ def retained_capabilities(spec, env) -> list[dict[str, str]]:
     return [{"capability": c, "reason": r} for c, r in retained]
 
 
-def generate_configs(spec, env, parameters, directory, changes=()):
+def generate_configs(env, parameters, directory, changes=()):
     """Compile the declared routing capabilities through one upstream runner.
 
     ``changes`` are design changes of a negative control, rendered into the

@@ -5,9 +5,10 @@ from contextlib import contextmanager
 
 import pytest
 import typer
+import yaml
 
-from nika.workflows.benchmark import release
-from nika.workflows.benchmark.admission_receipt import (
+from nika.release import catalog, freeze, splits
+from nika.release.admission_receipt import (
     AdmissionReceipt,
     CaseVerdict,
     case_id,
@@ -26,10 +27,10 @@ COMMIT = "a" * 40
 IMAGES = {"nika/router:test": "sha256:" + "1" * 64}
 A = {
     "scenario": "campus_lan",
-    "problem": "mac_address_conflict",
+    "failure": "mac_address_conflict",
     "inject": {"host_name": "h1"},
 }
-B = {**A, "problem": "host_ip_conflict"}
+B = {**A, "failure": "host_ip_conflict"}
 
 
 @pytest.mark.parametrize("flagged,expected", [(0, "no_evidence"), (1, "fail")])
@@ -56,7 +57,7 @@ def receipt(*rows):
             case_id(row): CaseVerdict(
                 verdict="pass",
                 stages=dict.fromkeys(
-                    required_stages(row["problem"] == "healthy")
+                    required_stages(row["failure"] == "healthy")
                     | {"config", "static_fault", "static_healthy", "deployed_effect"},
                     "pass",
                 ),
@@ -107,14 +108,65 @@ def test_freeze_contract_rejects_incomplete_evidence(change):
         validate_receipt(record, [A, B], state, IMAGES)
 
 
+def test_frozen_splits_are_independent_of_candidate_files(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import docker
+
+    from nika.workflows.benchmark.migrate import materialize_cases
+
+    source = tmp_path / "candidate"
+    source.mkdir()
+    dev, test = materialize_cases(
+        [
+            {
+                "scenario": "dc_clos",
+                "topo_size": size,
+                "failure": "link_down",
+                "inject": {"host_name": "client_1_1", "intf_name": "eth0"},
+            }
+            for size in ("s", "m")
+        ]
+    )
+    from nika.task import task_definition
+
+    dev, test = task_definition(dev), task_definition(test)
+    (source / "tasks").mkdir()
+    (source / "tasks" / "task.yaml").write_text(yaml.safe_dump(dev))
+    (source / "dev.yaml").write_text("seed: 42\ncases: [tasks/task.yaml]\n")
+    inline = "# Authored split\n" + yaml.safe_dump({"cases": [test]})
+    (source / "test.yaml").write_text(inline)
+    rows = matrix.admission_plan(cases_file=[source / "dev.yaml", source / "test.yaml"])
+    (source / "admission.json").write_text(receipt(*rows).model_dump_json())
+    # The two-task fixture exercises storage and receipt validation in isolation.
+    monkeypatch.setattr(catalog, "_validate_release_splits", lambda *a, **k: None)
+    monkeypatch.setattr(catalog, "read_git_commit", lambda: (COMMIT, False))
+    monkeypatch.setattr(catalog, "collect_images_for_cases", lambda _: list(IMAGES))
+    client = Mock()
+    client.images.get.return_value.id = next(iter(IMAGES.values()))
+    monkeypatch.setattr(docker, "from_env", lambda: client)
+
+    target = tmp_path / "frozen"
+    freeze.freeze_split_release(version="9.9.9", source_dir=source, out_dir=target)
+    source.rename(tmp_path / "moved")
+    assert yaml.safe_load((target / "dev.yaml").read_text()) == {
+        "seed": 42,
+        "cases": [dev],
+    }
+    assert (target / "test.yaml").read_text() == inline
+    for split, expected in zip(("dev", "test"), rows, strict=True):
+        frozen = catalog.load_release_from_dir(target, split=split)
+        assert case_id(frozen.cases[0]) == case_id(expected)
+
+
 def test_freeze_requires_receipt_before_creating_destination(tmp_path, monkeypatch):
     for split in ("dev", "test"):
         (tmp_path / f"{split}.yaml").write_text("cases: []")
-    monkeypatch.setattr(release, "load_benchmark_yaml", lambda *a, **k: [A])
-    monkeypatch.setattr(release, "_validate_release_splits", lambda *a, **k: None)
+    monkeypatch.setattr(freeze, "load_benchmark_yaml", lambda *a, **k: [A])
+    monkeypatch.setattr(catalog, "_validate_release_splits", lambda *a, **k: None)
     destination = tmp_path / "frozen"
-    with pytest.raises(release.ReleaseError, match="admission.json"):
-        release.freeze_split_release(
+    with pytest.raises(catalog.ReleaseError, match="admission.json"):
+        freeze.freeze_split_release(
             version="candidate", source_dir=tmp_path, out_dir=destination
         )
     assert not destination.exists()
@@ -133,11 +185,11 @@ def test_reference_diagnosis_runs_on_other_fault(
 ):
     def run(sid, planned):
         assert sid == "lab-B"
-        assert planned == {A["problem"]: A["inject"]}
+        assert planned == {A["failure"]: A["inject"]}
         return None, {
             "faults": [
                 {
-                    "fault_type": A["problem"],
+                    "fault_type": A["failure"],
                     "confirmed": confirmed,
                     "steps": [
                         {
@@ -160,14 +212,14 @@ def test_standalone_deploys_missing_neighbors_after_primary_closes(monkeypatch):
 
     @contextmanager
     def deploy(row):
-        calls.append(("open", row["problem"]))
+        calls.append(("open", row["failure"]))
         yield "lab-A"
-        calls.append(("closed", row["problem"]))
+        calls.append(("closed", row["failure"]))
 
     def fallback(source, target):
         assert (source, target) == (A, B)
-        assert calls[-1] == ("closed", A["problem"])
-        calls.append(("control", target["problem"]))
+        assert calls[-1] == ("closed", A["failure"])
+        calls.append(("control", target["failure"]))
         return StageResult(stage="neighbor_oracle", status="fail")
 
     monkeypatch.setattr(live, "deployed", deploy)
@@ -179,7 +231,7 @@ def test_standalone_deploys_missing_neighbors_after_primary_closes(monkeypatch):
     monkeypatch.setattr(live, "neighbor_rows", lambda *a: ([B], {}))
     monkeypatch.setattr(live, "fallback_check", fallback)
     case_result = live.check_case(A)
-    assert calls[-1] == ("control", B["problem"])
+    assert calls[-1] == ("control", B["failure"])
     assert case_result.admission() == "fail"
 
 
@@ -231,14 +283,14 @@ def test_batch_neighbors_share_only_overlapping_targets(target, shared):
     source = {
         "scenario": "campus_lan",
         "topo_size": "s",
-        "problem": "ospf_hello_interval_mismatch",
+        "failure": "ospf_hello_interval_mismatch",
         "inject": {"host_name": "router_core_1", "intf_name": "eth2"},
     }
-    neighbor = {**source, "problem": "ospf_network_type_mismatch", "inject": target}
+    neighbor = {**source, "failure": "ospf_network_type_mismatch", "inject": target}
     matrix.share_neighbors([source, neighbor])
     if shared:
         assert source["_shared"] == {
-            neighbor["problem"]: [identity_from_row(neighbor).key()]
+            neighbor["failure"]: [identity_from_row(neighbor).key()]
         }
         assert [identity_from_row(row) for row in neighbor["_reverse"]] == [
             identity_from_row(source)
@@ -252,12 +304,12 @@ def test_batch_deploys_an_aimed_neighbor_for_a_different_target(monkeypatch):
     source = {
         "scenario": "campus_lan",
         "topo_size": "s",
-        "problem": "ospf_hello_interval_mismatch",
+        "failure": "ospf_hello_interval_mismatch",
         "inject": {"host_name": "router_core_1", "intf_name": "eth2"},
     }
     neighbor = {
         **source,
-        "problem": "ospf_network_type_mismatch",
+        "failure": "ospf_network_type_mismatch",
         "inject": {"host_name": "router_core_1", "intf_name": "eth0"},
     }
     matrix.share_neighbors([source, neighbor])
@@ -269,7 +321,7 @@ def test_batch_deploys_an_aimed_neighbor_for_a_different_target(monkeypatch):
 
     def fallback(row, target):
         assert row is source
-        observed[target["problem"]] = target["inject"]
+        observed[target["failure"]] = target["inject"]
         return StageResult(stage="neighbor_oracle", status="pass")
 
     monkeypatch.setattr(live, "deployed", deploy)
@@ -280,7 +332,7 @@ def test_batch_deploys_an_aimed_neighbor_for_a_different_target(monkeypatch):
     )
     monkeypatch.setattr(live, "fallback_check", fallback)
     live.check_case(source, shared=source["_shared"])
-    aimed = observed[neighbor["problem"]]
+    aimed = observed[neighbor["failure"]]
     assert {key: aimed[key] for key in source["inject"]} == source["inject"]
 
 
@@ -305,64 +357,27 @@ def test_static_exception_fails_admission(tmp_path, monkeypatch, stage):
     assert message in result["reasons"][stage]
 
 
-def test_freeze_writes_referenced_task_files_inline(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    import docker
-    import yaml
-
-    source = tmp_path / "candidate"
-    (source / "tasks").mkdir(parents=True)
-    for split, row in (("dev", A), ("test", B)):
-        (source / "tasks" / f"{split}.yaml").write_text(yaml.safe_dump(row))
-        (source / f"{split}.yaml").write_text(
-            yaml.safe_dump({"seed": 1, "cases": [f"tasks/{split}.yaml"]})
-        )
-    (source / "admission.json").write_text("{}")
-    monkeypatch.setattr(release, "_validate_release_splits", lambda *a, **k: None)
-    monkeypatch.setattr(release, "read_git_commit", lambda: (COMMIT, False))
-    monkeypatch.setattr(release, "collect_images_for_cases", lambda cases: [])
-    monkeypatch.setattr(release, "preflight_release", lambda *a, **k: None)
-    monkeypatch.setattr(
-        AdmissionReceipt, "model_validate_json", classmethod(lambda cls, raw: None)
-    )
-    monkeypatch.setattr(
-        "nika.workflows.benchmark.admission_receipt.validate_receipt",
-        lambda *a, **k: None,
-    )
-    monkeypatch.setattr(docker, "from_env", lambda: SimpleNamespace(close=lambda: None))
-
-    destination = tmp_path / "frozen"
-    release.freeze_split_release(
-        version="candidate", source_dir=source, out_dir=destination
-    )
-
-    for split, row in (("dev", A), ("test", B)):
-        frozen = yaml.safe_load((destination / f"{split}.yaml").read_text())
-        assert frozen["cases"] == [row]
-
-
 def test_split_healthy_ratio_uses_core_and_healthy_cases(monkeypatch):
-    monkeypatch.setattr(release, "verify_dev_test_isolation", lambda **kwargs: None)
+    monkeypatch.setattr(splits, "verify_dev_test_isolation", lambda **kwargs: None)
     monkeypatch.setattr(
-        release,
+        splits,
         "_split_coverage",
         lambda rows: (
-            release.REQUIRED_SPLIT_FAMILIES,
-            release.REQUIRED_SPLIT_SCALES,
-            release.REQUIRED_SPLIT_BACKENDS,
+            catalog.REQUIRED_SPLIT_FAMILIES,
+            catalog.REQUIRED_SPLIT_SCALES,
+            catalog.REQUIRED_SPLIT_BACKENDS,
         ),
     )
     core = {**A, "slice": "core"}
-    healthy = {**A, "problem": "healthy", "slice": "healthy"}
+    healthy = {**A, "failure": "healthy", "slice": "healthy"}
     twin = {**A, "slice": "vendor_twin"}
     dev = [core, healthy]
-    release._validate_release_splits(
-        dev, [core] * 9 + [healthy, twin], expected_failures={A["problem"]}
+    catalog._validate_release_splits(
+        dev, [core] * 9 + [healthy, twin], expected_failures={A["failure"]}
     )
-    with pytest.raises(release.ReleaseError, match="healthy ratio"):
-        release._validate_release_splits(
-            dev, [core] * 10 + [healthy, twin], expected_failures={A["problem"]}
+    with pytest.raises(catalog.ReleaseError, match="healthy ratio"):
+        catalog._validate_release_splits(
+            dev, [core] * 10 + [healthy, twin], expected_failures={A["failure"]}
         )
 
 
@@ -426,7 +441,7 @@ def test_deployed_effect_requires_declared_violation(monkeypatch, tmp_path):
         scenario="isp_abilene", intents=(SimpleNamespace(id="adj"),)
     )
     contract.model_copy = lambda **kwargs: contract
-    problem = SimpleNamespace(
+    failure = SimpleNamespace(
         net_env=SimpleNamespace(
             backend="kathara",
             device_profile="frr",
@@ -447,16 +462,16 @@ def test_deployed_effect_requires_declared_violation(monkeypatch, tmp_path):
     report = SimpleNamespace(contract_id="topology", results=[result], sanity=[sanity])
     report.model_copy = lambda *, update: SimpleNamespace(**{**vars(report), **update})
     monkeypatch.setattr(effect, "_faulty_batfish_report", lambda *_: report)
-    assert live._deployed_effect_stage(problem, tmp_path).status == "fail"
+    assert live._deployed_effect_stage(failure, tmp_path).status == "fail"
     result.status = "failed"
-    assert live._deployed_effect_stage(problem, tmp_path).status == "pass"
+    assert live._deployed_effect_stage(failure, tmp_path).status == "pass"
     sanity.status = "failed"
-    assert live._deployed_effect_stage(problem, tmp_path).status == "fail"
+    assert live._deployed_effect_stage(failure, tmp_path).status == "fail"
     sanity.status = "passed"
     result.status = "unsupported"
     result.evidence = {"model_limitation": "unmodeled protocol"}
     result.reason = "unmodeled protocol"
-    assert live._deployed_effect_stage(problem, tmp_path).status == "not_applicable"
+    assert live._deployed_effect_stage(failure, tmp_path).status == "not_applicable"
 
 
 def test_shards_keep_reverse_diagnoses_with_their_labs():
@@ -464,7 +479,7 @@ def test_shards_keep_reverse_diagnoses_with_their_labs():
     matrix.share_neighbors(rows)
     shards = matrix.shard_rows(rows, 4)
     assert [len(shard) for shard in shards] == [2, 0, 0, 0]
-    assert {row["problem"] for row in shards[0]} == {A["problem"], B["problem"]}
+    assert {row["failure"] for row in shards[0]} == {A["failure"], B["failure"]}
 
 
 def test_static_shards_keep_deployments_together_and_merge_in_any_order(
@@ -507,7 +522,7 @@ def _healthy_matrix(monkeypatch, tmp_path, image_ids, *, scenarios=("dc_clos",))
     from scripts.release_admission import provenance
 
     rows = [
-        {"scenario": scenario, "problem": "healthy", "topo_size": size}
+        {"scenario": scenario, "failure": "healthy", "topo_size": size}
         for scenario in scenarios
         for size in image_ids
     ]
@@ -606,6 +621,23 @@ def test_matrix_records_inconsistent_image_ids_as_failed_cases(monkeypatch, tmp_
     assert "Inconsistent image ID" in failed[0].reasons["provenance"]
 
 
+def test_freeze_reports_missing_task_without_creating_release(monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+
+    from nika.cli.main import app
+
+    releases = tmp_path / "releases"
+    monkeypatch.setattr(catalog, "RELEASES_DIR", releases)
+    (tmp_path / "dev.yaml").write_text("cases: [tasks/missing.yaml]")
+    (tmp_path / "test.yaml").write_text("cases: []")
+    result = CliRunner().invoke(
+        app, ["benchmark", "freeze", "--version", "9.9.9", "--source", str(tmp_path)]
+    )
+    assert result.exit_code != 0
+    assert "tasks/missing.yaml" in result.output
+    assert not releases.exists() or not list(releases.iterdir())
+
+
 def test_freeze_command_reads_an_external_admission_receipt(monkeypatch, tmp_path):
     from typer.testing import CliRunner
 
@@ -640,19 +672,17 @@ def test_freeze_command_reads_an_external_admission_receipt(monkeypatch, tmp_pat
     assert calls["admission_path"] == receipt
 
 
-def test_freeze_tools_allowlist_covers_every_case_server():
-    from nika.config import BENCHMARK_DIR
+def test_freeze_tools_allowlist_covers_every_case_server(working_cases):
     from nika.mcp.registry import MCP_SERVER_SPECS
-    from nika.workflows.benchmark.load_config import load_benchmark_yaml
-    from nika.workflows.benchmark.release import _tools_for_cases, _verify_mcp_policy
+    from nika.release.catalog import _tools_for_cases, _verify_mcp_policy
 
-    rows = load_benchmark_yaml(BENCHMARK_DIR / "working" / "cases.yaml")
-    tools = _tools_for_cases(rows, version="9.9.9")
+    rows = working_cases
+    tools = _tools_for_cases(rows)
 
     allowed = tools["allowed_mcp_servers"]
     assert allowed == [name for name in MCP_SERVER_SPECS if name in allowed]
     assert "task_mcp_server" in allowed
-    _verify_mcp_policy(rows, tools, version="9.9.9")
+    _verify_mcp_policy(rows, tools)
 
 
 @pytest.mark.parametrize(
@@ -666,7 +696,8 @@ def test_control_stays_on_destination_side_of_cut_router(
     scenario, router, source, dst, owner
 ):
     from types import SimpleNamespace
-    from nika.problems.rca import node_resource
+
+    from nika.failures.rca import node_resource
 
     env, _ = live.load_neighbor_environment(dict(scenario=scenario, topo_size="s"))
     problem = SimpleNamespace(
@@ -687,7 +718,9 @@ def test_control_stays_on_destination_side_of_cut_router(
 
 def test_control_uses_source_side_when_cut_leaves_destination_alone():
     from types import SimpleNamespace
-    from nika.problems.rca import node_resource
+
+    from nika.failures.rca import node_resource
+    from tests.support.net_env import target_topology
 
     links = [
         ("a", ("src:eth0", "left:eth0")),
@@ -697,7 +730,7 @@ def test_control_uses_source_side_when_cut_leaves_destination_alone():
         ("e", ("dst:eth0", "right:eth1")),
     ]
     problem = SimpleNamespace(
-        net_env=SimpleNamespace(_target_links=links),
+        net_env=SimpleNamespace(_target_topology=target_topology(links)),
         root_cause_resources=lambda _: [node_resource("hub")],
     )
     ips = {"src": "192.0.2.1", "peer": "192.0.2.2", "dst": "192.0.2.3"}
@@ -737,6 +770,7 @@ def test_pending_neighbors_never_replace_missing_or_failed_evidence():
 @pytest.mark.parametrize("url", ["/word", "/weather"])
 def test_ingress_sham_reads_route_and_backends_before_injection(monkeypatch, url):
     from types import SimpleNamespace
+
     from nika.validation.symptom import k8s_probes
 
     rule = {
@@ -754,8 +788,8 @@ def test_ingress_sham_reads_route_and_backends_before_injection(monkeypatch, url
         "codes": {route: "200"},
         "backends": {"ns/app": {"endpoints": ["10.0.0.1"], "reachable": True}},
     }
-    monkeypatch.setattr(k8s_probes, "_ingress_class_sample", lambda _: sample)
-    monkeypatch.setattr(k8s_probes, "_wait_for", lambda check: check())
+    monkeypatch.setattr(k8s_probes, "ingress_class_sample", lambda _: sample)
+    monkeypatch.setattr(k8s_probes, "wait_for", lambda check: check())
     assert k8s_probes.ingress_class_baseline(problem, None)[0]
 
     def observe():
@@ -772,7 +806,7 @@ def test_ingress_sham_reads_route_and_backends_before_injection(monkeypatch, url
 def test_dhcp_baseline_requires_an_observed_offer_after_missed_discover(
     monkeypatch, offer
 ):
-    from types import SimpleNamespace
+
     from nika.validation.symptom import dhcp_probes as dhcp
 
     state = {"address": "10.2.3.21/24", "gateway": "10.2.3.1", "dns": ["10.200.0.2"]}
@@ -786,7 +820,7 @@ def test_dhcp_baseline_requires_an_observed_offer_after_missed_discover(
         ]
     )
     monkeypatch.setattr(dhcp, "_discover", lambda *_: next(replies))
-    ok, evidence = dhcp.dhcp_offer_baseline(SimpleNamespace(runtime=None), None)
+    ok, evidence = dhcp.dhcp_offer_baseline(_dhcp_failure(None), None)
     assert ok is bool(offer)
     assert evidence["first_discover"]["offer"] is None
 
@@ -827,12 +861,20 @@ _LEASE = ("10.2.3.1", "10.200.0.2")
 _SPOOFED_DNS = ("10.2.3.1", "10.200.0.12")
 
 
-def _dhcp_problem(monkeypatch, client):
+def _dhcp_failure(runtime, **fields):
+    """A DHCP failure whose environment probes from the campus client."""
     from types import SimpleNamespace
+
+    path = SimpleNamespace(src_host="pc_1_1_1_1")
+    net_env = SimpleNamespace(default_probe_path=lambda: path)
+    return SimpleNamespace(runtime=runtime, net_env=net_env, **fields)
+
+
+def _dhcp_problem(monkeypatch, client):
     from nika.validation.symptom import dhcp_probes as dhcp
 
     monkeypatch.setattr(dhcp.time, "sleep", lambda _: None)
-    return dhcp, SimpleNamespace(runtime=client, root_cause_name="dhcp_spoofed_dns")
+    return dhcp, _dhcp_failure(client, root_cause_name="dhcp_spoofed_dns")
 
 
 def test_dhcp_baseline_recovers_from_a_lost_query(monkeypatch):
@@ -910,9 +952,10 @@ def test_dhcp_baseline_rereads_a_lease_during_renewal(monkeypatch, partial):
 )
 def test_campus_control_avoids_the_failing_transit_resource(fault, host, size, extra):
     from types import SimpleNamespace
-    from nika.problems.registry import get_problem_instance
 
-    problem = get_problem_instance([fault], "campus_lan", offline=True, topo_size=size)
+    from nika.failures.registry import create_failure
+
+    problem = create_failure([fault], "campus_lan", offline=True, topo_size=size)
     params = problem.resolve_params({"host_name": host, **extra})
     runtime = SimpleNamespace(
         get_host_ip=lambda node, *a, **kw: (
@@ -928,9 +971,10 @@ def test_campus_control_avoids_the_failing_transit_resource(fault, host, size, e
 
 def test_snat_control_stays_off_the_hub_and_out_of_isolated_guest_vrfs():
     from types import SimpleNamespace
-    from nika.problems.registry import get_problem_instance
 
-    problem = get_problem_instance(
+    from nika.failures.registry import create_failure
+
+    problem = create_failure(
         ["snat_port_pool_exhaustion"], "enterprise_branch", offline=True, topo_size="s"
     )
     params = problem.resolve_params(
@@ -954,9 +998,9 @@ def test_snat_control_stays_off_the_hub_and_out_of_isolated_guest_vrfs():
 def test_control_follows_static_routes_through_a_failed_router(monkeypatch, exit_leaf):
     from types import SimpleNamespace
 
-    from nika.problems.registry import get_problem_instance
+    from nika.failures.registry import create_failure
 
-    problem = get_problem_instance(["bgp_asn_misconfig"], "k8s_lab", offline=True)
+    problem = create_failure(["bgp_asn_misconfig"], "k8s_lab", offline=True)
     params = problem.resolve_params({"host_name": "leaf_2_1"})
     addresses = {"controller": "201.1.1.2", "client": "203.0.113.2"}
     # The exit router uses its first static route into the DC: eth1 reaches
@@ -988,7 +1032,7 @@ def test_control_follows_static_routes_through_a_failed_router(monkeypatch, exit
     monkeypatch.setattr(live, "ping_ok", lambda *a, **kw: False)
     monkeypatch.setattr(
         live,
-        "_resolve_path",
+        "resolve_probe_path",
         lambda *a, **kw: SimpleNamespace(
             peer_host="as2r1",
             src_host="client",

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
-
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from nika.net_env.utils.k8s_client_hosts import (
     models_http_url,

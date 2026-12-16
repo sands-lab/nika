@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import heapq
 import re
-from dataclasses import dataclass
+from collections.abc import Iterable
 from ipaddress import IPv4Address, IPv4Network
 from typing import Any
 
 from nika.net_env.isp.igp.config import IspConfig
 from nika.net_env.isp.igp.errors import IspCompileError, IspConfigError
 from nika.net_env.isp.igp.frr import render_frr_conf
+from nika.net_env.isp.igp.models import (
+    IspPlan,
+    PlannedInterface,
+    PlannedLink,
+    PlannedNode,
+)
 from nika.topology import (
     NetworkTopology,
     TopoLink,
@@ -20,60 +26,6 @@ from nika.topology import (
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _SAFE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
-
-
-@dataclass(frozen=True)
-class PlannedInterface:
-    name: str
-    link_id: str
-    collision_domain: str
-    peer_device: str
-    peer_address: str
-    address: str
-    prefixlen: int
-    subnet: str
-    metric: int
-    passive: bool = False
-    # IP MTU when the link runs below Ethernet's 1500 (tunnelled backhaul).
-    mtu: int | None = None
-
-
-@dataclass(frozen=True)
-class PlannedNode:
-    node_id: str
-    device_name: str
-    loopback: str
-    router_id: str
-    interfaces: tuple[PlannedInterface, ...]
-    startup_commands: tuple[str, ...]
-    frr_conf: str
-
-
-@dataclass(frozen=True)
-class PlannedLink:
-    link_id: str
-    collision_domain: str
-    source_node_id: str
-    target_node_id: str
-    endpoint_a: str
-    endpoint_b: str
-    iface_a: str
-    iface_b: str
-    address_a: str
-    address_b: str
-    subnet: str
-    metric: int
-
-
-@dataclass(frozen=True)
-class IspPlan:
-    topology_name: str
-    igp: str
-    metric_strategy: str
-    constant_metric: int
-    nodes: tuple[PlannedNode, ...]
-    links: tuple[PlannedLink, ...]
-    inventory: dict[str, Any]
 
 
 def active_igp_links(plan: IspPlan) -> tuple[PlannedLink, ...]:
@@ -154,7 +106,7 @@ TUNNEL_LINKS: dict[str, dict[frozenset[str], int]] = {
 }
 
 
-def tunnel_links(plan: "IspPlan") -> list[tuple[str, str, int]]:
+def tunnel_links(plan: IspPlan) -> list[tuple[str, str, int]]:
     """``(endpoint_a, endpoint_b, mtu)`` of the plan's tunnelled links."""
     by_link = {
         iface.link_id: iface.mtu
@@ -297,7 +249,7 @@ def compile_isp_plan(
         device = device_by_node[node.id]
         loopback = loopbacks[node.id]
         ifaces = tuple(ifaces_by_device[device])
-        startup = _startup_commands(loopback=loopback, interfaces=ifaces)
+        startup = router_startup_commands(loopback=loopback, interfaces=ifaces)
         planned = PlannedNode(
             node_id=node.id,
             device_name=device,
@@ -520,8 +472,8 @@ def _assign_link_addresses(
     return mapping
 
 
-def _startup_commands(
-    *, loopback: IPv4Address, interfaces: tuple[PlannedInterface, ...]
+def router_startup_commands(
+    *, loopback: IPv4Address | str, interfaces: tuple[PlannedInterface, ...]
 ) -> tuple[str, ...]:
     cmds = [f"ip addr add {loopback}/32 dev lo"]
     for iface in interfaces:
@@ -563,9 +515,14 @@ def shortest_paths(
     graph: dict[str, list[tuple[str, int]]], source: str, target: str
 ) -> tuple[tuple[str, ...], ...]:
     """Enumerate exact equal-cost shortest router paths with positive metrics."""
+    return shortest_paths_from(graph, source, (target,))[target]
+
+
+def shortest_paths_from(
+    graph: dict[str, list[tuple[str, int]]], source: str, targets: Iterable[str]
+) -> dict[str, tuple[tuple[str, ...], ...]]:
+    """Use one shortest-path tree with all equal-cost predecessors per source."""
     distances = shortest_distances(graph, source)
-    if target not in distances:
-        return ()
     predecessors: dict[str, set[str]] = {node: set() for node in graph}
     for node, neighbors in graph.items():
         for peer, metric in neighbors:
@@ -582,4 +539,7 @@ def shortest_paths(
                 for path in paths(previous):
                     yield (*path, node)
 
-    return tuple(sorted(paths(target)))
+    return {
+        target: tuple(sorted(paths(target))) if target in distances else ()
+        for target in targets
+    }

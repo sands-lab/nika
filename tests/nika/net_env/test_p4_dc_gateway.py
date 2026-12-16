@@ -8,26 +8,26 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.support.net_env import stub_verify_collection  # noqa: F401
-from nika.workflows.benchmark.inject_resolve import resolve_inject_params
-from nika.traffic.burst import build_burst_flows, flow_id_for_five_tuple
+from nika.failures.support.p4_gateway import ternary_miss_row
+from nika.net_env.net_env_pool import list_all_net_envs
 from nika.net_env.p4_dc_gateway.control import build_gateway_intent
 from nika.net_env.p4_dc_gateway.topology_model import (
     CLIENT_ACCESS_MTU,
     CONN_TABLE_CAPACITY,
+    SIZE_TABLE,
     VIP_IP,
     VIP_PORT,
-    SIZE_TABLE,
     build_gateway_fabric_model,
 )
 from nika.net_env.p4_dc_gateway.verify import (
     _collector_telemetry,
-    int_probe_command,
     _p4runtime_consistent,
+    int_probe_command,
 )
-from nika.net_env.net_env_pool import list_all_net_envs
-from nika.problems.support.p4_gateway import ternary_miss_row
 from nika.service.kathara.telemetry_api import KatharaTelemetryAPI
+from nika.traffic.burst import build_burst_flows, flow_id_for_five_tuple
+from nika.workflows.benchmark.inject_resolve import resolve_inject_params
+from tests.support.net_env import stub_verify_collection  # noqa: F401
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("stub_verify_collection")]
 
@@ -79,7 +79,7 @@ def test_public_registry_contains_gateway() -> None:
 
 
 @pytest.mark.parametrize(
-    "problem",
+    "failure",
     [
         "silent_egress_packet_loss",
         "int_insufficient_mtu_headroom",
@@ -88,9 +88,9 @@ def test_public_registry_contains_gateway() -> None:
         "tcp_syn_flood_attack",
     ],
 )
-def test_gateway_inject_resolution_is_seed_stable(problem: str) -> None:
-    first = resolve_inject_params(problem, "p4_dc_gateway", "s", seed=91)
-    second = resolve_inject_params(problem, "p4_dc_gateway", "s", seed=91)
+def test_gateway_inject_resolution_is_seed_stable(failure: str) -> None:
+    first = resolve_inject_params(failure, "p4_dc_gateway", "s", seed=91)
+    second = resolve_inject_params(failure, "p4_dc_gateway", "s", seed=91)
     assert first == second
 
 

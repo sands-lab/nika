@@ -2,12 +2,11 @@
 
 import pytest
 
-from tests.support.scenario_validation import assert_scenario_acceptance
-
 from nika.net_env.net_env_pool import get_net_env_instance
 from nika.validation.batfish.vendor_bgp import vendor_configs
 from nika.workflows.validation.direct_bgp import build_direct_bgp_experiment
 from nika.workflows.validation.scenario import validate_scenario_design
+from tests.support.scenario_validation import assert_scenario_acceptance
 
 PLATFORMS = [("iosxr_simple_bgp", "iosxr-bgp"), ("routeros_simple_bgp", "routeros-bgp")]
 

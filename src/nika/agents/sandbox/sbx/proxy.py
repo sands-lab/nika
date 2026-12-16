@@ -20,10 +20,7 @@ ENV_DOCKER_SANDBOXES_PROXY = "DOCKER_SANDBOXES_PROXY"
 ENV_DOCKER_SANDBOXES_NO_PROXY = "DOCKER_SANDBOXES_NO_PROXY"
 
 
-def resolve_sbx_upstream_proxy(
-    *,
-    env_file: os.PathLike[str] | None = None,
-) -> str | None:
+def resolve_sbx_upstream_proxy() -> str | None:
     """Optional upstream proxy URL for the sbx daemon (off by default).
 
     Reads ``nika.sandbox.upstream_proxy`` from run config (CLI flags merge into
@@ -34,7 +31,7 @@ def resolve_sbx_upstream_proxy(
         from nika.run_config.loader import get_run_config
 
         upstream = (get_run_config().nika.sandbox.upstream_proxy or "").strip()
-    except Exception:
+    except Exception:  # noqa: BLE001 - fall back when no run config is loadable
         upstream = ""
     return upstream or None
 

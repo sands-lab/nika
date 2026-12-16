@@ -6,14 +6,16 @@ import ipaddress
 import re
 import shlex
 from dataclasses import asdict, replace
-from typing import Any
 
 from pydantic import BaseModel
 
-from nika.net_env.verify import (
-    exec_or_empty,
+from nika.net_env.base import NetworkEnvBase, ProbePath
+from nika.net_env.net_env_pool import get_probe_path, load_net_env_class
+from nika.probes.exec import exec_or_empty
+from nika.probes.network import (
     http_body_time_ms,
     http_download_stats,
+    http_flows,
     http_ok,
     http_time_ms,
     median_float,
@@ -21,55 +23,15 @@ from nika.net_env.verify import (
     ping_ok,
     ping_stats,
 )
-from nika.net_env.base import ProbePath
-from nika.net_env.net_env_pool import get_probe_path
 from nika.runtime.base import LabRuntime
+from nika.runtime.shared.execution import collect_exec_failures
+from nika.validation.symptom.compare import SymptomExpectation
 from nika.validation.symptom.gray_probes import probe_gray_packet_loss
 from nika.validation.symptom.types import (
     ProbeKind,
     ProbeSnapshot,
     SymptomClass,
 )
-
-# Scenario endpoint cross-subnet peers for host-local faults.
-_CROSS_SUBNET_PEER: dict[str, dict[str, str]] = {
-    "simple_bgp": {"pc1": "200.1.1.2", "pc2": "195.11.14.2"},
-}
-
-_SCENARIO_PEER_HOST: dict[str, dict[str, str]] = {
-    "simple_bgp": {"pc1": "pc2", "pc2": "pc1"},
-    "campus_lan": {
-        "pc_1_1_1_1": "pc_2_1_1_1",
-        "pc_2_1_1_1": "pc_1_1_1_1",
-    },
-    "enterprise_branch": {
-        "br1_corp_pc": "hq_corp_pc",
-        "br2_corp_pc": "hq_corp_pc",
-        "hq_corp_pc": "br1_corp_pc",
-        "br1_guest_pc": "br1_edge",
-        "br2_guest_pc": "br2_edge",
-        "br1_iot_pc": "br1_edge",
-        "br2_iot_pc": "br2_edge",
-    },
-    "p4_dc_gateway": {
-        "client_1": "client_2",
-        "client_2": "client_1",
-    },
-    "min3clos": {
-        "client_1_1": "client_2_1",
-        "client_2_1": "client_1_1",
-    },
-    "k8s_lab": {
-        "client": "as2r1",
-    },
-    "llmd_lab": {
-        "client": "web",
-    },
-}
-
-_SCENARIO_NAME_URL: dict[str, str] = {
-    "campus_lan": "http://web0.local/",
-}
 
 
 def _is_endpoint_host(name: str) -> bool:
@@ -83,7 +45,7 @@ def _is_endpoint_host(name: str) -> bool:
     )
 
 
-def _params_get(params: Any, key: str, default: str | None = None) -> str | None:
+def _params_get(params: object, key: str, default: str | None = None) -> str | None:
     if params is None:
         return default
     if isinstance(params, BaseModel):
@@ -95,20 +57,19 @@ def _params_get(params: Any, key: str, default: str | None = None) -> str | None
     return str(value) if value is not None else default
 
 
-def _resolve_path(
+def resolve_probe_path(
     scenario: str | None,
-    params: Any,
+    params: object,
     *,
     topo_size: str = "s",
-    net_env: Any = None,
+    net_env: NetworkEnvBase | None = None,
 ) -> ProbePath | None:
     inject_host = _params_get(params, "host_name")
     intf = _params_get(params, "intf_name")
     link_targets = {}
     if net_env is not None and inject_host and intf:
-        selector = getattr(net_env, "link_symptom_targets", None)
-        if callable(selector):
-            link_targets = selector(inject_host, intf) or {}
+        if callable(getattr(net_env, "link_symptom_targets", None)):
+            link_targets = net_env.link_symptom_targets(inject_host, intf) or {}
     observer = (
         _params_get(params, "observer_device")
         or _params_get(params, "symptom_host")
@@ -129,36 +90,37 @@ def _resolve_path(
         or link_targets.get("observer_device")
         or path.src_host
     )
-    if not explicit_observer and inject_host and _is_endpoint_host(inject_host):
+    if (
+        not explicit_observer
+        and inject_host
+        and _is_endpoint_host(inject_host)
+        and inject_host != path.dst_host
+    ):
         src_host = inject_host
     dst_ip = (
         _params_get(params, "probe_dst_ip")
         or link_targets.get("probe_dst_ip")
         or path.dst_ip
     )
-    peer_host = _params_get(params, "peer_host") or path.peer_host
-    peer_map = _CROSS_SUBNET_PEER.get(scenario or "", {})
-    if inject_host and inject_host in peer_map:
-        dst_ip = peer_map[inject_host]
-        # Host-local path probes must source from the inject host.
-        src_host = inject_host
-    peer_hosts = _SCENARIO_PEER_HOST.get(scenario or "", {})
-    if inject_host and inject_host in peer_hosts:
-        peer_host = peer_hosts[inject_host]
-    elif inject_host and inject_host.startswith(("pc", "client", "host", "br")):
-        # Prefer scenario default peer when inject host is not the mapped source.
-        if path.peer_host and path.peer_host != inject_host:
-            peer_host = path.peer_host
-        else:
-            for mapped_peer in peer_hosts.values():
-                if mapped_peer != inject_host:
-                    peer_host = mapped_peer
-                    break
+    peer_host = _params_get(params, "peer_host")
+    if inject_host:
+        cls = (
+            type(net_env) if net_env is not None else load_net_env_class(scenario or "")
+        )
+        host_path = cls.host_probe_path(
+            inject_host,
+            replace(path, src_host=src_host, dst_ip=dst_ip),
+            peer_host=peer_host,
+        )
+        src_host, dst_ip, peer_host = (
+            host_path.src_host,
+            host_path.dst_ip,
+            host_path.peer_host,
+        )
+    else:
+        peer_host = peer_host or path.peer_host
     name_url = (
-        _params_get(params, "http_name_url")
-        or path.http_name_url
-        or _SCENARIO_NAME_URL.get(scenario or "")
-        or path.http_url
+        _params_get(params, "http_name_url") or path.http_name_url or path.http_url
     )
     # Blackhole / incorrect_ip may pass explicit destinations.
     override_dst = _params_get(params, "probe_dst_ip")
@@ -201,6 +163,7 @@ def _resolve_path(
         old_ip=old_ip,
         # Only the scenario's own destination has the scenario's ICMP address.
         icmp_ip=path.icmp_ip if dst_ip == path.dst_ip else None,
+        dst_host=path.dst_host if dst_ip == path.dst_ip else None,
     )
 
 
@@ -209,12 +172,118 @@ def run_probe_snapshot(
     probe_kind: ProbeKind,
     path: ProbePath,
     *,
-    params: Any = None,
+    params: object = None,
 ) -> ProbeSnapshot:
     """Measure ``probe_kind`` on ``path`` and record the endpoints probed."""
-    snap = _probe_snapshot(runtime, probe_kind, path, params=params)
+    with collect_exec_failures() as failures:
+        snap = _probe_snapshot(runtime, probe_kind, path, params=params)
     snap.extra.setdefault("probe_path", asdict(path))
+    # A command that could not run must not read as an unreachable destination.
+    # A timed-out curl is a measurement: the server accepted and never answered.
+    unmeasured = [
+        failure["error"]
+        for failure in failures
+        if failure["node"] == path.src_host
+        and not ("curl " in failure["cmd"] and failure["error"].startswith("timeout"))
+    ]
+    if unmeasured:
+        snap.extra.setdefault("error", f"probe_not_measured: {unmeasured[0]}")
     return snap
+
+
+def _dns_snapshot(runtime: LabRuntime, src: str, params: object) -> ProbeSnapshot:
+    website = _params_get(params, "target_website")
+    domain = _params_get(params, "target_domain")
+    if not website or not domain:
+        return ProbeSnapshot(extra={"error": "missing_dns_name"})
+    name = f"{website}.{domain}"
+    output = exec_or_empty(
+        runtime, src, f"dig +short A {shlex.quote(name)} 2>/dev/null", timeout=12
+    )
+    answers = set()
+    for line in output.splitlines():
+        value = line.strip()
+        try:
+            if ipaddress.ip_address(value).version == 4:
+                answers.add(value)
+        except ValueError:
+            continue
+    return ProbeSnapshot(extra={"dns_name": name, "dns_answers": sorted(answers)})
+
+
+def _ping_snapshot(
+    runtime: LabRuntime, kind: ProbeKind, path: ProbePath, dst: str
+) -> ProbeSnapshot:
+    if kind == "gray_ping_loss":
+        ok, details = probe_gray_packet_loss(
+            runtime, replace(path, dst_ip=dst) if path.icmp_ip else path
+        )
+        if not ok:
+            details["gray_probe_failed"] = True
+        return ProbeSnapshot(
+            ping_ok=details.get("received", 0) > 0,
+            loss_percent=details.get("loss_percent"),
+            extra=details,
+        )
+    if kind == "path_ping_loss":
+        stats = ping_stats(runtime, path.src_host, dst, count=path.ping_count)
+        return ProbeSnapshot(
+            ping_ok=stats.received > 0,
+            loss_percent=stats.loss_percent,
+            rtt_avg_ms=stats.rtt_avg_ms,
+            rtt_mdev_ms=stats.rtt_mdev_ms,
+        )
+    # A single lost echo need not mean the path is broken.
+    output = exec_or_empty(
+        runtime, path.src_host, f"ping -c 3 -i 0.3 -W 2 {dst}", timeout=15
+    )
+    received = re.search(r"(\d+) (?:packets )?received", output)
+    snap = ProbeSnapshot(ping_ok=bool(received and int(received[1]) > 0))
+    if received:
+        snap.extra["ping_received"] = int(received[1])
+    if snap.ping_ok and (ttl := re.search(r"ttl=(\d+)", output)):
+        snap.extra["reply_ttl"] = int(ttl[1])
+    return snap
+
+
+def _probe_limit(params: object, key: str, default: int) -> int:
+    try:
+        return max(1, int(_params_get(params, key, str(default)) or default))
+    except ValueError:
+        return default
+
+
+def _download_snapshot(
+    runtime: LabRuntime, src: str, url: str, params: object
+) -> ProbeSnapshot:
+    sample_count = _probe_limit(params, "probe_samples", 1)
+    timeout_sec = _probe_limit(params, "probe_timeout_sec", 20)
+    times_ms: list[float] = []
+    codes: list[str] = []
+    for _ in range(sample_count):
+        result = http_download_stats(
+            runtime,
+            src,
+            url,
+            max_time_sec=timeout_sec,
+            connect_timeout_sec=min(5, timeout_sec),
+        )
+        codes.append(result.http_code)
+        if result.ok and result.time_total_s is not None:
+            times_ms.append(result.time_total_s * 1000.0)
+    success_rate = len(times_ms) / sample_count
+    return ProbeSnapshot(
+        http_ok=success_rate >= 0.8,
+        http_time_ms=max(times_ms) if times_ms else None,
+        extra={
+            "http_attempts": sample_count,
+            "http_successes": len(times_ms),
+            "http_error_rate": 1.0 - success_rate,
+            "http_median_ms": median_float(times_ms),
+            "http_samples_ms": times_ms,
+            "http_codes": codes,
+        },
+    )
 
 
 def _probe_snapshot(
@@ -222,125 +291,39 @@ def _probe_snapshot(
     probe_kind: ProbeKind,
     path: ProbePath,
     *,
-    params: Any = None,
+    params: object = None,
 ) -> ProbeSnapshot:
     snap = ProbeSnapshot()
     src = path.src_host
     if probe_kind == "dns_answer":
-        website = _params_get(params, "target_website")
-        domain = _params_get(params, "target_domain")
-        if not website or not domain:
-            snap.extra["error"] = "missing_dns_name"
-            return snap
-        name = f"{website}.{domain}"
-        output = exec_or_empty(
-            runtime, src, f"dig +short A {shlex.quote(name)} 2>/dev/null", timeout=12
-        )
-        answers: list[str] = []
-        for line in output.splitlines():
-            value = line.strip()
-            try:
-                if ipaddress.ip_address(value).version == 4:
-                    answers.append(value)
-            except ValueError:
-                continue
-        snap.extra.update({"dns_name": name, "dns_answers": sorted(set(answers))})
-        return snap
-    if probe_kind == "gray_ping_loss" and path.dst_ip:
-        # An L4-only destination (a VIP) does not answer ICMP. Probe the
-        # address the scenario names for ICMP on the same path.
-        if path.icmp_ip:
-            path = replace(path, dst_ip=path.icmp_ip)
-        ok, details = probe_gray_packet_loss(runtime, path)
-        snap = ProbeSnapshot(
-            ping_ok=details.get("received", 0) > 0,
-            loss_percent=details.get("loss_percent"),
-            extra=details,
-        )
-        if not ok:
-            snap.extra["gray_probe_failed"] = True
-        return snap
-    if probe_kind in {"path_ping", "path_ping_loss"} and path.dst_ip:
-        # An L4-only destination (a VIP) is probed at its ICMP address.
-        dst_ip = path.icmp_ip or path.dst_ip
-        if probe_kind == "path_ping_loss":
-            stats = ping_stats(runtime, src, dst_ip, count=path.ping_count)
-        else:
-            # Three echoes, so one lost packet does not read as a broken path.
-            output = exec_or_empty(
-                runtime, src, f"ping -c 3 -i 0.3 -W 2 {dst_ip}", timeout=15
-            )
-            received = re.search(r"(\d+) (?:packets )?received", output)
-            snap.ping_ok = bool(received and int(received.group(1)) > 0)
-            if received:
-                snap.extra["ping_received"] = int(received.group(1))
-            ttl = re.search(r"ttl=(\d+)", output)
-            if snap.ping_ok and ttl:
-                snap.extra["reply_ttl"] = int(ttl.group(1))
-            return snap
-        snap.ping_ok = stats.received > 0
-        snap.loss_percent = stats.loss_percent
-        snap.rtt_avg_ms = stats.rtt_avg_ms
-        snap.rtt_mdev_ms = stats.rtt_mdev_ms
-        return snap
+        return _dns_snapshot(runtime, src, params)
+    if probe_kind in {"path_ping", "path_ping_loss", "gray_ping_loss"} and path.dst_ip:
+        return _ping_snapshot(runtime, probe_kind, path, path.echo_ip or path.dst_ip)
     if probe_kind == "path_mtu_blackhole" and path.dst_ip:
         snap.mtu_blackhole = ping_mtu_blackhole(runtime, src, path.dst_ip)
         snap.ping_ok = ping_ok(runtime, src, path.dst_ip)
         return snap
-    if probe_kind in {"path_http", "degradation_http"} and path.http_url:
-        if probe_kind == "path_http":
-            if str(_params_get(params, "probe_flows")).lower() == "true":
-                # Several fixed-port flows cover every member of an ECMP group.
-                from nika.validation.symptom.path_probes import http_flows
-
-                sweep = http_flows(runtime, src, path.http_url)
-                snap.http_ok = sweep.pop("http_ok", None)
-                snap.control_ok = sweep.pop("control_ok", None)
-                snap.extra.update(sweep)
-                return snap
-            snap.http_ok = http_ok(runtime, src, path.http_url)
-            snap.http_time_ms = http_time_ms(runtime, src, path.http_url)
-            return snap
-        samples_raw = _params_get(params, "probe_samples", "1") or "1"
-        timeout_raw = _params_get(params, "probe_timeout_sec", "20") or "20"
-        try:
-            sample_count = max(1, int(samples_raw))
-        except ValueError:
-            sample_count = 1
-        try:
-            timeout_sec = max(1, int(timeout_raw))
-        except ValueError:
-            timeout_sec = 20
-        times_ms: list[float] = []
-        codes: list[str] = []
-        for _ in range(sample_count):
-            result = http_download_stats(
-                runtime,
-                src,
-                path.http_url,
-                max_time_sec=timeout_sec,
-                connect_timeout_sec=min(5, timeout_sec),
+    if probe_kind == "degradation_http" and path.http_url:
+        return _download_snapshot(runtime, src, path.http_url, params)
+    url = path.http_name_url if probe_kind == "http_by_name" else path.http_url
+    if probe_kind in {"path_http", "http_by_name"} and url:
+        if probe_kind == "path_http" and (
+            str(_params_get(params, "probe_flows")).lower() == "true"
+        ):
+            # Several fixed-port flows cover every member of an ECMP group.
+            sweep = http_flows(runtime, src, url)
+            http_ok_val = sweep.pop("http_ok", None)
+            control_ok_val = sweep.pop("control_ok", None)
+            snap.http_ok = http_ok_val if isinstance(http_ok_val, bool) else None
+            snap.control_ok = (
+                control_ok_val if isinstance(control_ok_val, bool) else None
             )
-            codes.append(result.http_code)
-            if result.ok and result.time_total_s is not None:
-                times_ms.append(result.time_total_s * 1000.0)
-        success_rate = len(times_ms) / sample_count
-        snap.http_ok = success_rate >= 0.8
-        snap.http_time_ms = max(times_ms) if times_ms else None
-        snap.extra.update(
-            {
-                "http_attempts": sample_count,
-                "http_successes": len(times_ms),
-                "http_error_rate": 1.0 - success_rate,
-                "http_median_ms": median_float(times_ms),
-                "http_samples_ms": times_ms,
-                "http_codes": codes,
-            }
-        )
-        return snap
-    if probe_kind == "http_by_name" and path.http_name_url:
-        snap.http_ok = http_ok(runtime, src, path.http_name_url)
-        snap.http_time_ms = http_time_ms(runtime, src, path.http_name_url)
+            snap.extra.update(sweep)
+            return snap
+        snap.http_ok = http_ok(runtime, src, url)
+        snap.http_time_ms = http_time_ms(runtime, src, url)
+        if probe_kind == "path_http":
+            return snap
         lookup = exec_or_empty(
             runtime,
             src,
@@ -375,8 +358,8 @@ def _probe_snapshot(
     return snap
 
 
-def symptom_class_to_expect(symptom_class: SymptomClass) -> str:
-    mapping = {
+def symptom_class_to_expect(symptom_class: SymptomClass) -> SymptomExpectation:
+    mapping: dict[SymptomClass, SymptomExpectation] = {
         "unreachable": "unreachable",
         "loss": "loss_increased",
         "latency": "latency_increased",

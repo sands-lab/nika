@@ -2,59 +2,32 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 import time
-from collections.abc import Callable
 
 import pytest
-from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from nika.agents.mcp_config import load_session_mcp_config
+from nika.execution.env_start import start_net_env
 from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
 from nika.net_env.utils.iosxr.common import IMAGE as XRD_IMAGE
 from nika.net_env.utils.routeros.common import IMAGE as ROS_IMAGE
-from nika.service.lab.routeros_api import CLI_COMMAND
 from nika.runtime.factory import runtime_for_session
+from nika.service.lab.routeros_api import CLI_COMMAND
 from nika.utils.session_id import resolve_session_tag
-from nika.workflows.env.start import start_net_env
 from tests.support.integration_base import IntegrationTestCase
-from tests.support.integration_pipeline import tool_text_list
-from tests.support.prerequisites import docker_available, docker_image_available
+from tests.support.prerequisites import docker_image_available
+from tests.support.telemetry import Telemetry, poll
 
 pytestmark = pytest.mark.integration
 
 _PC2 = "10.0.2.11"
 
 
-def _tool_rows(name: str, raw: object) -> list[dict]:
-    rows: list[dict] = []
-    for text in tool_text_list(raw):
-        assert text, f"{name} returned empty output"
-        lowered = text.lower()
-        for bad in ("traceback", "tool_execution_error", "nika_session_id is not set"):
-            assert bad not in lowered, f"{name} looks like an error:\n{text[:800]}"
-        item = json.loads(text)
-        rows.extend(
-            item["rows"]
-            if isinstance(item, dict) and "rows" in item
-            else item
-            if isinstance(item, list)
-            else [item]
-        )
-    return rows
-
-
-def _poll(deadline: float, interval: float, probe: Callable[[], object]) -> object:
-    value = probe()
-    while not value and time.monotonic() < deadline:
-        time.sleep(interval)
-        value = probe()
-    return value
-
-
 class _VendorTelemetryLive(IntegrationTestCase):
     scenario: str
+    profile: str
+    required_image: str
+    image_label: str
     telemetry: tuple[str, ...]
     metric: str
     extra_metrics: tuple[str, ...] = ()
@@ -63,6 +36,8 @@ class _VendorTelemetryLive(IntegrationTestCase):
     routers: tuple[str, ...] = ("spine_1", "spine_2")
 
     def test_yaml_enables_vendor_telemetry(self) -> None:
+        if not docker_image_available(self.required_image):
+            pytest.skip(f"{self.image_label} image not available")
         session_id = None
         try:
             session_id = start_net_env(
@@ -98,18 +73,13 @@ class _VendorTelemetryLive(IntegrationTestCase):
 
             with mcp_gateway_for_session(session_id, scenario_name=self.scenario):
                 config = load_session_mcp_config(session_id, self.scenario)
+                telemetry = Telemetry(config)
                 assert "kathara_prometheus_mcp_server" in config
 
-                async def _prom(**args) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
-                    tools = {t.name: t for t in await client.get_tools()}
-                    return _tool_rows(
-                        "prometheus_query",
-                        await tools["prometheus_query"].ainvoke(args),
-                    )
-
-                counters = asyncio.run(
-                    _prom(query=f'{self.metric}{{node="spine_1"}}', limit=50)
+                counters = telemetry.query(
+                    "prometheus_query",
+                    query=f'{self.metric}{{node="spine_1"}}',
+                    limit=50,
                 )
                 assert counters
                 assert any(item["value"] >= 0 for item in counters)
@@ -117,25 +87,19 @@ class _VendorTelemetryLive(IntegrationTestCase):
                 if self.log_command:
                     runtime.exec("spine_1", self.log_command)
 
-                    async def _syslog(**args) -> list[dict]:
-                        client = MultiServerMCPClient(connections=config)
-                        tools = {t.name: t for t in await client.get_tools()}
-                        return _tool_rows(
-                            "syslog_query",
-                            await tools["syslog_query"].ainvoke(args),
-                        )
-
-                    logs = _poll(
+                    logs = poll(
                         time.monotonic() + 30,
                         2,
-                        lambda: asyncio.run(
-                            _syslog(start_time="-180", host="spine_1", limit=50)
+                        lambda: telemetry.query(
+                            "syslog_query", start_time="-180", host="spine_1", limit=50
                         ),
                     )
                     assert logs
                 for metric in self.extra_metrics:
-                    series = asyncio.run(
-                        _prom(query=f'{metric}{{node="spine_1"}}', limit=50)
+                    series = telemetry.query(
+                        "prometheus_query",
+                        query=f'{metric}{{node="spine_1"}}',
+                        limit=50,
                     )
                     assert series, metric
 
@@ -143,23 +107,7 @@ class _VendorTelemetryLive(IntegrationTestCase):
                     return
                 assert "kathara_netflow_mcp_server" in config
 
-                async def _netflow(**args) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
-                    tools = {t.name: t for t in await client.get_tools()}
-                    return _tool_rows(
-                        "flow_top_talkers",
-                        await tools["flow_top_talkers"].ainvoke(args),
-                    )
-
-                def _exporters() -> set[str]:
-                    rows = asyncio.run(
-                        _netflow(start_time="-180", aggregate_by=["router"])
-                    )
-                    return {
-                        item.get("exporter") for item in rows if item.get("exporter")
-                    }
-
-                exporters = _poll(time.monotonic() + 60, 10, _exporters)
+                exporters = poll(time.monotonic() + 60, 10, telemetry.exporters)
             assert exporters is not None
             if exporters:
                 assert exporters & set(self.routers)
@@ -168,16 +116,14 @@ class _VendorTelemetryLive(IntegrationTestCase):
                 self._close_session(session_id)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker is not available")
-@pytest.mark.skipif(
-    not docker_image_available(ROS_IMAGE),
-    reason="RouterOS vrnetlab image not available",
-)
+@pytest.mark.usefixtures("docker_daemon")
 class TestRouterOsTelemetryYamlLive(_VendorTelemetryLive):
     """RouterOS Clos YAML: traffic-flow and SSH interface counters."""
 
     scenario = "dc_clos"
     profile = "routeros"
+    required_image = ROS_IMAGE
+    image_label = "RouterOS vrnetlab"
     telemetry = ("netflow", "prometheus", "syslog")
     log_command = CLI_COMMAND.format(
         command="/log info message=neighbor-193.10.11.2-Up"
@@ -191,16 +137,14 @@ class TestRouterOsTelemetryYamlLive(_VendorTelemetryLive):
     version_prefix = "ros-"
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker is not available")
-@pytest.mark.skipif(
-    not docker_image_available(XRD_IMAGE),
-    reason="XRd Control Plane image not available",
-)
+@pytest.mark.usefixtures("docker_daemon")
 class TestIosXrTelemetryYamlLive(_VendorTelemetryLive):
     """IOS XR Clos YAML: xr_cli interface counters. No IPFIX on XRd CP."""
 
     scenario = "dc_clos"
     profile = "iosxr"
+    required_image = XRD_IMAGE
+    image_label = "XRd Control Plane"
     telemetry = ("prometheus", "syslog")
     log_command = "logger -p local7.info -t bgpd neighbor-193.10.11.2-Up || true"
     metric = "xr_interface_in_packets"

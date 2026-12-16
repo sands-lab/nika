@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 from pathlib import Path
 from typing import ClassVar
@@ -9,22 +8,21 @@ from typing import ClassVar
 import pytest
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
-from nika.agents.mcp_config import MCPServerConfig
 from agent.protocols import DIAGNOSIS, SUBMISSION
+from nika.agents.mcp_config import MCPServerConfig
 from nika.cli.utils import env_id_from_lab
+from nika.execution.containers import list_session_containers
+from nika.execution.fault_inject import inject_failure
 from nika.utils.session_store import SessionStore
 from nika.workflows.eval.session import run_eval_metrics
-from nika.workflows.eval.summary import run_eval_summary
-from nika.workflows.failure.inject import inject_failure
-from nika.workflows.session.close import close_session
-from nika.workflows.session.containers import list_session_containers
+from nika.workflows.eval.summary import collect_eval_summary
 from tests.support.integration_base import (
     CliIntegrationTestCase,
-    OrderedPipelineTestCase,
+    PipelineMixin,
 )
 
 
-class PipelineCaseBase(CliIntegrationTestCase, OrderedPipelineTestCase):
+class PipelineCaseBase(CliIntegrationTestCase, PipelineMixin):
     """Parameterized end-to-end pipeline: env → inject → MCP → mock agent → close → eval."""
 
     __test__ = False
@@ -37,7 +35,7 @@ class PipelineCaseBase(CliIntegrationTestCase, OrderedPipelineTestCase):
     SCENARIO: ClassVar[str]
     BACKEND: ClassVar[str] = "kathara"
     ENV_RUN_ARGS: ClassVar[list[str]] = []
-    PROBLEM: ClassVar[str] = "link_down"
+    FAILURE: ClassVar[str] = "link_down"
     INJECT_PARAMS: ClassVar[dict[str, str]]
     EXPECTED_NODES: ClassVar[frozenset[str]]
     EXEC_PROBE_HOST: ClassVar[str]
@@ -58,45 +56,41 @@ class PipelineCaseBase(CliIntegrationTestCase, OrderedPipelineTestCase):
     async def _extra_diagnosis_mcp_checks(self, tools: dict) -> dict[str, str]:
         return {}
 
-    def test_step_01_start_env(self) -> None:
-        list_output = self._invoke_ok(["env", "list"])
+    def test_diagnosis_pipeline(self) -> None:
+        self._start_and_verify_session()
+        self._inject_and_verify_fault()
+        if self.RUN_TRAFFIC:
+            self._run_traffic()
+        self._check_mcp_session_context()
+        self._check_diagnosis_tools()
+        self._submit_via_mcp()
+        self._run_mock_agent()
+        self._close_pipeline()
+        self._verify_closed_session()
+        self._check_evaluation()
 
+    def _start_and_verify_session(self) -> None:
+        list_output = self._invoke_ok(["env", "list"])
         assert self.SCENARIO in list_output
-        type(self).session_id = self._start_env(self.SCENARIO, self.ENV_RUN_ARGS)
+        self.session_id = self._start_env(self.SCENARIO, self.ENV_RUN_ARGS)
         row = self._assert_session_ready(self.session_id, self.SCENARIO)
         if self.BACKEND != "kathara":
             assert row.get("backend") == self.BACKEND
 
-    def test_step_02_verify_session_and_cli(self) -> None:
-        assert self.session_id is not None
-        row = SessionStore().get_session(self.session_id)
-
-        assert row["status"] == "running"
-
-        assert row["scenario_name"] == self.SCENARIO
-        lab_name = row.get("lab_name")
-        assert lab_name is not None
+        lab_name = row["lab_name"]
         ps_output = self._invoke_ok(["env", "ps"])
-
         assert env_id_from_lab(lab_name) in ps_output
-
         assert self.SCENARIO in ps_output
-
         assert "1 active" in ps_output
         resolved_id, resolved_lab, container_rows = list_session_containers(
             self.session_id
         )
-
         assert resolved_id == self.session_id
-
         assert resolved_lab == lab_name
-
         assert len(container_rows) == len(self.EXPECTED_NODES)
-
         assert {r["name"] for r in container_rows} == self.EXPECTED_NODES
         for container_row in container_rows:
             assert container_row["status"] == "running"
-
             assert re.search("^[0-9a-f]{12}$", container_row["container_id"])
             if self.IMAGE_SUBSTRING:
                 assert self.IMAGE_SUBSTRING in container_row["image"].lower()
@@ -109,33 +103,28 @@ class PipelineCaseBase(CliIntegrationTestCase, OrderedPipelineTestCase):
                 self.EXEC_PROBE_CMD,
             ]
         )
-
         assert exec_output.strip()
-        describe_output = self._invoke_ok(["failure", "describe", self.PROBLEM])
+        describe_output = self._invoke_ok(["failure", "describe", self.FAILURE])
+        assert self.FAILURE in describe_output
 
-        assert self.PROBLEM in describe_output
-
-    def test_step_03_inject_failure(self) -> None:
+    def _inject_and_verify_fault(self) -> None:
         assert self.session_id is not None
         inject_failure(
-            [self.PROBLEM],
+            [self.FAILURE],
             session_id=self.session_id,
             param_overrides=dict(self.INJECT_PARAMS),
         )
-        self._assert_failure_injected(self.PROBLEM)
+        self._assert_failure_injected(self.FAILURE)
         row = SessionStore().get_session(self.session_id)
-
-        assert self.PROBLEM in row.get("problem_names", [])
-        type(self).session_dir = Path(row["session_dir"])
+        assert self.FAILURE in row.get("problem_names", [])
+        self.session_dir = Path(row["session_dir"])
         ground_truth = self._load_json("ground_truth.json")
-
         assert ground_truth["is_anomaly"]
 
         fault_types = {
             item.get("fault_type") for item in ground_truth.get("root_causes") or []
         }
-        assert self.PROBLEM in fault_types
-
+        assert self.FAILURE in fault_types
         assert ground_truth["failure_domain"] == self.ROOT_CAUSE_CATEGORY
         assert ground_truth.get("root_causes")
         for device in self.SUBMIT_FAULTY_DEVICES:
@@ -155,21 +144,18 @@ class PipelineCaseBase(CliIntegrationTestCase, OrderedPipelineTestCase):
                 for item in ground_truth["root_causes"]
             )
 
-    def test_step_03b_traffic_run(self) -> None:
-        if not self.RUN_TRAFFIC:
-            pytest.skip("traffic step not enabled for this scenario")
+    def _run_traffic(self) -> None:
         assert self.session_id is not None
         lab_name = str(self._session_row(self.session_id)["lab_name"])
         self._invoke_ok(
             ["traffic", "run", "od", "--lab", lab_name, *self.TRAFFIC_RUN_ARGS]
         )
 
-    def test_step_04_mcp_session_context(self) -> None:
+    def _check_mcp_session_context(self) -> None:
         assert self.session_id is not None
         row = SessionStore().get_session(self.session_id)
-        prev = os.environ.get("NIKA_SESSION_ID")
-        try:
-            os.environ["NIKA_SESSION_ID"] = self.session_id
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("NIKA_SESSION_ID", self.session_id)
             from nika.mcp.session_context import (
                 get_lab_name,
                 get_session_dir,
@@ -177,17 +163,10 @@ class PipelineCaseBase(CliIntegrationTestCase, OrderedPipelineTestCase):
             )
 
             assert require_session_id() == self.session_id
-
             assert get_lab_name() == row["lab_name"]
-
             assert get_session_dir() == row["session_dir"]
-        finally:
-            if prev is None:
-                os.environ.pop("NIKA_SESSION_ID", None)
-            else:
-                os.environ["NIKA_SESSION_ID"] = prev
 
-    def test_step_05_diagnosis_mcp_tools(self) -> None:
+    def _check_diagnosis_tools(self) -> None:
         assert self.session_id is not None
         from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
 
@@ -224,15 +203,14 @@ class PipelineCaseBase(CliIntegrationTestCase, OrderedPipelineTestCase):
             results = asyncio.run(_run())
         for key, output in results.items():
             assert len(output) > 0, f"{key} must return non-empty output"
-
             assert "NIKA_SESSION_ID is not set" not in output
 
-    def test_step_06_submit_via_mcp(self) -> None:
+    def _submit_via_mcp(self) -> None:
         assert self.session_id is not None
         assert self.session_dir is not None
         from nika.agents.mcp_config import begin_submission_mcp_phase, engine_gateway
         from nika.benchmark_engine.protocol import GatewayRequest
-        from nika.workflows.agent.submission import load_submission_context
+        from nika.mcp.submission import load_submission_context
 
         report = "integration test frozen diagnosis report"
         with engine_gateway(self.session_id, self.session_dir, GatewayRequest()):
@@ -266,7 +244,7 @@ class PipelineCaseBase(CliIntegrationTestCase, OrderedPipelineTestCase):
                     resource_id = item.get("resource_id") or (
                         item.get("resource") or {}
                     ).get("id")
-                    fault_type = str(item.get("fault_type") or self.PROBLEM)
+                    fault_type = str(item.get("fault_type") or self.FAILURE)
                     if (
                         resource_id
                         and str(resource_id) in catalog_ids
@@ -283,8 +261,8 @@ class PipelineCaseBase(CliIntegrationTestCase, OrderedPipelineTestCase):
                         {
                             "resource_id": sorted(catalog_ids)[0],
                             "fault_type": (
-                                self.PROBLEM
-                                if self.PROBLEM in fault_types
+                                self.FAILURE
+                                if self.FAILURE in fault_types
                                 else sorted(fault_types)[0]
                             ),
                         }
@@ -307,17 +285,15 @@ class PipelineCaseBase(CliIntegrationTestCase, OrderedPipelineTestCase):
                 return str(submit_result)
 
             result_str = asyncio.run(_run())
-
         assert "success" in result_str.lower()
         submission = self._load_json("submission.json")
-
         assert submission["is_anomaly"]
         assert submission.get("root_causes")
         assert submission["root_causes"][0].get("resource_id") or (
             submission["root_causes"][0].get("resource") or {}
         ).get("id")
 
-    def test_step_07_run_mock_agent(self) -> None:
+    def _run_mock_agent(self) -> None:
         assert self.session_id is not None
         self._run_agent(agent_type="mock", model="mock-v1", max_steps=20)
         for name in (
@@ -329,42 +305,31 @@ class PipelineCaseBase(CliIntegrationTestCase, OrderedPipelineTestCase):
             assert (self.session_dir / name).exists(), f"missing {name}"
         messages = self._load_jsonl("messages.jsonl")
         phases = {entry["phase"] for entry in messages}
-
         assert DIAGNOSIS in phases
-
         assert SUBMISSION in phases
 
-    def test_step_08_session_close(self) -> None:
+    def _verify_closed_session(self) -> None:
         assert self.session_id is not None
-        close_session(session_id=self.session_id)
-        type(self).env_destroyed = True
         run = self._load_json("run.json")
-
         assert run["status"] == "finished"
         with pytest.raises(FileNotFoundError):
             SessionStore().get_session(self.session_id)
 
-    def test_step_09_eval_metrics(self) -> None:
+    def _check_evaluation(self) -> None:
         assert self.session_id is not None
+        assert self.session_dir is not None
         run_eval_metrics(session_id=self.session_id)
         metrics = self._load_json("eval_metrics.json")
-
         assert metrics["detection_score"] == 1.0
-
         assert metrics["rca_accuracy"] == 1.0
-
         assert metrics["tool_calls"] > 0
         assert not (self.session_dir / "llm_judge.json").exists()
 
-    def test_step_10_eval_summary(self) -> None:
-        """LLM judge / CSV summary belong to ``nika eval``, not the experiment run."""
-        assert self.session_id is not None
-        assert self.session_dir is not None
         results_root = self.session_dir.parent
-        out = run_eval_summary(
+        out = collect_eval_summary(
             results_dir=str(results_root),
             session_ids=[self.session_id],
-        )
+        ).csv_path
         assert out.is_file()
         assert self.session_id in out.read_text(encoding="utf-8")
         assert not (self.session_dir / "llm_judge.json").exists()

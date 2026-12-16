@@ -7,8 +7,8 @@ from ipaddress import IPv4Network
 import pytest
 
 from nika.net_env.isp.igp import (
-    IspConfig,
     IspCompileError,
+    IspConfig,
     IspConfigError,
     compile_isp_plan,
     link_metric,
@@ -209,12 +209,14 @@ def test_endpoint_address_order_stable_by_device_name() -> None:
     link = plan.links[0]
     assert link.endpoint_a == "a"
     assert link.endpoint_b == "z"
-    assert link.address_a.endswith("0") or True  # /31 first address on lex-smaller
+    subnet = IPv4Network(link.subnet)
+    assert subnet.prefixlen == 31
+    assert (link.address_a, link.address_b) == tuple(map(str, subnet.hosts()))
     assert plan.inventory["links"][0]["endpoint_a"]["device"] == "a"
 
 
 def test_shortest_paths_preserve_ecmp_and_exclude_longer_paths():
-    from nika.net_env.isp.igp.plan import shortest_paths
+    from nika.net_env.isp.igp.plan import shortest_paths, shortest_paths_from
 
     graph = {
         "a": [("b", 1), ("c", 1), ("d", 3)],
@@ -225,3 +227,8 @@ def test_shortest_paths_preserve_ecmp_and_exclude_longer_paths():
     }
     assert shortest_paths(graph, "a", "d") == (("a", "b", "d"), ("a", "c", "d"))
     assert shortest_paths(graph, "a", "isolated") == ()
+    assert shortest_paths_from(graph, "a", ["b", "d", "isolated"]) == {
+        "b": (("a", "b"),),
+        "d": (("a", "b", "d"), ("a", "c", "d")),
+        "isolated": (),
+    }

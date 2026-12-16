@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from ipaddress import ip_address, ip_network
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -63,8 +62,8 @@ class FailureEffectReport(BaseModel):
     reason: str | None = None
 
     def write(self, path: str) -> None:
-        from pathlib import Path
         import json
+        from pathlib import Path
 
         Path(path).write_text(
             json.dumps(self.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
@@ -73,13 +72,13 @@ class FailureEffectReport(BaseModel):
 
 
 def build_failure_effect_contract(
-    problem: Any, baseline: ValidationContract
+    instance: Any, baseline: ValidationContract
 ) -> FailureEffectContract:
     """Build an effect contract from failure-declared class metadata."""
-    failure = str(getattr(problem, "root_cause_name", type(problem).__name__))
-    protocol = getattr(problem, "effect_protocol", None)
-    property_name = getattr(problem, "effect_property", None)
-    params = getattr(problem, "_resolved_params", None)
+    failure = str(getattr(instance, "root_cause_name", type(instance).__name__))
+    protocol = getattr(instance, "effect_protocol", None)
+    property_name = getattr(instance, "effect_property", None)
+    params = getattr(instance, "_resolved_params", None)
     node = getattr(params, "host_name", None)
     if (protocol is None and property_name is None) or not node:
         return FailureEffectContract(
@@ -113,12 +112,11 @@ def build_failure_effect_contract(
             and intent.adjacency.protocol == protocol
             and node in {intent.adjacency.local_node, intent.adjacency.remote_node}
         ]
-        if protocol == "ospf" and intents:
-            if getattr(problem, "_twin_host", None):
-                required_sanity = "ospf_router_ids"
-            affected = _ospf_effect_intents(problem, node, intents)
+        if intents and hasattr(instance, "effect_intents"):
+            affected = instance.effect_intents(node, intents)
             preserved = tuple(i.id for i in intents if i not in affected)
             intents = affected
+            required_sanity = getattr(instance, "effect_required_sanity", None)
         from_state, to_state = "established", "not_established"
     if not intents and not preserved:
         return FailureEffectContract(
@@ -141,53 +139,6 @@ def build_failure_effect_contract(
     )
 
 
-def _ospf_effect_intents(problem, node, intents):
-    """Resolve the injected scope from the baseline before asking Batfish."""
-    if twin := getattr(problem, "_twin_host", None):
-        # Non-neighbors can originate conflicting LSAs with every session up.
-        # The exact router ID inventory proves the collision in either case.
-        if twin == node:
-            raise ValueError("An OSPF collision requires two routers")
-        return [
-            i
-            for i in intents
-            if twin in {i.adjacency.local_node, i.adjacency.remote_node}
-        ]
-
-    binding = getattr(problem, "_dropped_binding", None)
-    if not binding:
-        return intents
-
-    kind, value, _area = binding
-    if kind == "interface":
-        (value,) = (
-            iface.address
-            for router in problem.net_env.plan.nodes
-            if router.device_name == node
-            for iface in router.interfaces
-            if iface.name == value
-        )
-    elif kind != "network":
-        raise ValueError(f"Unknown OSPF binding {kind!r}")
-
-    network = ip_network(value, strict=False)
-    affected = [
-        i
-        for i in intents
-        if ip_address(
-            i.adjacency.local_address
-            if i.adjacency.local_node == node
-            else i.adjacency.remote_address
-        )
-        in network
-    ]
-    if len(affected) != 1:
-        raise ValueError(
-            "Removed OSPF binding must cover exactly one declared adjacency"
-        )
-    return affected
-
-
 def compare_failure_effect(
     effect: FailureEffectContract,
     contract: ValidationContract,
@@ -206,7 +157,7 @@ def compare_failure_effect(
             must_preserve=effect.must_preserve,
             reason=effect.reason,
         )
-    if any(report is None for report in (healthy_static, faulty_static)):
+    if healthy_static is None or faulty_static is None:
         return FailureEffectReport(
             failure=effect.failure,
             status="UNSUPPORTED",
@@ -368,24 +319,26 @@ def _observation(
 
 
 def run_failure_effect_validation(
-    *, problem: Any, contract: ValidationContract, artifact_dir: str
+    *, failure: Any, contract: ValidationContract, artifact_dir: str
 ) -> FailureEffectReport:
-    """Validate one injected ISP failure against static and runtime evidence."""
+    """Validate one injected failure against static and runtime evidence."""
     from pathlib import Path
 
     root = Path(artifact_dir)
-    effect = build_failure_effect_contract(problem, contract)
+    effect = build_failure_effect_contract(failure, contract)
     healthy_static = _load_report(root / "batfish-validation.json")
     healthy_runtime = _load_report(root / "validation-results.json")
     faulty_static: ValidationReport | None = None
     faulty_runtime: ValidationReport | None = None
 
     if effect.supported:
-        faulty_runtime = _faulty_runtime_report(problem, contract)
+        faulty_runtime = failure.net_env.fault_contract_report(
+            failure.runtime, contract
+        )
         if faulty_runtime is not None:
             faulty_runtime.write(str(root / FAULTY_RUNTIME_FILENAME))
         if healthy_static is not None:
-            faulty_static = _faulty_batfish_report(problem, contract, root)
+            faulty_static = _faulty_batfish_report(failure, contract, root)
 
     report = compare_failure_effect(
         effect,
@@ -406,71 +359,21 @@ def _load_report(path: Any) -> ValidationReport | None:
     return ValidationReport.load(target) if target.is_file() else None
 
 
-def _faulty_runtime_report(
-    problem: Any, contract: ValidationContract
-) -> ValidationReport | None:
-    if getattr(problem, "lab_backend", None) != "kathara":
-        return None
-    from nika.workflows.benchmark.isp_options import is_isp_scenario
-
-    if not is_isp_scenario(contract.scenario):
-        return None
-    from nika.net_env.isp.kathara.verify import verify_isp_contract
-
-    return verify_isp_contract(
-        problem.runtime, contract=contract, plan=problem.net_env.plan
-    )
-
-
 def _faulty_batfish_report(
-    problem: Any, contract: ValidationContract, root: Any
+    failure: Any, contract: ValidationContract, root: Any
 ) -> ValidationReport | None:
-    from nika.workflows.benchmark.isp_options import is_isp_scenario
-
-    if getattr(problem, "lab_backend", None) != "kathara" or not is_isp_scenario(
-        contract.scenario
-    ):
+    snapshot = failure.net_env.batfish_snapshot(
+        contract,
+        root / "failure-effect",
+        runtime=failure.runtime,
+        expectations=failure.effect_snapshot_expectations(),
+    )
+    if snapshot is None:
         return None
     from nika.validation.batfish.service import ensure_batfish_service
     from nika.validation.batfish.verifier import BatfishVerifier
 
-    snapshot = _faulty_batfish_snapshot(problem, contract, root)
-    if snapshot is None:
-        return None
     ensure_batfish_service()
     report = BatfishVerifier().verify(contract, snapshot)
     report.write(root / FAULTY_BATFISH_FILENAME)
     return report
-
-
-def _faulty_batfish_snapshot(problem, contract, root):
-    """Project the injected files, retaining the plan as the source of expectations."""
-    from nika.validation.batfish.snapshot import (
-        build_isp_snapshot,
-        normalize_frr_for_batfish,
-    )
-
-    env = problem.net_env
-    configs = {}
-    for node in env.plan.nodes:
-        content = problem.runtime.exec(node.device_name, "cat /etc/frr/frr.conf")
-        if not content or str(content).startswith("[TIMEOUT]"):
-            return None
-        configs[node.device_name] = normalize_frr_for_batfish(str(content))
-    ids = None
-    if getattr(problem, "effect_protocol", None) == "ospf" and (
-        twin := getattr(problem, "_twin_host", None)
-    ):
-        ids = {node.device_name: node.router_id for node in env.plan.nodes}
-        if len(set(ids.values())) != len(ids):
-            raise ValueError("Baseline OSPF router IDs must be unique")
-        ids[problem._resolved_params.host_name] = ids[twin]
-    return build_isp_snapshot(
-        root=root / "failure-effect",
-        contract=contract,
-        plan=env.plan,
-        traffic=env.traffic,
-        deployment_configs=configs,
-        rpki_env=env,
-        expected_ospf_router_ids=ids,
-    )

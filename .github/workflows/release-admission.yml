@@ -24,7 +24,7 @@ concurrency:
 jobs:
   admission:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # Audit runners register only the nika-audit label (docs/development/testing.md).
+    # Audit runners register only the nika-audit label (specs/review-runners.md).
     runs-on: nika-audit
     timeout-minutes: 1440
     env:
@@ -103,7 +103,7 @@ jobs:
           uv run python - > "$ADMISSION_DIR/freeze.log" 2>&1 <<'PY'
           import os
           from pathlib import Path
-          from nika.workflows.benchmark.release import freeze_split_release
+          from nika.release import freeze_split_release
           candidate = Path(os.environ["CANDIDATE"])
           root = Path(os.environ["ADMISSION_DIR"])
           freeze_split_release(version=candidate.name, source_dir=candidate,
@@ -139,7 +139,7 @@ jobs:
             export NIKA_STATE_DIR="$ADMISSION_DIR/state"
             uv run python - <<'PY'
           from nika.utils.session_store import SessionStore
-          from nika.workflows.session.close import close_session
+          from nika.execution import close_session
 
           for session in SessionStore().list_running_sessions():
               close_session(session_id=session["session_id"])

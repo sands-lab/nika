@@ -13,17 +13,20 @@ the guest port starts.
 from __future__ import annotations
 
 import base64
+import ctypes
 import http.client
 import json
 import os
 import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 from urllib.parse import urlsplit
 
 DISK = "disk.img"
@@ -85,33 +88,61 @@ class Firecracker:
     def __init__(self, run_dir: Path, binary: str) -> None:
         self.run_dir = Path(run_dir)
         self.binary = binary
+        self._proc: subprocess.Popen[bytes] | None = None
 
     @property
     def pid_file(self) -> Path:
         return self.run_dir / "firecracker.pid"
 
+    def is_alive(self) -> bool:
+        if self._proc is not None:
+            return self._proc.poll() is None
+        pid = read_pid_file(self.pid_file)
+        return pid is not None and pid_alive(pid)
+
     def start(self) -> None:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         for name in (API, VSOCK):
             (self.run_dir / name).unlink(missing_ok=True)
-        log = open(self.run_dir / "console.log", "ab")
-        proc = subprocess.Popen(
-            [self.binary, "--api-sock", API, "--level", "Warning"],
-            cwd=self.run_dir,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            start_new_session=True,  # survives the trial worker's signals
-        )
-        log.close()
-        self.pid_file.write_text(str(proc.pid))
-        deadline = time.monotonic() + 10
-        while not (self.run_dir / API).exists():
-            if proc.poll() is not None or time.monotonic() > deadline:
-                raise VmmError(
-                    f"Firecracker did not start; see {self.run_dir}/console.log"
+        proc = None
+        published = False
+        try:
+            with open(self.run_dir / "console.log", "ab") as log:
+                proc = subprocess.Popen(
+                    [self.binary, "--api-sock", API, "--level", "Warning"],
+                    cwd=self.run_dir,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=log,
+                    start_new_session=True,  # survives the trial worker's signals
                 )
-            time.sleep(0.01)
+            write_pid_file(
+                self.pid_file,
+                proc,
+                executable=self.binary,
+                run_dir=self.run_dir,
+            )
+            published = True
+            deadline = time.monotonic() + 10
+            while not (self.run_dir / API).exists():
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    raise VmmError(
+                        f"Firecracker did not start; see {self.run_dir}/console.log"
+                    )
+                time.sleep(0.01)
+        except BaseException as error:
+            if proc is not None:
+                rollback_child(
+                    proc,
+                    self.pid_file,
+                    self.binary,
+                    error,
+                    terminate_and_reap,
+                    write_pid_file,
+                    published,
+                )
+            raise
+        self._proc = proc
 
     def api(
         self,
@@ -206,7 +237,165 @@ class Firecracker:
         )
 
     def kill(self) -> None:
+        if self._proc is not None:
+            if not terminate_and_reap(self._proc, force=True):
+                raise VmmError(f"Child exit unconfirmed, retaining {self.pid_file}")
+            self._proc = None
+            self.pid_file.unlink(missing_ok=True)
+            return
         kill_pid_file(self.pid_file)
+
+
+def _process_start(pid: int) -> str | None:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def _read_proc_cmdline(pid: int) -> list[str] | None:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return None
+    return [part.decode(errors="replace") for part in raw.split(b"\x00") if part]
+
+
+def _read_proc_cwd(pid: int) -> Path | None:
+    try:
+        return Path(os.readlink(f"/proc/{pid}/cwd")).resolve(strict=False)
+    except OSError:
+        return None
+
+
+def _read_proc_exe(pid: int) -> Path | None:
+    try:
+        target = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        return None
+    if target.endswith(" (deleted)"):
+        target = target[: -len(" (deleted)")]
+    return Path(target).resolve(strict=False)
+
+
+def _normalized_executable(executable: str) -> str:
+    if os.path.isabs(executable) or os.sep in executable:
+        return os.path.realpath(executable)
+    return executable
+
+
+def terminate_and_reap(proc: subprocess.Popen[Any], *, force: bool = False) -> bool:
+    """Terminate (or SIGKILL when ``force``) and reap a specific child process."""
+    if proc.poll() is None:
+        if not force:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=1.0)
+                return True
+            except subprocess.TimeoutExpired:
+                pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+    try:
+        proc.wait(timeout=5.0)
+        return True
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def rollback_child(
+    proc: subprocess.Popen[Any],
+    path: Path,
+    executable: str,
+    error: BaseException,
+    reap: Callable[..., bool],
+    publish: Callable[..., None],
+    published: bool,
+) -> bool:
+    try:
+        if reap(proc):
+            path.unlink(missing_ok=True)
+            return True
+    except Exception as cleanup:  # noqa: BLE001 - preserve the startup error
+        error.add_note(f"Child cleanup failed: {cleanup}")
+    error.unconfirmed_children = True  # type: ignore[attr-defined]
+    error.add_note(f"Child exit unconfirmed, retaining {path}")
+    if not published:
+        try:
+            publish(path, proc, executable=executable, run_dir=path.parent)
+        except Exception as cleanup:  # noqa: BLE001 - preserve the startup error
+            error.add_note(f"Could not preserve PID {proc.pid}: {cleanup}")
+            try:
+                (path.parent / "unconfirmed-child").write_text(str(proc.pid))
+            except OSError as marker_error:
+                error.add_note(f"Could not mark recovery directory: {marker_error}")
+    return False
+
+
+def write_pid_file(
+    path: Path, proc: subprocess.Popen[Any], *, executable: str, run_dir: Path
+) -> None:
+    """Atomically publish a detached child's PID and process identity metadata."""
+    payload = {
+        "pid": proc.pid,
+        "process_start": _process_start(proc.pid),
+        "executable": _normalized_executable(executable),
+        "run_dir": str(Path(run_dir).resolve(strict=False)),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+            fh.flush()
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _read_pid_record(path: Path) -> dict[str, Any] | None:
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not text:
+        return None
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        pid = data.get("pid")
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return None
+        return data
+    try:
+        pid = int(text)
+    except ValueError:
+        return None
+    if pid <= 0:
+        return None
+    return {"pid": pid, "legacy": True}
+
+
+def read_pid_file(path: Path) -> int | None:
+    """Return the PID recorded in ``path`` (JSON metadata or legacy integer)."""
+    record = _read_pid_record(path)
+    return int(record["pid"]) if record is not None else None
 
 
 def pid_alive(pid: int) -> bool:
@@ -219,37 +408,147 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-def kill_pid_file(path: Path) -> None:
+def _argv_references_dir(argv: list[str], expected_dir: Path) -> bool:
+    for token in argv:
+        candidates = [token]
+        if "=" in token:
+            candidates.append(token.split("=", 1)[1])
+        for cand in candidates:
+            if not cand or not os.path.isabs(cand):
+                continue
+            cand_path = Path(cand).resolve(strict=False)
+            if cand_path == expected_dir or expected_dir in cand_path.parents:
+                return True
+    return False
+
+
+def _matches_executable(
+    record: dict[str, Any],
+    proc_exe: Path | None,
+    argv: list[str],
+    pid_file_name: str,
+) -> bool:
+    expected_exe = record.get("executable")
+    if expected_exe is not None:
+        if not isinstance(expected_exe, str) or not expected_exe:
+            return False
+        if os.path.isabs(expected_exe):
+            exp_path = Path(expected_exe).resolve(strict=False)
+            if proc_exe is not None and proc_exe == exp_path:
+                return True
+            if (
+                argv
+                and os.path.isabs(argv[0])
+                and Path(argv[0]).resolve(strict=False) == exp_path
+            ):
+                return True
+            return False
+        if proc_exe is not None and proc_exe.name == expected_exe:
+            return True
+        return bool(argv and Path(argv[0]).name == expected_exe)
+    # Legacy plain-integer PID files have no recorded executable; be conservative.
+    if pid_file_name == "firecracker.pid":
+        exe_name = proc_exe.name if proc_exe is not None else ""
+        argv0_name = Path(argv[0]).name if argv else ""
+        return "firecracker" in exe_name or "firecracker" in argv0_name
+    if pid_file_name == "uffd.pid":
+        return "nika.firecracker.uffd" in argv
+    return True
+
+
+def _matches_pid_record(
+    pid: int, record: dict[str, Any], default_run_dir: Path, pid_file_name: str
+) -> bool:
+    expected_start = record.get("process_start")
+    if expected_start is not None and _process_start(pid) != str(expected_start):
+        return False
+    cwd = _read_proc_cwd(pid)
+    argv = _read_proc_cmdline(pid)
+    if cwd is None and argv is None:
+        return False
+    argv_list = argv or []
+    proc_exe = _read_proc_exe(pid)
+    if not _matches_executable(record, proc_exe, argv_list, pid_file_name):
+        return False
+    expected_dir = Path(str(record.get("run_dir") or default_run_dir)).resolve(
+        strict=False
+    )
+    if expected_dir != default_run_dir.resolve():
+        return False
+    cwd_matches = cwd is not None and cwd == expected_dir
+    return cwd_matches or _argv_references_dir(argv_list, expected_dir)
+
+
+def _pid_reused(pid: int, record: dict[str, Any], path: Path) -> bool:
+    """True when the recorded process ended and *pid* now names another one."""
+    recorded = record.get("process_start")
+    if recorded is not None:
+        started = _process_start(pid)
+        return started is not None and started != str(recorded)
+    # Legacy files hold only the PID. Judge by a readable command line.
+    return _read_proc_cmdline(pid) is not None and not _matches_pid_record(
+        pid, record, path.parent, path.name
+    )
+
+
+def _send_sigkill_verified(
+    pid: int, record: dict[str, Any], default_run_dir: Path, pid_file_name: str
+) -> bool:
+    if not _matches_pid_record(pid, record, default_run_dir, pid_file_name):
+        return False
+    libc = ctypes.CDLL(None, use_errno=True)
+    if hasattr(libc, "pidfd_open") and hasattr(libc, "pidfd_send_signal"):
+        libc.pidfd_open.argtypes = [ctypes.c_int, ctypes.c_uint]
+        libc.pidfd_send_signal.argtypes = [
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_uint,
+        ]
+        descriptor = libc.pidfd_open(pid, 0)
+        if descriptor >= 0:
+            try:
+                if not _matches_pid_record(pid, record, default_run_dir, pid_file_name):
+                    return False
+                if libc.pidfd_send_signal(descriptor, signal.SIGKILL, None, 0) < 0:
+                    return False
+                return True
+            finally:
+                os.close(descriptor)
+    return False
+
+
+def kill_pid_file(path: Path) -> str:
     """SIGKILL the VM or page server whose pid ``path`` holds, if it is still ours.
 
     A pid file can outlive its process (a crash, a reboot); the pid may then
-    belong to another process, so only one running in, or naming, the pid
-    file's directory is killed.
+    belong to another process, so process start identity, expected executable,
+    and exact normalized path boundaries are verified before signaling.
     """
-    try:
-        pid = int(path.read_text())
-    except (OSError, ValueError):
-        return
-    run_dir = str(path.parent)
-    try:
-        cwd = os.readlink(f"/proc/{pid}/cwd")
-        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
-    except OSError:
-        return  # gone, or not ours to read
-    if cwd != run_dir and run_dir not in cmdline:
-        return
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return
+    record = _read_pid_record(path)
+    if record is None:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return "gone"
+        except OSError:
+            return "uncertain"
+        return "uncertain"
+    pid = int(record["pid"])
+    if not pid_alive(pid) or _pid_reused(pid, record, path):
+        return "gone"
+    if not _send_sigkill_verified(pid, record, path.parent, path.name):
+        return "uncertain" if pid_alive(pid) else "gone"
     for _ in range(100):
         try:
-            os.waitpid(pid, os.WNOHANG)  # reap it when it is our child
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                return "stopped"
         except ChildProcessError:
             pass
         if not pid_alive(pid):
-            return
+            return "stopped"
         time.sleep(0.02)
+    return "uncertain"
 
 
 def connect_vsock(uds: Path, port: int, *, timeout: float = 10.0) -> socket.socket:
@@ -348,18 +647,48 @@ def _pipe(src: socket.socket, dst: socket.socket) -> None:
                 pass
 
 
-class VsockForwarder:
-    """Forward a local TCP port to guest ``port`` until closed."""
+class _SocketServer:
+    """Track accepted sockets and connection workers through shutdown."""
 
-    def __init__(self, uds: Path, port: int, *, host: str = "127.0.0.1") -> None:
-        self._uds = uds
-        self._port = port
-        self._server = socket.create_server((host, 0))
-        self.port: int = self._server.getsockname()[1]
+    _server: socket.socket
+    port: int
+
+    def _start(self, name: str) -> None:
         self._closed = threading.Event()
-        threading.Thread(
-            target=self._serve, name=f"vsock-fwd-{port}", daemon=True
-        ).start()
+        self._lock = threading.Lock()
+        self._sockets: set[socket.socket] = set()
+        self._workers: set[threading.Thread] = set()
+        self._accept_thread = threading.Thread(
+            target=self._serve, name=name, daemon=True
+        )
+        try:
+            self._accept_thread.start()
+        except RuntimeError:
+            self._server.close()
+            raise
+
+    @staticmethod
+    def _close_socket(sock: socket.socket) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+    def _register_socket(self, sock: socket.socket) -> bool:
+        with self._lock:
+            if self._closed.is_set():
+                return False
+            self._sockets.add(sock)
+            return True
+
+    def _unregister_and_close(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._sockets.discard(sock)
+        self._close_socket(sock)
 
     def _serve(self) -> None:
         while not self._closed.is_set():
@@ -367,42 +696,106 @@ class VsockForwarder:
                 client, _ = self._server.accept()
             except OSError:
                 return
-            threading.Thread(target=self._forward, args=(client,), daemon=True).start()
-
-    def _forward(self, client: socket.socket) -> None:
-        # A loaded guest can miss the vsock handshake. Nothing has reached the
-        # guest yet (the request waits in the client socket), so retry.
-        deadline = time.monotonic() + 60
-        while True:
-            try:
-                upstream = connect_vsock(self._uds, self._port)
-                break
-            except OSError as exc:
-                if self._closed.is_set() or time.monotonic() > deadline:
-                    print(
-                        f"[firecracker] vsock {self._uds}:{self._port}: {exc}",
-                        flush=True,
-                    )
-                    client.close()
+            if self._closed.is_set():
+                self._close_socket(client)
+                return
+            worker = threading.Thread(
+                target=self._tunnel,
+                args=(client,),
+                name=f"{self._accept_thread.name}-client",
+                daemon=True,
+            )
+            with self._lock:
+                if self._closed.is_set():
+                    self._close_socket(client)
                     return
-                time.sleep(1)
-        for a, b in ((client, upstream), (upstream, client)):
-            threading.Thread(target=_pipe, args=(a, b), daemon=True).start()
+                self._sockets.add(client)
+                self._workers.add(worker)
+                try:
+                    worker.start()
+                except RuntimeError:
+                    self._workers.discard(worker)
+                    self._sockets.discard(client)
+                    self._close_socket(client)
 
-    def close(self) -> None:
-        self._closed.set()
+    def _tunnel(self, client: socket.socket) -> None:
+        raise NotImplementedError
+
+    def _wake_listener(self) -> None:
+        pass
+
+    def close(self, *, timeout: float = 5.0) -> None:
+        with self._lock:
+            self._closed.set()
+            sockets = list(self._sockets)
+            self._sockets.clear()
+            workers = list(self._workers)
         try:
-            # Wakes the accept thread; close() alone leaves it listening.
             self._server.shutdown(socket.SHUT_RDWR)
         except OSError:
-            pass
+            self._wake_listener()
+        self._server.close()
+        for sock in sockets:
+            self._close_socket(sock)
+        deadline = time.monotonic() + timeout
+        self._accept_thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        for worker in workers:
+            if worker.ident is not None:
+                worker.join(timeout=max(0.0, deadline - time.monotonic()))
+        if self._accept_thread.is_alive() or any(
+            worker.is_alive() for worker in workers
+        ):
+            raise TimeoutError("Proxy workers still running")
+
+
+class VsockForwarder(_SocketServer):
+    """Forward a local TCP port to guest ``port`` until closed."""
+
+    def __init__(self, uds: Path, port: int, *, host: str = "127.0.0.1") -> None:
+        self._uds = uds
+        self._port = port
+        self._server = socket.create_server((host, 0))
+        self.port: int = self._server.getsockname()[1]
+        self._start(f"vsock-fwd-{port}")
+
+    def _tunnel(self, client: socket.socket) -> None:
+        upstream = None
         try:
-            self._server.close()
-        except OSError:
-            pass
+            # Nothing reaches the guest before the handshake succeeds.
+            deadline = time.monotonic() + 60
+            while not self._closed.is_set():
+                try:
+                    upstream = connect_vsock(self._uds, self._port, timeout=2)
+                    break
+                except OSError as exc:
+                    if time.monotonic() >= deadline:
+                        print(
+                            f"[firecracker] vsock {self._uds}:{self._port}: {exc}",
+                            flush=True,
+                        )
+                        return
+                    self._closed.wait(1)
+            if upstream is None or not self._register_socket(upstream):
+                return
+            # The tracked worker owns the reverse pipe until both finish.
+            reverse = threading.Thread(
+                target=_pipe, args=(upstream, client), daemon=True
+            )
+            reverse.start()
+            _pipe(client, upstream)
+            reverse.join()
+        finally:
+            self._unregister_and_close(client)
+            if upstream is not None:
+                self._unregister_and_close(upstream)
+            with self._lock:
+                self._workers.discard(threading.current_thread())
 
 
-class HostProxy:
+_MAX_HEADER_BYTES = 64 * 1024
+
+
+class HostProxy(_SocketServer):
     """Build proxy for HTTP GET, HEAD and HTTPS CONNECT that the guest reaches over vsock (guest -> host, ``port``).
 
     Firecracker connects a guest's connection to host CID 2 ``port`` to the
@@ -410,33 +803,50 @@ class HostProxy:
     building lab images, which have no network of their own.
     """
 
-    def __init__(self, run_dir: Path, port: int) -> None:
+    _MAX_DNS_LOOKUPS = 16
+    _dns_slots = threading.BoundedSemaphore(_MAX_DNS_LOOKUPS)
+
+    def __init__(
+        self, run_dir: Path, port: int, *, header_timeout: float = 30.0
+    ) -> None:
         self.port = port
+        self._header_timeout = header_timeout
         self._path = run_dir / f"{VSOCK}_{port}"
         self._path.unlink(missing_ok=True)
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        with unix_path(self._path) as name:
-            self._server.bind(name)
-        self._server.listen(64)
-        threading.Thread(target=self._serve, name="vsock-proxy", daemon=True).start()
+        try:
+            with unix_path(self._path) as name:
+                self._server.bind(name)
+            self._server.listen(64)
+        except BaseException:
+            self._server.close()
+            self._path.unlink(missing_ok=True)
+            raise
+        try:
+            self._start(f"vsock-proxy-{port}")
+        except RuntimeError:
+            self._path.unlink(missing_ok=True)
+            raise
 
-    def _serve(self) -> None:
-        while True:
-            try:
-                client, _ = self._server.accept()
-            except OSError:
-                return
-            threading.Thread(target=self._tunnel, args=(client,), daemon=True).start()
-
-    @staticmethod
-    def _tunnel(client: socket.socket) -> None:
+    def _tunnel(self, client: socket.socket) -> None:
+        upstream: socket.socket | None = None
         try:
             head = b""
+            deadline = time.monotonic() + self._header_timeout
             while b"\r\n\r\n" not in head:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self._closed.is_set():
+                    return
+                client.settimeout(remaining)
                 chunk = client.recv(4096)
                 if not chunk:
                     return
                 head += chunk
+                if len(head) > _MAX_HEADER_BYTES:
+                    return
+            client.settimeout(None)
+            if self._closed.is_set():
+                return
             request, _, rest = head.partition(b"\r\n\r\n")
             method, target, _ = request.split(b"\r\n", 1)[0].decode().split(" ", 2)
             if method == "CONNECT":
@@ -458,19 +868,69 @@ class HostProxy:
                 reply = b""
             else:
                 client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n")
-                client.close()
                 return
-            upstream = socket.create_connection((host, int(port)), timeout=30)
-            upstream.settimeout(None)
+            for family, kind, proto, _, address in self._resolve(host, int(port)):
+                if self._closed.is_set():
+                    return
+                upstream = socket.socket(family, kind, proto)
+                if not self._register_socket(upstream):
+                    return
+                try:
+                    upstream.settimeout(30)
+                    upstream.connect(address)
+                    upstream.settimeout(None)
+                    break
+                except OSError:
+                    self._unregister_and_close(upstream)
+                    if self._closed.is_set():
+                        return
+            else:
+                return
             if reply:
                 client.sendall(reply)
             if rest:
                 upstream.sendall(rest)
+            t1 = threading.Thread(target=_pipe, args=(client, upstream), daemon=True)
+            t2 = threading.Thread(target=_pipe, args=(upstream, client), daemon=True)
+            t1.start()
+            t2.start()
+            t1.join()
+            t2.join()
         except (OSError, ValueError):
-            client.close()
             return
-        for a, b in ((client, upstream), (upstream, client)):
-            threading.Thread(target=_pipe, args=(a, b), daemon=True).start()
+        finally:
+            self._unregister_and_close(client)
+            if upstream is not None:
+                self._unregister_and_close(upstream)
+            with self._lock:
+                self._workers.discard(threading.current_thread())
+
+    def _resolve(self, host: str, port: int) -> list:
+        # libc resolution cannot be interrupted by closing the client socket.
+        ready = threading.Event()
+        answers = []
+
+        def resolve():
+            try:
+                answers.extend(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+            except OSError:
+                pass
+            finally:
+                self._dns_slots.release()
+                ready.set()
+
+        if not self._dns_slots.acquire(blocking=False):
+            return []
+        try:
+            threading.Thread(target=resolve, daemon=True).start()
+        except BaseException:
+            self._dns_slots.release()
+            raise
+        deadline = time.monotonic() + 5
+        while not ready.wait(0.01):
+            if self._closed.is_set() or time.monotonic() >= deadline:
+                return []
+        return [] if self._closed.is_set() else answers
 
     def guest_env(self) -> str:
         """Shell prefix that bridges the guest's 127.0.0.1:<port> to the proxy."""
@@ -482,8 +942,17 @@ class HostProxy:
             f"HTTP_PROXY=http://127.0.0.1:{self.port}; "
         )
 
-    def close(self) -> None:
+    def _wake_listener(self) -> None:
         try:
-            self._server.close()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake:
+                wake.settimeout(0.5)
+                with unix_path(self._path) as name:
+                    wake.connect(name)
+        except OSError:
+            pass
+
+    def close(self, *, timeout: float = 5.0) -> None:
+        try:
+            super().close(timeout=timeout)
         finally:
             self._path.unlink(missing_ok=True)

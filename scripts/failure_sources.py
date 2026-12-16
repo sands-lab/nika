@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import html
 import io
 import json
 import re
@@ -16,7 +15,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 ROOT = Path(__file__).resolve().parents[1]
-CATALOG = ROOT / "docs/operations/failure-sources.json"
+CATALOG = ROOT / "specs/failure-sources.json"
+REFERENCE = ROOT / "specs/failure-reference.md"
 SOURCE_TYPES = (
     "incident_report",
     "operator_mailing_list",
@@ -123,101 +123,36 @@ def render_csv(catalog, registry):
 
 
 def render_markdown(catalog, registry, reference):
-    lines = []
-    in_table = False
-    has_sources = False
+    """Refresh only the final Sources column of each registered failure."""
     seen = set()
+    lines = []
+    separators = 0
     for line in reference.splitlines():
         if line.startswith("| Root cause | Failure ID |"):
-            in_table = True
-            has_sources = line.endswith(" Sources |")
-            lines.append(line if has_sources else line + " Sources |")
-            continue
-        if in_table and not line.startswith("|"):
-            in_table = False
-        if in_table and line.startswith("| ---"):
-            lines.append(line if has_sources else line + " --- |")
-            continue
-        match = re.match(r"^\| [^|]+\| `([^`]+)` \|", line) if in_table else None
-        if match and match[1] in registry:
+            if not line.endswith(" Sources |"):
+                raise ValueError("Failure tables must end with the Sources column")
+            separators = line.count("|")
+        elif not line.startswith("|"):
+            separators = 0
+        elif separators and not line.startswith("| ---"):
+            if not line.endswith("|") or line.count("|") != separators:
+                raise ValueError(f"Malformed failure row: {line[:100]}")
+            match = re.match(r"^\| [^|]+\| `([^`]+)` \|", line)
+            if not match or match[1] not in registry or match[1] in seen:
+                raise ValueError(f"Invalid or duplicate failure row: {line[:100]}")
             name = match[1]
             seen.add(name)
-            if has_sources:
-                line = line.rsplit("|", 2)[0] + "|"
             sources = catalog[name].sources if name in catalog else []
-            links = (
-                "; ".join(
-                    f"[{source.title}](#source-{name}-{index + 1})"
-                    for index, source in enumerate(sources)
-                )
-                or "Pending"
-            )
-            line += f" {links} |"
+            links = " · ".join(f"[{s.title}](<{s.url}>)" for s in sources)
+            line = f"{line.rsplit('|', 2)[0]}| {links or 'Pending'} |"
         lines.append(line)
-    if seen != registry.keys():
-        raise ValueError(
-            f"Failure reference rows differ from registry: {sorted(seen ^ registry.keys())}"
-        )
-    reference = "\n".join(lines) + "\n"
-    result = report(catalog, registry)
-    evidence = [
-        "<!-- failure-sources:start -->",
-        f"Reviewed: {result['reviewed_faults']} of {result['registered_faults']} registered failures.",
-        "",
-        "| Source type | Citation records | Distinct failures |",
-        "| --- | --- | --- |",
-    ]
-    for kind in SOURCE_TYPES:
-        evidence.append(
-            f"| {kind} | {result['source_records_by_type'][kind]} | {result['faults_by_source_type'][kind]} |"
-        )
-    evidence.extend(
-        [
-            "",
-            "Citation records count repeated uses of a source. Distinct-failure counts overlap when a failure cites multiple source types.",
-            "",
-        ]
-    )
-    for name, fault in sorted(catalog.items()):
-        evidence.extend(
-            [
-                f"### `{name}`",
-                "",
-                f"Implementation: [`{fault.symbol}`](../../{fault.implementation}).",
-                "",
-            ]
-        )
-        for index, source in enumerate(fault.sources, 1):
-            evidence.extend(
-                [
-                    f'<a id="source-{name}-{index}"></a>',
-                    "<details>",
-                    f"<summary>{html.escape(source.title)} ({source.source_type}; {source.supports})</summary>",
-                    "",
-                    f"Source: [{source.title}]({source.url}). Location: {source.locator}. Accessed: {source.accessed}.",
-                    "",
-                    f"> {html.escape(source.excerpt)}",
-                    "",
-                    f"**Correspondence:** {source.correspondence}",
-                    "",
-                    f"**Evidence limits:** {source.limitation}",
-                    "",
-                    "</details>",
-                    "",
-                ]
-            )
-    evidence.append("<!-- failure-sources:end -->")
-    block = "\n".join(evidence)
-    start, end = "<!-- failure-sources:start -->", "<!-- failure-sources:end -->"
-    if reference.count(start) != 1 or reference.count(end) != 1:
-        raise ValueError("Expected one public-source evidence block in failures.md")
-    before, rest = reference.split(start)
-    _, after = rest.split(end)
-    return before + block + after
+    if missing := registry.keys() - seen:
+        raise ValueError(f"Missing failure rows: {sorted(missing)}")
+    return "\n".join(lines) + "\n"
 
 
 def main():
-    from nika.problems.registry import list_avail_problem_instances
+    from nika.failures.registry import failure_classes
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-complete", action="store_true")
@@ -225,29 +160,23 @@ def main():
     parser.add_argument(
         "--write-docs",
         action="store_true",
-        help="Update source columns and evidence in failures.md.",
+        help="Update source links in specs/failure-reference.md.",
     )
     args = parser.parse_args()
     catalog = load_catalog()
-    registry = list_avail_problem_instances()
+    registry = failure_classes()
     validate_catalog(catalog, registry)
-    result = report(catalog, registry)
-    if args.write_docs:
-        reference = ROOT / "docs/operations/failures.md"
-        reference.write_text(render_markdown(catalog, registry, reference.read_text()))
-        return int(args.require_complete and bool(result["pending_faults"]))
-    if args.format == "csv":
+    if args.write_docs or args.format == "markdown":
+        rendered = render_markdown(catalog, registry, REFERENCE.read_text())
+        if args.write_docs:
+            REFERENCE.write_text(rendered)
+        else:
+            print(rendered, end="")
+    elif args.format == "csv":
         print(render_csv(catalog, registry), end="")
-    elif args.format == "markdown":
-        print(
-            render_markdown(
-                catalog, registry, (ROOT / "docs/operations/failures.md").read_text()
-            ),
-            end="",
-        )
     else:
-        print(json.dumps(result, indent=2))
-    return int(args.require_complete and bool(result["pending_faults"]))
+        print(json.dumps(report(catalog, registry), indent=2))
+    return int(args.require_complete and catalog.keys() != registry.keys())
 
 
 if __name__ == "__main__":

@@ -7,23 +7,20 @@ import shlex
 import time
 from typing import Any
 
-from nika.net_env.verify import http_ok, ping_stats
-from nika.traffic.profiles import endpoint_names
-from nika.traffic.workload import paused_workload
-from nika.problems.base import build_verify_result
-from nika.problems.forwarding_encapsulation_policy.p4_runtime import (
-    _BAD_PORT,
-    partial_write_routes,
-)
-from nika.problems.forwarding_encapsulation_policy.p4runtime_helpers import (
+from nika.failures.support.p4_runtime import (
+    BAD_PORT,
     ecmp_target,
     load_intent,
     lpm_capacity,
-    run_manager,
+    partial_write_routes,
     probe_table_capacity,
+    run_manager,
     table_capacity_rejected,
 )
-
+from nika.probes.network import http_ok, ping_stats
+from nika.probes.results import build_verify_result
+from nika.traffic.profiles import endpoint_names
+from nika.traffic.workload import paused_workload
 
 # One UDP datagram per fixed source port toward a host behind the faulted ECMP
 # group. The CRC16 selector is linear, so the ports are spread over the range.
@@ -58,16 +55,16 @@ print("sent", len(sources))
 """
 
 
-def _sweep_ends(problem: Any, params: Any) -> dict[str, Any]:
+def _sweep_ends(failure: Any, params: Any) -> dict[str, Any]:
     """Resolve the faulted group's member ports and a host pair that uses it."""
-    intent = load_intent(problem.runtime)
+    intent = load_intent(failure.runtime)
     prefix, group_id, member_id, _peer = ecmp_target(intent, params.host_name)
     state = intent["switches"][params.host_name]
     ports = {int(m["member_id"]): int(m["port"]) for m in state["members"]}
     peers = {str(m["peer"]) for m in state["members"]}
     group = next(g for g in state["groups"] if int(g["group_id"]) == group_id)
     network = ipaddress.ip_network(prefix)
-    endpoints = problem.net_env.model.endpoints
+    endpoints = failure.net_env.model.endpoints
     target = next(e for e in endpoints if ipaddress.ip_address(e.ip) in network)
     # Each group member's next hop and the port on which it receives from us.
     next_hops: dict[int, list] = {}
@@ -95,8 +92,8 @@ def _sweep_ends(problem: Any, params: Any) -> dict[str, Any]:
     }
 
 
-def _port_packets(problem: Any, switch: str, direction: str) -> dict[int, int]:
-    observed = run_manager(problem.runtime, "counters", "--switch", switch, timeout=60)
+def _port_packets(failure: Any, switch: str, direction: str) -> dict[int, int]:
+    observed = run_manager(failure.runtime, "counters", "--switch", switch, timeout=60)
     counters = (observed.get("counters") or {}).get(switch)
     if not observed.get("ok") or counters is None:
         raise RuntimeError(f"counter read failed on {switch}: {observed}")
@@ -106,20 +103,20 @@ def _port_packets(problem: Any, switch: str, direction: str) -> dict[int, int]:
     }
 
 
-def _egress_packets(problem: Any, switch: str) -> dict[int, int]:
-    return _port_packets(problem, switch, "egress")
+def _egress_packets(failure: Any, switch: str) -> dict[int, int]:
+    return _port_packets(failure, switch, "egress")
 
 
-def _next_hop_packets(problem: Any, ends: dict[str, Any]) -> dict[int, int]:
+def _next_hop_packets(failure: Any, ends: dict[str, Any]) -> dict[int, int]:
     """Packets each member's next hop received from the switch, by member port."""
     return {
-        int(port): _port_packets(problem, hop, "ingress").get(int(hop_port), 0)
+        int(port): _port_packets(failure, hop, "ingress").get(int(hop_port), 0)
         for port, (hop, hop_port) in ends["next_hops"].items()
     }
 
 
 def _sweep(
-    problem: Any, ends: dict[str, Any], *, next_hops: bool = False
+    failure: Any, ends: dict[str, Any], *, next_hops: bool = False
 ) -> dict[str, Any]:
     """Send every flow once; return delivered flows and per-port packet deltas.
 
@@ -128,18 +125,18 @@ def _sweep(
     while the sweep runs.
     """
     with paused_workload(
-        problem.runtime,
-        problem.net_env.business_workload(),
+        failure.runtime,
+        failure.net_env.business_workload(),
         _QUIET_SETTLE_SEC,
-        hosts=endpoint_names(problem.net_env),
+        hosts=endpoint_names(failure.net_env),
     ):
-        return _sweep_counted(problem, ends, next_hops=next_hops)
+        return _sweep_counted(failure, ends, next_hops=next_hops)
 
 
 def _sweep_counted(
-    problem: Any, ends: dict[str, Any], *, next_hops: bool
+    failure: Any, ends: dict[str, Any], *, next_hops: bool
 ) -> dict[str, Any]:
-    runtime = problem.runtime
+    runtime = failure.runtime
     started = runtime.exec(
         ends["target"],
         f"rm -f {_SWEEP_LOG}; nohup timeout 120 python3 -u -c "
@@ -151,8 +148,8 @@ def _sweep_counted(
     try:
         if started.strip() != "listening":
             return {"error": f"sweep listener did not start: {started[:300]}"}
-        before = _egress_packets(problem, ends["switch"])
-        hops_before = _next_hop_packets(problem, ends) if next_hops else {}
+        before = _egress_packets(failure, ends["switch"])
+        hops_before = _next_hop_packets(failure, ends) if next_hops else {}
         sent = runtime.exec(
             ends["source"],
             f"python3 -c {shlex.quote(_SWEEP_SEND)} {ends['target_ip']} "
@@ -160,8 +157,8 @@ def _sweep_counted(
             timeout=60,
         )
         time.sleep(1.5)
-        after = _egress_packets(problem, ends["switch"])
-        hops_after = _next_hop_packets(problem, ends) if next_hops else {}
+        after = _egress_packets(failure, ends["switch"])
+        hops_after = _next_hop_packets(failure, ends) if next_hops else {}
         received = runtime.exec(ends["target"], f"cat {_SWEEP_LOG}", timeout=20)
     except RuntimeError as exc:
         return {"error": f"sweep failed: {exc}"}
@@ -176,7 +173,7 @@ def _sweep_counted(
     lines = received.split()
     if received.startswith("[") or not all(line.isdigit() for line in lines):
         return {"error": f"sweep receiver output unparseable: {received[:300]}"}
-    ports = [ends["member_port"], *ends["other_ports"], _BAD_PORT]
+    ports = [ends["member_port"], *ends["other_ports"], BAD_PORT]
     lost = sorted(set(_SWEEP_SOURCES) - set(map(int, lines)))
     sample = {
         "flows": len(_SWEEP_SOURCES),
@@ -192,51 +189,51 @@ def _sweep_counted(
 
 
 def _sweep_baseline(
-    problem: Any, params: Any, *, next_hops: bool
+    failure: Any, params: Any, *, next_hops: bool
 ) -> tuple[bool, dict[str, Any]]:
     """Before inject the sweep arrives and spreads over every group member."""
-    ends = _sweep_ends(problem, params)
-    problem._audit_sweep = ends
-    sample = _sweep(problem, ends, next_hops=next_hops)
+    ends = _sweep_ends(failure, params)
+    failure._audit_sweep = ends
+    sample = _sweep(failure, ends, next_hops=next_hops)
     if "error" in sample:
         return False, {**ends, **sample}
-    delta = sample.get("next_hop_delta") if next_hops else sample["egress_delta"]
+    delta = sample["next_hop_delta"] if next_hops else sample["egress_delta"]
     spread = all(
         delta.get(p, 0) > 0 for p in [ends["member_port"], *ends["other_ports"]]
     )
     delivered = sample["delivered"] >= _SWEEP_MIN_DELIVERED * sample["flows"]
-    ok = spread and delivered and sample["egress_delta"][_BAD_PORT] == 0
+    ok = spread and delivered and sample["egress_delta"][BAD_PORT] == 0
     return ok, {**ends, **sample, "spread": spread}
 
 
-def ecmp_sweep_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def ecmp_sweep_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Every member's next hop receives part of the sweep before inject."""
-    return _sweep_baseline(problem, params, next_hops=True)
+    return _sweep_baseline(failure, params, next_hops=True)
 
 
-def selector_sweep_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def selector_sweep_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Every member port carries part of the sweep before inject."""
-    return _sweep_baseline(problem, params, next_hops=False)
+    return _sweep_baseline(failure, params, next_hops=False)
 
 
 def _faulted_sweep(
-    problem: Any, params: Any, *, next_hops: bool = False
+    failure: Any, params: Any, *, next_hops: bool = False
 ) -> tuple[dict, dict]:
-    ends = getattr(problem, "_audit_sweep", None) or _sweep_ends(problem, params)
-    return ends, _sweep(problem, ends, next_hops=next_hops)
+    ends = getattr(failure, "_audit_sweep", None) or _sweep_ends(failure, params)
+    return ends, _sweep(failure, ends, next_hops=next_hops)
 
 
 # A member's next hop that still receives this many sweep packets is in use.
 _IDLE_MAX_PACKETS = 2
 
 
-def ecmp_member_missing(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def ecmp_member_missing(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The removed member's next hop receives none of the sweep; nothing is lost.
 
     Observed on the next-hop switches: the remaining members' next hops absorb
     every flow while the removed member's healthy next hop sees none.
     """
-    ends, sample = _faulted_sweep(problem, params, next_hops=True)
+    ends, sample = _faulted_sweep(failure, params, next_hops=True)
     if "error" in sample:
         return False, {**ends, **sample}
     delta = sample["next_hop_delta"]
@@ -247,9 +244,9 @@ def ecmp_member_missing(problem: Any, params: Any) -> tuple[bool, dict[str, Any]
     )
     verified = removed_idle and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **ends,
             **sample,
             "removed_next_hop_idle": removed_idle,
@@ -258,22 +255,22 @@ def ecmp_member_missing(problem: Any, params: Any) -> tuple[bool, dict[str, Any]
     )
 
 
-def selector_member_blackhole(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def selector_member_blackhole(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Flows hashed to the bad member leave on the bad port and are lost."""
-    ends, sample = _faulted_sweep(problem, params)
+    ends, sample = _faulted_sweep(failure, params)
     if "error" in sample:
         return False, {**ends, **sample}
     delta = sample["egress_delta"]
     lost = sample["flows"] - sample["delivered"]
     share = sample["flows"] / (1 + len(ends["other_ports"]))
     partial_loss = share / 2 <= lost < sample["flows"]
-    bad_port_drops = delta[_BAD_PORT] > 0 and delta[ends["member_port"]] == 0
+    bad_port_drops = delta[BAD_PORT] > 0 and delta[ends["member_port"]] == 0
     control_ok = all(delta[p] > 0 for p in ends["other_ports"])
     verified = partial_loss and bad_port_drops and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **ends,
             **sample,
             "lost": lost,
@@ -284,7 +281,7 @@ def selector_member_blackhole(problem: Any, params: Any) -> tuple[bool, dict[str
     )
 
 
-def _transit_ping(problem: Any, intent: dict[str, Any], switch: str) -> dict:
+def _transit_ping(failure: Any, intent: dict[str, Any], switch: str) -> dict:
     """Ping from a host on ``switch`` to a remote endpoint it routes by LPM."""
     endpoints = {e["name"]: e["ip"] for e in intent["endpoints"]}
     state = intent["switches"][switch]
@@ -295,7 +292,7 @@ def _transit_ping(problem: Any, intent: dict[str, Any], switch: str) -> dict:
         for name, ip in endpoints.items()
         if name not in local and any(ipaddress.ip_address(ip) in net for net in routes)
     )
-    stats = ping_stats(problem.runtime, local[0], remote, count=5)
+    stats = ping_stats(failure.runtime, local[0], remote, count=5)
     return {
         "src": local[0],
         "dst": remote,
@@ -304,20 +301,20 @@ def _transit_ping(problem: Any, intent: dict[str, Any], switch: str) -> dict:
     }
 
 
-def _table_write(problem: Any, params: Any) -> dict[str, Any]:
-    intent = load_intent(problem.runtime)
-    write = probe_table_capacity(problem.runtime, params.host_name)
+def _table_write(failure: Any, params: Any) -> dict[str, Any]:
+    intent = load_intent(failure.runtime)
+    write = probe_table_capacity(failure.runtime, params.host_name)
     return {
         "switch": params.host_name,
         "capacity": lpm_capacity(intent),
         "write": write,
-        "forwarding": _transit_ping(problem, intent, params.host_name),
+        "forwarding": _transit_ping(failure, intent, params.host_name),
     }
 
 
-def table_exhaustion_baseline(problem: Any, params: Any) -> tuple[bool, dict]:
+def table_exhaustion_baseline(failure: Any, params: Any) -> tuple[bool, dict]:
     """On the healthy switch a new LPM entry installs and is removed again."""
-    details = _table_write(problem, params)
+    details = _table_write(failure, params)
     write = details["write"]
     ok = (
         "error" not in write
@@ -328,17 +325,15 @@ def table_exhaustion_baseline(problem: Any, params: Any) -> tuple[bool, dict]:
     return ok, details
 
 
-def table_exhaustion(problem: Any, params: Any) -> tuple[bool, dict]:
+def table_exhaustion(failure: Any, params: Any) -> tuple[bool, dict]:
     """The full LPM table rejects a new entry; installed routes still forward."""
-    details = _table_write(problem, params)
+    details = _table_write(failure, params)
     write = details["write"]
     rejected = table_capacity_rejected(write)
     at_capacity = "error" not in write and write["occupancy"] >= details["capacity"]
     verified = rejected and at_capacity and details["forwarding"]["ok"]
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**details, "rejected": rejected, "at_capacity": at_capacity},
+        failure, verified, {**details, "rejected": rejected, "at_capacity": at_capacity}
     )
 
 
@@ -354,26 +349,26 @@ _CROSS_MAX_LOSS = 10.0
 _CROSS_MIN_LOSS = 90.0
 
 
-def _crossed_reading(problem: Any, params: Any) -> dict[str, Any]:
+def _crossed_reading(failure: Any, params: Any) -> dict[str, Any]:
     """Probe both routes and an untouched one; capture victim traffic on the host.
 
     Under the fault, the scenario workload's own traffic to the host loops
     too and can load the shared switch, so it holds still during the reading.
     """
     with paused_workload(
-        problem.runtime,
-        problem.net_env.business_workload(),
+        failure.runtime,
+        failure.net_env.business_workload(),
         _QUIET_SETTLE_SEC,
-        hosts=endpoint_names(problem.net_env),
+        hosts=endpoint_names(failure.net_env),
     ):
-        return _crossed_reading_quiet(problem, params)
+        return _crossed_reading_quiet(failure, params)
 
 
-def _crossed_reading_quiet(problem: Any, params: Any) -> dict[str, Any]:
-    runtime = problem.runtime
+def _crossed_reading_quiet(failure: Any, params: Any) -> dict[str, Any]:
+    runtime = failure.runtime
     # After injection the stored intent carries the re-derived group IDs;
     # probe the routes the fault picked from the original intent.
-    pair = getattr(problem, "_pair", None) or partial_write_routes(
+    pair = getattr(failure, "_pair", None) or partial_write_routes(
         load_intent(runtime), params.host_name
     )
     # The HTTP check crosses the selected leaf's exchanged local route.
@@ -420,9 +415,9 @@ def _crossed_reading_quiet(problem: Any, params: Any) -> dict[str, Any]:
     }
 
 
-def crossed_routes_baseline(problem: Any, params: Any) -> tuple[bool, dict]:
+def crossed_routes_baseline(failure: Any, params: Any) -> tuple[bool, dict]:
     """Healthy: both routes and the control deliver; the host sees no victim traffic."""
-    reading = _crossed_reading(problem, params)
+    reading = _crossed_reading(failure, params)
     ok = (
         "error" not in reading
         and reading["http_ok"] == reading["http_tries"]
@@ -434,7 +429,7 @@ def crossed_routes_baseline(problem: Any, params: Any) -> tuple[bool, dict]:
     return ok, reading
 
 
-def crossed_routes(problem: Any, params: Any) -> tuple[bool, dict]:
+def crossed_routes(failure: Any, params: Any) -> tuple[bool, dict]:
     """Victim traffic lands on the local host, which is itself unreachable.
 
     A missing route only drops the victim's traffic; here the two routes'
@@ -442,7 +437,7 @@ def crossed_routes(problem: Any, params: Any) -> tuple[bool, dict]:
     route's host and that host's own traffic never reaches it. An untouched
     route on the same switch keeps forwarding.
     """
-    reading = _crossed_reading(problem, params)
+    reading = _crossed_reading(failure, params)
     if "error" in reading:
         return False, reading
     victim_lost = (
@@ -453,9 +448,9 @@ def crossed_routes(problem: Any, params: Any) -> tuple[bool, dict]:
     control_ok = reading["control_loss_percent"] <= _CROSS_MAX_LOSS
     verified = victim_lost and misdelivered and host_lost and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **reading,
             "victim_lost": victim_lost,
             "misdelivered": misdelivered,

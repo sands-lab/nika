@@ -7,12 +7,12 @@ from nika.net_env.contract import (
     ValidationContract,
     ValidationIntent,
 )
-from nika.net_env.isp.kathara.verify import (
+from nika.net_env.isp.kathara.intents import (
     _parse_frr_isis_neighbors,
     verify_isp_contract,
 )
 from nika.net_env.isp.verify_support import intent_command
-from nika.net_env.verify_collection import CommandResult, VerifyCollection
+from nika.probes.collection import CommandResult, VerifyCollection
 
 pytestmark = pytest.mark.unit
 

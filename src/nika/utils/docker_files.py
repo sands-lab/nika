@@ -18,5 +18,10 @@ def read_file(container, path: str) -> bytes:
     """Read one regular file from a container without extracting archive paths."""
     chunks, _ = container.get_archive(path)
     with tarfile.open(fileobj=io.BytesIO(b"".join(chunks))) as archive:
-        with archive.extractfile(Path(path).name) as source:
+        source = archive.extractfile(Path(path).name)
+        if source is None:
+            raise ValueError(
+                f"Expected a regular file in the container archive: {path}"
+            )
+        with source:
             return source.read()

@@ -1,4 +1,4 @@
-import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -6,8 +6,10 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field, ValidationError
 
+from nika.failures.rca import RootCause
 from nika.mcp.session_context import get_session_dir
-from nika.problems.rca import RootCause
+from nika.utils.locks import host_file_lock
+from nika.utils.session_artifacts import write_json_atomic
 
 mcp = FastMCP(
     "task_mcp_server",
@@ -22,6 +24,7 @@ mcp = FastMCP(
 )
 
 _REJECT_COUNT_NAME = ".nika_submit_rejects"
+logger = logging.getLogger(__name__)
 
 
 class SubmitRootCause(BaseModel):
@@ -42,7 +45,7 @@ class SubmitRootCause(BaseModel):
 
 def _submission_catalog() -> tuple[set[str], set[str], str]:
     from nika.mcp.session_context import require_session_id
-    from nika.workflows.agent.submission import load_submission_context
+    from nika.mcp.submission import load_submission_context
 
     context = load_submission_context(require_session_id())
     resources = {
@@ -116,7 +119,7 @@ def _submit_reject_limit() -> int:
         from nika.run_config.loader import get_run_config
 
         return int(get_run_config().agent.submit_reject_limit)
-    except Exception:
+    except Exception:  # noqa: BLE001 - fall back to default limit if run config is unavailable
         return 5
 
 
@@ -126,29 +129,19 @@ def _reject_count_path(session_dir: str) -> Path:
 
 def _load_reject_count(session_dir: str) -> int:
     path = _reject_count_path(session_dir)
-    if not path.is_file():
-        return 0
     try:
-        return max(0, int(path.read_text(encoding="utf-8").strip() or "0"))
-    except (OSError, ValueError):
+        count = int(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return 0
+    except ValueError as exc:
+        raise OSError("Invalid rejection counter") from exc
+    if count < 0:
+        raise OSError("Invalid rejection counter")
+    return count
 
 
 def _save_reject_count(session_dir: str, count: int) -> None:
-    path = _reject_count_path(session_dir)
-    try:
-        os.makedirs(session_dir, exist_ok=True)
-        path.write_text(str(count), encoding="utf-8")
-    except OSError:
-        pass
-
-
-def _clear_reject_count(session_dir: str) -> None:
-    path = _reject_count_path(session_dir)
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    write_json_atomic(_reject_count_path(session_dir), count, indent=None)
 
 
 def _reject(reason: str, *, session_dir: str) -> list[str]:
@@ -181,6 +174,18 @@ def submit(
             resource_id and fault_type; empty objects are invalid.
     """
     session_dir = get_session_dir()
+    try:
+        os.makedirs(session_dir, exist_ok=True)
+        with host_file_lock(Path(session_dir) / ".nika_submit.lock"):
+            return _submit_locked(session_dir, is_anomaly, root_causes)
+    except OSError:
+        # Host trial paths embed case keys. Never surface them to agents.
+        return ["Submission failed."]
+
+
+def _submit_locked(
+    session_dir: str, is_anomaly: bool, root_causes: list[SubmitRootCause] | None
+) -> list[str]:
     limit = _submit_reject_limit()
     if limit > 0 and _load_reject_count(session_dir) >= limit:
         # The limit is enforced, not advisory: a valid call after the final
@@ -225,21 +230,17 @@ def submit(
         "root_causes": causes,
     }
     try:
-        os.makedirs(session_dir, exist_ok=True)
-        submission_path = os.path.join(session_dir, "submission.json")
-        if os.path.exists(submission_path):
-            # Not a fixable validation error — do not burn the reject budget.
-            return ["Submission rejected: a canonical submission already exists."]
-        with open(submission_path, "x", encoding="utf-8") as log_file:
-            log_file.write(json.dumps(submission_dict))
+        write_json_atomic(
+            Path(session_dir) / "submission.json", submission_dict, exclusive=True
+        )
     except FileExistsError:
         return ["Submission rejected: a canonical submission already exists."]
-    except OSError:
-        # Host trial paths embed case keys; never surface path text to agents.
-        # Infra write failures are not agent validation loops — do not burn budget.
-        return ["Submission failed."]
-
-    _clear_reject_count(session_dir)
+    try:
+        _reject_count_path(session_dir).unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning(
+            "Could not remove submit reject counter in %s: %s", session_dir, exc
+        )
     return ["Submission success."]
 
 

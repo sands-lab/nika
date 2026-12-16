@@ -1,8 +1,29 @@
 # Troubleshooting
 
-Match the error or symptom below, apply the fix, then re-run the same command. Sections cover host and lab bring-up today; agent and eval failures can land here later.
+Find the symptom on the host running your network environment, apply the matching fix and retry the same command. For agent startup or authentication failures, see [sandbox troubleshooting](agent-sandbox.md#troubleshoot-sandbox-runs).
 
-Related references: [Network scenarios](network-scenarios.md), [CLI reference](cli-reference.md), [NIKA Slack community](https://sands-lab.github.io/nika/community/).
+| Symptom | Check |
+| --- | --- |
+| A lab fails to start or you interrupt startup | [Failed lab startup](#failed-lab-startup) |
+| k3s or XRd exits during startup | [inotify limits](#host-inotify-limits-too-low-k3s--xrd) |
+| Large or concurrent environments drop packets | [Neighbor table capacity](#host-neighbor-table-overflows-large-or-concurrent-labs) |
+| `enterprise_branch` cannot create a VRF | [Kernel module](#host-kernel-lacks-the-vrf-module-enterprise_branch) |
+| Containerlab runs out of memory or prompts for a password | [Deployment workers](#containerlab-deploy-oom-on-memory-tight-hosts) or [sudo access](#containerlab-deploy-or-link-faults-fail-with-a-sudo-password-prompt) |
+| Firecracker reports `RemoteDisconnected` | [Image build](#firecracker-image-build-fails-with-remotedisconnected) |
+| Containers lose connectivity after a route change | [Docker subnets](#host-routes-overlap-docker-subnets) |
+| The Kathará plugin runs out of file descriptors | [File descriptor limits](#kathará-network-plugin-runs-out-of-file-descriptors) |
+
+---
+
+Use the diagnostics below to confirm the cause before changing host settings.
+
+## Failed lab startup
+
+If `nika env run` fails after registering a local session, NIKA attempts to close that session. Check the original error in the terminal and the session’s `nika.jsonl` if available. A validation contract can fail to save before any device starts.
+
+If the session ID is already in use, check the existing run with `nika session ps` before retrying. A second start leaves the existing session intact. If the disk filled up, free space and check the runtime status even if `run.json` still shows the earlier state.
+
+If the log contains `env_start_cleanup_failed`, run `nika session ps` and check the session ID. For a failed session that still appears, run `nika session close --session_id <id>` before retrying. The [validation artifacts](../../specs/scenario-validation.md#validation-flow-and-artifacts) show which checks ran.
 
 ## Host inotify limits too low (k3s / XRd)
 

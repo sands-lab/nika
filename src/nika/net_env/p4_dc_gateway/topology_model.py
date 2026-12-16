@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Literal
+
 from nika.net_env.utils.kathara.docker_files.docker_images import (
     nika_image,
 )
@@ -174,12 +175,6 @@ class GatewayFabricModel:
     def client_on_gateway(self, gateway: str) -> Endpoint:
         return next(item for item in self.clients if item.attached_switch == gateway)
 
-    def expected_gateway_spine_link_count(self) -> int:
-        return self.gateway_count * self.spine_count
-
-    def expected_spine_leaf_link_count(self) -> int:
-        return self.spine_count * self.leaf_count
-
 
 def build_gateway_fabric_model(topo_size: TopoSize) -> GatewayFabricModel:
     ng, ns, nl, nc, nsvc = gateway_dimensions(topo_size)
@@ -232,7 +227,11 @@ def build_gateway_fabric_model(topo_size: TopoSize) -> GatewayFabricModel:
                 )
             )
 
-    def add_port(switch: str, peer: str, peer_role: str) -> None:
+    def add_port(
+        switch: str,
+        peer: str,
+        peer_role: Literal["client", "gateway", "spine", "leaf", "service"],
+    ) -> None:
         info = model.switch_info[switch]
         eth_index = len(model.ports.setdefault(switch, []))
         model.ports[switch].append(
@@ -243,7 +242,7 @@ def build_gateway_fabric_model(topo_size: TopoSize) -> GatewayFabricModel:
                 port_mac(info.role, info.index, eth_index),
                 eth_index + 1,
             )
-        )  # type: ignore[arg-type]
+        )
 
     for client in model.clients:
         add_port(client.attached_switch, client.name, "client")

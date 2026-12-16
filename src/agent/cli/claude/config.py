@@ -55,13 +55,6 @@ def sdk_isolation_options() -> dict[str, Any]:
     return {"strict_mcp_config": True, "disallowed_tools": list(NETWORK_TOOLS)}
 
 
-def resolve_claude_model(model: str | None) -> str:
-    """Use *model* when set; otherwise raise."""
-    if model and model.strip():
-        return model.strip()
-    raise ValueError("The run has no Claude model.")
-
-
 def subscription_mode() -> bool:
     """True when Claude Code authenticates with a subscription, not an API key."""
     if os.environ.get(ENV_CLAUDE_CODE_OAUTH_TOKEN, "").strip():

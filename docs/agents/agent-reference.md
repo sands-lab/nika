@@ -1,8 +1,17 @@
 # Agent configuration and telemetry reference
 
-Use [Choose and run an agent](agent-implementations.md) for setup walkthroughs and [Custom agent integration](custom-agents.md) to implement an agent. This reference records provider support, limits, telemetry semantics, and implementation details.
+Check which harnesses your installation provides and which settings you can override for a run.
 
-[`protocols.py`](../../src/agent/protocols.py) defines the shared contract. [`registry.py`](../../src/nika/agents/registry.py) maps the CLI names below to their implementations. Confirm the installed checkout with `uv run nika agent list`.
+```shell
+uv run nika agent list
+uv run nika agent run --help
+```
+
+For a first run, [choose an agent](agent-implementations.md) or [register your own harness](custom-agents.md).
+
+---
+
+Use this reference to compare providers, configure limits and interpret the recorded steps and tool calls.
 
 ## Agent catalog
 
@@ -19,30 +28,22 @@ Use [Choose and run an agent](agent-implementations.md) for setup walkthroughs a
 | `sdk.claude_sdk` | `claude-agent-sdk`, two sessions | Sandbox, `shell` template | Shared Claude skills |
 | `community.sade` | Claude Agent SDK with a 15-skill library | Sandbox, `shell` template | SADE library |
 
-Two deterministic agents read the ground truth, so they run in the NIKA process and are not for benchmark comparisons. The `mock` agent supports tests and pipeline checks. The `oracle` agent runs each task's reference diagnosis and checks that the task can be solved with the agent tools; see [Oracle solver](../benchmarks/oracle-solver.md).
+The [shared skill library](agent-skills.md) starts empty. [SADE](community/sade.md) includes its own library. Two deterministic agents read the ground truth and run in the NIKA process. Use `mock` to test the pipeline and [`oracle`](../benchmarks/oracle-solver.md) to check task solvability. Exclude both from model comparisons.
 
 ## Shared run contract
 
-Every agent runs the same pipeline:
-
-1. **Diagnosis.** The agent inspects the live lab through the diagnosis MCP servers and writes a free-text report.
-2. **Freeze and advance.** The host records the report as `diagnosis_frozen` in `messages.jsonl` and moves the MCP gateway to the submission phase. The gateway then returns the fault ontology and the resource catalog.
-3. **Submission.** The frozen report and that context become the answer recorded by the task MCP `submit` tool. Submission has no diagnosis tools, so it cannot investigate again. `agent.submission.mode` selects who answers:
+The agent investigates through diagnosis tools and returns a written report. After NIKA freezes the report, submission can use only the report, fault ontology and resource catalog. Choose who interprets the report with `agent.submission.mode`.
 
 | Mode | Who answers | Use it for |
 | --- | --- | --- |
-| `structured` (default) | The agent's own model, with only the `submit` tool. Built-in harnesses use their own submission worker; other agents get NIKA's default, the `byo.langgraph` submission agent. | Leaderboard and comparable runs: the score includes how well the agent's model fills the answer. |
-| `unstructured` | One or more separate models set in `agent.submission`, the same for every agent type. Each model returns a JSON answer for each of its `samples` calls and keeps its most frequent one; with several models, the models then vote. NIKA submits the chosen answer once. | Comparing diagnosis reports when agents use different models or none, independent of each model's tool calling. |
+| `structured` (default) | The agent's submission worker uses the `submit` tool. A harness without its own worker gets the LangGraph worker. | Scoring the complete agent, including how it selects the answer. Required for leaderboard packages. |
+| `unstructured` | One or more separate models configured in `agent.submission` [vote on a structured answer](../benchmarks/evaluation-pipeline.md). | Comparing diagnoses under the same submission models. |
 
-Unstructured runs record the submission model in the run identity and cannot be packed for the leaderboard.
-
-A completed run writes `messages.jsonl` under the session result directory, and `submission.json` when a submission is accepted. The [root-cause scoring reference](../benchmarks/root-cause-evaluation.md) defines the submission schema.
-
-> **Failed diagnosis.** Return a nonblank report, and start it with `ERROR:` only when the diagnosis failed. The default `DiagnosisAgent.run_diagnosis` fails the run before submission for a blank or `ERROR:` report. For proxy budget stops, see [Step limit](#step-limit).
+The session result directory contains the trace in `messages.jsonl` and any accepted answer in `submission.json`. See [root-cause scoring](../benchmarks/root-cause-evaluation.md) for the answer format and the [integration contract](../../specs/agent-integration.md#diagnosis-and-submission) for phase transitions and failed diagnoses.
 
 ## Run settings
 
-Configure shared values in `config/nika.yaml` or override them on `nika agent run`:
+Configure shared values in `config/nika.yaml`. Where a flag is available, use it on `nika agent run` to override one setting.
 
 | CLI flag | Configuration key | Schema default |
 | --- | --- | --- |
@@ -50,12 +51,23 @@ Configure shared values in `config/nika.yaml` or override them on `nika agent ru
 | `-p`, `--provider` | `agent.provider` | `openai` |
 | `-m`, `--model` | `agent.model` | None |
 | `-n`, `--max-steps` | `agent.max_steps` | `20`. See [Step limit](#step-limit). |
-| (run config only) | `agent.timeout_sec` | `1800`; wall-clock budget for the whole agent run, for every agent |
-| (run config only) | `agent.max_tokens` | `8192`; output-token cap per model response, for every LLM agent except `cli.codex`, `sdk.codex_sdk`, and `community.sade` |
-| `-e`, `--reasoning-effort` | `agent.reasoning_effort` | `medium` for built-in harnesses; see [Reasoning effort](#reasoning-effort) |
+| (run config only) | `agent.timeout_sec` | `1800` seconds for the whole run. Set `0` to disable it. |
+| (run config only) | `agent.fixed_model` | `false`. Enable to require the configured model on every sandbox generation request. |
+| (run config only) | `agent.tool_call_limits` | `{}`. Set a nonnegative limit for `diagnosis` or `submission` or both. |
+| (run config only) | `agent.enable_skills` | `true`. Load [skills](agent-skills.md) on supported harnesses. |
+| (run config only) | `agent.max_tokens` | `8192` output tokens per model response, for every LLM agent except `cli.codex`, `sdk.codex_sdk`, and `community.sade` |
+| `-e`, `--reasoning-effort` | `agent.reasoning_effort` | `medium` for built-in harnesses. See [Reasoning effort](#reasoning-effort) |
 | `--base-url` | `agent.base_url` | None |
 
 See [Run configuration](../operations/configuration.md) for precedence, defaults, and validation rules.
+
+### Model and tool restrictions
+
+A harness may use another model for subtasks. Enable `agent.fixed_model` for a single-model comparison. The sandbox proxy then checks that each generation request's `model` matches the configured name exactly. Other allowed requests are `GET`, `HEAD` and `POST` to the token-counting endpoint ending in `/messages/count_tokens`.
+
+A single generation can trigger several tool calls. Set `agent.tool_call_limits` to bound them separately. For example, `{diagnosis: 50, submission: 2}` allows up to 50 diagnosis tool calls and two submission tool calls across all connections and servers. Omit a phase to leave it uncapped. A zero submission limit blocks even `submit`. On published 0.1.0 and 0.2.0 engines, all agents must leave `agent.tool_call_limits` empty because these engines reject per-phase tool-call limits.
+
+The gateway charges each permitted tool invocation before executing it, including calls that return errors. Listing tools and calls denied by access policy consume no budget. A call beyond the limit returns `primitive_tool_budget_exhausted`.
 
 ### Step limit
 
@@ -87,18 +99,11 @@ The sandboxed harnesses listed below use `max_steps` to set their own turn limit
 
 #### Troubleshooting proxy step-limit responses
 
-After a budget stop, find the budget refusal in `model_calls.jsonl` and inspect the earlier generation requests of the same agent run and `phase`; diagnosis and structured submission have separate budgets, and a session that ran the agent more than once has rows from each run. To isolate one run, keep the rows whose timestamps fall between its `agent_start` and its `agent_end` or `agent_error` event in `nika.jsonl`. The Raw tab in [Inspect](../operations/session-inspect.md) previews the file; if the preview is truncated, open the full file in the session result directory. Rate-limited (429) and server-failed (5xx) requests did not spend budget. If earlier generation requests got a redirect or another client error from the provider, those spent budget; fix their cause.
+Find the refusal in `model_calls.jsonl` using [Inspect](../operations/session-inspect.md). Check earlier requests in the same run and phase. If the session contains multiple runs, use the start and end timestamps in `nika.jsonl`. Open the full file in the session result directory if the preview is truncated.
 
-If completed replies spent the budget, run the task again with a larger `max_steps`. The rerun is a separate debugging result: it writes separate results, leaves the original results unchanged, and does not replace the original trial's recorded outcome in the original benchmark run. Check that outcome first: a completed trial classified as `no_submission` contributes zero to the original benchmark mean, while a pending trial (for example `endpoint_failed` or `infra_failed`) can be recovered in the original run (see [When a trial counts](../benchmarks/evaluation-pipeline.md#when-a-trial-counts)). This recovery is separate from the debugging rerun below and works only in batch mode, meaning any `nika benchmark run` without a `SCENARIO` argument (see [Batch run options](../operations/cli-reference.md#batch-run-options)); a single-case `nika benchmark run SCENARIO` does not resume. Resume writes into the original result directory. It repairs a recoverable trial, such as one missing `eval_metrics.json` that has a valid submission, and keeps the original attempt; it reruns a trial it cannot repair and replaces that trial's artifacts. Resuming the whole selection can also clear and rerun other selected trials marked `infra_error` (see [Rerun trials with `infra_error`](../operations/cli-reference.md#rerun-infra-error-trials)). Both rebuilding missing metrics and scoring a replacement use the pinned benchmark engine when the release has one, and the installed NIKA scorer otherwise. To recover only that trial, repeat the original batch command with its original settings, including its `--max-steps` and `--result_dir`, and add `--resume` and `--task-id <task_id>__tNN` in place of other selectors. A one-trial rerun is not a full split for a leaderboard submission. Whether it gets a score depends on its outcome, as for any run; a rerun can still end without an accepted submission or with an unscored failure. Rerun it the same way you started it, with the same environment, failure, traffic, and telemetry options:
+If completed responses spent the budget, debug with a larger `--max-steps` in a new `--result_dir`. Repeat the original task and settings. In a batch, use [`--task-id`](../operations/cli-reference.md#task-ids) to select the trial. For a manually staged environment, recreate the session with the original failure and traffic and close it after the run.
 
-- **Benchmark trial.** A release that pins a benchmark engine is scored by that engine; other runs use the installed NIKA's scorer. For a release or ad hoc batch, repeat the original `nika benchmark run` command, keeping the original release and split for a release run or the original configuration for an ad hoc run, select the one trial with `--task-id` set to its trial directory name (`<task_id>__tNN`, see [Task ids](../operations/cli-reference.md#task-ids)) in place of any other selection, and pass a larger `--max-steps` and a new, unused `--result_dir`. The run's printed aggregate can cover the whole configured trial grid, so read the selected trial's score in `<result_dir>/trials/<task_id>__tNN/eval_metrics.json`. For a single-task `nika benchmark run`, which does not accept `--task-id`, repeat the original command and change only `--max-steps` and `--result_dir`.
-- **Single task.** Repeat the original `nika agent run --problem` command with a larger `--max-steps` and a separate `--result_dir`.
-- **Session staged by hand.** This path is scored by the installed NIKA's scorer, which writes `eval_metrics.json` and updates `run.json` in the new session's results directory only:
-  1. Deploy a fresh session with your original `nika env run` options and keep the session ID it prints.
-  2. If the original session had an injected failure, run the original `nika failure inject` command with `--session_id <new_id>`. If you started traffic with `nika traffic run`, repeat that command at the same point in the sequence with its traffic-pattern options, `--session_id <new_id>`, and no `--lab` override.
-  3. Repeat the original `nika agent run` command with its configuration and overrides, with `--session_id` set to `<new_id>` and a larger `--max-steps` value, adding either flag if the original command lacked it.
-  4. Close the session with `nika session close --session_id <new_id>`.
-  5. Run `nika eval metrics --session_id <new_id>`, adding `--result_dir` if the session's results are outside the default results directory.
+A debugging run leaves the original score unchanged. A completed `no_submission` trial scores zero. For a pending trial, check [when a trial counts](../benchmarks/evaluation-pipeline.md#when-a-trial-counts) and the [batch recovery instructions](../operations/cli-reference.md#rerun-infra-error-trials) before using `--resume` with the original settings.
 
 | Response | Cause | Action |
 | --- | --- | --- |
@@ -113,24 +118,16 @@ A successful-status reply that the proxy detects as failed or broken off mid-str
 
 #### Evaluator metrics and older runs
 
-Three views report `steps`, and their counts can differ:
+[Inspect](../operations/session-inspect.md), `eval_metrics.json` and `nika eval summary` prefer the host's `model_calls.jsonl`. Counts can differ for older or incomplete runs.
 
-- **Inspect** reads `model_calls.jsonl`, and estimates from the transcript only when that log is absent.
-- **`eval_metrics.json`** is written when the session is evaluated, from the proxy log or, without it, from the transcript.
-- **The `nika eval summary` CSV** prefers a readable proxy log and otherwise uses the stored value from `eval_metrics.json`. If that file stores no trace metric and the transcript or proxy log exists, the summary reparses the transcript and host logs, so it can show a count where `eval_metrics.json` has none, or fail on a malformed host log.
-
- When they disagree or `steps` is empty, check these causes:
-
-- **No proxy log.** Runs from before the model proxy have no `model_calls.jsonl`. For Claude Code, the evaluator then counts distinct main-agent replies and leaves `steps` unavailable for a phase that has Claude assistant or result records but no main-agent reply ID, because Claude Code's `num_turns` also counts tool results. Inspect's estimate uses its own rules, and an earlier NIKA version may have stored a different count.
-- **Older proxy log.** Entries written before the proxy recorded completion status count every HTTP 2xx generation request, so a failed or interrupted reply can count as a step.
-- **Unreadable log.** If `model_calls.jsonl` or `tool_calls.jsonl` cannot be parsed, the evaluator records no step, token, or tool-call metrics, Inspect shows `—` when the proxy log is the unreadable one, and `nika eval summary` can stop with an error. To export the other sessions, select them with repeated `--session_id` options, copying each session ID from Inspect or the session's `run.json` rather than from a trial directory name, pass `--result_dir` when the run is outside the default results directory, and pass `--output` with a new CSV path, so the default summary file is not overwritten. This export uses the stored scores and leaves `eval_metrics.json` and the unreadable log unchanged.
-- **Unreadable ground truth.** The evaluator records `steps` as `null`, while Inspect and the summary CSV can still show a count.
-
-The [evaluator's trace parser](../../src/nika/evaluator/trace_parser.py), [summary export](../../src/nika/evaluator/result_log.py), and [Inspect's transcript estimate](../../src/nika/inspect/adapters.py) hold the exact rules.
+- **Missing proxy log.** Inspect estimates steps from the transcript. The summary prefers stored metrics. The evaluator counts distinct main-agent replies for Claude Code and may have no count if reply IDs are missing.
+- **Older proxy log.** Without completion status, each HTTP 2xx generation response counts, including interrupted replies.
+- **Unreadable model or tool log.** The evaluator omits step, token and tool metrics. If the summary fails, select readable sessions with repeated `--session_id` flags and export to a new `--output` path.
+- **Unreadable ground truth.** The evaluator records `steps` as `null`. Inspect and the summary can still show a count.
 
 ## Providers
 
-Store provider keys in `.env`. Set custom endpoint URLs with `--base-url`, `nika config set agent.base_url=...`, or YAML.
+Store [provider keys](../operations/agent-sandbox.md#authentication) in `.env`. Use `ANTHROPIC_API_KEY` for Anthropic API access and `NIKA_CUSTOM_API_KEY` for custom endpoints that require authentication. Set the custom endpoint URL with `--base-url`, `nika config set agent.base_url=...`, or YAML.
 
 | Agent family | Providers |
 | --- | --- |
@@ -140,95 +137,72 @@ Store provider keys in `.env`. Set custom endpoint URLs with `--base-url`, `nika
 
 ### Custom endpoint compatibility
 
-Only `provider: custom` reads `agent.base_url`. Set it to the OpenAI-style API root, usually ending in `/v1`. OpenAI-family agents use chat completions; Claude-family agents require the Anthropic `/v1/messages` route. NIKA probes that route with an empty POST before creating a Claude-family sandbox; HTTP 404 fails the run with an endpoint error. The provider adapter strips the trailing `/v1` when configuring an Anthropic client, which appends `/v1/messages` itself.
+With `provider: custom`, set `agent.base_url` to the API root, usually ending in `/v1`. Check the API required by your harness.
 
-Every agent runs in a sandbox, on Docker Sandboxes or E2B. The lab and MCP gateway remain on the host. See [Run agents in sandboxes](../operations/agent-sandbox.md) for setup, credentials, isolation, proxy settings, and troubleshooting.
+| Harness | Generation endpoint |
+| --- | --- |
+| `cli.codex`, `sdk.codex_sdk` | `/v1/responses` |
+| `cli.claude`, `sdk.claude_sdk`, `community.sade` | `/v1/messages` |
+| Other built-in model harnesses | `/v1/chat/completions` |
+
+For Claude agents, NIKA strips the trailing `/v1` before the Anthropic client appends `/v1/messages`. An HTTP 404 on the initial route check stops launch. See [sandbox troubleshooting](../operations/agent-sandbox.md) for connectivity and credentials.
 
 ## Reasoning effort
 
-`byo.langgraph`, `byo.autogen`, `cli.codex`, and `sdk.codex_sdk` accept `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `byo.mcp_agent` accepts `none`, `low`, `medium`, or `high`. `cli.claude` and `sdk.claude_sdk` pass it to Claude Code's `--effort` (`minimal` becomes `low`; `none` omits it). `cli.opencode` maps it to OpenCode's `--variant` (`xhigh` becomes `max`; `none` omits it). `cli.dsh` maps it to DeepSeek Harness thinking (`low`/`high`/`max`; NIKA `medium` maps to `high`; `none` omits it).
+The built-in harnesses below default to `medium`. SADE and added agents receive the value configured with `-e` or `agent.reasoning_effort`, which can be unset. NIKA records the effective value in the session, benchmark `run.json` and leaderboard package identity.
 
-When neither `-e` nor `agent.reasoning_effort` sets a value, these built-in harnesses use `medium`. `community.sade` and added agents get no default: their authors configure reasoning themselves, and the agent receives `agent.reasoning_effort` as set. The effective value is recorded in the session, in the benchmark `run.json`, and in the leaderboard package identity.
+| Harness | Reasoning effort |
+| --- | --- |
+| `byo.langgraph`, `byo.autogen`, `cli.codex`, `sdk.codex_sdk` | `none`, `minimal`, `low`, `medium`, `high` or `xhigh` |
+| `byo.mcp_agent` | `none`, `low`, `medium` or `high` |
+| `cli.claude`, `sdk.claude_sdk` | Claude Code `--effort` maps `minimal` to `low`. |
+| `cli.opencode` | OpenCode `--variant` maps `xhigh` to `max`. |
+| `cli.dsh` | DeepSeek Harness supports `low`, `high` and `max`. NIKA maps `medium` to `high`. |
 
-On the `custom` provider, `byo.langgraph` enables thinking and sends `reasoning_effort` only for `low`, `medium`, and `high`, the levels OpenAI-compatible servers such as vLLM accept. On `deepseek`, `byo.langgraph` and `byo.mcp_agent` do not send it.
+For Claude Code, OpenCode and DeepSeek Harness, `none` omits the setting. With `custom`, `byo.langgraph` sends `reasoning_effort` only for `low`, `medium` and `high`. With `deepseek`, `byo.langgraph` and `byo.mcp_agent` omit the setting.
 
 ## Sandbox credentials and dependencies
 
-Codex agents accept an OpenAI API key or a ChatGPT login; Claude agents accept an Anthropic API key or a Claude login. Complete the [subscription login](../operations/agent-sandbox.md#subscriptions) on the NIKA host before evaluating with a subscription; NIKA's model proxy adds it to the agent's requests on every runtime. Both families also support DeepSeek and compatible custom endpoints. Claude runs with `--bare` on API keys; with a subscription it skips `--bare` and reads `CLAUDE_CODE_OAUTH_TOKEN`, whose value is only a placeholder that the proxy replaces.
+Codex agents accept an OpenAI API key or a ChatGPT login. Claude agents accept an Anthropic API key or a Claude login. Complete the [subscription login](../operations/agent-sandbox.md#subscriptions) on the NIKA host before using a subscription. Both families also support DeepSeek and compatible custom endpoints.
 
-Each agent's Python packages are pinned per agent and installed in its sandbox, not in NIKA's environment. On sbx, sandboxes install host-cached wheels by default; set `nika.sandbox.offline_sdk_wheels: false` to use PyPI. See [Agent packages](../operations/agent-sandbox.md#agent-packages-optional-offline-wheels). On E2B, the [template](../operations/agent-sandbox.md#e2b-templates) already contains them.
-
-## Community agents
-
-Community implementations live under `src/agent/community/<name>/` and implement the shared agent contract. NIKA registers `community.sade`; its [reference](community/sade.md) covers dependencies, models, credentials, and skills.
-
-## Inspect the active interface
-
-```shell
-uv run nika agent list
-uv run nika agent run --help
-```
-
-Use [Run configuration](../operations/configuration.md) for every setting, [CLI](../operations/cli-reference.md#nika-agent) for command behavior, and [Testing](../development/testing.md#agent-tests-testsagent) for the agent test matrix.
+The sandbox installs each agent's pinned Python packages. Docker Sandboxes uses [host-cached wheels](../operations/agent-sandbox.md#agent-packages-optional-offline-wheels) by default. E2B uses [templates](../operations/agent-sandbox.md#e2b-templates).
 
 ## Trace event contract
 
-`DiagnosisAgent` writes each phase's lifecycle events; in `unstructured` mode, NIKA writes the submission phase's events itself. The submission `agent_start` event records `submission_mode`, plus the mapping `provider`, `model`, `samples`, and `temperature` in `unstructured` mode, or `mappers` and `min_agreement` with several models. Unstructured runs also record each mapping attempt as `submission_sample` (`sample`, `attempt`, raw `text`, parsed `answer` or `error`) and each model's outcome as `submission_vote` (per-sample `answers`, `votes` with counts, and the `chosen` answer). With several models, `submission_sample` and `submission_vote` also carry the `mapper` index, `provider`, and `model`, and `submission_agreement` records the vote across models (each model's answer, `votes` with counts and model indices, `min_agreement`, and the `chosen` answer). Workers can record model and tool events using `MessageLogger` (or `AgentCallbackLogger` for LangChain) to display the investigation transcript. For evaluation, NIKA uses diagnosis-phase host records when available; trace-based counts are the fallback when the corresponding host record is absent. See [Step limit](#step-limit) for model-request accounting.
-
-| Event | Worker payload | Meaning |
-| --- | --- | --- |
-| `llm_start` | `messages` | Model request begins. |
-| `llm_end` | `text`, `model`, `usage_metadata` when available | Model response for the transcript. Usage supports `input_tokens`, `output_tokens`, and `reasoning_tokens` through the shared normalizer. |
-| `tool_start` | `tool: {name}`, `input`, `tool_call_id` when available | Tool invocation for the transcript. |
-| `tool_end` | Matching tool name/call ID, `output` | Tool result. |
-| `tool_error` | Matching tool name/call ID, error details | Failed tool invocation for the transcript. |
-
-The logger supplies timestamp and phase. Preserve real usage and errors; do not emit synthetic model events for deterministic code. See [`loggers.py`](../../src/agent/utils/loggers.py), [`usage.py`](../../src/agent/utils/usage.py), and [`trace_parser.py`](../../src/nika/evaluator/trace_parser.py) for supported payload normalization and native CLI/SDK transcript handling.
+If your harness records model calls, log the usage for each reply. For a provider that reports a running total, subtract the previous total first. See the [trace fields](../../specs/agent-integration.md#trace-event-contract) for examples of what to record.
 
 ## Custom agent integration
 
-Subclass [`DiagnosisAgent`](../../src/agent/base.py) and implement `diagnose(task_description) -> str`. The shortest path is one file, `src/agent/custom/<name>.py`, which runs as agent type `custom.<name>`; [Integrate a custom agent](custom-agents.md) describes it and its class attributes. The agent runs in its sandbox, one phase per process. The constructor reads the task from the sandbox workspace and keeps the run settings: `self.model`, `self.llm_provider`, `self.max_steps`, `self.max_tokens`, `self.reasoning_effort`, `self.session_id`, `self.scenario_name`, and `self.trace_dir` (where `messages.jsonl` lives). `self.diagnosis_mcp_config()` returns the diagnosis MCP servers. Model clients read the standard variables `OPENAI_BASE_URL`/`OPENAI_API_KEY` (or `ANTHROPIC_*`), which NIKA points at its host model proxy. A subclass that needs its own constructor calls `super().__init__(session_id, ...)` first.
+[Integrate a custom agent](custom-agents.md) with `async diagnose(task_description: str) -> str`. The [standalone SDK](custom-agents.md#debug-a-harness-without-a-network-environment) runs that entry point locally. A custom constructor calls `super().__init__(session_id, ...)` to initialize the [run settings](../../specs/agent-integration.md#discovery-and-launch).
 
-Submission needs no code: NIKA answers from the frozen report as described in [the shared run contract](#shared-run-contract). The default `submit(diagnosis_report, context)` uses the agent's `model` and `llm_provider`, so an agent without a provider must override `submit` or run in `unstructured` mode. Override `submit` only to keep a framework's own submission worker; it must answer from the report and context alone, through the task MCP `submit` tool ([Python MCP client](#python-mcp-client)).
-
-The host enforces the [step limit](#step-limit) and records model and MCP calls for evaluation. Workers can add transcript detail using the [trace event contract](#trace-event-contract). Lifecycle events, report freezing, and submission mode belong to the base class and host.
+The default `submit(diagnosis_report, context)` uses the configured model and provider. A harness without a provider needs its own `submit` implementation or `unstructured` mode. In an override, implement `async def submit(self, diagnosis_report: str, context: dict) -> str`. Choose resource IDs from `context["resources"]` and fault types from `context["fault_ontology"]` based on the frozen report. Send the answer through the [task MCP client](#python-mcp-client).
 
 ## Custom agent registration
 
-NIKA describes every agent with one [`AgentSpec`](../../src/nika/agents/registry.py): the class to import, accepted providers, credential routing, and sandbox wiring. Provider validation, credential mapping, model defaults, and `nika agent list` all read the spec, so an agent never needs edits elsewhere in NIKA.
+For a harness in its own repository, use [the external project walkthrough](custom-agents.md#agents-in-their-own-project). Register it with `nika agent add <project>` to save its name in `config/agents.yaml`. To run an importable class with default settings, pass `-a module.path:ClassName` instead. NIKA must be able to find the module on its Python search path.
 
-NIKA resolves `-a <name>` in this order:
-
-1. Built-in harnesses in `BUILTIN_AGENTS`.
-2. `custom.<name>`: the one-file agent `src/agent/custom/<name>.py`. NIKA builds its spec from the class attributes `dependencies`, `requires_python`, and `providers`, read from the source without importing it ([Integrate a custom agent](custom-agents.md#1-write-your-agent)).
-3. Agents registered with `nika agent add <project>` and recorded in `config/agents.yaml`.
-4. A `module.path:ClassName` import path, with default settings. NIKA finds the module on its own `sys.path`, for example through `PYTHONPATH`.
-
-The rest of this section covers agents kept in their own project (3 and 4).
-
-For an added agent, NIKA copies the project directory, or its `src/` directory, into the sandbox and puts it on `PYTHONPATH`; the project is never imported or installed in NIKA's environment.
-
-The class receives the keyword arguments it declares among `session_id`, `model`, `llm_provider`, `max_steps`, `reasoning_effort`, `max_tokens`, and `stream_output`. Settings it does not declare are not passed.
+NIKA copies the project import root (the project or its `src/` directory) into the sandbox. See [discovery and launch](../../specs/agent-integration.md#discovery-and-launch) for name resolution and constructor arguments.
 
 ### Manifest fields
 
-`nika agent add` reads `nika-agent.yaml` from the project directory:
+`nika agent add` reads `nika-agent.yaml` from the project directory.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `id` | required | Name for `-a`. Lowercase letters, digits, `.`, `_`, `-`; must not match a built-in harness. |
+| `id` | required | Name for `-a`. Lowercase letters, digits, `.`, `_`, `-`; reserved names include built-in IDs and the `custom.` prefix. |
 | `class` | required | `module.path:ClassName` of the harness. |
 | `providers` | all | Providers accepted by CLI and YAML validation. |
-| `credential_family` | `openai` | Client family that receives `deepseek` and `custom` credentials (`OPENAI_*` or `ANTHROPIC_*`). |
+| `credential_family` | `openai` | For `deepseek` and `custom`, choose `openai` or `anthropic` to match your client. Official providers always use their own credentials. |
+| `subscription` | `false` | Whether the harness supports a subscription login. |
 | `supports_max_tokens` | `true` | Whether `agent.max_tokens` applies and is recorded for the run. |
-| `default_model` | none | Model used when neither `-m` nor `agent.model` sets one. |
+| `default_model` | none | Model used by runs and `nika agent check` when you omit both `-m` and `agent.model`. |
 | `sandbox` | none | Sandbox definition, described below. |
 
-`nika agent add` fails if the module of `class` does not define it.
+If you move the project, run `nika agent add` with its new path. If registration fails, NIKA keeps the previous path for that ID.
 
 ### Sandbox definition
 
-An added agent runs in a sandbox like the built-in ones. NIKA keeps the network policy, credentials, and phase boundary; the agent can state its template, what to install, and which extra hosts it must reach while the sandbox is prepared:
+Set `sandbox` in the manifest to choose a template, install dependencies or allow downloads from extra hosts during setup.
 
 ```yaml
 sandbox:
@@ -237,11 +211,13 @@ sandbox:
   egress: [download.pytorch.org]   # reachable during setup only
 ```
 
-The sandbox installs NIKA's pinned `langgraph` package set first, then `install` from PyPI. When `[project].requires-python` excludes the sandbox's Python, both go into an environment with a matching interpreter, as for [custom agents](custom-agents.md). Pin versions in `install` or in `pyproject.toml` so runs stay reproducible. On Docker Sandboxes, `egress` hosts are reachable only while NIKA installs those packages. After setup, the sandbox reaches the session MCP gateway and the host model proxy; model requests use `agent.provider`. E2B installs packages into the template, so `egress` is unused. See [network egress](../operations/agent-sandbox.md#how-sandboxes-stay-isolated). Files named `nika-agent.yaml` stay on the host.
+NIKA installs its pinned `langgraph` dependencies first. Use `install` to replace `[project].dependencies` for the sandbox. Use one requirement per entry and pin versions for repeatable runs. Set `install: []` to skip extra packages. If the default Python version falls outside `[project].requires-python`, NIKA selects a matching interpreter.
+
+Docker Sandboxes allows `egress` hosts during setup. E2B installs packages in the template and ignores `egress`. During diagnosis your agent can reach the session MCP gateway and model proxy. See [network egress](../operations/agent-sandbox.md#how-sandboxes-stay-isolated).
 
 ## Python MCP client
 
-If your framework has no MCP adapter, use the standard Python client with connections from `self.diagnosis_mcp_config()`. This example invokes one tool chosen by your model:
+If your framework has no MCP adapter, use the standard Python client with connections from `self.diagnosis_mcp_config()`. This example invokes one tool chosen by your model.
 
 ```python
 from mcp import ClientSession
@@ -265,6 +241,6 @@ async def invoke_connection(connection: dict, name: str, arguments: dict):
             return result
 ```
 
-The snippet shows one invocation with a tool name and arguments chosen by your model. In a full loop, discover tools across the returned connections, retain the mapping to each server, and keep client sessions open. Feed `result.content` and `result.isError` back to the model before its next turn. Choose arguments from the discovered schemas rather than hardcoding a topology-specific host or address.
+In a full loop, discover tools across the returned connections, retain the mapping to each server, and keep client sessions open. Feed `result.content` and `result.isError` back to the model before its next turn. Choose arguments from the discovered schemas and the current topology.
 
-For submission, load connections with `agent.utils.mcp_client.session_mcp_config("submission")` and invoke `submit` with the answer selected from the frozen report and catalogs. Raise on `result.isError`; a failed tool call does not record a valid answer.
+For submission, load connections with `agent.utils.mcp_client.session_mcp_config("submission")` and invoke `submit` with the answer selected from the frozen report and catalogs. Raise on `result.isError`. After a successful call, return the response text from your method, for example `return result.content[0].text` for a text response. Returning `None` fails the worker.

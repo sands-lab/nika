@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,8 +13,8 @@ import pytest
 import yaml
 
 from nika.metrics.exporter import SessionCollector
+from nika.metrics.run_progress import is_run_live, write_progress
 from nika.utils.session_store import SessionStore
-from nika.workflows.benchmark.run_progress import is_run_live, write_progress
 
 pytestmark = pytest.mark.unit
 
@@ -71,7 +71,7 @@ def test_sessions_and_containers_are_attributed_to_their_run(
         return session_id, "lab", [{"name": "r1", "container_name": f"c_{session_id}"}]
 
     with patch(
-        "nika.workflows.session.containers.list_session_containers",
+        "nika.runtime.session_containers.list_local_session_containers",
         side_effect=containers,
     ) as listed:
         samples = _samples(SessionCollector(store, runs_dir=runs_dir))
@@ -130,10 +130,20 @@ def test_runs_whose_orchestrator_died_are_stopped_then_dropped(
         doc = json.loads(path.read_text())
         doc["pid"] = _DEAD_PID
         if path == old:
-            doc["updated_at"] = (
-                datetime.now(timezone.utc) - timedelta(hours=2)
-            ).isoformat()
+            doc["updated_at"] = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
         path.write_text(json.dumps(doc))
+    for name, invalid in (
+        ("counter", {"pending_trials": "many"}),
+        ("path", {"result_dir": "\x00"}),
+    ):
+        doc = {
+            "run_id": name,
+            "result_dir": str(tmp_path),
+            "status": "running",
+            "pid": os.getpid(),
+            **invalid,
+        }
+        (runs_dir / f"{name}.json").write_text(json.dumps(doc))
 
     samples = _samples(SessionCollector(store, runs_dir=runs_dir))
 
@@ -154,7 +164,8 @@ def test_runs_whose_orchestrator_died_are_stopped_then_dropped(
 def test_run_liveness_follows_status_and_process() -> None:
     assert is_run_live({"status": "running", "pid": os.getpid()})
     assert not is_run_live({"status": "finished", "pid": os.getpid()})
-    assert not is_run_live({"status": "running", "pid": _DEAD_PID})
+    for pid in (_DEAD_PID, float(os.getpid()), 1 << 80):
+        assert not is_run_live({"status": "running", "pid": pid})
     assert not is_run_live({"status": "running"})
 
 
@@ -179,13 +190,12 @@ class _EmptyStore:
 
 
 def test_remote_write_pushes_only_nika_series_with_token_file(
-    tmp_path: Path, monkeypatch, request: pytest.FixtureRequest
+    tmp_path: Path, monkeypatch
 ) -> None:
     from nika.metrics import stack
-    from nika.run_config.loader import reset_run_config, set_run_config
+    from nika.run_config.loader import set_run_config
     from nika.run_config.schema import RunConfig
 
-    request.addfinalizer(reset_run_config)
     monkeypatch.setattr(stack, "metrics_home", lambda: tmp_path)
     set_run_config(
         RunConfig.model_validate(
@@ -224,14 +234,11 @@ def test_remote_write_pushes_only_nika_series_with_token_file(
     assert "[120s]" in rules and "$rate_window" not in rules
 
 
-def test_remote_write_is_off_unless_enabled(
-    tmp_path: Path, monkeypatch, request: pytest.FixtureRequest
-) -> None:
+def test_remote_write_is_off_unless_enabled(tmp_path: Path, monkeypatch) -> None:
     from nika.metrics import stack
-    from nika.run_config.loader import reset_run_config, set_run_config
+    from nika.run_config.loader import set_run_config
     from nika.run_config.schema import RunConfig
 
-    request.addfinalizer(reset_run_config)
     monkeypatch.setattr(stack, "metrics_home", lambda: tmp_path)
     monkeypatch.delenv(stack.REMOTE_WRITE_TOKEN_ENV, raising=False)
     remote = {"url": "https://example.test/api/prom/push", "username": "123"}
@@ -269,7 +276,7 @@ def test_restarted_run_in_the_same_directory_owns_its_sessions(
 
 
 def test_stack_state_follows_the_running_prometheus_mount(tmp_path: Path) -> None:
-    from nika.config import RUNTIME_DIR
+    from nika.config import runtime_dir
     from nika.metrics import stack
 
     mounts = [
@@ -285,6 +292,6 @@ def test_stack_state_follows_the_running_prometheus_mount(tmp_path: Path) -> Non
             "nika.runtime.shared.containers.docker_client",
             side_effect=RuntimeError("no Docker"),
         ):
-            assert stack.metrics_home() == RUNTIME_DIR / "metrics"
+            assert stack.metrics_home() == runtime_dir() / "metrics"
     finally:
         stack.metrics_home.cache_clear()

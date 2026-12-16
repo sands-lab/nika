@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import pytest
 
+from nika.mcp.gateway.access import TOOL_NODE_ARGUMENTS
 from nika.mcp.k8s.server import mcp as k8s_mcp
 from nika.mcp.registry import select_diagnosis_servers
 from nika.mcp.servers.common.host_server import mcp as host_mcp
-from nika.mcp.gateway.access import TOOL_NODE_ARGUMENTS
 from nika.mcp.servers.containerlab.sonic_server import mcp as sonic_mcp
 from nika.mcp.servers.containerlab.srl_server import mcp as srl_mcp
 from nika.mcp.servers.kathara.frr_server import mcp as frr_mcp
 from nika.mcp.servers.kathara.iosxr_server import mcp as iosxr_mcp
 from nika.mcp.servers.kathara.netflow_server import mcp as netflow_mcp
 from nika.mcp.servers.kathara.prometheus_server import mcp as prometheus_mcp
-from nika.mcp.servers.kathara.syslog_server import mcp as syslog_mcp
 from nika.mcp.servers.kathara.routeros_server import mcp as routeros_mcp
 from nika.mcp.servers.kathara.sdn_server import mcp as sdn_mcp
+from nika.mcp.servers.kathara.syslog_server import mcp as syslog_mcp
 
 pytestmark = pytest.mark.contract
 
@@ -74,10 +74,10 @@ def test_frr_server_only_selected_for_rpki() -> None:
     )
 
 
-@pytest.mark.parametrize("version, expected", [("0.2.0", True), (None, False)])
-def test_snapshot_server_requires_legacy_release(version, expected):
-    servers = select_diagnosis_servers("dc_clos", benchmark_version=version)
-    assert ("pingmesh_mcp_server" in servers) is expected
+def test_pingmesh_uses_the_metrics_server():
+    servers = select_diagnosis_servers("dc_clos", telemetry=("pingmesh",))
+    assert "pingmesh_mcp_server" not in servers
+    assert "kathara_prometheus_mcp_server" in servers
 
 
 def test_telemetry_servers_only_selected_with_session_telemetry() -> None:
@@ -125,3 +125,15 @@ def test_telemetry_servers_only_selected_with_session_telemetry() -> None:
     assert "kathara_netflow_mcp_server" in select_diagnosis_servers(
         "routeros_simple_bgp", backend="kathara", telemetry=("netflow",)
     )
+
+
+@pytest.mark.parametrize(
+    ("profile", "server"),
+    [
+        ("iosxr", "kathara_iosxr_mcp_server"),
+        ("RouterOS", "kathara_routeros_mcp_server"),
+    ],
+)
+def test_device_profile_sessions_get_their_router_cli(profile, server) -> None:
+    assert server not in select_diagnosis_servers("dc_clos")
+    assert server in select_diagnosis_servers("dc_clos", device_profile=profile)

@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from nika.net_env.base import NetworkEnvBase
-    from nika.runtime.base import LabRuntime
-
+IPFIX_PORT = 9995
+SYSLOG_PORT = 514
 NETFLOW = "netflow"
 PROMETHEUS = "prometheus"
 SYSLOG = "syslog"
@@ -16,6 +15,23 @@ PINGMESH = "pingmesh"
 TELEMETRY_KINDS: tuple[str, ...] = (NETFLOW, PROMETHEUS, SYSLOG, PINGMESH)
 # Out-of-band management LAN on Kathara, and the extra sFlow LAN on Containerlab.
 TELEMETRY_SUBNET = "172.28.0.0/16"
+_TELEMETRY_NETWORK = ipaddress.ip_network(TELEMETRY_SUBNET)
+
+
+def is_service_ipv4(value: str, excluded_networks: tuple = ()) -> bool:
+    """Accept a data-plane IPv4 address or CIDR outside the telemetry subnet."""
+    try:
+        address = ipaddress.ip_interface(value).ip
+    except ValueError:
+        return False
+    return (
+        address.version == 4
+        and not address.is_loopback
+        and address not in _TELEMETRY_NETWORK
+        and not any(address in network for network in excluded_networks)
+    )
+
+
 # Prefix of the Kathara links of the out-of-band management network shared by
 # every telemetry kind. Link names stay on the host; not a scenario link.
 TELEMETRY_LINK_PREFIX = "nika_telemetry_"
@@ -86,44 +102,3 @@ def telemetry_for_session(meta: dict[str, Any] | Any) -> tuple[str, ...]:
     from nika.runtime.meta import meta_get
 
     return normalize_telemetry(meta_get(meta, "telemetry", scenario_params=True))
-
-
-def apply_telemetry(net_env: NetworkEnvBase, kinds: Iterable[str]) -> dict[str, Any]:
-    """Wire the management network into the built, not yet deployed, lab.
-
-    Returns the telemetry plan to persist with the session.
-    """
-    from nika.telemetry import management
-
-    kinds = normalize_telemetry(kinds)
-    if getattr(net_env, "backend", None) == "containerlab":
-        from nika.telemetry import containerlab as clab_telemetry
-
-        return clab_telemetry.attach(net_env, kinds)
-    return management.attach(net_env, kinds)
-
-
-def configure_telemetry(runtime: LabRuntime, plan: dict[str, Any]) -> dict[str, Any]:
-    """Configure each requested kind on the devices that support it.
-
-    Runs in the lab check phase, once the containers are up. A device without
-    support is left unconfigured; that is not an error.
-    """
-    from nika.telemetry import management
-
-    if plan.get("backend") == "containerlab":
-        from nika.telemetry import containerlab as clab_telemetry
-
-        return clab_telemetry.configure(runtime, plan)
-    return management.configure(runtime, plan)
-
-
-def telemetry_running(runtime: LabRuntime, plan: dict[str, Any]) -> bool:
-    """Every requested kind has its collector service and device exporters running."""
-    from nika.telemetry import management
-
-    if plan.get("backend") == "containerlab":
-        from nika.telemetry import containerlab as clab_telemetry
-
-        return clab_telemetry.running(runtime, plan)
-    return management.running(runtime, plan)

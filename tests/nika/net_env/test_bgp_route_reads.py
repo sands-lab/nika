@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import pytest
 
 from nika.net_env.vendor_validation import (
-    _parse_iosxr_bgp_summary,
     iosxr_bgp_prefix_paths,
     iosxr_bgp_table_prefixes,
+    parse_iosxr_bgp_summary,
     routeros_bgp_table,
 )
 
@@ -35,7 +35,7 @@ def test_captured_xr_table_and_local_asn():
         "195.11.14.0/24",
         "200.1.1.0/24",
     ]
-    asn, peers = _parse_iosxr_bgp_summary((FIXTURES / "iosxr-summary.txt").read_text())
+    asn, peers = parse_iosxr_bgp_summary((FIXTURES / "iosxr-summary.txt").read_text())
     assert asn == 1
     assert peers["193.10.11.2"].established
 

@@ -22,13 +22,14 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from agent.protocols import DIAGNOSIS
-from nika.evaluator.usage import normalize_usage
+from agent.runtime.contract import normalize_usage
 
 MODEL_CALLS_FILENAME = "model_calls.jsonl"
 
@@ -65,18 +66,20 @@ def _uses_tools(request: Any) -> bool:
     return isinstance(request, dict) and bool(request.get("tools"))
 
 
-def _json_or_text(raw: bytes) -> Any:
-    text = raw.decode("utf-8", errors="replace")
+def _json_or_text(raw: bytes | str) -> Any:
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
     try:
-        return json.loads(text)
-    except ValueError:
+        return json.loads(text.removeprefix("\ufeff"))
+    except (ValueError, RecursionError):
         return text
 
 
-def _sse_events(text: str) -> list[dict[str, Any]]:
-    """Decode JSON payloads and preserve named error events."""
-    events = []
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+_ERROR_EVENTS = ("error", "response.failed", "response.cancelled")
+
+
+def _sse_events(text: str) -> Iterator[dict[str, Any]]:
+    """Decode one event at a time, including errors without a JSON body."""
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     for frame in text.split("\n\n"):
         kind = ""
         data = []
@@ -86,30 +89,37 @@ def _sse_events(text: str) -> list[dict[str, Any]]:
                 kind = value.strip()
             elif field == "data":
                 data.append(value.removeprefix(" "))
-        try:
-            payload = json.loads("\n".join(data))
-        except ValueError:
-            payload = None
-        if isinstance(payload, dict):
-            if kind in ("error", "response.failed"):
-                payload["type"] = kind
-            elif kind and "type" not in payload:
-                payload["type"] = kind
-            events.append(payload)
-        elif kind in ("error", "response.failed"):
-            events.append({"type": kind})
-    return events
+        if kind == "ping" or (not data and kind not in _ERROR_EVENTS):
+            continue  # comment or heartbeat
+        raw = "\n".join(data)
+        if raw.strip() == "[DONE]" and kind not in _ERROR_EVENTS:
+            yield {"type": "[DONE]"}
+            continue
+        payload = _json_or_text(raw)
+        if not isinstance(payload, dict):
+            yield {"type": "error"}
+            continue
+        if kind in _ERROR_EVENTS:
+            payload["type"] = kind
+        elif kind:
+            payload.setdefault("type", kind)
+        yield payload
+
+
+def _choice_text(choices: list, field: str) -> str:
+    """Chat uses a message or a streamed delta. Completions uses plain text."""
+    parts = []
+    for choice in choices:
+        content = (choice.get(field) or {}).get("content") or choice.get("text")
+        if isinstance(content, str):
+            parts.append(content)
+    return "".join(parts)
 
 
 def _message_text(body: dict[str, Any]) -> str:
     """Assistant text of one non-streamed Chat, Messages, or Responses reply."""
     if isinstance(body.get("choices"), list):
-        parts = []
-        for choice in body["choices"]:
-            content = (choice.get("message") or {}).get("content") or choice.get("text")
-            if isinstance(content, str):
-                parts.append(content)
-        return "".join(parts)
+        return _choice_text(body["choices"], "message")
     if body.get("type") == "message" and isinstance(body.get("content"), list):
         return "".join(
             block.get("text", "")
@@ -127,65 +137,83 @@ def _message_text(body: dict[str, Any]) -> str:
     return ""
 
 
-def _stream_text_and_usage(events: list[dict[str, Any]]) -> tuple[str, Any]:
-    """Assistant text and usage of a streamed Chat, Messages, or Responses reply."""
+def _failed(body: dict[str, Any]) -> bool:
+    return (
+        bool(body.get("error"))
+        or body.get("type") in _ERROR_EVENTS
+        or body.get("status") in ("failed", "cancelled")
+    )
+
+
+def _response_details(body: Any) -> tuple[str, Any, bool]:
+    """Return text, usage and failure for a generation, even without SSE headers."""
+    if isinstance(body, dict):
+        return _message_text(body), body.get("usage"), _failed(body)
+    if not isinstance(body, str):
+        return "", None, True
+
     text: list[str] = []
     usage: dict[str, Any] = {}
-    for event in events:
-        kind = event.get("type")
-        if kind in ("response.completed", "response.incomplete", "response.failed"):
-            # The final Responses event repeats the whole reply.
-            response = event.get("response") or {}
-            return _message_text(response), response.get("usage")
-        if kind == "response.output_text.delta":
-            text.append(str(event.get("delta") or ""))
-        elif kind == "content_block_delta":
-            delta = event.get("delta") or {}
-            if delta.get("type") == "text_delta":
-                text.append(str(delta.get("text") or ""))
-        elif kind == "message_start":
-            usage.update((event.get("message") or {}).get("usage") or {})
-        elif kind == "message_delta":
-            usage.update(event.get("usage") or {})
-        else:
-            for choice in event.get("choices") or []:
-                content = (choice.get("delta") or {}).get("content") or choice.get(
-                    "text"
-                )
-                if isinstance(content, str):
-                    text.append(content)
+    failed = finished = False
+    pending_choices: set[int] = set()
+    terminal = None
+    try:
+        for event in _sse_events(body):
+            # A named error can follow the last output or a terminal event.
+            failed |= _failed(event)
+            if terminal is not None:
+                continue
+            kind = event.get("type")
             if event.get("usage"):
-                usage = event["usage"]
-    return "".join(text), usage or None
+                usage.update(event["usage"])
+            if kind in (
+                "response.completed",
+                "response.incomplete",
+                "response.failed",
+                "response.cancelled",
+            ):
+                terminal = event.get("response")
+                if not isinstance(terminal, dict):
+                    return "", usage or None, True
+                usage.update(terminal.get("usage") or {})
+            elif kind == "content_block_delta":
+                delta = event.get("delta")
+                if not isinstance(delta, dict):
+                    return "", usage or None, True
+                if delta.get("type") == "text_delta":
+                    text.append(delta.get("text") or "")
+            elif kind == "message_start":
+                usage.update((event.get("message") or {}).get("usage") or {})
+            elif kind == "message_stop":
+                finished = True
+            elif kind == "[DONE]":
+                pending_choices.clear()
+            elif "choices" in event:
+                choices = event["choices"]
+                if not isinstance(choices, list):
+                    return "", usage or None, True
+                finished |= bool(choices or event.get("usage"))
+                text.append(_choice_text(choices, "delta"))
+                # Compatible endpoints may omit finish_reason entirely. An
+                # explicit null needs a later finish reason or [DONE].
+                for choice in choices:
+                    index = choice.get("index", 0)
+                    if choice.get("finish_reason"):
+                        pending_choices.discard(index)
+                    elif "finish_reason" in choice:
+                        pending_choices.add(index)
 
-
-def _response_details(body: Any, *, streamed: bool) -> tuple[str, Any, bool]:
-    """Return the reply, usage, and whether the provider failed the generation."""
-    if isinstance(body, str):
-        events = _sse_events(body)
-        if streamed or events:
-            kinds = {
-                kind for event in events if isinstance(kind := event.get("type"), str)
-            }
-            failed = (
-                not events
-                or bool(kinds & {"error", "response.failed"})
-                or any(event.get("error") for event in events)
-                or ("message_start" in kinds and "message_stop" not in kinds)
-                or (
-                    "response.created" in kinds
-                    and not kinds & {"response.completed", "response.incomplete"}
-                )
-            )
-            text, usage = _stream_text_and_usage(events)
-            return text, usage, failed
-    if isinstance(body, dict):
+        if terminal is not None:
+            # Responses repeats the entire reply. Never concatenate it with deltas.
+            return _message_text(terminal), usage or None, failed or _failed(terminal)
         return (
-            _message_text(body),
-            body.get("usage"),
-            bool(body.get("error")) or body.get("status") in ("failed", "cancelled"),
+            "".join(text),
+            usage or None,
+            failed or not finished or bool(pending_choices),
         )
-    return "", None, False
+    except (AttributeError, TypeError, ValueError):
+        # A malformed chunk cannot erase usage reported earlier in the stream.
+        return "", usage or None, True
 
 
 @dataclass
@@ -269,12 +297,15 @@ class ModelCallLog:
         *admitted* is ``False`` for a request :meth:`admit` refused.
         """
         body = _json_or_text(response)
-        try:
-            text, usage, failed = _response_details(body, streamed=streamed)
-            tokens = normalize_usage(usage) if counted and usage is not None else None
-        except (AttributeError, OverflowError, TypeError, ValueError):
-            # An invalid provider payload still needs a row and releases its slot.
-            text, tokens, failed = "", None, True
+        text, tokens, failed = "", None, False
+        if counted:
+            try:
+                text, usage, failed = _response_details(body)
+                if usage is not None:
+                    tokens = normalize_usage(usage)
+            except (AttributeError, OverflowError, TypeError, ValueError):
+                # A malformed reply still needs a trace row and a refund.
+                failed = True
         completed = 200 <= status < 300 and not (failed or interrupted)
         request_body = _json_or_text(request)
         entry = {
@@ -292,7 +323,18 @@ class ModelCallLog:
             "request": request_body,
             "response": body,
         }
-        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        try:
+            line = json.dumps(entry, ensure_ascii=False) + "\n"
+        except (RecursionError, ValueError):
+            # A body near the decoder limit may be too deep inside a trace row.
+            entry.update(
+                request=request.decode(errors="replace"),
+                response=response.decode(errors="replace"),
+                usage=None,
+                completed=False,
+            )
+            completed = False
+            line = json.dumps(entry, ensure_ascii=False) + "\n"
         with self._lock:
             if counted and completed and text.strip():
                 self._last_text[phase, _uses_tools(request_body)] = text

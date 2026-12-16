@@ -12,13 +12,22 @@ from nika.net_env.isp.igp.plan import (
     PlannedInterface,
     PlannedNode,
     build_inventory,
+    router_startup_commands,
     slugify,
 )
-from nika.net_env.isp.workload import BULK_OBJECT_STARTUP
 from nika.net_env.isp.traffic.models import (
     DEFAULT_EDGE_POOL_CIDR,
+    TrafficInterval,
     TrafficMatrixSeries,
     stub_host_name,
+)
+
+BULK_ROOT = "/var/www"
+BULK_OBJECT = "large.bin"
+BULK_OBJECT_SIZE = "8M"
+# Stub startup line that creates the published data set (sparse file).
+BULK_OBJECT_STARTUP = (
+    f"mkdir -p {BULK_ROOT} && truncate -s {BULK_OBJECT_SIZE} {BULK_ROOT}/{BULK_OBJECT}"
 )
 
 
@@ -57,6 +66,27 @@ class IspTrafficAttachment:
     hosts: tuple[PlannedHost, ...]
     edge_links: tuple[PlannedEdgeLink, ...]
     plan: IspPlan
+
+
+def attach_router_stubs(
+    plan: IspPlan, *, host_iface: str = "eth0", render_frr: bool = True
+) -> IspTrafficAttachment:
+    """Attach an edge host to every router before selecting a traffic matrix."""
+    series = TrafficMatrixSeries(
+        topology=plan.topology_name,
+        source="demands",
+        intervals=(TrafficInterval(index=0, duration_sec=5, flows=()),),
+        sample_period_sec=5,
+        unit_note="stub-layout only",
+        path=None,
+    )
+    return attach_traffic_stubs(
+        plan,
+        series,
+        pop_node_ids=tuple(node.node_id for node in plan.nodes),
+        host_iface=host_iface,
+        render_frr=render_frr,
+    )
 
 
 def attach_traffic_stubs(
@@ -160,7 +190,7 @@ def attach_traffic_stubs(
         extra = tuple(edge_ifaces_by_device.get(node.device_name, ()))
         ifaces = node.interfaces + extra
         if render_frr:
-            startup = _startup_with_ifaces(loopback=node.loopback, interfaces=ifaces)
+            startup = router_startup_commands(loopback=node.loopback, interfaces=ifaces)
             draft = PlannedNode(
                 node_id=node.node_id,
                 device_name=node.device_name,
@@ -317,21 +347,3 @@ def remap_inventory_ifaces(
         edge_links=edges_t,
         plan=new_plan,
     )
-
-
-def _startup_with_ifaces(
-    *, loopback: str, interfaces: tuple[PlannedInterface, ...]
-) -> tuple[str, ...]:
-    cmds = [f"ip addr add {loopback}/32 dev lo"]
-    for iface in interfaces:
-        cmds.append(f"ip addr add {iface.address}/{iface.prefixlen} dev {iface.name}")
-        if iface.mtu:
-            cmds.append(f"ip link set dev {iface.name} mtu {iface.mtu}")
-    cmds.extend(
-        [
-            "service frr start",
-            "bash -c 'for i in 1 2 3 4 5 6 7 8 9 10; do vtysh -c \"show version\" >/dev/null 2>&1 && break; sleep 1; done'",
-            "vtysh -f /etc/frr/frr.conf",
-        ]
-    )
-    return tuple(cmds)

@@ -12,27 +12,24 @@ import shlex
 import time
 from typing import Any
 
-from nika.net_env.base import ProbePath
-from nika.net_env.verify import exec_or_empty, ping_stats
-from nika.problems.base import build_verify_result
-from nika.problems.link_interface.link import (
+from nika.failures.link_interface.link_helpers import (
     fabric_echo_command,
     fabric_echo_patterns,
     fabric_flap_paths,
     routeros_flap_peer,
 )
-from nika.problems.rca.inventory import (
-    iter_link_termination_points,
-    kernel_data_interface,
-    parse_endpoint,
-    resolve_default_intf,
-)
-from nika.problems.support.oracle import is_ip_node
-from nika.problems.support.router_ops import native_router_profile
+from nika.failures.rca.inventory import resolve_default_intf
+from nika.failures.support.router_ops import native_router_profile
+from nika.net_env.base import ProbePath
+from nika.probes.exec import exec_or_empty
+from nika.probes.network import ping_stats
+from nika.probes.results import build_verify_result
 from nika.runtime.base import LabRuntime
-from nika.validation.symptom.addressing_probes import iface_ipv4
-from nika.validation.symptom.path_probes import echo
-from nika.validation.symptom.probe import _resolve_path
+from nika.validation.symptom.path_probes import (
+    direct_peer_probe,
+    echo,
+    link_probe_path,
+)
 
 BASELINE_PING_COUNT = 15
 BASELINE_MAX_LOSS_PERCENT = 5.0
@@ -52,20 +49,20 @@ def assert_baseline_healthy(
     path: ProbePath,
 ) -> tuple[bool, dict[str, Any]]:
     """Require a healthy path before injecting a link fault."""
-    if not path.dst_ip:
+    if not path.echo_ip:
         return False, {"error": "no_probe_dst"}
     last_details: dict[str, Any] = {"error": "no_probe_attempt"}
     for attempt in range(3):
         stats = ping_stats(
             runtime,
             path.src_host,
-            path.dst_ip,
+            path.echo_ip,
             count=BASELINE_PING_COUNT,
             interval_sec=0.2,
         )
         last_details = {
             "src_host": path.src_host,
-            "dst_ip": path.dst_ip,
+            "dst_ip": path.echo_ip,
             "loss_percent": stats.loss_percent,
             "received": stats.received,
             "transmitted": stats.transmitted,
@@ -78,9 +75,9 @@ def assert_baseline_healthy(
     return False, last_details
 
 
-def _direct_peer_probe(problem: Any, params: Any) -> tuple[str, str] | None:
+def _direct_peer_probe(failure: Any, params: Any) -> tuple[str, str] | None:
     """Return the outgoing interface and an on-link peer's IPv4 address."""
-    env = problem.net_env
+    env = failure.net_env
     host = params.host_name
     intf = resolve_default_intf(params.intf_name, env, host)
     if peer := routeros_flap_peer(env, host, intf):
@@ -91,35 +88,13 @@ def _direct_peer_probe(problem: Any, params: Any) -> tuple[str, str] | None:
         # follow a different ECMP path and never encounter this port.
         command = f"/ip/address/print terse where interface={routeros_port(env, *peer)}"
         output = exec_or_empty(
-            problem.runtime, peer[0], CLI_COMMAND.format(command=command), timeout=30
+            failure.runtime, peer[0], CLI_COMMAND.format(command=command), timeout=30
         )
         address = re.search(r"\baddress=([0-9.]+)/", output)
         if address:
             return routeros_port(env, host, intf), address[1]
         return None
-    if not is_ip_node(env, host):
-        return None
-    interface = kernel_data_interface(env, host, intf)
-    endpoint = f"{host}:{intf}"
-    for _link, members in iter_link_termination_points(env):
-        if endpoint not in members:
-            continue
-        for member in members:
-            peer, port = parse_endpoint(member)
-            if peer == host or not port:
-                continue
-            addr = iface_ipv4(
-                problem.runtime, peer, kernel_data_interface(env, peer, port)
-            )
-            if addr:
-                route = exec_or_empty(
-                    problem.runtime,
-                    host,
-                    f"ip -4 route get {addr} oif {shlex.quote(interface)}",
-                )
-                if route.split()[:3] == [addr, "dev", interface]:
-                    return interface, addr
-    return None
+    return direct_peer_probe(failure, params)
 
 
 def _echo_train(
@@ -227,22 +202,22 @@ def _periodic_loss(train):
     )
 
 
-def flap_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def flap_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Every echo of the train is answered on the healthy path."""
-    fabric = fabric_flap_paths(problem.net_env, params.host_name, params.intf_name)
+    fabric = fabric_flap_paths(failure.net_env, params.host_name, params.intf_name)
     if fabric:
-        trains = _fabric_trains(problem.runtime, *fabric, TRAIN_COUNT)
-        problem._audit_flap_before = {"flows": trains}
+        trains = _fabric_trains(failure.runtime, *fabric, TRAIN_COUNT)
+        failure._audit_flap_before = {"flows": trains}
         return bool(trains) and all(
             t["sent"] == TRAIN_COUNT and t["loss_percent"] <= 1.0 for t in trains
-        ), problem._audit_flap_before
-    if (connected := _direct_peer_probe(problem, params)) is not None:
+        ), failure._audit_flap_before
+    if (connected := _direct_peer_probe(failure, params)) is not None:
         interface, dst = connected
         routeros = (
-            native_router_profile(problem.net_env, params.host_name) == "routeros"
+            native_router_profile(failure.net_env, params.host_name) == "routeros"
         )
         train = _echo_train(
-            problem.runtime,
+            failure.runtime,
             params.host_name,
             dst,
             interface=interface,
@@ -252,27 +227,24 @@ def flap_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         if routeros:
             train["routeros"] = True
     else:
-        topo_size = getattr(problem.net_env, "topo_size", None) or "s"
-        path = _resolve_path(
-            problem.scenario_name, params, topo_size=topo_size, net_env=problem.net_env
-        )
-        if path is None or not path.dst_ip:
+        path = link_probe_path(failure, params)
+        if path is None or not path.echo_ip:
             return False, {"error": "no_probe_path"}
-        train = _echo_train(problem.runtime, path.src_host, path.dst_ip)
+        train = _echo_train(failure.runtime, path.src_host, path.echo_ip)
         if "error" not in train:
-            train["ttls"] = echo(problem.runtime, path.src_host, path.dst_ip)["ttls"]
+            train["ttls"] = echo(failure.runtime, path.src_host, path.echo_ip)["ttls"]
     if "error" in train:
         return False, train
-    problem._audit_flap_before = train
+    failure._audit_flap_before = train
     return train["loss_percent"] <= 1.0, train
 
 
 def evaluate_link_flap_symptom(
-    problem: Any,
+    failure: Any,
     params: Any,
 ) -> tuple[bool, dict[str, Any]]:
     """Echo loss comes in repeated outages separated by recoveries."""
-    before = getattr(problem, "_audit_flap_before", None)
+    before = getattr(failure, "_audit_flap_before", None)
     if not before:
         return False, {"error": "no_baseline_train"}
     # Include four complete flap cycles regardless of probe start phase.
@@ -285,20 +257,20 @@ def evaluate_link_flap_symptom(
     if "flows" in before:
         flows = before["flows"]
         trains = _fabric_trains(
-            problem.runtime, flows[0]["src"], [t["dst"] for t in flows], count
+            failure.runtime, flows[0]["src"], [t["dst"] for t in flows], count
         )
         verified = any(t["sent"] == count and _periodic_loss(t) for t in trains)
         return verified, build_verify_result(
-            problem.root_cause_name,
+            failure,
             verified,
             {"before": before, "after": {"flows": trains}},
         )
     train = _echo_train(
-        problem.runtime,
+        failure.runtime,
         before["src"],
         before["dst"],
         count=count,
-        separate_pings=problem.lab_backend == "containerlab",
+        separate_pings=failure.lab_backend == "containerlab",
         interface=before.get("interface"),
         routeros=before.get("routeros", False),
     )
@@ -313,7 +285,7 @@ def evaluate_link_flap_symptom(
     after_ttls = (
         []
         if before.get("interface")
-        else echo(problem.runtime, before["src"], before["dst"])["ttls"]
+        else echo(failure.runtime, before["src"], before["dst"])["ttls"]
     )
     before_ttls = before.get("ttls") or []
     rerouted = (
@@ -324,9 +296,9 @@ def evaluate_link_flap_symptom(
     )
     verified = periodic_loss or rerouted
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             "before": before,
             "after": {**train, "ttls": after_ttls},
             "comparison": {

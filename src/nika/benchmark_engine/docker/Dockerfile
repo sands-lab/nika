@@ -50,6 +50,14 @@ RUN if [ -f uv.lock ]; then uv sync --frozen --no-dev; \
     else uv sync --no-dev --exclude-newer "${NIKA_COMMIT_DATE}"; fi \
  && chmod -R a+rX /opt/nika
 
+# Record the actual toolchain and packages resolved from moving image tags
+# and Debian repositories so two builds of the same commit can be compared.
+RUN set -e; { \
+      python --version; uv --version; docker --version; docker buildx version; \
+      echo "containerlab ${CLAB_VERSION}"; echo "gnmic ${GNMIC_VERSION}"; \
+      dpkg-query -W; uv pip freeze --python /opt/nika/.venv/bin/python; \
+    } > /etc/nika-engine-versions.txt
+
 # The source has no .git; describe reports this commit instead.
 ENV NIKA_ENGINE_COMMIT=${NIKA_COMMIT}
 

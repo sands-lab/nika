@@ -23,13 +23,6 @@ ENV_DSH_HOME = "DSH_HOME"
 DSH_BIN = "dsh"
 
 
-def resolve_dsh_model(model: str | None) -> str:
-    """Use *model* when set; otherwise raise."""
-    if model and model.strip():
-        return model.strip()
-    raise ValueError("The run has no DeepSeek Harness model.")
-
-
 def map_dsh_effort(reasoning_effort: str | None) -> str | None:
     """Map the run's reasoning_effort to a dsh thinking level.
 

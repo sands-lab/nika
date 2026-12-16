@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import json
 import threading
+from collections import deque
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import dataclass, field
+from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,10 +26,7 @@ from starlette.testclient import TestClient
 from agent.protocols import DIAGNOSIS, SUBMISSION
 from nika.agents.sandbox.config import resolve_sandbox_config
 from nika.agents.sandbox.manager import SandboxManager, SandboxSession
-from nika.agents.sandbox.model_calls import (
-    ModelCallLog,
-    model_call_metrics,
-)
+from nika.agents.sandbox.model_calls import ModelCallLog, model_call_metrics
 from nika.agents.sandbox.model_proxy import create_model_proxy_app, start_model_proxy
 from nika.evaluator.trace_parser import AgentTraceParser
 from nika.mcp.gateway.tool_log import record_tool_call, tool_result
@@ -39,28 +39,98 @@ _CHAT = {
 }
 
 
+@pytest.fixture(name="log")
+def one_request_per_phase(tmp_path: Path) -> ModelCallLog:
+    return ModelCallLog(tmp_path / "model_calls.jsonl", max_requests=1)
+
+
+def _rows(log: ModelCallLog) -> list[dict]:
+    return [json.loads(line) for line in log.path.read_text().splitlines()]
+
+
+def _assert_usage(log, *, steps, inputs, outputs):
+    assert model_call_metrics(log.path) == {
+        "steps": steps,
+        "in_tokens": inputs,
+        "out_tokens": outputs,
+        "reasoning_tokens": 0,
+    }
+
+
+@dataclass
+class _Upstream:
+    url: str
+    replies: deque[httpx.Response] = field(default_factory=deque)
+    requests: list[tuple[str, HTTPMessage]] = field(default_factory=list)
+
+
 @pytest.fixture
-def upstream() -> Iterator[str]:
-    """OpenAI-compatible stand-in that answers every request with ``_CHAT``."""
+def upstream() -> Iterator[_Upstream]:
+    """Serve queued replies over HTTP, then answer normally for retries."""
 
-    class Upstream(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:  # noqa: N802
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
             self.rfile.read(int(self.headers.get("content-length") or 0))
-            body = json.dumps(_CHAT).encode()
-            self.send_response(503 if self.headers.get("x-overloaded") else 200)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(body)))
+            endpoint.requests.append((self.path, self.headers))
+            replies = endpoint.replies
+            reply = replies.popleft() if replies else httpx.Response(200, json=_CHAT)
+            self.send_response(reply.status_code)
+            for key, value in reply.headers.items():
+                self.send_header(key, value)
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(reply.content)
 
-        def log_message(self, format: str, *args) -> None:  # noqa: A002
-            return
+        def log_message(self, *args) -> None:
+            pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
-    server.shutdown()
-    server.server_close()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        endpoint = _Upstream(f"http://127.0.0.1:{server.server_port}")
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
+        thread.start()
+        try:
+            yield endpoint
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _proxy(
+    url: str, log: ModelCallLog, *, api_key="", broken_stream=False
+) -> TestClient:
+    app = create_model_proxy_app(url, token="t", call_log=log, api_key=api_key)
+    return TestClient(
+        app,
+        headers={"authorization": "Bearer t"},
+        raise_server_exceptions=not broken_stream,
+    )
+
+
+def test_proxy_swaps_the_agent_token_for_the_upstream_credential(upstream) -> None:
+    """API keys keep their header. Subscription logins add their own headers."""
+    app = create_model_proxy_app(upstream.url, token="t", api_key="k")
+    with TestClient(app) as proxy:
+        invalid = proxy.post("/v1/messages", headers={"x-api-key": "bad"})
+        assert invalid.status_code == 401
+        assert not upstream.requests
+        assert proxy.post("/v1/messages", headers={"x-api-key": "t"}).status_code == 200
+    _, headers = upstream.requests[-1]
+    assert headers["x-api-key"] == "k"
+    assert "authorization" not in headers
+
+    login = create_model_proxy_app(
+        upstream.url,
+        token="t",
+        api_key=lambda: "access",
+        extra_headers={"chatgpt-account-id": "account"},
+    )
+    with TestClient(login) as proxy:
+        response = proxy.post("/responses", headers={"authorization": "Bearer t"})
+    assert response.status_code == 200
+    _, headers = upstream.requests[-1]
+    assert headers["authorization"] == "Bearer access"
+    assert headers["chatgpt-account-id"] == "account"
 
 
 def _sse(*events: dict) -> bytes:
@@ -107,62 +177,29 @@ _ANTHROPIC_REPLY = _sse(
 )
 
 
-@pytest.fixture
-def anthropic_upstream():
-    exchanges = []
-
-    class Upstream(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:  # noqa: N802
-            self.rfile.read(int(self.headers["content-length"]))
-            exchanges.append((self.path, self.headers.get("x-api-key")))
-            chunks = {
-                "sse_error": _sse(
-                    _MESSAGE_START,
-                    {"type": "error", "error": {"type": "overloaded_error"}},
-                ),
-                "truncated": _sse(_MESSAGE_START),
-                "named_error": _ANTHROPIC_REPLY
-                + b'event: error\r\ndata: {"message":\r\ndata: "overloaded"}\r\n\r\n',
-                "malformed": _sse({"choices": [None]}),
-            }
-            scenario = self.headers.get("x-test-response")
-            metadata = self.path.endswith("/count_tokens")
-            raw = (
-                b'{"input_tokens":15}'
-                if metadata
-                else chunks.get(scenario, _ANTHROPIC_REPLY)
-            )
-            status = {"invalid": 400, "rate_limited": 429, "overloaded": 503}
-            self.send_response(status.get(scenario, 200))
-            self.send_header(
-                "content-type", "application/json" if metadata else "text/event-stream"
-            )
-            self.send_header(
-                "content-length", str(len(raw) + (scenario == "truncated"))
-            )
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def log_message(self, *args) -> None:
-            pass
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            yield f"http://127.0.0.1:{server.server_port}", exchanges
-        finally:
-            server.shutdown()
-            thread.join()
+def _stream(body: bytes, *, status=200, truncated=False) -> httpx.Response:
+    return httpx.Response(
+        status,
+        content=body,
+        headers={
+            "content-type": "text/event-stream",
+            "content-length": str(len(body) + truncated),
+        },
+    )
 
 
 def test_claude_proxy_counts_parallel_tool_reply_once_per_phase(
-    tmp_path: Path, monkeypatch, anthropic_upstream
+    tmp_path: Path, monkeypatch, upstream, log
 ) -> None:
-    upstream, exchanges = anthropic_upstream
+    upstream.replies.extend(
+        [
+            httpx.Response(200, json={"input_tokens": 15}),
+            _stream(_ANTHROPIC_REPLY),
+            _stream(_ANTHROPIC_REPLY),
+        ]
+    )
     monkeypatch.setenv("ANTHROPIC_API_KEY", "host-key")
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{upstream}/v1")
-    log = ModelCallLog(tmp_path / "model_calls.jsonl", max_requests=1)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{upstream.url}/v1")
     request = {"model": "claude-test", "stream": True, "messages": []}
     with ExitStack() as stack:
         _, env = start_model_proxy(
@@ -188,105 +225,139 @@ def test_claude_proxy_counts_parallel_tool_reply_once_per_phase(
         assert proxy.post("/v1/messages", json=request).status_code == 400
         log.set_phase(SUBMISSION)
         assert proxy.post("/v1/messages", json=request).is_success
-    assert exchanges == [
+    assert [(path, headers["x-api-key"]) for path, headers in upstream.requests] == [
         ("/v1/messages/count_tokens", "host-key"),
         ("/v1/messages?beta=true", "host-key"),
         ("/v1/messages", "host-key"),
     ]
     trace = tmp_path / "messages.jsonl"
+
+    def counts(**kwargs):
+        metrics = AgentTraceParser(str(trace), **kwargs).parse_trace()
+        return metrics["steps"], metrics["in_tokens"], metrics["out_tokens"]
+
     for invalid_trace in (
         None,
         b'{"phase":"diagnosis","event":"result","claude_event":{"num_turns":42}}\n\xff{',
     ):
         if invalid_trace is not None:
             trace.write_bytes(invalid_trace)
-        diagnosis = AgentTraceParser(str(trace)).parse_trace()
-        submission = AgentTraceParser(str(trace), phase_filter=SUBMISSION).parse_trace()
-        both = AgentTraceParser(str(trace), phase_filter=None).parse_trace()
-        for metrics in (diagnosis, submission):
-            assert (metrics["steps"], metrics["in_tokens"], metrics["out_tokens"]) == (
-                1,
-                15,
-                8,
-            )
-        assert (both["steps"], both["in_tokens"], both["out_tokens"]) == (2, 30, 16)
+        assert counts() == counts(phase_filter=SUBMISSION) == (1, 15, 8)
+        assert counts(phase_filter=None) == (2, 30, 16)
+
+
+_NESTED = b'{"choices":' + b"[" * 12500 + b"]" * 12500 + b"}"
+_TRUNCATED = _sse(_MESSAGE_START)
+_DELTA = _sse({"choices": [{"delta": {"content": "link"}, "finish_reason": None}]})
+_DONE = b"data: [DONE]\n\n"
+_PINGS = b"event: ping\ndata:\n\nevent: ping\ndata: keepalive\n\n"
+_BAD_DELTA = _sse({"type": "content_block_delta", "delta": "invalid"})
+_BAD_CHOICE = _sse({"choices": [None]})
+_CHAT_USAGE = _sse(
+    {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 4}}
+)
+_SSE_ERROR = _sse(
+    _MESSAGE_START, {"type": "error", "error": {"type": "overloaded_error"}}
+)
+_NAMED_ERROR = b'event: error\r\ndata: {"message":\r\ndata: "overloaded"}\r\n\r\n'
 
 
 @pytest.mark.parametrize(
-    ("scenario", "reported_input"),
+    ("body", "status", "reported_input"),
     [
-        ("sse_error", 15),
-        ("named_error", 15),
-        ("truncated", 15),
-        ("rate_limited", 0),
-        ("overloaded", 0),
-        ("malformed", 0),
+        pytest.param(_ANTHROPIC_REPLY, 429, 0, id="rate-limited"),
+        pytest.param(_ANTHROPIC_REPLY, 503, 0, id="overloaded"),
+        pytest.param(_SSE_ERROR, 200, 15, id="sse-error"),
+        pytest.param(_ANTHROPIC_REPLY + _NAMED_ERROR, 200, 15, id="named-error"),
+        pytest.param(_TRUNCATED, 200, 15, id="truncated-http"),
+        pytest.param(_BAD_CHOICE, 200, 0, id="malformed-choice"),
+        pytest.param(_ANTHROPIC_REPLY + _BAD_DELTA, 200, 15, id="late-bad-delta"),
+        pytest.param(_CHAT_USAGE + _BAD_CHOICE, 200, 12, id="late-bad-choice"),
+        pytest.param(_NESTED, 200, 0, id="deep-json"),
+        pytest.param(b"data: " + _NESTED + b"\n\n", 200, 0, id="deep-sse"),
+        pytest.param(b'{"choices":[', 200, 0, id="partial-json"),
+        pytest.param(_DELTA, 200, 0, id="unfinished-chat"),
+        pytest.param(_DELTA + b"data: true\n\n" + _DONE, 200, 0, id="bad-data"),
+        pytest.param(_sse({"type": "ping"}), 200, 0, id="heartbeat-only"),
+        pytest.param(_sse({"type": "response.completed"}), 200, 0, id="no-response"),
+        pytest.param(
+            _sse({"type": "response.output_text.delta", "delta": "partial"}),
+            200,
+            0,
+            id="no-terminal",
+        ),
+        pytest.param(_sse({"type": "response.cancelled"}), 200, 0, id="cancelled"),
+        pytest.param(
+            _sse({"type": "response.completed", "response": {"status": "cancelled"}}),
+            200,
+            0,
+            id="nested-cancellation",
+        ),
     ],
 )
-def test_failed_anthropic_exchange_is_recorded_and_can_be_retried(
-    tmp_path: Path, anthropic_upstream, scenario: str, reported_input: int
-) -> None:
-    upstream, exchanges = anthropic_upstream
-    log = ModelCallLog(tmp_path / "model_calls.jsonl", max_requests=1)
-    with TestClient(
-        create_model_proxy_app(upstream, token="t", call_log=log),
-        raise_server_exceptions=False,
-    ) as proxy:
-        headers = {"x-api-key": "t"}
-        proxy.post(
-            "/v1/messages", headers={**headers, "x-test-response": scenario}, json={}
-        )
-        failed_metrics = model_call_metrics(log.path)
-        assert failed_metrics["steps"] == 0
-        assert failed_metrics["in_tokens"] == reported_input
-        assert proxy.post("/v1/messages", headers=headers, json={}).is_success
-    assert len(exchanges) == 2
-    assert [
-        json.loads(row)["completed"] for row in log.path.read_text().splitlines()
-    ] == [False, True]
+def test_interrupted_generation_can_be_retried(
+    log, upstream, body, status, reported_input
+):
+    broken = body == _TRUNCATED
+    reply = (
+        _stream(body, status=status, truncated=broken)
+        if body.startswith(b"data:")
+        else httpx.Response(200, content=body)
+    )
+    upstream.replies.extend([reply, _stream(_ANTHROPIC_REPLY)])
+    with _proxy(upstream.url, log, broken_stream=broken) as proxy:
+        result = proxy.post("/v1/messages", json={})
+        if not broken:
+            assert result.status_code == status and result.content == body
+        failed = model_call_metrics(log.path)
+        assert (failed["steps"], failed["in_tokens"]) == (0, reported_input)
+        assert log.last_text(DIAGNOSIS, wait_sec=0) == ""
+        assert proxy.post("/v1/messages", json={}).is_success
+    assert len(upstream.requests) == 2
+    failed_row, retry = _rows(log)
+    assert not failed_row["completed"] and retry["completed"]
+    assert failed_row["status"] == status
     assert model_call_metrics(log.path)["steps"] == 1
 
 
 def test_upstream_client_error_uses_the_budget_and_provider_failures_do_not(
-    tmp_path: Path, anthropic_upstream
-) -> None:
-    upstream, exchanges = anthropic_upstream
-    log = ModelCallLog(tmp_path / "model_calls.jsonl", max_requests=1)
-    keys = iter(["t", RuntimeError("refresh failed")])
+    log, upstream
+):
+    upstream.replies.extend(
+        [
+            _stream(_ANTHROPIC_REPLY, status=429),
+            _stream(_ANTHROPIC_REPLY, status=503),
+            _stream(_TRUNCATED, truncated=True),
+            _stream(_ANTHROPIC_REPLY, status=400),
+        ]
+    )
+    keys = iter(["t", None])
 
     def credential() -> str:
-        key = next(keys, "t")
-        if isinstance(key, Exception):
-            raise key
-        return key
+        if next(keys, "t") is None:
+            raise RuntimeError("refresh failed")
+        return "t"
 
-    app = create_model_proxy_app(upstream, token="t", api_key=credential, call_log=log)
-    with TestClient(app, raise_server_exceptions=False) as proxy:
-        headers = {"x-api-key": "t"}
+    with _proxy(upstream.url, log, api_key=credential, broken_stream=True) as proxy:
 
-        def send(scenario: str | None = None) -> int:
-            extra = {"x-test-response": scenario} if scenario else {}
-            return proxy.post(
-                "/v1/messages", headers={**headers, **extra}, json={}
-            ).status_code
+        def send():
+            return proxy.post("/v1/messages", json={}).status_code
 
-        # Provider failures release their reservation: the budget of 1 survives.
-        assert send("rate_limited") == 429
-        assert send() == 502  # credential refresh failed
-        assert send("overloaded") == 503
-        send("truncated")  # 2xx stream that breaks off
+        assert [send() for _ in range(3)] == [429, 502, 503]
+        assert model_call_metrics(log.path)["in_tokens"] == 0
+        send()  # 2xx stream that breaks off
         assert not log.exhausted.is_set()
-        # A deterministic upstream 400 keeps its charge.
-        assert send("invalid") == 400
+        assert send() == 400
         assert send() == 400 and log.exhausted.is_set()
-    statuses = [json.loads(row)["status"] for row in log.path.read_text().splitlines()]
-    assert statuses == [429, 502, 503, 200, 400, 400]
-    assert len(exchanges) == 4
+    rows = _rows(log)
+    assert [row["status"] for row in rows] == [429, 502, 503, 200, 400, 400]
+    assert not any(row["completed"] for row in rows)
+    assert len(upstream.requests) == 4
     assert model_call_metrics(log.path)["steps"] == 0
 
 
 def test_pending_slot_and_failed_refresh_keep_their_admission_phase(
-    tmp_path: Path, upstream: str
+    log, upstream: _Upstream
 ) -> None:
     waiting = threading.Event()
     release = threading.Event()
@@ -298,26 +369,23 @@ def test_pending_slot_and_failed_refresh_keep_their_admission_phase(
                 raise RuntimeError("refresh failed")
         return "host-key"
 
-    log = ModelCallLog(tmp_path / "model_calls.jsonl", max_requests=1)
-    app = create_model_proxy_app(upstream, token="t", api_key=credential, call_log=log)
-    with TestClient(app) as proxy, ThreadPoolExecutor(max_workers=1) as executor:
-        headers = {"authorization": "Bearer t"}
-        pending = executor.submit(proxy.post, "/responses", headers=headers, json={})
+    with (
+        _proxy(upstream.url, log, api_key=credential) as proxy,
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
+        pending = executor.submit(proxy.post, "/responses", json={})
         try:
             assert waiting.wait(5)
             log.set_phase(DIAGNOSIS)
-            assert proxy.post("/responses", headers=headers, json={}).status_code == 429
+            assert proxy.post("/responses", json={}).status_code == 429
             assert not log.exhausted.is_set()
             log.set_phase(SUBMISSION)
-            assert proxy.post("/responses", headers=headers, json={}).is_success
+            assert proxy.post("/responses", json={}).is_success
         finally:
             release.set()
         assert pending.result(timeout=5).status_code == 502
-        assert proxy.post("/responses", headers=headers, json={}).status_code == 400
-    rows = sorted(
-        (json.loads(line) for line in log.path.read_text().splitlines()),
-        key=lambda row: row["seq"],
-    )
+        assert proxy.post("/responses", json={}).status_code == 400
+    rows = sorted(_rows(log), key=lambda row: row["seq"])
     assert [(row["phase"], row["status"]) for row in rows] == [
         (DIAGNOSIS, 502),
         (DIAGNOSIS, 429),
@@ -328,10 +396,9 @@ def test_pending_slot_and_failed_refresh_keep_their_admission_phase(
 
 
 async def test_request_body_from_previous_phase_cannot_spend_submission_budget(
-    tmp_path: Path, upstream: str
+    log, upstream: _Upstream
 ) -> None:
-    log = ModelCallLog(tmp_path / "model_calls.jsonl", max_requests=1)
-    app = create_model_proxy_app(upstream, token="t", call_log=log)
+    app = create_model_proxy_app(upstream.url, token="t", call_log=log)
 
     async def body() -> AsyncIterator[bytes]:
         yield b"{"
@@ -348,7 +415,7 @@ async def test_request_body_from_previous_phase_cannot_spend_submission_budget(
         stale = await proxy.post("/responses", headers=headers, content=body())
         assert stale.status_code == 409
         assert (await proxy.post("/responses", headers=headers, json={})).is_success
-    rows = [json.loads(line) for line in log.path.read_text().splitlines()]
+    rows = _rows(log)
     assert [(row["phase"], row["status"]) for row in rows] == [
         (DIAGNOSIS, 409),
         (SUBMISSION, 200),
@@ -405,7 +472,7 @@ def test_runner_waits_for_budget_stop_before_advancing(tmp_path, monkeypatch) ->
     ],
 )
 def test_chat_proxy_requests_stream_usage_only_from_openai(
-    tmp_path: Path, monkeypatch, origin: str, stream: bool, adds_usage: bool
+    log, monkeypatch, origin: str, stream: bool, adds_usage: bool
 ) -> None:
     async_client = httpx.AsyncClient
     request = {"model": "gpt-test", "stream": stream, "messages": []}
@@ -419,63 +486,46 @@ def test_chat_proxy_requests_stream_usage_only_from_openai(
         assert json.loads(upstream.content) == expected
         if not stream:
             return httpx.Response(200, json=_CHAT)
-        return httpx.Response(
-            200,
-            content=_sse(
-                {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 4}}
-            ),
-            headers={"content-type": "text/event-stream"},
-        )
+        return _stream(_CHAT_USAGE)
 
     def client(**kwargs):
         return async_client(transport=httpx.MockTransport(reply), **kwargs)
 
     monkeypatch.setattr("nika.agents.sandbox.model_proxy.httpx.AsyncClient", client)
-    log = ModelCallLog(tmp_path / "model_calls.jsonl")
-    app = create_model_proxy_app(origin, token="t", call_log=log)
-    with TestClient(app) as proxy:
-        assert proxy.post(
-            "/chat/completions", json=request, headers={"authorization": "Bearer t"}
-        ).is_success
-    assert model_call_metrics(log.path) == {
-        "steps": 1,
-        "in_tokens": 12 if stream else 10,
-        "out_tokens": 4,
-        "reasoning_tokens": 0,
-    }
+    with _proxy(origin, log) as proxy:
+        assert proxy.post("/chat/completions", json=request).is_success
+    _assert_usage(log, steps=1, inputs=12 if stream else 10, outputs=4)
     assert json.loads(log.path.read_text())["request"] == request
 
 
 def test_proxy_records_calls_and_enforces_the_phase_budget(
-    tmp_path: Path, upstream: str
+    tmp_path: Path, upstream: _Upstream
 ) -> None:
     log = ModelCallLog(tmp_path / "model_calls.jsonl", max_requests=2)
-    proxy = TestClient(create_model_proxy_app(upstream, token="t", call_log=log))
-    headers = {"authorization": "Bearer t"}
     request = {"model": "m", "messages": [{"role": "user", "content": "diagnose"}]}
+    with _proxy(upstream.url, log) as proxy:
 
-    # Token counting is not an LLM request.
-    assert proxy.post("/v1/messages/count_tokens", headers=headers, json={}).is_success
-    for _ in range(2):
-        reply = proxy.post("/v1/chat/completions", headers=headers, json=request)
-        assert reply.json() == _CHAT
-    refused = proxy.post("/v1/chat/completions", headers=headers, json=request)
-    assert refused.status_code == 400
-    assert log.exhausted.is_set()
-    assert log.last_text(DIAGNOSIS) == "link down"
+        def complete():
+            return proxy.post("/v1/chat/completions", json=request)
 
-    # Each phase has its own budget; requests the provider fails are free.
-    log.set_phase(SUBMISSION)
-    assert not log.exhausted.is_set()
-    overloaded = {**headers, "x-overloaded": "1"}
-    for _ in range(3):
-        reply = proxy.post("/v1/chat/completions", headers=overloaded, json=request)
-        assert reply.status_code == 503
-    for _ in range(2):
-        reply = proxy.post("/v1/chat/completions", headers=headers, json=request)
-        assert reply.is_success
+        upstream.replies.append(httpx.Response(200, content=b"non-generation"))
+        assert proxy.post("/v1/messages/count_tokens", json={}).is_success
+        assert _rows(log)[0]["completed"] and not log.last_text(DIAGNOSIS, wait_sec=0)
+        for _ in range(2):
+            assert complete().json() == _CHAT
+        assert complete().status_code == 400
+        assert log.exhausted.is_set()
+        assert log.last_text(DIAGNOSIS) == "link down"
 
-    rows = [json.loads(line) for line in log.path.read_text().splitlines()]
+        log.set_phase(SUBMISSION)
+        assert not log.exhausted.is_set()
+        upstream.replies.extend(httpx.Response(503, json=_CHAT) for _ in range(3))
+        for _ in range(3):
+            assert complete().status_code == 503
+        for _ in range(2):
+            assert complete().is_success
+
+    rows = _rows(log)
     assert [(r["phase"], r["llm_request"], r["status"]) for r in rows] == [
         (DIAGNOSIS, False, 200),
         (DIAGNOSIS, True, 200),
@@ -486,83 +536,55 @@ def test_proxy_records_calls_and_enforces_the_phase_budget(
     ]
     # The record keeps what the agent sent and received.
     assert rows[1]["request"] == request and rows[1]["response"] == _CHAT
-    assert model_call_metrics(log.path) == {
-        "steps": 2,
-        "in_tokens": 20,
-        "out_tokens": 8,
-        "reasoning_tokens": 0,
-    }
+    _assert_usage(log, steps=2, inputs=20, outputs=8)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"\xef\xbb\xbf" + _DELTA + _PINGS + _DONE, id="bom-done"),
+        pytest.param(
+            _DELTA + _sse({"choices": [{"finish_reason": "stop"}]}), id="finish-reason"
+        ),
+        pytest.param(_sse({"choices": [{"text": "link"}]}), id="compatible-eof"),
+    ],
+)
+def test_chat_stream_endings(log, upstream, body):
+    upstream.replies.append(_stream(body))
+    with _proxy(upstream.url, log) as proxy:
+        assert proxy.post("/chat/completions", json={}).content == body
+    assert log.last_text(DIAGNOSIS, wait_sec=0) == "link"
+    assert model_call_metrics(log.path)["steps"] == 1
 
 
 @pytest.mark.parametrize(("outcome", "steps"), [("incomplete", 1), ("failed", 0)])
 def test_responses_terminal_usage_with_no_sse_content_type(
-    tmp_path: Path, outcome: str, steps: int
+    upstream, log, outcome: str, steps: int
 ) -> None:
-    completed = {
-        "type": f"response.{outcome}",
-        "response": {
-            "output": [
-                {
-                    "type": "message",
-                    "content": [{"type": "output_text", "text": "link"}],
-                }
-            ],
-            "usage": {"input_tokens": 12, "output_tokens": 3},
-        },
+    content = [{"type": "output_text", "text": "link"}]
+    response = {
+        "output": [{"type": "message", "content": content}],
+        "usage": {"input_tokens": 12, "output_tokens": 3},
     }
-    raw = _sse(completed)
-    log = ModelCallLog(tmp_path / "model_calls.jsonl")
-    seq, _ = log.admit(DIAGNOSIS, generation=True)
-    log.record(
-        seq=seq,
-        phase=DIAGNOSIS,
-        counted=True,
-        method="POST",
-        path="/responses",
-        request=b'{"model":"m"}',
-        status=200,
-        response=raw,
-        streamed=False,
-        started=0.0,
-    )
-    assert model_call_metrics(log.path) == {
-        "steps": steps,
-        "in_tokens": 12,
-        "out_tokens": 3,
-        "reasoning_tokens": 0,
-    }
+    completed = {"type": f"response.{outcome}", "response": response}
+    upstream.replies.append(httpx.Response(200, content=_sse(completed)))
+    with _proxy(upstream.url, log) as proxy:
+        assert proxy.post("/responses", json={"model": "m"}).is_success
+    _assert_usage(log, steps=steps, inputs=12, outputs=3)
     assert log.last_text(DIAGNOSIS, wait_sec=0) == ("link" if steps else "")
 
 
-def test_evaluator_prefers_the_host_records(tmp_path: Path) -> None:
+def test_evaluator_prefers_the_host_records(tmp_path: Path, upstream) -> None:
     """The agent-written trace cannot raise or lower the scored counts."""
     trace = tmp_path / "messages.jsonl"
     trace.write_text(
-        "".join(
-            json.dumps({"timestamp": f"2026-01-01T00:00:0{i}+00:00", **event}) + "\n"
-            for i, event in enumerate(
-                [
-                    {"phase": DIAGNOSIS, "event": "llm_end"},
-                    {"phase": DIAGNOSIS, "event": "tool_start"},
-                ]
-            )
-        )
+        '{"timestamp":"2026-01-01T00:00:00+00:00","phase":"diagnosis","event":"llm_end"}\n'
+        '{"timestamp":"2026-01-01T00:00:01+00:00","phase":"diagnosis","event":"tool_start"}\n'
     )
     log = ModelCallLog(tmp_path / "model_calls.jsonl")
-    for _ in range(3):
-        seq, _ = log.admit(DIAGNOSIS, generation=True)
-        log.record(
-            seq=seq,
-            phase=DIAGNOSIS,
-            counted=True,
-            method="POST",
-            path="/v1/chat/completions",
-            request=b"{}",
-            status=200,
-            response=json.dumps(_CHAT).encode(),
-            streamed=False,
-            started=0.0,
-        )
+    with _proxy(upstream.url, log) as proxy:
+        for _ in range(3):
+            assert proxy.post("/v1/chat/completions", json={}).is_success
     for is_error in (False, True):
         record_tool_call(
             str(tmp_path),
@@ -574,11 +596,8 @@ def test_evaluator_prefers_the_host_records(tmp_path: Path) -> None:
             output="",
         )
     metrics = AgentTraceParser(str(trace)).parse_trace()
-    assert (metrics["steps"], metrics["tool_calls"], metrics["tool_errors"]) == (
-        3,
-        2,
-        1,
-    )
+    assert metrics["steps"] == 3
+    assert (metrics["tool_calls"], metrics["tool_errors"]) == (2, 1)
     assert (metrics["in_tokens"], metrics["out_tokens"]) == (30, 12)
     assert metrics["time_taken"] == 1
 
@@ -595,50 +614,34 @@ def test_tool_result_reads_json_and_event_stream_bodies() -> None:
     assert tool_result(sse, "text/event-stream")[0] is True
 
 
-def test_fixed_model_refuses_other_models_without_upstream_call(tmp_path, upstream):
-    log = ModelCallLog(
-        tmp_path / "model_calls.jsonl", max_requests=1, expected_model="fixed"
-    )
-    with TestClient(create_model_proxy_app(upstream, token="t", call_log=log)) as proxy:
-        headers = {"authorization": "Bearer t"}
-        refused = proxy.post("/v1/responses", headers=headers, json={"model": "other"})
-        assert refused.status_code == 400
-        assert "fixed run model" in refused.text
-        accepted = proxy.post(
-            "/v1/chat/completions", headers=headers, json={"model": "fixed"}
-        )
+def test_invalid_generations_leave_room_for_the_fixed_model(log, upstream):
+    log.expected_model = "fixed"
+    with _proxy(upstream.url, log) as proxy:
+        wrong = proxy.post("/v1/responses", json={"model": "other"})
+        assert wrong.status_code == 400 and "fixed run model" in wrong.text
+        invalid = proxy.post("/v1/responses", content=_NESTED)
+        assert invalid.status_code == 400 and "JSON object" in invalid.text
+        assert not upstream.requests
+        accepted = proxy.post("/v1/chat/completions", json={"model": "fixed"})
         assert accepted.status_code == 200
-    rows = [json.loads(line) for line in log.path.read_text().splitlines()]
-    assert [r["status"] for r in rows] == [400, 200]
+    assert [row["status"] for row in _rows(log)] == [400, 400, 200]
 
 
 @pytest.mark.parametrize("expected_model", [None, "fixed"])
-def test_context_compaction_uses_request_budget_and_async_side_routes_are_refused(
-    tmp_path, upstream, expected_model
+def test_context_compaction_uses_budget_and_async_routes_are_refused(
+    log, upstream, expected_model
 ):
-    log = ModelCallLog(
-        tmp_path / "model_calls.jsonl", max_requests=1, expected_model=expected_model
-    )
-    with TestClient(create_model_proxy_app(upstream, token="t", call_log=log)) as proxy:
-        headers = {"authorization": "Bearer t"}
+    log.expected_model = expected_model
+    request = {"model": "fixed", "input": []}
+    with _proxy(upstream.url, log) as proxy:
         for path in ("/v1/batches", "/v1/messages/batches", "/v1/responses"):
-            blocked = proxy.post(
-                path, headers=headers, json={"model": "fixed", "background": True}
-            )
+            blocked = proxy.post(path, json={"model": "fixed", "background": True})
             assert blocked.status_code == 400
-        metadata = proxy.post(
-            "/v1/messages/count_tokens", headers=headers, json={"model": "fixed"}
-        )
+        assert not upstream.requests
+        metadata = proxy.post("/v1/messages/count_tokens", json={"model": "fixed"})
         assert metadata.status_code == 200
-        compact = proxy.post(
-            "/v1/responses/compact",
-            headers=headers,
-            json={"model": "fixed", "input": []},
-        )
-        assert compact.status_code == 200
-        refused = proxy.post(
-            "/v1/responses", headers=headers, json={"model": "fixed", "input": []}
-        )
-        assert refused.status_code == 400 and log.exhausted.is_set()
-    rows = [json.loads(line) for line in log.path.read_text().splitlines()]
-    assert [r["llm_request"] for r in rows] == [False, False, True, False, True, True]
+        assert proxy.post("/v1/responses/compact", json=request).status_code == 200
+        assert proxy.post("/v1/responses", json=request).status_code == 400
+        assert log.exhausted.is_set()
+    counted = [r["llm_request"] for r in _rows(log)]
+    assert counted == [False, False, True, False, True, True]

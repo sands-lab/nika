@@ -97,7 +97,7 @@ def assert_scenario_acceptance(
     }
     for failure in spec.failure_checks:
         result = summary["failure_compatibility"][failure.name]
-        assert result["problem"] == failure.problem
+        assert result["failure"] == failure.failure
         expected = set(failure.expected_failed_ids)
         if failure.static_edits:
             model = ValidationReport.model_validate_json(

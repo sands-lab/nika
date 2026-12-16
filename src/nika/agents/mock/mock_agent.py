@@ -23,11 +23,10 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from agent.base import DiagnosisAgent
 from agent.protocols import DIAGNOSIS, SUBMISSION
 from agent.utils.loggers import tool_event_payload
-from nika.agents.mcp_config import load_session_mcp_config, select_diagnosis_servers
-from nika.problems.rca import RootCause
+from nika.agents.mcp_config import load_session_mcp_config
+from nika.failures.rca import RootCause
 from nika.runtime.factory import resolve_backend
-from nika.runtime.meta import device_profile_for, meta_get
-from nika.telemetry import telemetry_for_session
+from nika.utils.session_artifacts import FAILURE_NAMES_KEY
 
 _ROUTER_HINTS = ("router", "leaf", "spine", "super_spine")
 
@@ -69,7 +68,7 @@ def _load_ground_truth(session_dir: str | None) -> dict[str, Any]:
 def _session_device_names(session_id: str) -> list[str]:
     """Best-effort list of running lab device names for this session."""
     try:
-        from nika.workflows.session.containers import list_session_containers
+        from nika.execution.containers import list_session_containers
 
         _sid, _lab, rows = list_session_containers(session_id)
     except Exception:  # noqa: BLE001 - mock falls back to ground truth only
@@ -202,13 +201,6 @@ class MockAgent(DiagnosisAgent):
 
         backend = resolve_backend(self.session)
         scenario = str(getattr(self.session, "scenario_name", "") or "")
-        server_names = select_diagnosis_servers(
-            scenario,
-            backend=backend,
-            telemetry=telemetry_for_session(self.session),
-            device_profile=device_profile_for(self.session),
-            benchmark_version=meta_get(self.session, "benchmark_version"),
-        )
         gt = _load_ground_truth(getattr(self.session, "session_dir", None))
         preferred = _preferred_devices_from_gt(gt)
         devices = _session_device_names(self.session.session_id) or list(preferred)
@@ -225,7 +217,7 @@ class MockAgent(DiagnosisAgent):
 
         tool_calls = _mock_diagnosis_tool_calls(
             backend=backend,
-            server_names=server_names,
+            server_names=list(config),
             devices=devices,
             preferred=preferred,
         )
@@ -307,7 +299,7 @@ class MockAgent(DiagnosisAgent):
                 if fault_type and fault_type not in gt_names:
                     gt_names.append(fault_type)
         session_root_cause = None
-        names = getattr(self.session, "problem_names", None) or []
+        names = getattr(self.session, FAILURE_NAMES_KEY, None) or []
         if isinstance(names, list) and names:
             session_root_cause = names[0]
         candidates = list(gt_names) + (
@@ -362,6 +354,6 @@ class MockAgent(DiagnosisAgent):
 
     def _make_logger(self, agent_name: str):
         """Return a MessageLogger for *agent_name*."""
-        from agent.utils.loggers import MessageLogger  # noqa: PLC0415
+        from agent.utils.loggers import MessageLogger
 
         return MessageLogger(phase=agent_name, session_dir=self.session.session_dir)

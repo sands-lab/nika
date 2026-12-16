@@ -6,16 +6,13 @@ import json
 import time
 from typing import Any
 
-from nika.problems.base import build_verify_result
-from nika.problems.support.polling import wait_until
-from nika.problems.support.router_ops import router_fault_ops
+from nika.failures.support.polling import wait_until
+from nika.failures.support.router_ops import router_fault_ops
+from nika.probes.results import build_verify_result
+from nika.probes.routing import host_addresses
+from nika.validation.symptom.bgp_probes import bgp_baseline
+from nika.validation.symptom.routing_adjacencies import _is_up, _read_view
 from nika.validation.symptom.tcp_counters import tcp_ext_counters
-from nika.validation.symptom.routing_probes import (
-    bgp_baseline,
-    host_addresses,
-    _read_view,
-    _is_up,
-)
 
 
 def tcp_md5_counters(netstat: str) -> dict[str, int]:
@@ -24,28 +21,28 @@ def tcp_md5_counters(netstat: str) -> dict[str, int]:
     )
 
 
-def _kernel_errors(problem: Any, host: str) -> dict[str, int]:
-    if router_fault_ops(problem, host) is not None:
+def _kernel_errors(failure: Any, host: str) -> dict[str, int]:
+    if router_fault_ops(failure, host) is not None:
         return {}
     command = (
         "ip netns exec srbase-default cat /proc/net/netstat"
-        if problem.runtime.backend == "containerlab"
+        if failure.runtime.backend == "containerlab"
         else "cat /proc/net/netstat"
     )
-    counters = tcp_md5_counters(problem.runtime.exec(host, command))
+    counters = tcp_md5_counters(failure.runtime.exec(host, command))
     if not counters:
         raise ValueError(f"Unreadable TCP MD5 counters on {host!r}")
     return counters
 
 
-def _received_prefixes(problem: Any, router: str, peer: str) -> set[str]:
-    ops = router_fault_ops(problem, router)
+def _received_prefixes(failure: Any, router: str, peer: str) -> set[str]:
+    ops = router_fault_ops(failure, router)
     if ops is not None:
         return ops.bgp_received_prefixes(peer)
-    if problem.runtime.backend == "containerlab":
-        return problem.runtime.lab_api.srl_bgp_received_prefixes(router, peer)
+    if failure.runtime.backend == "containerlab":
+        return failure.runtime.lab_api.srl_bgp_received_prefixes(router, peer)
     data = json.loads(
-        problem.runtime.exec(
+        failure.runtime.exec(
             router, f"vtysh -c 'show bgp ipv4 unicast neighbors {peer} routes json'"
         )
     )
@@ -54,43 +51,43 @@ def _received_prefixes(problem: Any, router: str, peer: str) -> set[str]:
     return set(data["routes"])
 
 
-def md5_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def md5_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Record an established remote peer and the target's routes learned by it."""
-    peer = problem.select_neighbor(params)
-    ok, details = bgp_baseline(problem, params)
+    peer = failure.select_neighbor(params)
+    ok, details = bgp_baseline(failure, params)
     if not ok:
         return False, details
-    plan = problem._audit_routing_plan
+    plan = failure._audit_routing_plan
     for key in plan["up"]:
         _, observer, local_address = key.split("|")
-        ops = router_fault_ops(problem, observer)
+        ops = router_fault_ops(failure, observer)
         addresses = (
-            ops.ipv4_addresses() if ops else host_addresses(problem.runtime, observer)
+            ops.ipv4_addresses() if ops else host_addresses(failure.runtime, observer)
         )
         if peer not in addresses:
             continue
         prefixes: set[str] = set()
 
-        def advertised():
+        def advertised(observer=observer, local_address=local_address):
             nonlocal prefixes
-            prefixes = _received_prefixes(problem, observer, local_address)
+            prefixes = _received_prefixes(failure, observer, local_address)
             return bool(prefixes)
 
         wait_until(advertised, 60, interval_s=3)
-        problem._audit_md5 = {
+        failure._audit_md5 = {
             "key": key,
             "observer": observer,
             "local_address": local_address,
             "prefixes": sorted(prefixes),
-            "kernel_md5_before": _kernel_errors(problem, params.host_name),
+            "kernel_md5_before": _kernel_errors(failure, params.host_name),
         }
-        return bool(prefixes), {**problem._audit_md5, "neighbor_ip": peer}
+        return bool(prefixes), {**failure._audit_md5, "neighbor_ip": peer}
     return False, {"error": "no_remote_peer", "neighbor_ip": peer, **details}
 
 
-def md5_paths_withdrawn(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def md5_paths_withdrawn(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The selected remote session goes down and withdraws the target's paths."""
-    base = getattr(problem, "_audit_md5", None)
+    base = getattr(failure, "_audit_md5", None)
     if not base:
         return False, {"error": "no_healthy_md5_baseline"}
     reading: dict[str, Any] = {}
@@ -98,11 +95,11 @@ def md5_paths_withdrawn(problem: Any, params: Any) -> tuple[bool, dict[str, Any]
 
     def withdrawn():
         states, _, errors = _read_view(
-            problem, params.host_name, problem._audit_routing_plan
+            failure, params.host_name, failure._audit_routing_plan
         )
-        prefixes = _received_prefixes(problem, base["observer"], base["local_address"])
+        prefixes = _received_prefixes(failure, base["observer"], base["local_address"])
         lost = sorted(set(base["prefixes"]) - prefixes)
-        counters = _kernel_errors(problem, params.host_name)
+        counters = _kernel_errors(failure, params.host_name)
         before = base["kernel_md5_before"]
         # A local reset alone also withdraws routes. Require a rejected TCP
         # segment on FRR, or a full retry interval on native routers.
@@ -128,11 +125,11 @@ def md5_paths_withdrawn(problem: Any, params: Any) -> tuple[bool, dict[str, Any]
 
     ok = wait_until(withdrawn, 240, interval_s=3)
     return ok, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=ok,
-        details={
+        failure,
+        ok,
+        {
             "host": params.host_name,
-            "neighbor_ip": problem.neighbor_ip,
+            "neighbor_ip": failure.neighbor_ip,
             "baseline": base,
             **reading,
         },

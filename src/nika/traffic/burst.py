@@ -14,7 +14,7 @@ from nika.runtime.base import LabRuntime
 _RATE_RE = re.compile(r"^(\d+(?:\.\d+)?)([KMG]?)(?:/\d+)?$", re.IGNORECASE)
 
 
-def _rate_bps(rate: str) -> int:
+def rate_bps(rate: str) -> int:
     match = _RATE_RE.fullmatch(rate)
     if match is None:
         raise ValueError(f"Unsupported burst rate {rate!r}")
@@ -264,7 +264,7 @@ class BurstTrafficGenerator:
                 command = (
                     f"sleep {delay:.6f}; exec python3 -c {shlex.quote(_RAW_UDP_SENDER)} "
                     f"{shlex.quote(destination_ip)} {flow.destination_port} "
-                    f"{_rate_bps(rate)} {packet_size} {duration} {flow.source_port}"
+                    f"{rate_bps(rate)} {packet_size} {duration} {flow.source_port}"
                 )
                 output = self.runtime.exec(
                     flow.source,
@@ -315,7 +315,7 @@ class PreparedBurst:
     processes: list[tuple[str, int, str]] = field(default_factory=list)
 
     def start(self, *, rate: str, packet_size: int, stop_at: float) -> None:
-        _rate_bps(rate)
+        rate_bps(rate)
         for flow in self.flows:
             duration = stop_at - time.monotonic()
             if duration <= 0:

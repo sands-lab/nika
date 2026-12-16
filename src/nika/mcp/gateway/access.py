@@ -5,9 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from nika.benchmark_engine.protocol import AccessPolicy, AgentAccess
+from nika.engine_protocol import AccessPolicy, AgentAccess
 from nika.runtime.spec import MachineInventory, NodeRole
-
 
 # MCP tool names are globally unique today.  The entries name every argument
 # that selects a lab node (string or list of strings); the gateway checks all
@@ -23,7 +22,6 @@ TOOL_NODE_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "packet_capture_stop": (),
     "packet_capture_inspect": (),
     "exec_shell": ("host_name",),
-    "run_pingmesh_snapshot": ("sources", "targets"),
     "frr_get_rpki_status": ("device",),
     "iosxr_exec": ("router_name",),
     "routeros_exec": ("router_name",),
@@ -85,12 +83,6 @@ NATIVE_CLI_TOOLS: dict[str, str] = {
     "routeros": "routeros_exec",
 }
 
-# List arguments whose omission means "every discovered node".  A restricted
-# policy requires them to be explicit so the default fan-out cannot escape it.
-TOOL_DEFAULT_ALL_ARGUMENTS: dict[str, tuple[str, ...]] = {
-    "run_pingmesh_snapshot": ("sources", "targets"),
-}
-
 
 @dataclass(frozen=True)
 class AccessDecision:
@@ -142,9 +134,6 @@ def decide_diagnosis_access(
     names: list[str] = []
     for key in TOOL_NODE_ARGUMENTS.get(tool_name, ()):
         value = arguments.get(key)
-        if not unrestricted and key in TOOL_DEFAULT_ALL_ARGUMENTS.get(tool_name, ()):
-            if not _argument_targets(value):
-                return AccessDecision(False, "explicit_targets_required")
         names.extend(_argument_targets(value))
     # Fixed targets let telemetry tools query collectors through their service
     # APIs. Callers cannot select a collector as a direct target.
@@ -196,7 +185,7 @@ def session_node_access(
     if inventory := metadata.get("machine_identities"):
         identities = MachineInventory.from_dict(inventory).nodes
     else:
-        from nika.problems.rca.inventory import load_session_offline_net_env
+        from nika.failures.rca.inventory import load_session_offline_net_env
 
         identities = load_session_offline_net_env(row).machine_identities
 

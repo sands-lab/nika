@@ -15,7 +15,11 @@ def remote_meta_path(capture_id: str) -> str:
 def write_meta(runtime: LabRuntime, device: str, meta: dict) -> None:
     path = remote_meta_path(str(meta["capture_id"]))
     content = json.dumps(meta, indent=2, sort_keys=True) + "\n"
-    runtime.write_file(device, path, content)
+    error = runtime.write_file(device, path, content)
+    if error and error.strip():
+        raise RuntimeError(
+            f"Could not write capture metadata on {device}: {error.strip()}"
+        )
 
 
 def read_meta(

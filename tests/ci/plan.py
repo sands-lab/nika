@@ -22,7 +22,7 @@ from pathlib import Path
 AMD64 = "ubuntu-24.04"
 ARM64 = "ubuntu-24.04-arm"
 
-# nika/* images the image job builds on a full run.
+# Local images prepared by a full CI run.
 FULL_IMAGES = (
     "nika/base",
     "nika/frr",
@@ -33,19 +33,17 @@ FULL_IMAGES = (
     "nika/tc-bpf",
     "nika/skopeo",
     "nika/routinator",
+    "nika/k3s",
+    "nika/telemetry-collector",
 )
 
-# Kathara scenarios with a light startup job. dc_clos starts in the Kathara
-# pipeline job and min3clos in the Containerlab pipeline job, so neither has one.
-STARTUP_SCENARIOS = (
-    "campus_lan",
-    "enterprise_branch",
-    "sdn_l3_clos",
-    "p4_dc_fabric",
-    "p4_dc_gateway",
-)
 PIPELINES = ("kathara", "containerlab")
-ENGINE_RUNTIMES = ("kathara", "containerlab", "p4", "sdn")
+ENGINE_TASKS = {
+    "kathara": ("dc_clos", "link_detach", "m"),
+    "containerlab": ("min3clos", "link_capacity_bottleneck", ""),
+    "p4": ("p4_dc_gateway", "p4_tcam_entry_corruption", "s"),
+    "sdn": ("sdn_l3_clos", "flow_rule_shadowing", "s"),
+}
 
 # At most this many targeted failure jobs per run; the summary lists the rest.
 MAX_FAILURE_CASES = 16
@@ -53,19 +51,29 @@ MAX_FAILURE_CASES = 16
 _SCENARIO_JOBS: dict[str, dict[str, tuple[str, ...]]] = {
     "dc_clos": {"pipelines": ("kathara",)},
     "min3clos": {"pipelines": ("containerlab",)},
-    "clos": {"pipelines": ("kathara",), "startup": ("sdn_l3_clos", "p4_dc_fabric")},
     "campus_lan": {"startup": ("campus_lan",)},
     "enterprise_branch": {"startup": ("enterprise_branch",)},
     "sdn_l3_clos": {"startup": ("sdn_l3_clos",), "engine": ("sdn",)},
     "p4_dc_fabric": {"startup": ("p4_dc_fabric",), "engine": ("p4",)},
     "p4_dc_gateway": {"startup": ("p4_dc_gateway",), "engine": ("p4",)},
+    "clos": {"pipelines": ("kathara",), "startup": ("sdn_l3_clos", "p4_dc_fabric")},
 }
-# Environments without a startup or pipeline job start through a failure check.
-# llmd_lab is one shared LAN, so it has no point-to-point link for link_flap.
-_SCENARIO_FAILURES = {
-    "k8s_lab": "link_flap",
-    "llmd_lab": "k8s_service_selector_mismatch",
-    "isp_abilene": "link_flap",
+
+# Shared packages can select the same startup jobs as individual scenarios.
+STARTUP_SCENARIOS = tuple(
+    dict.fromkeys(
+        scenario
+        for jobs in _SCENARIO_JOBS.values()
+        for scenario in jobs.get("startup", ())
+    )
+)
+# Start a representative deployment through a failure job instead, as
+# (scenario, failure). llmd_lab is one shared LAN, so it has no
+# point-to-point link for link_flap.
+_FAILURE_STARTUPS = {
+    "isp": ("isp_abilene", "link_flap"),
+    "k8s_lab": ("k8s_lab", "link_flap"),
+    "llmd_lab": ("llmd_lab", "k8s_service_selector_mismatch"),
 }
 # Environments that need a licensed vendor image GitHub-hosted runners lack.
 _VENDOR_SCENARIOS = ("iosxr_simple_bgp", "routeros_simple_bgp")
@@ -98,9 +106,9 @@ class Plan:
         self.images.update(FULL_IMAGES)
         self.startup.update(STARTUP_SCENARIOS)
         self.pipelines.update(PIPELINES)
-        self.engine.update(ENGINE_RUNTIMES)
-        self.failures.append({"problem": "link_down"})
-        self.failures.append({"problem": "link_down", "scenario": "min3clos"})
+        self.engine.update(ENGINE_TASKS)
+        self.failures.append({"failure": "link_down"})
+        self.failures.append({"failure": "link_down", "scenario": "min3clos"})
         self.reasons.setdefault("full", reason)
 
     def core_e2e(self) -> None:
@@ -113,11 +121,9 @@ class Plan:
         jobs = _SCENARIO_JOBS.get(name)
         if jobs is None:
             self.unit = True
-            lab = "isp_abilene" if name.startswith("isp") else name
-            if lab in _SCENARIO_FAILURES:
-                self.failures.append(
-                    {"problem": _SCENARIO_FAILURES[lab], "scenario": lab}
-                )
+            if startup := _FAILURE_STARTUPS.get(name):
+                lab, failure = startup
+                self.failures.append({"failure": failure, "scenario": lab})
             elif name in _VENDOR_SCENARIOS:
                 self.notes.append(
                     f"`{name}` needs a licensed vendor image; PR CI does not start it."
@@ -140,7 +146,6 @@ def classify(paths: list[str], *, event: str = "pull_request") -> Plan:
     """Map changed repository paths to CI jobs."""
     plan = Plan()
     if event != "pull_request":
-        # Full run; the path rules below may still add failure checks.
         plan.full(f"`{event}` event")
         plan.arm64 = True
     for path in paths:
@@ -148,7 +153,7 @@ def classify(paths: list[str], *, event: str = "pull_request") -> Plan:
     return plan
 
 
-def _classify_path(plan: Plan, path: str) -> None:  # noqa: C901 - one rule table
+def _classify_path(plan: Plan, path: str) -> None:
     p = path
     parts = p.split("/")
     name = parts[-1]
@@ -169,8 +174,10 @@ def _classify_path(plan: Plan, path: str) -> None:  # noqa: C901 - one rule tabl
     if p.startswith(("tests/support/", "config/")):
         plan.full(f"`{p}`")
         return
-    if p.startswith(".github/scripts/"):
-        # Workflow helper scripts have unit tests under tests/ci/.
+    if p.startswith(".github/scripts/") or (
+        p.startswith("scripts/") and p.endswith(".py")
+    ):
+        # The offline job also lints and type-checks scripts.
         plan.unit = True
         return
     if p in {"scripts/install.sh", ".env.example"}:
@@ -179,13 +186,6 @@ def _classify_path(plan: Plan, path: str) -> None:  # noqa: C901 - one rule tabl
     if p == "scripts/download-release.sh":
         plan.published_engine = True
         plan.engine.add("kathara")
-        return
-
-    # 0.1.0 compatibility: restored labs, failures, and their images.
-    if p.startswith(
-        ("src/nika/net_env/compat/", "src/nika/problems/compat/", "tests/compat/")
-    ):
-        plan.unit = plan.published_engine = True
         return
 
     if p.startswith("benchmark/releases/"):
@@ -213,17 +213,31 @@ def _classify_path(plan: Plan, path: str) -> None:  # noqa: C901 - one rule tabl
         elif p == "tests/ci/test_benchmark_startup.py":
             plan.install = True
         elif p in {"tests/ci/test_failure_case.py", "tests/ci/failure_cases.py"}:
-            plan.failures.append({"problem": "link_down"})
+            plan.failures.append({"failure": "link_down"})
         elif p.startswith("tests/nika/workflows/integration/"):
             plan.pipelines.update(PIPELINES)
+        elif p == "tests/ci/engine.py":
+            plan.engine.update(ENGINE_TASKS)
         elif p == "tests/benchmark/test_engine_container_e2e.py":
-            plan.engine.update(ENGINE_RUNTIMES)
+            plan.engine.update(ENGINE_TASKS)
+            plan.published_engine = True
         elif p.startswith("tests/benchmark/"):
             plan.install = True
         return
 
-    if p.startswith(".agents/skills/nika-submission-audit/"):
-        # tests/skills/ loads the audit skill's scripts.
+    if p in {
+        ".github/workflows/release-admission.yml",
+        "specs/failure-sources.json",
+        "specs/failure-reference.md",
+        "specs/generated/coverage-matrix.md",
+        "pyrightconfig.json",
+        "docs/operations/failures.md",
+    }:
+        plan.unit = True
+        return
+    if p.startswith(
+        ("sdk/", ".agents/skills/nika-submission-audit/", "scripts/release_admission/")
+    ):
         plan.unit = True
         return
     if not p.startswith("src/"):
@@ -248,6 +262,27 @@ def _classify_path(plan: Plan, path: str) -> None:  # noqa: C901 - one rule tabl
             plan.images.update(FULL_IMAGES)
         return
 
+    if p.startswith(
+        (
+            "src/nika/benchmark.py",
+            "src/nika/task.py",
+            "src/nika/net_env/isp/options.py",
+            "src/nika/task_identity.py",
+            "src/nika/incident.py",
+            "src/nika/release/",
+            "src/nika/workflows/benchmark/",
+            "src/nika/benchmark_engine/",
+            "src/nika/engine_protocol.py",
+            "src/nika/firecracker/",
+            "src/nika/rollout/",
+        )
+    ):
+        if p == "src/nika/net_env/isp/options.py":
+            plan.scenario("isp")
+        plan.core_e2e()
+        plan.engine.update(ENGINE_TASKS)
+        plan.published_engine = True
+        return
     if p.startswith("src/nika/net_env/"):
         sub = parts[3] if len(parts) > 4 else None
         if sub == "utils":
@@ -261,7 +296,7 @@ def _classify_path(plan: Plan, path: str) -> None:  # noqa: C901 - one rule tabl
             elif kind is not None and kind.startswith("k8s"):
                 plan.scenario("k8s_lab")
             elif kind == "kathara" and parts[5:6] == ["isp"]:
-                plan.scenario("isp_abilene")
+                plan.scenario("isp")
             else:
                 plan.all_scenarios()
         elif sub is not None:
@@ -270,34 +305,26 @@ def _classify_path(plan: Plan, path: str) -> None:  # noqa: C901 - one rule tabl
             plan.all_scenarios()
         return
 
-    if p.startswith("src/nika/problems/"):
+    if p.startswith("src/nika/failures/"):
         plan.unit = True
         domain = parts[3] if len(parts) > 4 else None
         if domain is None or domain in {"support", "rca"}:
             # Shared failure machinery: one representative failure per backend.
-            plan.failures.append({"problem": "link_down"})
+            plan.failures.append({"failure": "link_down"})
             plan.pipelines.update(PIPELINES)
         elif p.endswith(".py"):
             plan.failure_modules.add(p)
         return
+    if p.startswith("src/nika/probes/"):
+        plan.all_scenarios()
+        plan.failures.append({"failure": "link_down"})
+        return
     if p.startswith("src/nika/validation/"):
         plan.unit = True
-        plan.failures.append({"problem": "link_down"})
+        plan.failures.append({"failure": "link_down"})
         plan.pipelines.add("kathara")
         return
 
-    if p.startswith(
-        (
-            "src/nika/workflows/benchmark/",
-            "src/nika/benchmark_engine/",
-            "src/nika/firecracker/",
-            "src/nika/rollout/",
-        )
-    ):
-        plan.core_e2e()
-        plan.engine.update(ENGINE_RUNTIMES)
-        plan.published_engine = True
-        return
     if p.startswith(("src/nika/traffic/", "src/nika/telemetry/")):
         plan.unit = True
         plan.pipelines.update(PIPELINES)
@@ -326,6 +353,7 @@ def _classify_path(plan: Plan, path: str) -> None:  # noqa: C901 - one rule tabl
     if (
         p.startswith(
             (
+                "src/nika/execution/",
                 "src/nika/workflows/",
                 "src/nika/cli/",
                 "src/nika/runtime/",
@@ -352,14 +380,14 @@ def resolve(plan: Plan, *, base: str | None, repo: Path) -> Plan:
     """Turn failure modules and changed benchmark rows into targeted cases."""
     if not (plan.failures or plan.failure_modules or plan.case_files):
         return plan
+    from nika.incident import HEALTHY_FAILURE
     from tests.ci.failure_cases import (
+        case_failures,
         changed_case_rows,
         failures_in_module,
         failures_in_package,
         select_failure_case,
     )
-    from nika.workflows.benchmark.healthy import HEALTHY_PROBLEM
-    from nika.workflows.benchmark.load_config import _row_problem_fields
 
     # Most specific first: changed rows, explicit requests, changed failure
     # modules, then whole domains for helper modules. The case limit drops
@@ -371,42 +399,41 @@ def resolve(plan: Plan, *, base: str | None, repo: Path) -> Plan:
         for row in changed_case_rows(path, base=base, repo=repo):
             scenario = str(row.get("scenario"))
             try:
-                problems, _ = _row_problem_fields(row, scenario)
+                failures = case_failures(row)
             except (KeyError, ValueError) as error:
                 plan.notes.append(f"A changed task in `{path}` is invalid: {error}")
                 continue
-            # Inject parameters belong to a single-failure row's one failure,
-            # written as `problem` or as a one-element `problems` list.
-            inject = row.get("inject") if len(problems) == 1 else None
+            # A single failure owns all top-level inject parameters.
+            inject = row.get("inject") if len(failures) == 1 else None
             changed.extend(
                 {
-                    "problem": problem,
+                    "failure": failure,
                     "scenario": scenario,
                     "inject": inject,
                     "topo_size": row.get("topo_size"),
                     "device_profile": row.get("device_profile"),
                     "backend": row.get("backend"),
                 }
-                for problem in problems
-                if problem != HEALTHY_PROBLEM
+                for failure in failures
+                if failure != HEALTHY_FAILURE
             )
     requested: list[dict] = [*changed, *plan.failures]
     helpers = []
     for module in sorted(plan.failure_modules):
         names = failures_in_module(module)
         if names:
-            requested.extend({"problem": name} for name in names)
+            requested.extend({"failure": name} for name in names)
         else:
             helpers.append(module)
     for module in helpers:
-        requested.extend({"problem": n} for n in failures_in_package(module))
+        requested.extend({"failure": n} for n in failures_in_package(module))
 
     cases: dict[str, dict] = {}
     for request in requested:
         case = select_failure_case(**request)
         if case is None:
             plan.notes.append(
-                f"`{request['problem']}` has no case that GitHub-hosted runners "
+                f"`{request['failure']}` has no case that GitHub-hosted runners "
                 "can start, such as one without a licensed vendor image; "
                 "PR CI does not run it."
             )
@@ -436,8 +463,17 @@ def resolve(plan: Plan, *, base: str | None, repo: Path) -> Plan:
 def outputs(plan: Plan) -> dict[str, str]:
     """GitHub Actions outputs: booleans and JSON matrices."""
     oses = [AMD64, ARM64] if plan.arm64 else [AMD64]
-    # ci.yml excludes SDN on arm64, so an SDN-only engine run builds on amd64.
-    engine_os = oses if plan.engine - {"sdn"} else [AMD64]
+    engine_jobs = []
+    engine_os = []
+    for os_name in oses:
+        for runtime in sorted(plan.engine):
+            if runtime == "sdn" and os_name == ARM64:
+                continue  # ONOS is emulated on arm64.
+            # Verify the published 0.1.0 topology once per architecture.
+            topology = os_name not in engine_os
+            if topology:
+                engine_os.append(os_name)
+            engine_jobs.append(dict(os=os_name, runtime=runtime, topology=topology))
 
     def flag(value: bool) -> str:
         return "true" if value else "false"
@@ -452,7 +488,7 @@ def outputs(plan: Plan) -> dict[str, str]:
         "has_startup": flag(bool(plan.startup)),
         "pipeline_kathara": flag("kathara" in plan.pipelines),
         "pipeline_containerlab": flag("containerlab" in plan.pipelines),
-        "engine": json.dumps(sorted(plan.engine)),
+        "engine": json.dumps({"include": engine_jobs}),
         "engine_os": json.dumps(engine_os),
         "has_engine": flag(bool(plan.engine)),
         "published_engine": flag(plan.published_engine),
@@ -512,7 +548,9 @@ def removed_images(paths: list[str], repo: Path) -> set[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0] if __doc__ else None
+    )
     parser.add_argument(
         "step", nargs="?", choices=("classify", "resolve", "all"), default="all"
     )
@@ -533,12 +571,11 @@ def main(argv: list[str] | None = None) -> int:
         assert args.state is not None, "--state is required for resolve"
         state = json.loads(args.state.read_text())
         paths = state.pop("paths")
-        plan = Plan(
-            **{
-                k: set(v) if isinstance(getattr(Plan(), k), set) else v
-                for k, v in state.items()
-            }
-        )
+        defaults = Plan()
+        for key, value in state.items():
+            if isinstance(getattr(defaults, key), set):
+                state[key] = set(value)
+        plan = Plan(**state)
     else:
         if args.files is not None:
             paths = [

@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import heapq
+from collections import defaultdict, deque
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from ipaddress import IPv4Network
-from collections import deque
+from itertools import combinations, product
 from typing import Any, Literal
 
 from nika.net_env.isp.bgp.config import (
-    DEFAULT_BGP_MODE,
     EBGP_BASE_ASN,
     IBGP_ASN,
     IspBgpMode,
-    normalize_bgp_mode,
 )
-from nika.net_env.isp.bgp.errors import BgpCompileError, BgpConfigError
+from nika.net_env.isp.bgp.errors import BgpCompileError
 from nika.net_env.isp.bgp.policy import BgpPolicyTerm
 from nika.net_env.isp.igp.frr import render_frr_conf
 from nika.net_env.isp.igp.plan import IspPlan, PlannedNode, build_inventory
@@ -60,6 +60,42 @@ class BgpNodePlan:
     ebgp_outbound_route_maps: tuple[tuple[str, str], ...] = ()  # (neighbor_ip, map)
     import_policies: tuple[tuple[str, tuple[BgpPolicyTerm, ...]], ...] = ()
 
+    @property
+    def ordered_sessions(self) -> list[BgpSession]:
+        return sorted(
+            self.sessions, key=lambda peer: (peer.remote_ip, peer.remote_device)
+        )
+
+    @property
+    def ordered_origins(self) -> list[BgpOriginatedPrefix]:
+        return sorted(self.originated, key=lambda origin: origin.prefix)
+
+    def named_imports(self) -> Iterator[tuple[str, str, tuple[BgpPolicyTerm, ...]]]:
+        """All vendors bind the same ordered policy names to the same neighbors."""
+        for index, (neighbor, terms) in enumerate(self.import_policies):
+            yield neighbor, f"NC-IN-{index}", terms
+
+    def session_policies(
+        self, site: BgpCustomerSite | None, *, default_import: str
+    ) -> Iterator[tuple[BgpSession, str, str]]:
+        """Bind native import and export filters for IOS XR and RouterOS.
+
+        Both propagate customer routes internally via their default import
+        policy. Only the provider's partner session exports them externally.
+        """
+        imports = {peer: name for peer, name, _ in self.named_imports()}
+        for session in self.ordered_sessions:
+            outbound = "BGP-OUT"
+            if site and session.session_type == "ibgp":
+                outbound = default_import
+            elif (
+                site
+                and self.device_name == site.provider
+                and session.remote_ip == site.partner_ip
+            ):
+                outbound = "CUSTOMER-OUT"
+            yield session, imports.get(session.remote_ip, default_import), outbound
+
 
 # Address block of the customer site in plain eBGP labs.
 CUSTOMER_PREFIX = "198.51.110.0/24"
@@ -87,6 +123,13 @@ class BgpCustomerSite:
     address: str
     service_address: str  # business service of the partner AS
 
+    def provider_interface(self, node: PlannedNode) -> str:
+        if node.device_name != self.provider:
+            raise ValueError(
+                f"{node.device_name} is not the provider for {self.host_name}"
+            )
+        return f"eth{max(int(interface.name[3:]) for interface in node.interfaces) + 1}"
+
 
 @dataclass(frozen=True)
 class BgpPlan:
@@ -108,7 +151,7 @@ class BgpPlan:
             or node.device_name != self.customer_site.provider
         ):
             return None
-        return f"eth{max(int(interface.name[3:]) for interface in node.interfaces) + 1}"
+        return self.customer_site.provider_interface(node)
 
     def stub_interfaces(self) -> dict[str, tuple[str, ...]]:
         """Router addresses (``address/len``) on stub links outside the routing config.
@@ -123,62 +166,6 @@ class BgpPlan:
         return {site.provider: (f"{site.gateway}/{plen}",)}
 
 
-def compile_bgp_plan(
-    isp_plan: IspPlan,
-    mode: IspBgpMode | str | None = DEFAULT_BGP_MODE,
-    *,
-    rpki: bool = False,
-    rtbh: bool = False,
-    customer_site: bool = True,
-) -> BgpPlan | None:
-    """Build a BGP plan from a NIKA preset, or None when mode is none.
-
-    ``rpki=True`` overlays the offline RPKI/ROV profile onto eBGP.
-    ``rtbh=True`` overlays the RTBH community blackhole profile onto eBGP.
-    ``customer_site`` adds a :class:`BgpCustomerSite` to plain eBGP plans
-    (backends that cannot attach it pass False).
-    """
-    resolved = normalize_bgp_mode(
-        mode if isinstance(mode, str) or mode is None else mode
-    )
-    if rpki and rtbh:
-        raise BgpConfigError(
-            "RPKI and RTBH profiles are mutually exclusive.",
-            topology=isp_plan.topology_name,
-        )
-    if rpki and resolved != "ebgp":
-        raise BgpConfigError(
-            f"RPKI capability requires bgp_mode 'ebgp' (got {resolved!r}).",
-            topology=isp_plan.topology_name,
-        )
-    if rtbh and resolved != "ebgp":
-        raise BgpConfigError(
-            f"RTBH capability requires bgp_mode 'ebgp' (got {resolved!r}).",
-            topology=isp_plan.topology_name,
-        )
-    if resolved == "none":
-        return None
-    if not isp_plan.nodes:
-        raise BgpCompileError(
-            "Cannot build BGP for an empty ISP plan.",
-            topology=isp_plan.topology_name,
-        )
-    if resolved == "ibgp_rr":
-        return _compile_ibgp_rr(isp_plan)
-    if resolved == "ebgp":
-        plan = _compile_ebgp(isp_plan, mode=resolved)
-        if rpki:
-            from nika.net_env.isp.bgp.rpki_profile import apply_rpki_profile
-
-            return apply_rpki_profile(plan)
-        if rtbh:
-            from nika.net_env.isp.bgp.rtbh_profile import apply_rtbh_profile
-
-            return apply_rtbh_profile(plan)
-        return _with_customer_site(plan) if customer_site else plan
-    raise BgpConfigError(f"Unsupported bgp_mode {resolved!r}.")
-
-
 def _devices(isp_plan: IspPlan) -> list[str]:
     return sorted(node.device_name for node in isp_plan.nodes)
 
@@ -187,7 +174,39 @@ def _loopbacks(isp_plan: IspPlan) -> dict[str, str]:
     return {node.device_name: node.loopback for node in isp_plan.nodes}
 
 
-def _compile_ibgp_rr(isp_plan: IspPlan) -> BgpPlan:
+def _ibgp_pair(
+    left: str, right: str, loopbacks: dict[str, str], asn: int, *, client: bool
+) -> Iterator[BgpSession]:
+    """Emit both directions. Only the right-hand reflector marks its peer as a client."""
+    for local, remote, reflects in ((left, right, False), (right, left, client)):
+        yield BgpSession(
+            local_device=local,
+            remote_device=remote,
+            local_ip=loopbacks[local],
+            remote_ip=loopbacks[remote],
+            local_asn=asn,
+            remote_asn=asn,
+            session_type="ibgp",
+            update_source="lo",
+            route_reflector_client=reflects,
+        )
+
+
+def _index_routes(
+    devices: list[str],
+    sessions: tuple[BgpSession, ...],
+    originated: tuple[BgpOriginatedPrefix, ...],
+) -> tuple[dict[str, list[BgpSession]], dict[str, list[BgpOriginatedPrefix]]]:
+    by_dev_sessions: dict[str, list[BgpSession]] = {d: [] for d in devices}
+    for sess in sessions:
+        by_dev_sessions[sess.local_device].append(sess)
+    by_dev_orig: dict[str, list[BgpOriginatedPrefix]] = {d: [] for d in devices}
+    for pref in originated:
+        by_dev_orig[pref.device].append(pref)
+    return by_dev_sessions, by_dev_orig
+
+
+def compile_ibgp_rr(isp_plan: IspPlan) -> BgpPlan:
     devices = _devices(isp_plan)
     loopbacks = _loopbacks(isp_plan)
     n = len(devices)
@@ -209,70 +228,14 @@ def _compile_ibgp_rr(isp_plan: IspPlan) -> BgpPlan:
         )
 
     sessions: list[BgpSession] = []
-    # RR mesh
-    for i, left in enumerate(rrs):
-        for right in rrs[i + 1 :]:
-            sessions.append(
-                BgpSession(
-                    local_device=left,
-                    remote_device=right,
-                    local_ip=loopbacks[left],
-                    remote_ip=loopbacks[right],
-                    local_asn=IBGP_ASN,
-                    remote_asn=IBGP_ASN,
-                    session_type="ibgp",
-                    update_source="lo",
-                )
-            )
-            sessions.append(
-                BgpSession(
-                    local_device=right,
-                    remote_device=left,
-                    local_ip=loopbacks[right],
-                    remote_ip=loopbacks[left],
-                    local_asn=IBGP_ASN,
-                    remote_asn=IBGP_ASN,
-                    session_type="ibgp",
-                    update_source="lo",
-                )
-            )
-    # Client → each RR (and RR marks client)
-    for client in clients:
-        for rr in rrs:
-            sessions.append(
-                BgpSession(
-                    local_device=client,
-                    remote_device=rr,
-                    local_ip=loopbacks[client],
-                    remote_ip=loopbacks[rr],
-                    local_asn=IBGP_ASN,
-                    remote_asn=IBGP_ASN,
-                    session_type="ibgp",
-                    update_source="lo",
-                )
-            )
-            sessions.append(
-                BgpSession(
-                    local_device=rr,
-                    remote_device=client,
-                    local_ip=loopbacks[rr],
-                    remote_ip=loopbacks[client],
-                    local_asn=IBGP_ASN,
-                    remote_asn=IBGP_ASN,
-                    session_type="ibgp",
-                    update_source="lo",
-                    route_reflector_client=True,
-                )
-            )
+    for left, right in combinations(rrs, 2):
+        sessions.extend(_ibgp_pair(left, right, loopbacks, IBGP_ASN, client=False))
+    for client, rr in product(clients, rrs):
+        sessions.extend(_ibgp_pair(client, rr, loopbacks, IBGP_ASN, client=True))
 
     sessions_t = tuple(sessions)
     originated_t = tuple(originated)
-    by_dev_sessions: dict[str, list[BgpSession]] = {d: [] for d in devices}
-    for sess in sessions_t:
-        by_dev_sessions[sess.local_device].append(sess)
-    by_dev_orig: dict[str, list[BgpOriginatedPrefix]] = {d: [] for d in devices}
-    for pref in originated_t:
-        by_dev_orig[pref.device].append(pref)
+    by_dev_sessions, by_dev_orig = _index_routes(devices, sessions_t, originated_t)
 
     nodes: list[BgpNodePlan] = []
     for device in devices:
@@ -304,7 +267,7 @@ def _compile_ibgp_rr(isp_plan: IspPlan) -> BgpPlan:
         observer = next((o for o in observers if o != pref.device), observers[0])
         expect.append((observer, pref.prefix))
 
-    inventory = _inventory(
+    return _build_plan(
         mode="ibgp_rr",
         topology_name=isp_plan.topology_name,
         nodes=nodes,
@@ -312,16 +275,6 @@ def _compile_ibgp_rr(isp_plan: IspPlan) -> BgpPlan:
         originated=originated_t,
         expect_reachable=tuple(expect),
         deny_prefixes=("10.0.0.0/8", "10.255.0.0/16"),
-    )
-    return BgpPlan(
-        mode="ibgp_rr",
-        topology_name=isp_plan.topology_name,
-        nodes=tuple(nodes),
-        sessions=sessions_t,
-        originated=originated_t,
-        expect_reachable=tuple(expect),
-        deny_prefixes=("10.0.0.0/8", "10.255.0.0/16"),
-        inventory=inventory,
     )
 
 
@@ -388,17 +341,11 @@ def _connected_as_members(isp_plan: IspPlan, count: int) -> dict[int, list[str]]
     }
 
 
-def _compile_ebgp(
-    isp_plan: IspPlan,
-    *,
-    mode: IspBgpMode = "ebgp",
-    members: dict[int, list[str]] | None = None,
-) -> BgpPlan:
+def compile_ebgp(isp_plan: IspPlan) -> BgpPlan:
     devices = _devices(isp_plan)
     loopbacks = _loopbacks(isp_plan)
-    n = len(devices)
-    k = min(3, n)
-    members = members or _connected_as_members(isp_plan, k)
+    as_count = min(3, len(devices))
+    members = _connected_as_members(isp_plan, as_count)
     assigned = sorted(device for group in members.values() for device in group)
     if assigned != devices:
         raise BgpCompileError(
@@ -416,32 +363,23 @@ def _compile_ebgp(
         a, b = link.endpoint_a, link.endpoint_b
         if asn_of[a] == asn_of[b]:
             continue
-        border.add(a)
-        border.add(b)
-        sessions.append(
-            BgpSession(
-                local_device=a,
-                remote_device=b,
-                local_ip=link.address_a,
-                remote_ip=link.address_b,
-                local_asn=asn_of[a],
-                remote_asn=asn_of[b],
-                session_type="ebgp",
-                update_source=None,
+        border.update((a, b))
+        for local, remote, local_ip, remote_ip in (
+            (a, b, link.address_a, link.address_b),
+            (b, a, link.address_b, link.address_a),
+        ):
+            sessions.append(
+                BgpSession(
+                    local_device=local,
+                    remote_device=remote,
+                    local_ip=local_ip,
+                    remote_ip=remote_ip,
+                    local_asn=asn_of[local],
+                    remote_asn=asn_of[remote],
+                    session_type="ebgp",
+                    update_source=None,
+                )
             )
-        )
-        sessions.append(
-            BgpSession(
-                local_device=b,
-                remote_device=a,
-                local_ip=link.address_b,
-                remote_ip=link.address_a,
-                local_asn=asn_of[b],
-                remote_asn=asn_of[a],
-                session_type="ebgp",
-                update_source=None,
-            )
-        )
 
     # One deterministic route reflector per AS keeps session growth linear.
     route_reflectors: dict[int, str] = {}
@@ -450,31 +388,7 @@ def _compile_ebgp(
         reflector = ordered[0]
         route_reflectors[asn] = reflector
         for client in ordered[1:]:
-            sessions.extend(
-                (
-                    BgpSession(
-                        local_device=client,
-                        remote_device=reflector,
-                        local_ip=loopbacks[client],
-                        remote_ip=loopbacks[reflector],
-                        local_asn=asn,
-                        remote_asn=asn,
-                        session_type="ibgp",
-                        update_source="lo",
-                    ),
-                    BgpSession(
-                        local_device=reflector,
-                        remote_device=client,
-                        local_ip=loopbacks[reflector],
-                        remote_ip=loopbacks[client],
-                        local_asn=asn,
-                        remote_asn=asn,
-                        session_type="ibgp",
-                        update_source="lo",
-                        route_reflector_client=True,
-                    ),
-                )
-            )
+            sessions.extend(_ibgp_pair(client, reflector, loopbacks, asn, client=True))
     # Originate on last border in each AS; fallback to last member.
     # One /24 per AS: 198.51.100.0/24, 198.51.101.0/24, 198.51.102.0/24.
     originated: list[BgpOriginatedPrefix] = []
@@ -492,12 +406,7 @@ def _compile_ebgp(
 
     sessions_t = tuple(sessions)
     originated_t = tuple(originated)
-    by_dev_sessions: dict[str, list[BgpSession]] = {d: [] for d in devices}
-    for sess in sessions_t:
-        by_dev_sessions[sess.local_device].append(sess)
-    by_dev_orig: dict[str, list[BgpOriginatedPrefix]] = {d: [] for d in devices}
-    for pref in originated_t:
-        by_dev_orig[pref.device].append(pref)
+    by_dev_sessions, by_dev_orig = _index_routes(devices, sessions_t, originated_t)
 
     nodes: list[BgpNodePlan] = []
     for device in devices:
@@ -522,14 +431,11 @@ def _compile_ebgp(
 
     # A direct eBGP peer provides a deterministic cross-AS baseline target.
     expect: list[tuple[str, str]] = []
-    sessions_by_local: dict[str, list[BgpSession]] = {d: [] for d in devices}
-    for sess in sessions_t:
-        sessions_by_local[sess.local_device].append(sess)
     for pref in originated_t:
         peers = sorted(
             (
                 session
-                for session in sessions_by_local.get(pref.device, [])
+                for session in by_dev_sessions[pref.device]
                 if session.session_type == "ebgp"
             ),
             key=lambda s: s.remote_device,
@@ -537,31 +443,21 @@ def _compile_ebgp(
         if peers:
             expect.append((peers[0].remote_device, pref.prefix))
 
-    if k > 1 and not border:
+    if as_count > 1 and not border:
         raise BgpCompileError(
             "eBGP preset found no cross-AS ISP links for this partition; "
             "cannot build eBGP sessions.",
             topology=isp_plan.topology_name,
         )
 
-    inventory = _inventory(
-        mode=mode,
+    return _build_plan(
+        mode="ebgp",
         topology_name=isp_plan.topology_name,
         nodes=nodes,
         sessions=sessions_t,
         originated=originated_t,
         expect_reachable=tuple(expect),
         deny_prefixes=("10.0.0.0/8", "10.255.0.0/16"),
-    )
-    return BgpPlan(
-        mode=mode,
-        topology_name=isp_plan.topology_name,
-        nodes=tuple(nodes),
-        sessions=sessions_t,
-        originated=originated_t,
-        expect_reachable=tuple(expect),
-        deny_prefixes=("10.0.0.0/8", "10.255.0.0/16"),
-        inventory=inventory,
     )
 
 
@@ -610,7 +506,7 @@ def _customer_session(plan: BgpPlan) -> BgpSession | None:
     return min(ebgp, key=rank)
 
 
-def _with_customer_site(plan: BgpPlan) -> BgpPlan:
+def with_customer_site(plan: BgpPlan) -> BgpPlan:
     sess = _customer_session(plan)
     asn_of = {node.device_name: node.asn for node in plan.nodes}
     if sess is None:
@@ -686,17 +582,18 @@ def scope_igp_to_bgp_as(isp_plan: IspPlan, bgp_plan: BgpPlan | None) -> IspPlan:
     return replace(isp_plan, nodes=nodes_t, inventory=inventory)
 
 
-def _inventory(
+def _build_plan(
     *,
-    mode: str,
+    mode: IspBgpMode,
     topology_name: str,
     nodes: list[BgpNodePlan],
     sessions: tuple[BgpSession, ...],
     originated: tuple[BgpOriginatedPrefix, ...],
     expect_reachable: tuple[tuple[str, str], ...],
     deny_prefixes: tuple[str, ...],
-) -> dict[str, Any]:
-    return {
+    profile: dict[str, Any] | None = None,
+) -> BgpPlan:
+    inventory: dict[str, Any] = {
         "bgp_mode": mode,
         "topology_name": topology_name,
         "nodes": [
@@ -745,6 +642,38 @@ def _inventory(
         ],
         "deny_prefixes": list(deny_prefixes),
     }
+    if profile:
+        inventory.update(profile)
+    return BgpPlan(
+        mode=mode,
+        topology_name=topology_name,
+        nodes=tuple(nodes),
+        sessions=sessions,
+        originated=originated,
+        expect_reachable=expect_reachable,
+        deny_prefixes=deny_prefixes,
+        inventory=inventory,
+    )
+
+
+def _ebgp_topology(
+    plan: BgpPlan, asn_of: dict[str, int]
+) -> tuple[dict[int, list[str]], dict[str, list[BgpSession]], dict[int, set[int]]]:
+    """Index members, external peers and AS adjacency for policy overlays."""
+    members: dict[int, list[str]] = defaultdict(list)
+    for device, asn in asn_of.items():
+        members[asn].append(device)
+    for asn in members:
+        members[asn].sort()
+
+    ebgp_by_local: dict[str, list[BgpSession]] = defaultdict(list)
+    as_adj: dict[int, set[int]] = defaultdict(set)
+    for sess in plan.sessions:
+        if sess.session_type != "ebgp":
+            continue
+        ebgp_by_local[sess.local_device].append(sess)
+        as_adj[sess.local_asn].add(sess.remote_asn)
+    return members, ebgp_by_local, as_adj
 
 
 def as_reachable(as_adj: dict[int, set[int]], source: int) -> set[int]:

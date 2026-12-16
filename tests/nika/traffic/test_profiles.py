@@ -1,10 +1,9 @@
 import random
+from typing import get_args
 
 import pytest
 
 from nika.traffic.apps.object_sync import MIXES, ObjectSizes
-from typing import get_args
-
 from nika.traffic.profiles import (
     Endpoint,
     Pattern,
@@ -197,7 +196,7 @@ def test_containerlab_discovers_data_eth0_and_excludes_management_eth0(tmp_path)
         backend = "containerlab"
         topology_file = topology
 
-        def exec(self, node, command):
+        def exec(self, node, command, timeout=10):
             return (
                 "1: eth0 inet 10.0.1.12/24 scope global eth0\n"
                 if node == "host"
@@ -209,3 +208,17 @@ def test_containerlab_discovers_data_eth0_and_excludes_management_eth0(tmp_path)
         Endpoint("host", "10.0.1.12"),
         Endpoint("router", "10.0.1.1"),
     ]
+
+
+def test_endpoint_discovery_fails_when_a_host_does_not_answer():
+    """Dropping the host would silently run a smaller traffic profile."""
+    from nika.traffic.profiles import discover_endpoints
+
+    class Runtime:
+        backend = "kathara"
+
+        def exec(self, node, command, timeout=10):
+            return f"[TIMEOUT] Command '{command}' on '{node}' exceeded {timeout}s."
+
+    with pytest.raises(TimeoutError, match="pc1"):
+        discover_endpoints(Runtime(), ["pc1"])

@@ -3,16 +3,13 @@
 from __future__ import annotations
 
 import contextvars
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Iterable, TypeVar
-
-_T = TypeVar("_T")
-_R = TypeVar("_R")
 
 
-def bounded_parallel_map(
-    function: Callable[[_T], _R], items: Iterable[_T], *, max_workers: int = 8
-) -> list[_R]:
+def bounded_parallel_map[T, R](
+    function: Callable[[T], R], items: Iterable[T], *, max_workers: int = 8
+) -> list[R]:
     """Map independent tasks concurrently and preserve input order.
 
     Each task runs in a copy of the caller's ``contextvars`` context, so

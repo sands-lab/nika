@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from nika.service.lab.protocols import SupportsExec
+from nika.service.lab.protocols import CommandExecutor
 from nika.utils.network_change_log import log_network_change
 
 _TC_OK_MARKER = "__tc_ok__"
 
 
-def _exec_tc(api: SupportsExec, host_name: str, command: str) -> tuple[str, bool]:
+def _exec_tc(api: CommandExecutor, host_name: str, command: str) -> tuple[str, bool]:
     """Run a tc change; return (output without marker, whether it succeeded)."""
     output = api.exec_cmd(host_name, f"{command} && echo {_TC_OK_MARKER}")
     lines = output.splitlines()
@@ -16,11 +16,11 @@ def _exec_tc(api: SupportsExec, host_name: str, command: str) -> tuple[str, bool
     return "\n".join(line for line in lines if line.strip() != _TC_OK_MARKER), ok
 
 
-class TCMixin:
+class TCMixin(CommandExecutor):
     """Linux ``tc`` operations via ``exec_cmd``."""
 
     def tc_set_netem(
-        self: SupportsExec,
+        self,
         host_name: str,
         intf_name: str,
         *,
@@ -85,7 +85,7 @@ class TCMixin:
         return result
 
     def tc_set_tbf(
-        self: SupportsExec,
+        self,
         host_name: str,
         intf_name: str,
         *,
@@ -117,7 +117,7 @@ class TCMixin:
         )
         return result
 
-    def tc_clear_intf(self: SupportsExec, host_name: str, intf_name: str) -> str:
+    def tc_clear_intf(self, host_name: str, intf_name: str) -> str:
         result = self.exec_cmd(host_name, f"tc qdisc del dev {intf_name} root")
         log_network_change(
             f"tc clear on {host_name}:{intf_name}",
@@ -128,14 +128,12 @@ class TCMixin:
         )
         return result
 
-    def tc_show_intf(self: SupportsExec, host_name: str, intf_name: str) -> str:
+    def tc_show_intf(self, host_name: str, intf_name: str) -> str:
         return self.exec_cmd(host_name, f"tc qdisc show dev {intf_name}")
 
-    def tc_show_statistics(self: SupportsExec, host_name: str, intf_name: str) -> str:
+    def tc_show_statistics(self, host_name: str, intf_name: str) -> str:
         return self.exec_cmd(host_name, f"tc -s qdisc show dev {intf_name}")
 
-    def tc_qdisc_contains(
-        self: SupportsExec, host_name: str, intf: str, keyword: str
-    ) -> bool:
+    def tc_qdisc_contains(self, host_name: str, intf: str, keyword: str) -> bool:
         output = self.tc_show_intf(host_name, intf)
         return keyword.lower() in output.lower()

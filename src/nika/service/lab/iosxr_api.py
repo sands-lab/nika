@@ -5,16 +5,16 @@ from __future__ import annotations
 import base64
 import re
 
-from nika.service.lab.protocols import SupportsExec
+from nika.runtime.shared.iosxr_config import bgp_networks
+from nika.runtime.shared.iosxr_config import (
+    rewrite_router_bgp_asn as _rewrite_router_bgp_asn,
+)
+from nika.service.lab.protocols import CommandExecutor
 
 CLI_COMMAND = "/pkg/bin/xr_cli '{command}'"
 
 _ASN_FROM_SUMMARY = re.compile(r"local AS number\s+(\d+)", re.IGNORECASE)
 _ASN_FROM_RUN = re.compile(r"^router bgp\s+(\d+)\b", re.MULTILINE)
-_NETWORK_LINE = re.compile(r"^\s*network\s+(\S+)", re.MULTILINE)
-_BANNER_OR_EMPTY = re.compile(
-    r"^(Building configuration|!! |% |---+ show |---+$)", re.IGNORECASE
-)
 
 
 def _single_quote(value: str) -> str:
@@ -24,33 +24,26 @@ def _single_quote(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
 
 
-class IOSXRAPIMixin:
+class IOSXRAPIMixin(CommandExecutor):
     """XRd Control Plane operations via ``exec_cmd``."""
 
-    def iosxr_exec(
-        self: SupportsExec, device_name: str, command: str, timeout: float = 60
-    ) -> str:
+    def iosxr_exec(self, device_name: str, command: str, timeout: float = 60) -> str:
         return self.exec_cmd(
             device_name, CLI_COMMAND.format(command=command), timeout=timeout
         )
 
-    def iosxr_get_bgp_conf(self: SupportsExec, device_name: str) -> str:
+    def iosxr_get_bgp_conf(self, device_name: str) -> str:
         return self.iosxr_exec(
             device_name, "show running-config router bgp", timeout=90
         )
 
-    def iosxr_show_running_config(self: SupportsExec, device_name: str) -> str:
+    def iosxr_show_running_config(self, device_name: str) -> str:
         return self.iosxr_exec(device_name, "show running-config", timeout=90)
 
-    def iosxr_show_route(self: SupportsExec, device_name: str) -> str:
-        return self.iosxr_exec(device_name, "show route", timeout=60)
-
-    def iosxr_apply_config(
-        self: SupportsExec, device_name: str, config_lines: list[str]
-    ) -> str:
+    def iosxr_apply_config(self, device_name: str, config_lines: list[str]) -> str:
         return self._iosxr_write_apply_file(device_name, config_lines)
 
-    def iosxr_get_bgp_asn_number(self: SupportsExec, device_name: str) -> int:
+    def iosxr_get_bgp_asn_number(self, device_name: str) -> int:
         summary = self.iosxr_exec(device_name, "show bgp summary", timeout=90)
         match = _ASN_FROM_SUMMARY.search(summary)
         if match:
@@ -68,7 +61,7 @@ class IOSXRAPIMixin:
             f"summary={summary!r} conf={conf!r}"
         )
 
-    def iosxr_set_bgp_asn(self: SupportsExec, device_name: str, asn: int) -> None:
+    def iosxr_set_bgp_asn(self, device_name: str, asn: int) -> None:
         """Replace the local BGP ASN via two-step ``xrapply`` (remove, then recreate).
 
         Mixing ``no router bgp`` and a new ``router bgp`` in one apply fails on
@@ -83,7 +76,7 @@ class IOSXRAPIMixin:
         self._iosxr_write_apply_file(device_name, [*rebuilt, "end"])
 
     def _iosxr_write_apply_file(
-        self: SupportsExec,
+        self,
         device_name: str,
         config_lines: list[str],
     ) -> str:
@@ -100,13 +93,11 @@ class IOSXRAPIMixin:
         command = f"/bin/bash -c {_single_quote(inner)}"
         return self.exec_cmd(device_name, command, timeout=120)
 
-    def iosxr_list_bgp_networks(self: SupportsExec, device_name: str) -> list[str]:
+    def iosxr_list_bgp_networks(self, device_name: str) -> list[str]:
         conf = self.iosxr_get_bgp_conf(device_name)
-        return [m.group(1) for m in _NETWORK_LINE.finditer(conf)]
+        return bgp_networks(conf)
 
-    def iosxr_withdraw_bgp_prefix(
-        self: SupportsExec, device_name: str, prefix: str
-    ) -> None:
+    def iosxr_withdraw_bgp_prefix(self, device_name: str, prefix: str) -> None:
         asn = self.iosxr_get_bgp_asn_number(device_name)
         self._iosxr_write_apply_file(
             device_name,
@@ -119,25 +110,3 @@ class IOSXRAPIMixin:
                 "end",
             ],
         )
-
-
-def _rewrite_router_bgp_asn(conf: str, old_asn: int, new_asn: int) -> list[str]:
-    """Return BGP config lines with ``router bgp`` ASN replaced."""
-    lines: list[str] = []
-    replaced = False
-    for raw in conf.splitlines():
-        stripped = raw.strip()
-        if not stripped or _BANNER_OR_EMPTY.match(stripped):
-            continue
-        if stripped.startswith("%"):
-            continue
-        if re.match(rf"^router bgp\s+{old_asn}\b", stripped):
-            lines.append(f"router bgp {new_asn}")
-            replaced = True
-            continue
-        if stripped == "end":
-            continue
-        lines.append(raw.rstrip())
-    if not replaced:
-        lines = [f"router bgp {new_asn}"]
-    return lines

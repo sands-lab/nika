@@ -7,14 +7,14 @@ import json
 import math
 import os
 import shlex
-import uuid
 import statistics
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from time import monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from nika.net_env.probe_intent import ProbeIntent
+from nika.runtime.shared.execution import EXEC_TIMEOUT_MARKER
 from nika.service.pingmesh.endpoints import discover_endpoints, resolve_endpoint_ip
 from nika.service.pingmesh.parser import parse_ping_output
 from nika.service.pingmesh.types import (
@@ -24,8 +24,12 @@ from nika.service.pingmesh.types import (
     PingMeshSummary,
     PingPairResult,
     PingStats,
+    PingStatus,
 )
 from nika.service.shell import ping_exec_timeout
+
+if TYPE_CHECKING:
+    from nika.net_env.probe_intent import ProbeIntent
 
 MIN_COUNT = 1
 MAX_COUNT = 20
@@ -47,7 +51,6 @@ PING_DEADLINE_SLACK_SEC = 2
 # under the default MCP tool timeout (nika.mcp.read_timeout_sec, 120 s), so a
 # snapshot returns results instead of timing out the agent's tool call.
 PROBE_BUDGET_SEC = 90.0
-EXEC_TIMEOUT_SENTINEL = "[TIMEOUT]"
 _ANOMALY_ORDER: dict[AnomalyType, int] = {
     "policy_violation": 0,
     "unreachable": 1,
@@ -132,8 +135,8 @@ def _row_reachable(row: PingPairResult) -> bool:
     return row.get("status") in ("ok", "unstable")
 
 
-def _failed_stats(status: str, detail: str) -> PingStats:
-    return {"status": status, "detail": detail}  # type: ignore[typeddict-item]
+def _failed_stats(status: PingStatus, detail: str) -> PingStats:
+    return {"status": status, "detail": detail}
 
 
 def _anomaly(source: str, target: str, kind: AnomalyType, detail: str) -> PingAnomaly:
@@ -193,11 +196,11 @@ def _classify_anomalies(
 
 def _rtt_summary(results: list[PingPairResult]) -> dict[str, float]:
     rtts = [
-        row["rtt_avg_ms"]
+        rtt
         for row in results
         if _row_reachable(row)
         and row.get("expected") != "isolated"
-        and row.get("rtt_avg_ms") is not None
+        and (rtt := row.get("rtt_avg_ms")) is not None
     ]
     if not rtts:
         return {}
@@ -307,12 +310,12 @@ async def _probe_pair(
                 asyncio.shield(launched), timeout=budget + 5
             )
             interrupted = isinstance(output, str) and output.startswith(
-                EXEC_TIMEOUT_SENTINEL
+                EXEC_TIMEOUT_MARKER
             )
     except asyncio.CancelledError:
         interrupted = True
         raise
-    except asyncio.TimeoutError:
+    except TimeoutError:
         interrupted = True
         return _failed_stats("timeout", f"probe from {source} timed out")
     except Exception as exc:  # noqa: BLE001 - one pair must not fail the snapshot
@@ -328,7 +331,7 @@ async def _probe_pair(
                     api.exec_cmd_async(source, cleanup, timeout=5), timeout=6
                 )
                 await asyncio.wait_for(asyncio.shield(launched), timeout=3)
-            except Exception:
+            except Exception:  # noqa: BLE001 - best-effort probe cleanup
                 # Report cleanup trouble; never kill by a reused PID or broad name.
                 import logging
 
@@ -342,7 +345,7 @@ async def _probe_pair(
 
     if not isinstance(output, str):
         return _failed_stats("unknown", "Unable to parse ping output")
-    if output.startswith(EXEC_TIMEOUT_SENTINEL):
+    if output.startswith(EXEC_TIMEOUT_MARKER):
         return _failed_stats("timeout", f"probe from {source} timed out")
     stats = parse_ping_output(output)
     if stats.get("status") == "unknown":
@@ -366,7 +369,7 @@ async def _resolve_endpoint_ips(api: Any, names: list[str]) -> dict[str, str | N
             return None
 
     addresses = await asyncio.gather(*(resolve(name) for name in names))
-    return dict(zip(names, addresses))
+    return dict(zip(names, addresses, strict=True))
 
 
 async def run_pingmesh_snapshot(
@@ -454,7 +457,7 @@ async def run_pingmesh_snapshot(
             probe.result()
             if probe in done
             else _failed_stats("timeout", f"probe from {src} exceeded snapshot budget")
-            for (src, _), probe in zip(pairs, probes)
+            for (src, _), probe in zip(pairs, probes, strict=True)
         ]
     finally:
         expansion.cancel()
@@ -465,7 +468,7 @@ async def run_pingmesh_snapshot(
 
     results: list[PingPairResult] = []
     anomalies: list[PingAnomaly] = []
-    for (src, dst), stats in zip(pairs, stats_list):
+    for (src, dst), stats in zip(pairs, stats_list, strict=True):
         isolated = is_isolated(src, dst)
         results.append(_stats_to_pair_result(src, dst, stats, isolated=isolated))
         anomalies.extend(

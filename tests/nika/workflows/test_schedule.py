@@ -2,29 +2,32 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import threading
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from nika.schedule import Schedule, normalize_schedule, schedule_for_task
-from nika.workflows.benchmark.load_config import (
+from nika.release.load_config import (
     load_benchmark_yaml,
     normalize_benchmark_row,
 )
-from nika.workflows.benchmark.resume import benchmark_row_fingerprint
-from nika.workflows.benchmark.trials import case_key_for_row, has_valid_submission
+from nika.schedule import Schedule, normalize_schedule, schedule_for_task
+from nika.task_identity import (
+    benchmark_row_fingerprint,
+    task_id_for_row,
+)
+from nika.workflows.benchmark.trials import has_valid_submission
 
 pytestmark = pytest.mark.contract
 
 
 @pytest.mark.parametrize(
-    "problems", [["healthy"], ["link_down"], ["link_down", "dns_record_error"]]
+    "failures", [["healthy"], ["link_down"], ["link_down", "dns_record_error"]]
 )
-def test_runtime_defaults_keep_authored_task_identity(problems):
+def test_runtime_defaults_keep_authored_task_identity(failures):
     inject = {
         "link_down": {"host_name": "client_1_1", "intf_name": "eth0"},
         "dns_record_error": {
@@ -37,8 +40,8 @@ def test_runtime_defaults_keep_authored_task_identity(problems):
         {
             "scenario": "dc_clos",
             "topo_size": "s",
-            "problems": problems,
-            "inject": inject.get(problems[0], {}) if len(problems) == 1 else inject,
+            "failures": failures,
+            "inject": inject.get(failures[0], {}) if len(failures) == 1 else inject,
         }
     )
     original = deepcopy(row)
@@ -46,7 +49,7 @@ def test_runtime_defaults_keep_authored_task_identity(problems):
     plan = schedule_for_task(row)
     assert plan.agent_start is None
     assert plan.static
-    assert [e.problem for e in plan.events] == [p for p in problems if p != "healthy"]
+    assert [e.failure for e in plan.events] == [p for p in failures if p != "healthy"]
     assert all(
         e.at == 0 and e.duration is None and e.repeat is None for e in plan.events
     )
@@ -58,7 +61,7 @@ def test_runtime_defaults_keep_authored_task_identity(problems):
 def test_default_agent_start_waits_for_verified_initial_events(
     tmp_path, monkeypatch, agent_start, waits
 ):
-    from nika.workflows import schedule as runtime
+    from nika.execution import schedule as runtime
 
     session = SimpleNamespace(session_dir=str(tmp_path))
     monkeypatch.setattr(
@@ -66,7 +69,7 @@ def test_default_agent_start_waits_for_verified_initial_events(
         "Session",
         lambda: SimpleNamespace(load_running_session=lambda **kw: session),
     )
-    plan = Schedule(agent_start=agent_start, events=[{"problem": "link_down", "at": 0}])
+    plan = Schedule(agent_start=agent_start, events=[{"failure": "link_down", "at": 0}])
     scheduler = runtime.SessionScheduler(f"defaults-{waits}", plan)
     applying, verified, released = (
         threading.Event(),
@@ -120,14 +123,14 @@ def task():
             "agent_start": "0s",
             "events": [
                 {
-                    "problem": "link_down",
+                    "failure": "link_down",
                     "inject": {"host_name": "client_1_1", "intf_name": "eth0"},
                     "at": "1m",
                     "duration": "5s",
                     "repeat": {"every": "30s", "count": 2},
                 },
                 {
-                    "problem": "link_down",
+                    "failure": "link_down",
                     "inject": {"host_name": "web_1", "intf_name": "eth0"},
                     "at": "0s",
                     "duration": "10s",
@@ -140,7 +143,7 @@ def task():
 def test_repeated_failure_types_preserve_targets_and_identity(tmp_path):
     raw = task()
     row = normalize_benchmark_row(raw)
-    assert row["problems"] == ["link_down"]
+    assert row["failures"] == ["link_down"]
     assert [e["inject"]["host_name"] for e in row["schedule"]["events"]] == [
         "client_1_1",
         "web_1",
@@ -154,14 +157,14 @@ def test_repeated_failure_types_preserve_targets_and_identity(tmp_path):
     changed["schedule"]["events"][0]["at"] = "61s"
     other = normalize_benchmark_row(changed)
     assert benchmark_row_fingerprint(row) != benchmark_row_fingerprint(other)
-    assert case_key_for_row(row) != case_key_for_row(other)
+    assert task_id_for_row(row) != task_id_for_row(other)
     path = tmp_path / "tasks.yaml"
     path.write_text(json.dumps({"cases": [raw]}))
     assert load_benchmark_yaml(path) == [row]
 
 
 def test_time_sorting_keeps_authored_instance_indices():
-    plan = normalize_schedule(task()["schedule"], "dc_clos")
+    plan = normalize_schedule(task()["schedule"])
     actions = plan.actions()
     assert [(a.at, a.event_index, a.occurrence_index, a.stopping) for a in actions] == [
         (0, 1, 0, False),
@@ -196,12 +199,12 @@ def test_reject_ambiguous_or_unbounded_schedule(patch):
     raw = task()["schedule"]
     raw["events"][0].update(patch)
     with pytest.raises(ValueError):
-        normalize_schedule(raw, "dc_clos")
+        normalize_schedule(raw)
 
 
 def test_reject_mixed_failure_sources(tmp_path):
     raw = task()
-    raw["problem"] = "link_down"
+    raw["failure"] = "link_down"
     path = tmp_path / "tasks.yaml"
     path.write_text(json.dumps({"cases": [raw]}))
     with pytest.raises(ValueError, match="inside schedule.events"):
@@ -213,7 +216,7 @@ def test_dns_recovery_allows_timed_repetition():
         "agent_start": 0,
         "events": [
             {
-                "problem": "dns_record_error",
+                "failure": "dns_record_error",
                 "inject": {
                     "host_name": "web_1",
                     "target_domain": "pod0",
@@ -225,26 +228,33 @@ def test_dns_recovery_allows_timed_repetition():
             }
         ],
     }
-    plan = normalize_schedule(raw, "dc_clos")
+    plan = normalize_schedule(raw)
     assert [action.at for action in plan.actions()] == [0, 1, 5, 6]
 
 
-def test_reject_inherited_recovery_placeholder(monkeypatch):
-    from nika.problems.base import ProblemBase
-    from nika.problems.registry import get_problem_class
+def test_disposable_failure_cannot_be_scheduled_to_recover(monkeypatch):
+    from nika.failures import registry
+    from nika.failures.base import Failure
 
-    monkeypatch.setattr(
-        get_problem_class("link_down"), "recover_fault", ProblemBase.recover_fault
-    )
+    class DisposableFailure(Failure):
+        Params = registry.get_failure_class("link_down").Params
+
+    monkeypatch.setattr(registry, "get_failure_class", lambda *_: DisposableFailure)
+    raw = task()["schedule"]
     with pytest.raises(ValueError, match="scheduled recovery"):
-        normalize_schedule(task()["schedule"], "dc_clos")
+        normalize_schedule(raw)
+
+    event = raw["events"][1]
+    del event["duration"]
+    plan = normalize_schedule({"events": [event]})
+    assert len(plan.actions()) == 1
 
 
 @pytest.mark.parametrize("fail_recovery", [False, True])
 def test_cleanup_restores_snapshots_in_reverse_injection_order(
     tmp_path, monkeypatch, fail_recovery
 ):
-    from nika.workflows import schedule as runtime
+    from nika.execution import schedule as runtime
 
     session = SimpleNamespace(session_dir=str(tmp_path))
     monkeypatch.setattr(
@@ -282,6 +292,79 @@ def test_cleanup_restores_snapshots_in_reverse_injection_order(
         assert not scheduler._active
 
 
+@pytest.mark.parametrize("fail_pods", [False, True])
+def test_scheduled_workloads_share_launch_and_clean_only_task_traffic(
+    tmp_path, monkeypatch, fail_pods
+):
+    from nika.execution import schedule as runtime
+    from nika.net_env.base import NetworkEnvBase
+    from nika.net_env.utils.k8s_traffic_pods import K8sTrafficPods
+    from nika.traffic.profiles import Endpoint, TrafficProfile
+    from nika.traffic.workload import BusinessWorkload, WorkloadProcess
+
+    class Environment(K8sTrafficPods, NetworkEnvBase):
+        TRAFFIC_POD_IMAGE = "cached"
+
+    env = Environment()
+    env.hosts = ["client", "worker"]
+    env.kubernetes_nodes = ["worker"]
+    env.runtime = Mock()
+    env.runtime.exec.return_value = "up"
+    env.get_info = Mock(return_value="test")
+    business = BusinessWorkload((WorkloadProcess("client", "browser", "browser"),))
+    env.business_workload = Mock(side_effect=[business])
+    profile = TrafficProfile(pattern="uniform")
+    pods = Mock(side_effect=RuntimeError("pod failure") if fail_pods else None)
+    monkeypatch.setattr("nika.net_env.utils.k8s_traffic_pods.start_pod_programs", pods)
+    monkeypatch.setattr(
+        "nika.traffic.profiles.discover_endpoints",
+        lambda *a, **kw: [
+            Endpoint("client", "10.0.0.1"),
+            Endpoint("worker", "10.0.0.2"),
+        ],
+    )
+    session = Mock(session_dir=str(tmp_path), scenario_params={})
+    monkeypatch.setattr(
+        runtime, "Session", lambda: Mock(load_running_session=lambda **kw: session)
+    )
+    monkeypatch.setattr("nika.remote.config.is_remote_enabled", lambda: False)
+    monkeypatch.setattr(
+        "nika.failures.context.init_failure", lambda *_: (env, env.runtime)
+    )
+    plan = Schedule(events=[{"traffic": "business"}, {"traffic": "background"}])
+    scheduler = runtime.SessionScheduler(
+        "workloads", plan, traffic=profile.case_value()
+    )
+    try:
+        scheduler.prepare()
+        assert not env.runtime.exec.called and not pods.called
+        scheduler.start()
+        if fail_pods:
+            with pytest.raises(runtime.ScheduleError, match="pod failure"):
+                scheduler.wait_agent_start()
+        else:
+            scheduler.wait_agent_start()
+    finally:
+        scheduler.close()
+    scheduler.close()
+    assert pods.call_count == 1
+    assert {p.node for p in pods.call_args.args[2]} == {"worker"}
+    commands = [call.args[1] for call in env.runtime.exec.call_args_list]
+    assert sum("kubectl delete namespace backup" in cmd for cmd in commands) == 1
+    stops = [cmd for cmd in commands if "pkill" in cmd]
+    assert len(stops) == 1 and "backup-agent" in stops[0] and "browser" not in stops[0]
+    if not fail_pods:
+        records = [
+            json.loads(row)
+            for row in (tmp_path / "schedule-events.jsonl").read_text().splitlines()
+        ]
+        applied = {
+            row["event_index"]: row for row in records if row["status"] == "applied"
+        }
+        assert applied[0]["process_count"] == 1
+        assert applied[1]["traffic_effective"] == profile.case_value()
+
+
 def test_incomplete_or_failed_timeline_cannot_score_a_submission(tmp_path):
     (tmp_path / "submission.json").write_text("{}")
     assert has_valid_submission(tmp_path)
@@ -297,7 +380,7 @@ def test_incomplete_or_failed_timeline_cannot_score_a_submission(tmp_path):
 def test_early_report_continues_observation_before_freezing(
     monkeypatch, finish_during_diagnosis
 ):
-    from nika.agents.registry import run_pipeline
+    from nika.agents.registry import run_agent
 
     ready = threading.Event()
     state = SimpleNamespace(complete=ready, revision=0)
@@ -311,7 +394,7 @@ def test_early_report_continues_observation_before_freezing(
     state.wait_for_progress = progress
     host_session_id = "unit-trial"
     monkeypatch.setattr(
-        "nika.workflows.schedule.scheduler_for", {host_session_id: state}.get
+        "nika.execution.schedule.scheduler_for", {host_session_id: state}.get
     )
     frozen = []
     monkeypatch.setattr(
@@ -332,10 +415,11 @@ def test_early_report_continues_observation_before_freezing(
     agent = SimpleNamespace(
         session_id="unit-session", run_diagnosis=diagnose, run_submission=submit
     )
-    asyncio.run(
-        run_pipeline(agent, "Inspect this network", host_session_id=host_session_id)
+    run_agent(
+        agent, "Inspect this network", timeout_sec=10, host_session_id=host_session_id
     )
     assert len(prompts) == 2
+    assert prompts[1].startswith("Inspect this network")
     assert "report 1" in prompts[1]
     assert frozen == [(agent.session_id, "report 2")]
 
@@ -345,7 +429,7 @@ def test_materialized_schedule_preserves_identity_and_per_event_truth(tmp_path):
 
     raw = task()
     materialized = materialize_case(raw)
-    assert "problem" not in materialized and "inject" not in materialized
+    assert "failure" not in materialized and "inject" not in materialized
     assert len(materialized["root_causes"]) == 2
     assert all(event["root_causes"] for event in materialized["schedule"]["events"])
     path = tmp_path / "release.yaml"
@@ -357,9 +441,9 @@ def test_materialized_schedule_preserves_identity_and_per_event_truth(tmp_path):
 
 
 @pytest.mark.parametrize("finish_during_diagnosis", [False, True])
-@pytest.mark.parametrize("exhaust_final_budget", [False, True])
+@pytest.mark.parametrize("budget_stop", [None, 1, 2])
 def test_sandbox_keeps_diagnosis_phase_and_budget_during_continuation(
-    monkeypatch, tmp_path, finish_during_diagnosis, exhaust_final_budget
+    monkeypatch, tmp_path, finish_during_diagnosis, budget_stop
 ):
     from agent.runtime.contract import REPORT_FILENAME, TASK_FILENAME
     from nika.agents.sandbox.manager import SandboxManager, SandboxSession
@@ -374,7 +458,7 @@ def test_sandbox_keeps_diagnosis_phase_and_budget_during_continuation(
         ready.set()
 
     state.wait_for_progress = progress
-    monkeypatch.setattr("nika.workflows.schedule.scheduler_for", lambda _: state)
+    monkeypatch.setattr("nika.execution.schedule.scheduler_for", {"unit": state}.get)
     frozen = []
     monkeypatch.setattr(
         "nika.agents.mcp_config.begin_submission_mcp_phase",
@@ -399,35 +483,60 @@ def test_sandbox_keeps_diagnosis_phase_and_budget_during_continuation(
         (tmp_path / REPORT_FILENAME).write_text(
             json.dumps({"report": f"report {len(phases)}"})
         )
-        return exhaust_final_budget and len(phases) == 2
+        return len(phases) == budget_stop
 
     manager._run_step = run_step
-    manager._budget_report = lambda *args, **kwargs: "budget report"
-    manager._map_report_on_host = lambda *args, **kwargs: None
+    mapper = SimpleNamespace(run=AsyncMock())
     phase_changes = []
-    calls = SimpleNamespace(set_phase=phase_changes.append)
+    calls = SimpleNamespace(
+        set_phase=phase_changes.append,
+        max_requests=2,
+        last_text=lambda phase: " budget report ",
+    )
     sandbox = SandboxSession(
         "unit-sandbox", tmp_path, 0, agent_session_id="opaque", call_log=calls
     )
-    manager._run_in_sandbox(
+    run = dict(
         sandbox_session=sandbox,
         stream_output=False,
         timeout_sec=10,
         session=SimpleNamespace(
             session_id="unit",
             session_dir=str(tmp_path),
-            task_description="Inspect the network",
+            task_description="Original session description",
+            scenario_name="dc_clos",
         ),
-        report_mapper=object(),
+        report_mapper=mapper,
     )
+    if budget_stop == 1:
+        with pytest.raises(RuntimeError, match="budget exhausted before observation"):
+            manager._run_in_sandbox(**run)
+        assert phases == ["diagnosis"]
+        assert not frozen and not phase_changes
+        mapper.run.assert_not_awaited()
+        return
+
+    manager._run_in_sandbox(**run)
     assert phases == ["diagnosis", "diagnosis"]
+    assert prompts[0] == "Inspect the network"
+    assert prompts[1].startswith("Original session description")
     assert "report 1" in prompts[1]
     assert phase_changes == ["submission"]
-    assert frozen == ["budget report" if exhaust_final_budget else "report 2"]
+    expected = "budget report" if budget_stop == 2 else "report 2"
+    assert json.loads((tmp_path / REPORT_FILENAME).read_text()) == {"report": expected}
+    assert frozen == [expected]
+    mapper.run.assert_awaited_once_with(
+        expected,
+        {},
+        session_id="opaque",
+        scenario_name="dc_clos",
+        trace_dir=str(tmp_path),
+        stream_output=False,
+    )
 
 
 def test_cancel_before_start_records_no_elapsed_time(tmp_path, monkeypatch):
-    from nika.workflows import schedule as runtime
+    from nika.execution import schedule as runtime
 
     session = SimpleNamespace(session_dir=str(tmp_path))
     monkeypatch.setattr(
@@ -436,7 +545,7 @@ def test_cancel_before_start_records_no_elapsed_time(tmp_path, monkeypatch):
         lambda: SimpleNamespace(load_running_session=lambda **kw: session),
     )
     scheduler = runtime.SessionScheduler(
-        "cancel-before-start", Schedule(events=[{"problem": "link_down", "at": 10}])
+        "cancel-before-start", Schedule(events=[{"failure": "link_down", "at": 10}])
     )
     scheduler.close()
     rows = [
@@ -453,7 +562,7 @@ def test_cancel_before_start_records_no_elapsed_time(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("repeat", [None, {"every": 10, "count": 2}])
 def test_schedule_rejects_faults_that_finish_before_agent_dispatch(repeat):
-    event = {"problem": "link_down", "at": 0, "duration": 5}
+    event = {"failure": "link_down", "at": 0, "duration": 5}
     if repeat:
         event["repeat"] = repeat
     with pytest.raises(ValueError, match="observable"):
@@ -465,11 +574,11 @@ def test_schedule_rejects_faults_that_finish_before_agent_dispatch(repeat):
 def test_scheduled_fault_freezes_healthy_latency_before_mutation(
     tmp_path, monkeypatch, timed
 ):
-    from nika.problems.rca import ProblemGroundTruth, RootCause, interface_resource
+    from nika.execution import schedule as runtime
+    from nika.execution.fault_inject import PreparedFailure
+    from nika.failures.rca import FailureGroundTruth, RootCause, interface_resource
     from nika.service.lab import host_api
     from nika.service.pingmesh import baseline
-    from nika.workflows import schedule as runtime
-    from nika.workflows.failure.inject import PreparedFailure
 
     now = [100.0]
     mutated = [False]
@@ -496,11 +605,14 @@ def test_scheduled_fault_freezes_healthy_latency_before_mutation(
         "backend": "kathara",
         "scenario_params": {"telemetry": ["pingmesh"]},
     }
+    injection = {}
     session = SimpleNamespace(
         **meta,
         store=SimpleNamespace(
             get_session=lambda _: meta,
-            update_failure_injection=lambda *args: None,
+            update_failure_injection=lambda sid, index, values: injection.update(
+                values
+            ),
         ),
     )
     monkeypatch.setattr(
@@ -512,15 +624,15 @@ def test_scheduled_fault_freezes_healthy_latency_before_mutation(
     row = {
         "scenario": "dc_clos",
         "topo_size": "s",
-        "problem": "link_down",
+        "failure": "link_down",
         "inject": inject_params,
     }
     if timed:
-        row.pop("problem")
+        row.pop("failure")
         row.pop("inject")
         row["schedule"] = {
             "agent_start": 0,
-            "events": [{"problem": "link_down", "at": 0.01, "inject": inject_params}],
+            "events": [{"failure": "link_down", "at": 0.01, "inject": inject_params}],
         }
     scheduler = runtime.SessionScheduler(
         "latency-contract", schedule_for_task(normalize_benchmark_row(row))
@@ -534,16 +646,18 @@ def test_scheduled_fault_freezes_healthy_latency_before_mutation(
             ("a", "b"): 0.02,
             ("b", "a"): None,
         }
+        failure.faulty_intf = "eth0"
         mutated[0] = True
         now[0] = 1000.0
 
-    truth = ProblemGroundTruth(
+    truth = FailureGroundTruth(
         is_anomaly=True,
         root_causes=[
             RootCause(resource=interface_resource("a", "eth0"), fault_type="link_down")
         ],
     )
-    problem = SimpleNamespace(
+    failure = SimpleNamespace(
+        RECORDED_ATTRS=("faulty_intf",),
         inject_fault=inject,
         verify_fault=lambda: {"verified": True},
         get_ground_truth=lambda: truth,
@@ -552,7 +666,7 @@ def test_scheduled_fault_freezes_healthy_latency_before_mutation(
         net_env=env,
     )
     scheduler.net_env = env
-    scheduler._prepared = {(0, 0): PreparedFailure(problem, None)}
+    scheduler._prepared = {(0, 0): PreparedFailure(failure, None)}
     scheduler._failure_ids = {(0, 0): 0}
     monkeypatch.setattr(scheduler, "_write_truth", lambda: None)
     scheduler.start()
@@ -560,6 +674,7 @@ def test_scheduled_fault_freezes_healthy_latency_before_mutation(
         assert scheduler.complete.wait(5), scheduler.status()
         scheduler.raise_if_failed()
         assert mutated[0]
+        assert injection["injection_params"]["faulty_intf"] == "eth0"
         saved = (tmp_path / baseline.BASELINE_FILE).read_bytes()
         assert baseline.capture_latency_baseline(None, str(tmp_path), None) == {
             ("a", "b"): 0.02,
@@ -568,3 +683,162 @@ def test_scheduled_fault_freezes_healthy_latency_before_mutation(
         assert (tmp_path / baseline.BASELINE_FILE).read_bytes() == saved
     finally:
         scheduler.close()
+
+
+def test_schedule_close_recovers_and_deregisters_despite_journal_oserror(
+    tmp_path, monkeypatch
+):
+    """P0.10: journal OSError during cancellation/close never skips recovery or leaks runner."""
+    from nika.execution import schedule as runtime
+
+    session = SimpleNamespace(session_dir=str(tmp_path))
+    monkeypatch.setattr(
+        runtime,
+        "Session",
+        lambda: SimpleNamespace(load_running_session=lambda **kw: session),
+    )
+    sid = "journal-oserror-session"
+    plan = Schedule(events=[{"failure": "link_down", "at": 10}])
+    scheduler = runtime.SessionScheduler(sid, plan)
+    runtime.claim_runner(sid, scheduler)
+
+    recovered: list[tuple[int, int]] = []
+    burst = Mock()
+    scheduler._active[(0, 0)] = None
+    scheduler._bursts[(1, 0)] = burst
+
+    def fake_stop(key):
+        recovered.append(key)
+        scheduler._active.pop(key)
+        return {"verified": True}
+
+    monkeypatch.setattr(scheduler, "_stop", fake_stop)
+    monkeypatch.setattr(scheduler, "_record", Mock(side_effect=OSError("disk full")))
+
+    try:
+        with pytest.raises(runtime.ScheduleError, match="disk full"):
+            scheduler.close()
+        assert recovered == [(0, 0)]
+        assert not scheduler._active
+        burst.stop.assert_called_once()
+        assert sid not in runtime._RUNNERS
+        assert scheduler._closed is True
+    finally:
+        runtime.release_runner(sid, scheduler)
+
+
+def test_schedule_failed_recovery_retains_retryable_state_and_deregisters(
+    tmp_path, monkeypatch
+):
+    """P0.10: failed recovery deregisters runner yet keeps close() retryable."""
+    from nika.execution import schedule as runtime
+
+    session = SimpleNamespace(session_dir=str(tmp_path))
+    monkeypatch.setattr(
+        runtime,
+        "Session",
+        lambda: SimpleNamespace(load_running_session=lambda **kw: session),
+    )
+    sid = "retry-recovery-session"
+    scheduler = runtime.SessionScheduler(sid, Schedule())
+    monkeypatch.setattr(scheduler, "_record", lambda *a, **kw: None)
+    runtime.claim_runner(sid, scheduler)
+    scheduler._active[(0, 0)] = None
+    scheduler._error = runtime.ScheduleError("injection failed")
+
+    attempts = [0]
+
+    def flaky_stop(key):
+        attempts[0] += 1
+        if attempts[0] == 1:
+            raise RuntimeError("transient recover failure")
+        scheduler._active.pop(key)
+        return {"verified": True}
+
+    monkeypatch.setattr(scheduler, "_stop", flaky_stop)
+    try:
+        # The cleanup error keeps the reason the schedule failed first.
+        with pytest.raises(
+            runtime.ScheduleError, match="transient recover failure.*injection failed"
+        ):
+            scheduler.close()
+        # Runner is deregistered even on failure, while unrecovered state stays retryable.
+        assert sid not in runtime._RUNNERS
+        assert (0, 0) in scheduler._active
+        assert scheduler._closed is False
+
+        # Explicit retry recovers the remaining active mutation.
+        scheduler.close()
+        assert not scheduler._active
+        assert scheduler._closed is True
+        assert attempts[0] == 2
+    finally:
+        runtime.release_runner(sid, scheduler)
+
+
+def test_start_on_cancelled_scheduler_raises_without_registering(tmp_path, monkeypatch):
+    """P0.10: start() validates state before registering in _RUNNERS."""
+    from nika.execution import schedule as runtime
+
+    session = SimpleNamespace(session_dir=str(tmp_path))
+    monkeypatch.setattr(
+        runtime,
+        "Session",
+        lambda: SimpleNamespace(load_running_session=lambda **kw: session),
+    )
+    sid = "cancelled-start-session"
+    scheduler = runtime.SessionScheduler(sid, Schedule())
+    scheduler.cancelled.set()
+    try:
+        with pytest.raises(ValueError, match="already started or closed"):
+            scheduler.start()
+        assert sid not in runtime._RUNNERS
+    finally:
+        runtime.release_runner(sid, scheduler)
+
+
+def test_failed_recovery_journal_continues_reverse_order(tmp_path, monkeypatch):
+    from nika.execution import schedule as runtime
+
+    store = Mock()
+    store.update_failure_injection.side_effect = [OSError("disk"), None]
+    session = SimpleNamespace(session_dir=str(tmp_path), store=store)
+    monkeypatch.setattr(
+        runtime.Session, "load_running_session", lambda *a, **kw: session
+    )
+    scheduler = runtime.SessionScheduler("journal", Schedule())
+    order = []
+    for key in ((0, 0), (1, 0)):
+        scheduler._active[key] = None
+        scheduler._failure_ids[key] = key[0]
+        scheduler._prepared[key] = Mock(recover=lambda key=key: order.append(key))
+    monkeypatch.setattr(scheduler, "_record", Mock())
+    with pytest.raises(runtime.ScheduleError, match="disk"):
+        scheduler.close()
+    assert order == [(1, 0), (0, 0)] and not scheduler._active
+    scheduler._error = None
+    scheduler.cancelled.clear()
+    scheduler._record.side_effect = OSError("diagnostic")
+    with pytest.raises(OSError):
+        scheduler._fail(RuntimeError())
+    assert scheduler.cancelled.is_set()
+
+
+def test_strict_scheduler_factory_checks_before_construction(monkeypatch):
+    from nika.execution import schedule_owner as owners
+
+    factory = Mock()
+    monkeypatch.setattr(owners, "_SESSION_ID_RESOLVER", lambda _: "real")
+    runner = owners.register_runner("real", factory)
+    try:
+        with pytest.raises(ValueError):
+            owners.register_runner("real", factory)
+        assert (
+            owners.exact_runner("opaque") is None
+            and owners.scheduler_for("opaque") is runner
+        )
+        owners.release_runner("real", Mock())
+        assert owners.exact_runner("real") is runner
+        factory.assert_called_once()
+    finally:
+        owners.release_runner("real", runner)

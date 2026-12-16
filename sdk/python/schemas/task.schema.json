@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "LlmClientSettings": {
+      "description": "Timeout, retries, streaming and sampling of the agent's model client.",
+      "properties": {
+        "timeout_sec": {
+          "default": 480.0,
+          "title": "Timeout Sec",
+          "type": "number"
+        },
+        "max_retries": {
+          "default": 2,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "stream": {
+          "default": true,
+          "title": "Stream",
+          "type": "boolean"
+        },
+        "temperature": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Temperature"
+        },
+        "top_p": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Top P"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        }
+      },
+      "title": "LlmClientSettings",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "McpServer": {
+      "description": "An HTTP client entry in task.json.",
+      "properties": {
+        "transport": {
+          "const": "http",
+          "title": "Transport",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Headers",
+          "type": "object"
+        }
+      },
+      "required": [
+        "transport",
+        "url",
+        "headers"
+      ],
+      "title": "McpServer",
+      "type": "object"
+    }
+  },
+  "description": "Everything an agent needs to run one phase.\n\n``mcp_servers`` maps each MCP server of the session to its HTTP client\nentry (``transport``, ``url``, ``headers``); the gateway, not this list,\ndecides which servers a phase may call.",
+  "properties": {
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "agent_class": {
+      "title": "Agent Class",
+      "type": "string"
+    },
+    "task_description": {
+      "title": "Task Description",
+      "type": "string"
+    },
+    "mcp_servers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/McpServer"
+      },
+      "title": "Mcp Servers",
+      "type": "object"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Model"
+    },
+    "llm_provider": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Llm Provider"
+    },
+    "max_steps": {
+      "default": 20,
+      "title": "Max Steps",
+      "type": "integer"
+    },
+    "reasoning_effort": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reasoning Effort"
+    },
+    "max_tokens": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Max Tokens"
+    },
+    "stream_output": {
+      "default": true,
+      "title": "Stream Output",
+      "type": "boolean"
+    },
+    "scenario_name": {
+      "default": "",
+      "title": "Scenario Name",
+      "type": "string"
+    },
+    "llm": {
+      "$ref": "#/$defs/LlmClientSettings"
+    },
+    "mcp_read_timeout_sec": {
+      "default": 120.0,
+      "title": "Mcp Read Timeout Sec",
+      "type": "number"
+    },
+    "enable_skills": {
+      "default": false,
+      "title": "Enable Skills",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "session_id",
+    "agent_class",
+    "task_description",
+    "mcp_servers"
+  ],
+  "title": "Task",
+  "type": "object"
+}

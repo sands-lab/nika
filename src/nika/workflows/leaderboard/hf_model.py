@@ -19,16 +19,12 @@ class HfModelError(ValueError):
 
 
 def _model_info(repo: str, revision: str | None) -> Any:
-    try:
-        from huggingface_hub import HfApi
-        from huggingface_hub.errors import (
-            RepositoryNotFoundError,
-            RevisionNotFoundError,
-        )
-    except ImportError as exc:  # pragma: no cover - installed by uv sync
-        raise HfModelError(
-            "huggingface_hub is required (install via `uv sync`)."
-        ) from exc
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import (
+        RepositoryNotFoundError,
+        RevisionNotFoundError,
+    )
+
     try:
         return HfApi().model_info(repo, revision=revision)
     except RevisionNotFoundError as exc:
@@ -80,7 +76,7 @@ def resolve_hf_model(
     repo = (hf_model or str(extra.get("hf_repo") or "")).strip()
     detected = not repo
     if detected:
-        # Vendor APIs need no repo; runs without a recorded provider predate it.
+        # Only a custom endpoint needs model repository detection.
         if provider != "custom":
             return {}
         if not HF_REPO_RE.match(model):

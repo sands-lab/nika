@@ -26,15 +26,34 @@ SESSION_SERVERS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _no_model_metadata_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep CLI worker tests from probing live proxy metadata endpoints."""
+    for target in (
+        "agent.cli.dsh.dsh_worker.model_context_window",
+        "agent.cli.opencode.opencode_worker.model_context_window",
+    ):
+        monkeypatch.setattr(target, lambda *args: None)
+
+
 @pytest.fixture
 def isolate_sbx_locks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests with a simulated sbx daemon off the host's sandbox locks."""
-    from nika.agents.sandbox.locks import host_file_lock
+    from nika.utils.locks import host_file_lock
 
     monkeypatch.setattr(
         "nika.agents.sandbox.sbx.client.host_file_lock",
         lambda path: host_file_lock(tmp_path / path.name),
     )
+
+
+@pytest.fixture(scope="session")
+def require_sbx() -> None:
+    """Probe the host login only when a real Docker Sandboxes test runs."""
+    from tests.agent.sandbox_support import sandbox_runtime_available
+
+    if not sandbox_runtime_available():
+        pytest.skip("Docker Sandboxes runtime not available")
 
 
 @pytest.fixture
@@ -75,3 +94,16 @@ def _clear_timeout_cache() -> None:
     from agent.utils import mcp_client
 
     mcp_client._mcp_read_timeout.cache_clear()
+
+
+@pytest.fixture(
+    params=[
+        ("diagnosis", "kathara_base_mcp_server"),
+        ("submission", "task_mcp_server"),
+    ],
+    ids=["diagnosis", "submission"],
+)
+def phase_server(request, agent_task):
+    """The task supplies both servers. Each phase may expose only one."""
+    agent_task()
+    return request.param

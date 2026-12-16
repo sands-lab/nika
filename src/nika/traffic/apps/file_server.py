@@ -49,7 +49,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.connection.setsockopt(socket.SOL_SOCKET, SO_MAX_PACING_RATE, rate)
         super().do_GET()
 
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: object) -> None:
         return
 
 

@@ -115,7 +115,7 @@ def test_ensure_cached_skips_network_when_valid_archive_exists(tmp_path: Path) -
 
 @pytest.mark.unit
 @pytest.mark.parametrize("replacement_valid", [False, True])
-def test_cache_upgrade_preserves_legacy_until_replacement_validates(
+def test_cache_only_manages_its_content_addressed_target(
     tmp_path: Path, replacement_valid: bool
 ) -> None:
     image, saved = _image_tar(tmp_path)
@@ -137,7 +137,7 @@ def test_cache_upgrade_preserves_legacy_until_replacement_validates(
         else:
             with pytest.raises(RuntimeError, match="denied"):
                 cache.ensure_workload_cache("k8s_lab")
-    assert legacy.exists() is not replacement_valid
+    assert legacy.read_bytes() == b"legacy archive"
     assert unrelated.read_bytes() == b"unrelated archive"
 
 
@@ -248,7 +248,7 @@ def test_preload_raises_without_cached_tars() -> None:
     net_env.name = "llmd_lab__test"
     net_env.kubernetes_nodes = ["controller", "worker1"]
     runtime = MagicMock()
-    net_env._build_runtime.return_value = runtime
+    net_env.get_runtime.return_value = runtime
 
     with (
         patch.object(cache, "cache_scenario"),
@@ -351,7 +351,7 @@ def test_skopeo_mounts_docker_daemon_mirrors_when_configured(
     client.containers.create.return_value = container
 
     with (
-        patch.object(cache, "_get_client", return_value=client),
+        patch.object(cache, "docker_client", return_value=client),
         patch.object(cache, "_registry_auth", return_value={}),
     ):
         out = cache._skopeo(
@@ -379,7 +379,7 @@ def test_preload_reports_each_finished_node_before_the_signal() -> None:
     net_env = MagicMock()
     net_env.LAB_NAME = "k8s_lab"
     net_env.kubernetes_nodes = ["controller", "worker1", "worker2"]
-    runtime = net_env._build_runtime.return_value
+    runtime = net_env.get_runtime.return_value
     runtime.exec.return_value = ""
     runtime.get_container.return_value.status = "running"
     tars = [cache.cache_tar_path(cache.workload_images_for_scenario("k8s_lab")[0])]
@@ -412,7 +412,7 @@ def test_preload_records_stopped_node_before_failure_cleanup() -> None:
     net_env.LAB_NAME = "k8s_lab"
     net_env.name = "k8s_lab__test"
     net_env.kubernetes_nodes = ["controller", "worker3"]
-    runtime = net_env._build_runtime.return_value
+    runtime = net_env.get_runtime.return_value
     container = runtime.get_container.return_value
     container.id = "worker3-container-id"
     container.attrs = {

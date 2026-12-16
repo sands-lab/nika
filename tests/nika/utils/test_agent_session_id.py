@@ -20,14 +20,10 @@ def test_make_agent_session_id_is_opaque_tagged() -> None:
     assert "__" not in sid
 
 
-def test_resolve_falls_back_to_session_id_when_missing() -> None:
-    assert (
-        resolve_agent_session_id(
-            {"session_id": "campus_lan__dhcp_missing_subnet__t01"},
-            allow_internal=True,
-        )
-        == "campus_lan__dhcp_missing_subnet__t01"
-    )
+@pytest.mark.parametrize("opaque", [None, " ", "host"])
+def test_resolve_rejects_missing_or_shared_identity(opaque) -> None:
+    with pytest.raises(ValueError, match="distinct agent_session_id"):
+        resolve_agent_session_id({"session_id": "host", "agent_session_id": opaque})
 
 
 def test_resolve_prefers_agent_session_id() -> None:

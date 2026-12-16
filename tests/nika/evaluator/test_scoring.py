@@ -4,17 +4,17 @@ import json
 
 import pytest
 
-from nika.audit.regrade import regrade_trial
+from nika.audit.regrade import regrade_trials
 from nika.audit.trace import load_trial
-from nika.evaluator.scoring import score_rca, score_rca_for_release, score_rca_v2
-from nika.problems.rca import (
+from nika.evaluator.scoring import GradingError, score_detection, score_rca
+from nika.execution.grading import generic_eval, grade_trial
+from nika.failures.rca import (
+    RootCause,
     healthy_ground_truth,
     interface_resource,
     link_resource,
     node_resource,
 )
-from nika.problems.rca import RootCause
-from nika.workflows.eval.session import generic_eval, grade_trial
 
 pytestmark = pytest.mark.unit
 
@@ -22,40 +22,21 @@ _LINK = "pc1:eth0--router1:eth0"
 _LINK_OTHER = "pc2:eth0--router2:eth0"
 
 
-@pytest.mark.parametrize(
-    ("release", "fault_type_f1"),
-    [
-        ("0.1.0", 1.0),
-        ("0.2.0", 1.0),
-        ("0.3.0", 0.6667),
-        ("0.3.1", 0.6667),
-        ("candidate", 0.6667),
-        (None, 0.6667),
-    ],
-)
-def test_trial_grade_and_audit_use_the_release_scorer(tmp_path, release, fault_type_f1):
+def test_trial_grade_and_audit_count_distinct_predictions(tmp_path):
     truth = RootCause(resource=node_resource("r1"), fault_type="link_down")
     extra = RootCause(resource=node_resource("r2"), fault_type="link_down")
-    metadata = {"benchmark_version": release} if release else {}
     for name, payload in (
         ("ground_truth", _gt(truth)),
         ("submission", {**_sub(truth, extra), "is_anomaly": True}),
-        ("run", metadata),
-        ("eval_metrics", {"fault_type_f1": fault_type_f1}),
     ):
         (tmp_path / f"{name}.json").write_text(json.dumps(payload))
 
-    scores = grade_trial(tmp_path, release=release)
+    scores = grade_trial(tmp_path)
     assert scores.status == "scored"
-    assert scores.metrics["fault_type_f1"] == fault_type_f1
+    assert scores.metrics["fault_type_f1"] == 0.6667
+    (tmp_path / "eval_metrics.json").write_text(json.dumps(scores.metrics))
     trial = load_trial(tmp_path)
-    assert regrade_trial(trial) == []
-    trial.ground_truth.update(metadata)
-    trial.run.clear()
-    assert regrade_trial(trial) == []
-    (tmp_path / "ground_truth.json").write_text(json.dumps(trial.ground_truth))
-    (tmp_path / "run.json").unlink()
-    assert grade_trial(tmp_path).metrics["fault_type_f1"] == fault_type_f1
+    assert regrade_trials([trial]) == {trial.trial_id: []}
 
 
 def _gt(*causes: RootCause) -> dict:
@@ -71,9 +52,9 @@ def _sub(*causes: RootCause) -> dict:
 
 
 class ScoringTest:
-    def test_v2_resource_id_submit(self) -> None:
+    def test_resource_id_submit(self) -> None:
         truth = RootCause(resource=link_resource(_LINK), fault_type="link_down")
-        scores = score_rca_v2(
+        scores = score_rca(
             {
                 "root_causes": [
                     {"resource_id": f"link/{_LINK}", "fault_type": "link_down"}
@@ -83,28 +64,28 @@ class ScoringTest:
         )
         assert scores["rca_f1"] == 1.0
         cause = RootCause(resource=link_resource(_LINK), fault_type="link_down")
-        scores = score_rca_v2(_sub(cause), _gt(cause))
+        scores = score_rca(_sub(cause), _gt(cause))
         assert scores["rca_f1"] == 1.0
 
-    def test_v2_extra_prediction(self) -> None:
+    def test_extra_prediction(self) -> None:
         truth = RootCause(resource=link_resource(_LINK), fault_type="link_down")
         extra = RootCause(resource=node_resource("r1"), fault_type="host_missing_ip")
-        scores = score_rca_v2(_sub(truth, extra), _gt(truth))
+        scores = score_rca(_sub(truth, extra), _gt(truth))
         assert scores["rca_recall"] == 1.0
         assert scores["rca_precision"] == 0.5
         assert scores["rca_f1"] == 0.6667
 
-    def test_v2_missing_prediction(self) -> None:
+    def test_missing_prediction(self) -> None:
         a = RootCause(resource=link_resource(_LINK), fault_type="link_down")
         b = RootCause(resource=node_resource("r1"), fault_type="host_missing_ip")
-        scores = score_rca_v2(_sub(a), _gt(a, b))
+        scores = score_rca(_sub(a), _gt(a, b))
         assert scores["rca_precision"] == 1.0
         assert scores["rca_recall"] == 0.5
 
     def test_resource_right_type_wrong(self) -> None:
         truth = RootCause(resource=link_resource(_LINK), fault_type="link_down")
         pred = RootCause(resource=link_resource(_LINK), fault_type="link_flap")
-        scores = score_rca_v2(_sub(pred), _gt(truth))
+        scores = score_rca(_sub(pred), _gt(truth))
         assert scores["rca_f1"] == 0.0
         assert scores["localization_f1"] == 1.0
         assert scores["fault_type_f1"] == 0.0
@@ -112,23 +93,29 @@ class ScoringTest:
     def test_type_right_resource_wrong(self) -> None:
         truth = RootCause(resource=link_resource(_LINK), fault_type="link_down")
         pred = RootCause(resource=link_resource(_LINK_OTHER), fault_type="link_down")
-        scores = score_rca_v2(_sub(pred), _gt(truth))
+        scores = score_rca(_sub(pred), _gt(truth))
         assert scores["rca_f1"] == 0.0
         assert scores["localization_f1"] == 0.0
         assert scores["fault_type_f1"] == 1.0
 
     def test_type_spraying_counts_distinct_resource_type_pairs(self) -> None:
-        truth = RootCause(resource=node_resource("r1"), fault_type="frr_service_down")
-        extra = RootCause(resource=node_resource("r2"), fault_type="frr_service_down")
-        third = RootCause(resource=node_resource("r3"), fault_type="frr_service_down")
+        truth = RootCause(
+            resource=node_resource("r1"), fault_type="routing_service_down"
+        )
+        extra = RootCause(
+            resource=node_resource("r2"), fault_type="routing_service_down"
+        )
+        third = RootCause(
+            resource=node_resource("r3"), fault_type="routing_service_down"
+        )
         scores = score_rca(_sub(truth, truth, extra, third), _gt(truth, truth))
         assert scores["fault_type_precision"] == 0.3333
         assert scores["fault_type_recall"] == 1.0
         assert scores["fault_type_f1"] == scores["rca_f1"] == 0.5
 
     def test_same_type_on_multiple_faulty_resources_needs_each_resource(self) -> None:
-        a = RootCause(resource=node_resource("r1"), fault_type="frr_service_down")
-        b = RootCause(resource=node_resource("r2"), fault_type="frr_service_down")
+        a = RootCause(resource=node_resource("r1"), fault_type="routing_service_down")
+        b = RootCause(resource=node_resource("r2"), fault_type="routing_service_down")
         scores = score_rca(_sub(a), _gt(a, b))
         assert scores["fault_type_precision"] == 1.0
         assert scores["fault_type_recall"] == 0.5
@@ -139,14 +126,11 @@ class ScoringTest:
         self, is_anomaly: bool, expected: float
     ) -> None:
         gt = healthy_ground_truth().model_dump(mode="json")
-        scores = score_rca_v2({"is_anomaly": is_anomaly, "root_causes": []}, gt)
+        scores = score_rca({"is_anomaly": is_anomaly, "root_causes": []}, gt)
         assert scores["rca_f1"] == expected
         assert scores["localization_f1"] == expected
         assert scores["fault_type_f1"] == expected
 
-    @pytest.mark.parametrize(
-        "score", [score_rca, score_rca_v2], ids=["distinct-pairs", "legacy"]
-    )
     @pytest.mark.parametrize(
         ("truth", "pred"),
         [
@@ -155,18 +139,15 @@ class ScoringTest:
         ],
         ids=["link-endpoint", "node-interface"],
     )
-    def test_interface_inside_gt_resource_matches(self, score, truth, pred) -> None:
+    def test_interface_inside_gt_resource_matches(self, truth, pred) -> None:
         gt_cause = RootCause(resource=truth, fault_type="link_down")
-        scores = score(
+        scores = score_rca(
             _sub(RootCause(resource=pred, fault_type="link_down")), _gt(gt_cause)
         )
         assert scores["rca_f1"] == 1.0
         assert scores["localization_f1"] == 1.0
 
-    @pytest.mark.parametrize(
-        "score", [score_rca, score_rca_v2], ids=["distinct-pairs", "legacy"]
-    )
-    def test_containment_is_one_to_one_and_directional(self, score) -> None:
+    def test_containment_is_one_to_one_and_directional(self) -> None:
         truth = RootCause(resource=link_resource(_LINK), fault_type="link_down")
         both_ends = _sub(
             RootCause(
@@ -176,7 +157,7 @@ class ScoringTest:
                 resource=interface_resource("router1", "eth0"), fault_type="link_down"
             ),
         )
-        scores = score(both_ends, _gt(truth))
+        scores = score_rca(both_ends, _gt(truth))
         assert scores["rca_precision"] == 0.5 and scores["rca_recall"] == 1.0
         # Not an endpoint of the link.
         off_link = _sub(
@@ -184,7 +165,7 @@ class ScoringTest:
                 resource=interface_resource("pc1", "eth1"), fault_type="link_down"
             )
         )
-        assert score(off_link, _gt(truth))["localization_f1"] == 0.0
+        assert score_rca(off_link, _gt(truth))["localization_f1"] == 0.0
         # A coarser prediction does not match a finer ground truth.
         iface_truth = RootCause(
             resource=interface_resource("router1", "eth0"), fault_type="link_down"
@@ -192,13 +173,13 @@ class ScoringTest:
         coarse = _sub(
             RootCause(resource=node_resource("router1"), fault_type="link_down")
         )
-        assert score(coarse, _gt(iface_truth))["localization_f1"] == 0.0
+        assert score_rca(coarse, _gt(iface_truth))["localization_f1"] == 0.0
 
-    def test_fault_type_requires_exact_id_even_for_registry_alias(self) -> None:
+    def test_fault_type_requires_exact_id(self) -> None:
         resource = node_resource("r1")
         truth = RootCause(resource=resource, fault_type="routing_service_down")
-        alias = RootCause(resource=resource, fault_type="frr_service_down")
-        scores = score_rca(_sub(alias), _gt(truth))
+        other = RootCause(resource=resource, fault_type="other_service_down")
+        scores = score_rca(_sub(other), _gt(truth))
         assert scores["rca_f1"] == scores["fault_type_f1"] == 0.0
         assert scores["localization_f1"] == 1.0
 
@@ -285,16 +266,16 @@ class ScoringTest:
                     for name in names
                 )
             )
-            scores = score_rca_v2(submitted, truth)
-            assert scores["rca_f1"] == 1.0
-            assert scores["localization_f1"] == 1.0
+            scores = score_rca(submitted, truth)
+            expected = 1.0 if len(names) == 1 else 0.6667
+            assert scores["rca_f1"] == scores["localization_f1"] == expected
         wrong = _sub(
             RootCause(
                 resource=node_resource("unrelated"),
                 fault_type="bgp_max_prefix_exceeded",
             )
         )
-        assert score_rca_v2(wrong, truth)["rca_f1"] == 0.0
+        assert score_rca(wrong, truth)["rca_f1"] == 0.0
 
     def test_distributed_location_overlaps_another_fault(self) -> None:
         max_prefix = "bgp_max_prefix_exceeded"
@@ -307,12 +288,12 @@ class ScoringTest:
             RootCause(resource=node_resource("a"), fault_type=max_prefix),
             RootCause(resource=node_resource("b"), fault_type="routing_service_down"),
         )
-        scores = score_rca_v2(submitted, truth)
+        scores = score_rca(submitted, truth)
         assert scores["rca_f1"] == scores["localization_f1"] == 1.0
         submitted["root_causes"][1]["resource"] = node_resource("a").model_dump()
-        assert score_rca_v2(submitted, truth)["rca_f1"] < 1.0
+        assert score_rca(submitted, truth)["rca_f1"] < 1.0
 
-    def test_published_releases_keep_packet_corruption_endpoints_apart(self) -> None:
+    def test_node_and_interface_are_distinct_predictions(self) -> None:
         node = node_resource("r1")
         fault = "device_forwarding_packet_corruption"
         truth = _gt(RootCause(resource=node, fault_type=fault))
@@ -320,13 +301,30 @@ class ScoringTest:
             RootCause(resource=interface_resource("r1", "eth5"), fault_type=fault),
             RootCause(resource=node, fault_type=fault),
         )
-        for release in ("0.1.0", "0.2.0"):
-            scores = score_rca_for_release(submitted, truth, release=release)
-            assert scores["rca_precision"] == scores["localization_precision"] == 0.5
+        scores = score_rca(submitted, truth)
+        assert scores["rca_precision"] == scores["localization_precision"] == 0.5
 
-    def test_legacy_flow_rule_loop_scores_the_published_label(self) -> None:
+    def test_flow_rule_loop_requires_published_endpoint(self) -> None:
         published = RootCause(resource=node_resource("a"), fault_type="flow_rule_loop")
         peer = RootCause(resource=node_resource("b"), fault_type="flow_rule_loop")
         truth = _gt(published)
-        assert score_rca_v2(_sub(published), truth)["rca_f1"] == 1.0
-        assert score_rca_v2(_sub(peer), truth)["rca_f1"] == 0.0
+        assert score_rca(_sub(published), truth)["rca_f1"] == 1.0
+        assert score_rca(_sub(peer), truth)["rca_f1"] == 0.0
+
+    @pytest.mark.parametrize("bad_value", ["false", "true", 0, 1, None])
+    def test_malformed_gt_is_anomaly_raises_grading_error(
+        self, tmp_path, bad_value
+    ) -> None:
+        bad_gt = {"is_anomaly": bad_value, "root_causes": []}
+        sub = {"is_anomaly": False, "root_causes": []}
+        with pytest.raises(GradingError, match="is_anomaly must be a boolean"):
+            score_detection(sub, bad_gt)
+        with pytest.raises(GradingError, match="is_anomaly must be a boolean"):
+            score_detection({}, bad_gt)
+        with pytest.raises(GradingError, match="is_anomaly must be a boolean"):
+            score_rca(sub, bad_gt)
+        (tmp_path / "ground_truth.json").write_text(json.dumps(bad_gt))
+        (tmp_path / "submission.json").write_text(json.dumps(sub))
+        scores = grade_trial(tmp_path)
+        assert scores.status == "grading_error"
+        assert scores.error and "is_anomaly must be a boolean" in scores.error

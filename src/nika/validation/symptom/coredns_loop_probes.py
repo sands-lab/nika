@@ -6,8 +6,8 @@ import shlex
 import time
 from typing import Any
 
-from nika.problems.base import build_verify_result
-from nika.problems.management_orchestration_plane.kubernetes import _SYSTEM_NAMESPACES
+from nika.failures.support.kubernetes.base import SYSTEM_NAMESPACES
+from nika.probes.results import build_verify_result
 from nika.service.lab.k8s_api import K8sCommandError
 
 
@@ -18,9 +18,9 @@ def _ready(obj):
     )
 
 
-def _sample(problem, params):
-    k8s = problem.runtime.lab_api
-    control = problem.control_node(params)
+def _sample(failure, params):
+    k8s = failure.runtime.lab_api
+    control = failure.control_node(params)
     nodes = k8s.kubectl_json(control, "get nodes").get("items", [])
     pods = k8s.kubectl_json(control, "get pods -A").get("items", [])
     dns = [
@@ -40,7 +40,7 @@ def _sample(problem, params):
     applications = [
         pod
         for pod in pods
-        if pod["metadata"]["namespace"] not in _SYSTEM_NAMESPACES
+        if pod["metadata"]["namespace"] not in SYSTEM_NAMESPACES
         and pod.get("status", {}).get("phase") != "Succeeded"
         and not pod["metadata"].get("deletionTimestamp")
     ]
@@ -108,9 +108,9 @@ def _controls_ok(sample):
     )
 
 
-def forward_loop_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def forward_loop_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     try:
-        sample = _sample(problem, params)
+        sample = _sample(failure, params)
     except K8sCommandError as exc:
         return False, {"error": str(exc)}
     return (
@@ -120,18 +120,18 @@ def forward_loop_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, An
         and sample["coredns_pods_ready"] == sample["coredns_pods"]
         and sample["monitoring_pods"] > 0
         and sample["monitoring_pods_ready"] == sample["monitoring_pods"]
-        and sample["dns_ok"]
+        and bool(sample["dns_ok"])
         and sample["last_success_age_sec"] < 60
     ), sample
 
 
-def forward_loop_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def forward_loop_broken(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     deadline = time.monotonic() + 240
     while True:
         try:
-            sample = _sample(problem, params)
-            k8s = problem.runtime.lab_api
-            control = problem.control_node(params)
+            sample = _sample(failure, params)
+            k8s = failure.runtime.lab_api
+            control = failure.control_node(params)
             dns_logs = k8s.kubectl(
                 control,
                 "logs -n kube-system -l k8s-app=kube-dns --previous --tail=10 --prefix",
@@ -160,13 +160,11 @@ def forward_loop_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any]
                 and sample["monitoring_pods_ready"] == 0
                 and not sample["dns_ok"]
                 and sample["last_success_age_sec"] >= 60
-                and sample["loop_detected"]
-                and sample["workload_dns_errors"]
+                and bool(sample["loop_detected"])
+                and bool(sample["workload_dns_errors"])
             )
         except K8sCommandError as exc:
             verified, sample = False, {"error": str(exc)}
         if verified or time.monotonic() >= deadline:
-            return verified, build_verify_result(
-                fault_type=problem.root_cause_name, verified=verified, details=sample
-            )
+            return verified, build_verify_result(failure, verified, sample)
         time.sleep(5)

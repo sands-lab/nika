@@ -9,7 +9,6 @@ from pydantic import Field, StrictInt, model_validator
 
 from nika.net_env.contract import ContractModel
 
-
 # Healthy business allow-list, including the dormant unauthorized-origin prefix.
 BUSINESS_PREFIXES = (
     "203.0.113.0/24",

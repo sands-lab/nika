@@ -60,3 +60,10 @@ def validate_backend_profile(backend: str, device_profile: IspDeviceProfile) -> 
             f"Unsupported isp pairing backend={backend!r} "
             f"device_profile={device_profile!r}; allowed: {allowed}."
         )
+
+
+def isp_stack_for_backend(backend: str) -> dict[str, str]:
+    """Return the default (backend, device_profile) pair for ``backend``."""
+    profile = default_device_profile(backend)
+    validate_backend_profile(backend, profile)
+    return {"backend": backend, "device_profile": profile}

@@ -73,7 +73,12 @@ def test_inspect_and_destroy_key_by_lab_name(
         lambda ends: removed.extend(ends) or list(ends),
     )
     assert runtime.inspect() == []
-    runtime.destroy()
+    with patch("nika.runtime.containerlab.runtime.docker_client") as client:
+        client.return_value.containers.list.return_value = []
+        runtime.destroy()
+        client.return_value.containers.list.assert_called_with(
+            all=True, filters={"label": "containerlab=demo"}
+        )
     assert calls[0][:3] == ("inspect", "--name", "demo")
     assert "-t" not in calls[0]
     assert calls[1][:3] == ("destroy", "--name", "demo")
@@ -98,10 +103,22 @@ def test_exists_counts_only_running_nodes(
     assert runtime.exists()
 
 
+@pytest.mark.parametrize(
+    "returncode,stopped,sudo",
+    [(0, False, False), (0, True, False), (1, True, False), (1, True, True)],
+)
 def test_destroy_runs_clab_when_netns_dir_is_unreadable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    returncode: int,
+    stopped: bool,
+    sudo: bool,
 ) -> None:
-    """A mode-0700 /var/run/netns must not stop the lab from being destroyed."""
+    """A mode-0700 /var/run/netns must not stop the lab from being destroyed.
+
+    Passwordless sudo confirms that unverified names are gone without waiting
+    for the directory to become readable.
+    """
     from types import SimpleNamespace
 
     runtime, _ = _runtime(tmp_path)
@@ -113,21 +130,32 @@ def test_destroy_runs_clab_when_netns_dir_is_unreadable(
         "_docker",
         property(lambda self: SimpleNamespace(containers=containers)),
     )
-    is_symlink = Path.is_symlink
+    lstat = Path.lstat
+    denied = True
 
-    def unreadable_netns(path: Path) -> bool:
+    def unreadable_netns(path: Path):
         if path.parent == Path("/var/run/netns"):
-            raise PermissionError(13, "Permission denied", str(path))
-        return is_symlink(path)
+            if denied:
+                raise PermissionError(13, "Permission denied", str(path))
+            raise FileNotFoundError(path)
+        return lstat(path)
 
-    monkeypatch.setattr(Path, "is_symlink", unreadable_netns)
+    monkeypatch.setattr(Path, "lstat", unreadable_netns)
+    monkeypatch.setattr(
+        "nika.runtime.containerlab.runtime._netns_names_as_root",
+        lambda: set() if sudo else None,
+    )
     calls: list[tuple[str, ...]] = []
 
     def fake_clab(*args: str) -> subprocess.CompletedProcess[str]:
         calls.append(args)
-        return subprocess.CompletedProcess(["clab", *args], 0, stdout="", stderr="")
+        if not stopped:
+            node.removed = True
+        return subprocess.CompletedProcess(
+            ["clab", *args], returncode, stdout="", stderr=""
+        )
 
-    monkeypatch.setattr(runtime, "_run_clab", fake_clab)
+    monkeypatch.setattr(ContainerlabRuntime, "_run_clab", staticmethod(fake_clab))
     monkeypatch.setattr(
         "nika.runtime.shared.host_tc.HostTcController.cleanup_lab",
         lambda lab: None,
@@ -140,6 +168,30 @@ def test_destroy_runs_clab_when_netns_dir_is_unreadable(
         "nika.runtime.containerlab.wires.remove_leftover_wire_ends",
         lambda ends: [],
     )
-    runtime.destroy()
-    assert calls[0][:3] == ("destroy", "--name", "demo")
+    if (returncode or stopped) and not sudo:
+        if returncode:
+            with pytest.raises(PermissionError, match="clab-demo-a"):
+                runtime.destroy()
+        else:
+            with (
+                patch(
+                    "nika.runtime.containerlab.wires.remove_leftover_wire_ends",
+                    side_effect=RuntimeError("Listing host links failed"),
+                ),
+                pytest.raises(RuntimeError, match="Listing host links failed"),
+            ):
+                runtime.destroy()
+        assert node.removed
+        runtime = ContainerlabRuntime(
+            lab_name="demo", topology_file=runtime.topology_file
+        )
+        assert runtime.has_leftover_resources()
+        with pytest.raises(PermissionError, match="clab-demo-a"):
+            runtime.destroy()
+        denied = False
+        runtime.destroy()
+    else:
+        runtime.destroy()
     assert not runtime.has_leftover_resources()
+    assert calls[0][:3] == ("destroy", "--name", "demo")
+    assert node.removed

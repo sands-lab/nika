@@ -29,26 +29,24 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from nika.net_env.verify import (
-    LabVerifyTimeoutError,
-    http_ok,
-    ping_ok,
-    verify_lab_with_retry,
-)
-from nika.problems.compat import is_published_legacy_release
-from nika.problems.rca.inventory import (
+from nika.execution.presence import recheck_artifact_with_retry
+from nika.failures.rca.inventory import (
     canonical_link_name,
     iter_link_termination_points,
     parse_endpoint,
 )
-from nika.problems.registry import get_problem_class
+from nika.failures.registry import get_failure_class
+from nika.incident import is_healthy_case
+from nika.net_env.verify import (
+    LabVerifyTimeoutError,
+    verify_lab_with_retry,
+)
+from nika.probes.network import http_ok, ping_ok
 from nika.runtime.shared.execution import collect_exec_failures
-from nika.validation.presence import recheck_artifact_with_retry
 from nika.validation.symptom.contracts import get_symptom_contract
 from nika.validation.symptom.custom import evaluate_custom_baseline
 from nika.validation.symptom.evaluate import evaluate_symptom
-from nika.validation.symptom.probe import _resolve_path, run_probe_snapshot
-from nika.workflows.benchmark.healthy import is_healthy_case
+from nika.validation.symptom.probe import resolve_probe_path, run_probe_snapshot
 from scripts.release_admission.confusable import neighbors
 from scripts.release_admission.environment import (
     CaseResult,
@@ -168,7 +166,7 @@ def _node(endpoint: str) -> str:
 
 
 def _independent_control_ip(
-    problem: Any, parsed: Any, runtime: Any, source: str, dst_ip: str
+    failure: Any, parsed: Any, runtime: Any, source: str, dst_ip: str
 ) -> tuple[str, str] | None:
     """Return a control ``(source, destination)`` that does not depend on the root cause.
 
@@ -180,17 +178,17 @@ def _independent_control_ip(
     by an endpoint on an unaffected device. ``None`` means no independent
     control exists.
     """
-    if getattr(problem, "net_env", None) is None:
+    if getattr(failure, "net_env", None) is None:
         return source, dst_ip
     try:
-        resources = problem.root_cause_resources(parsed)
+        resources = failure.root_cause_resources(parsed)
     except Exception:  # noqa: BLE001 - faults without resolvable resources
         resources = []
     kinds = [(str(getattr(r.kind, "value", r.kind)), r.node, r.name) for r in resources]
     dead_nodes = {n for kind, n, _ in kinds if kind == "node" and n}
     links = [
         [str(ep) for ep in tps]
-        for _key, tps in iter_link_termination_points(problem.net_env)
+        for _key, tps in iter_link_termination_points(failure.net_env)
     ]
     faulted = {f"{n}:{name}" for kind, n, name in kinds if kind == "interface"}
     faulted |= {ep for eps in links for ep in eps if _node(ep) in dead_nodes}
@@ -206,8 +204,8 @@ def _independent_control_ip(
         for ep in eps:
             link_count[_node(ep)] = link_count.get(_node(ep), 0) + 1
     endpoints = {n for n, count in link_count.items() if count == 1}
-    endpoints |= set(getattr(problem.net_env, "hosts", None) or [])
-    for members in (getattr(problem.net_env, "servers", None) or {}).values():
+    endpoints |= set(getattr(failure.net_env, "hosts", None) or [])
+    for members in (getattr(failure.net_env, "servers", None) or {}).values():
         endpoints |= set(members or [])
 
     behind = {ep for ep in faulted if _node(ep) in endpoints}
@@ -340,7 +338,7 @@ def _independent_control_ip(
         for ep in eps
         if _node(ep) in endpoints
     )
-    intent = getattr(problem.net_env, "probe_intent", lambda: None)()
+    intent = getattr(failure.net_env, "probe_intent", lambda: None)()
     isolated = intent.isolation_matcher() if intent else lambda _a, _b: False
     if source in behind_nodes or source in dead_nodes:
         # If both ends depend on a failed hub, two spokes may still route
@@ -455,10 +453,11 @@ def _note_sibling_control(
     parsed: Any,
     topo_size: str,
     payload: dict[str, Any],
-    problem: Any,
+    failure: Any,
 ) -> dict[str, Any]:
     """Record a declared control's outcome, including a failed observation."""
-    after = payload.get("after") if isinstance(payload.get("after"), dict) else {}
+    after_raw = payload.get("after")
+    after: dict[str, Any] = after_raw if isinstance(after_raw, dict) else {}
     details = payload.get("details")
     controls = (
         payload.get("control_ok"),
@@ -469,14 +468,16 @@ def _note_sibling_control(
         return {**payload, "control_ok": False}
     if any(value is True for value in controls):
         return {**payload, "control_ok": True}
-    path = _resolve_path(scenario, parsed, topo_size=topo_size, net_env=problem.net_env)
+    path = resolve_probe_path(
+        scenario, parsed, topo_size=topo_size, net_env=failure.net_env
+    )
     if path is None or not path.peer_host or path.peer_host == path.src_host:
         return {**payload, "control_unavailable": "scenario declares no peer host"}
     ok: bool | None = None
     source = path.peer_host
     dst_ip = path.dst_ip
     if dst_ip:
-        control = _independent_control_ip(problem, parsed, runtime, source, dst_ip)
+        control = _independent_control_ip(failure, parsed, runtime, source, dst_ip)
         if control is None:
             return {
                 **payload,
@@ -508,8 +509,10 @@ def _note_sibling_control(
 
 def _control_stage(fault: str, payload: dict[str, Any] | None) -> StageResult:
     body = payload if isinstance(payload, dict) else {}
-    after = body.get("after") if isinstance(body.get("after"), dict) else {}
-    details = body.get("details") if isinstance(body.get("details"), dict) else {}
+    after_raw = body.get("after")
+    after: dict[str, Any] = after_raw if isinstance(after_raw, dict) else {}
+    details_raw = body.get("details")
+    details: dict[str, Any] = details_raw if isinstance(details_raw, dict) else {}
     controls = (
         body.get("control_ok"),
         after.get("control_ok"),
@@ -569,7 +572,7 @@ def _lab_stage(name: str, net_env: Any) -> StageResult:
     return _from_observation(name, result, ok=ok)
 
 
-def _deployed_effect_stage(problem, directory):
+def _deployed_effect_stage(failure, directory):
     """Check the failure's declared intents against its deployed FRR configuration."""
     from nika.net_env.isp.identity import is_isp_scenario
     from nika.validation.effect import (
@@ -578,7 +581,7 @@ def _deployed_effect_stage(problem, directory):
     )
     from scripts.release_admission.static_gate import modeled_impact
 
-    env = problem.net_env
+    env = failure.net_env
     contract = env.get_validation_contract()
     if (
         contract is None
@@ -591,7 +594,7 @@ def _deployed_effect_stage(problem, directory):
             "not_applicable",
             "No deployed configuration snapshot adapter for this environment",
         )
-    effect = build_failure_effect_contract(problem, contract)
+    effect = build_failure_effect_contract(failure, contract)
     if not effect.supported:
         return _stage("deployed_effect", "not_applicable", effect.reason)
     failed = {change.intent for change in effect.expected_change}
@@ -599,7 +602,7 @@ def _deployed_effect_stage(problem, directory):
     scoped = contract.model_copy(
         update={"intents": tuple(i for i in contract.intents if i.id in scope)}
     )
-    report = _faulty_batfish_report(problem, scoped, directory)
+    report = _faulty_batfish_report(failure, scoped, directory)
     if (
         report is None
         or not report.sanity
@@ -680,8 +683,8 @@ def _sham_stage(observe: Callable[[], tuple[bool, dict[str, Any]]]) -> StageResu
     return _stage("sham_symptom", "pass", None, payload)
 
 
-def _custom_baseline_stage(fault: str, problem: Any, parsed: Any) -> StageResult:
-    own = evaluate_custom_baseline(fault, problem, parsed)
+def _custom_baseline_stage(fault: str, failure: Any, parsed: Any) -> StageResult:
+    own = evaluate_custom_baseline(fault, failure, parsed)
     if own is None:
         return _stage(
             "baseline_path",
@@ -754,21 +757,6 @@ def _leak_stage(measure: Callable[[], dict[str, Any]]) -> StageResult:
     return _timed("leak_scan", stage)
 
 
-def _recorded_mesh_clean(output: str) -> bool:
-    try:
-        rows = json.loads(output)
-    except ValueError:
-        return False
-    if isinstance(rows, dict):
-        rows = [rows]
-    return (
-        isinstance(rows, list)
-        and len(rows) == 1
-        and isinstance(rows[0], dict)
-        and rows[0].get("value") == 0
-    )
-
-
 def _run_oracle(
     session_id: str, planned: dict[str, dict[str, Any]] | None = None
 ) -> tuple[Path, dict[str, Any]]:
@@ -776,44 +764,14 @@ def _run_oracle(
     from nika.agents.oracle.agent import ORACLE_FILENAME, FaultVerdict, OracleAgent
     from nika.agents.oracle.plan import fault_plan
     from nika.benchmark_engine.protocol import GatewayRequest
-    from nika.problems.compat import is_published_legacy_release
-    from nika.problems.support.oracle import Check, OraclePlaybook, OracleStep
     from nika.runtime.factory import resolve_backend
 
     class AdmissionOracle(OracleAgent):
         """Run controls without changing injection records or the agent's tools."""
 
         def _faults(self):
-            release = getattr(self.session, "benchmark_version", None)
             if planned is None:
-                faults = super()._faults()
-                if is_published_legacy_release(release):
-                    return faults
-                for fault in faults:
-                    if is_healthy_case(fault.fault_type):
-                        # Current sessions expose recorded probes through Prometheus.
-                        fault.finding = "Recorded probes match the reachability policy."
-                        fault.playbook = OraclePlaybook(
-                            finding=fault.finding,
-                            anomaly=False,
-                            steps=[
-                                OracleStep(
-                                    "Check endpoint reachability and isolation.",
-                                    "prometheus_query",
-                                    {
-                                        "query": 'sum(min_over_time(probe_success{expected="reachable"}[1m]) < bool 1) + (sum(max_over_time(probe_success{expected="isolated"}[1m])) or vector(0))'
-                                    },
-                                    Check(
-                                        "no recorded reachability violations",
-                                        _recorded_mesh_clean,
-                                    ),
-                                    evidence=True,
-                                    attempts=2,
-                                    interval_sec=20,
-                                )
-                            ],
-                        )
-                return faults
+                return super()._faults()
             params = dict(self.session.scenario_params or {})
             params.setdefault("backend", resolve_backend(self.session))
             verdicts = []
@@ -823,7 +781,6 @@ def _run_oracle(
                     self.scenario_name,
                     params,
                     inject,
-                    release=release,
                 )
                 verdicts.append(
                     FaultVerdict(
@@ -954,8 +911,8 @@ def _confusable_plans(
     Each look-alike starts from its own target on this scenario and takes the
     task's inject fields it shares, so its playbook inspects the same place.
     """
-    from nika.problems.support.benchmark_targets import NoValidTargetError, role_nodes
-    from nika.problems.support.router_ops import (
+    from nika.failures.support.benchmark_targets import NoValidTargetError, role_nodes
+    from nika.failures.support.router_ops import (
         target_nodes,
         unsupported_native_targets,
     )
@@ -977,11 +934,9 @@ def _confusable_plans(
     for other in neighbors(fault):
         if other in shared:
             continue
-        cls = get_problem_class(
-            other, identity.scenario, scenario_params.get("release")
-        )
+        cls = get_failure_class(other)
         if cls is None:
-            skipped[other] = "Failure is not registered for this release."
+            skipped[other] = "Failure is not registered."
             continue
         if not cls.is_compatible(
             identity.scenario,
@@ -990,18 +945,23 @@ def _confusable_plans(
         ):
             skipped[other] = "Failure is not supported on this deployment."
             continue
+        str_isp_options: dict[str, str] | None = (
+            {k: str(v) for k, v in isp_options.items() if v is not None}
+            if isp_options
+            else None
+        )
         try:
             base = resolve_inject_params(
                 other,
                 identity.scenario,
                 topo_size,
-                isp_options=isp_options or None,
+                isp_options=str_isp_options,
                 net_env=net_env,
             )
         except NoValidTargetError as exc:
             skipped[other] = str(exc)
             continue
-        fields = cls.Params.model_fields
+        fields = cls.Params.model_fields if cls.Params is not None else {}
         aimed = {
             **base,
             **{key: value for key, value in identity.inject.items() if key in fields},
@@ -1033,7 +993,7 @@ def _confusable_plans(
             other,
             identity.scenario,
             topo_size,
-            isp_options=isp_options or None,
+            isp_options=str_isp_options,
             net_env=net_env,
         )
         # A control-plane object has no host_name to copy. Prefer a legal
@@ -1065,18 +1025,15 @@ def _confusable_plans(
                 skipped[other] = f"No native implementation for {unsupported}"
                 continue
             try:
-                if validate_target and not is_published_legacy_release(
-                    scenario_params.get("release")
-                ):
+                if validate_target:
                     validate_target(net_env, params)
                 validate_benchmark_case(
                     identity.scenario,
                     other,
                     params,
                     topo_size,
-                    isp_options=isp_options or None,
+                    isp_options=str_isp_options,
                     net_env=net_env,
-                    release=scenario_params.get("release"),
                 )
             except ValueError as exc:
                 skipped[other] = str(exc)
@@ -1088,7 +1045,7 @@ def _confusable_plans(
 
 
 def load_neighbor_environment(row):
-    from nika.problems.rca.inventory import load_offline_net_env
+    from nika.failures.rca.inventory import load_offline_net_env
     from scripts.release_admission.environment import deployment_options
 
     options = deployment_options(row)
@@ -1105,7 +1062,7 @@ def neighbor_rows(row, shared=()):
     env, options = load_neighbor_environment(row)
     plans, skipped = _confusable_plans(identity.fault, identity, options, env, shared)
     return [
-        {**row, "problem": fault, "inject": params} for fault, params in plans.items()
+        {**row, "failure": fault, "inject": params} for fault, params in plans.items()
     ], skipped
 
 
@@ -1118,15 +1075,15 @@ def cross_observation(session_id, source):
 
 
 def fallback_check(source, target):
+    from nika.execution.fault_inject import inject_prepared_failure, prepare_failure
     from nika.utils.session import Session
-    from nika.workflows.failure.inject import inject_prepared_failure, prepare_failure
 
     with deployed(target) as sid:
         session = Session().load_running_session(session_id=sid)
-        fault = target["problem"]
+        fault = target["failure"]
         params = target["inject"]
         prepared = prepare_failure(session, [fault], params)
-        provenance = capture_provenance(sid, prepared.problem.runtime)
+        provenance = capture_provenance(sid, prepared.failure.runtime)
         if (
             target.get("traffic")
             and _traffic_stage(session, target["traffic"]).status != "pass"
@@ -1134,7 +1091,7 @@ def fallback_check(source, target):
             return _stage(
                 "neighbor_oracle", "no_evidence", "Look-alike workload did not start"
             )
-        baseline = _lab_stage("baseline_lab", prepared.problem.net_env)
+        baseline = _lab_stage("baseline_lab", prepared.failure.net_env)
         if baseline.status != "pass":
             return _stage(
                 "neighbor_oracle",
@@ -1177,10 +1134,10 @@ def check_open_session(
     session_id: str, row: dict[str, Any], *, reverse=(), defer_neighbors=False
 ) -> CaseResult:
     """Check a case whose lab is already deployed. Does not close the session."""
+    from nika.execution.fault_inject import inject_prepared_failure, prepare_failure
     from nika.net_env.isp.identity import is_isp_scenario
     from nika.net_env.net_env_pool import get_net_env_instance
     from nika.utils.session import Session
-    from nika.workflows.failure.inject import inject_prepared_failure, prepare_failure
 
     identity = identity_from_row(row)
     fault = identity.fault
@@ -1195,7 +1152,7 @@ def check_open_session(
         kwargs.pop("topo_size", None)
         kwargs.pop("topo", None)
     net_env = get_net_env_instance(session.scenario_name, **kwargs)
-    provenance = capture_provenance(session_id, net_env._build_runtime())
+    provenance = capture_provenance(session_id, net_env.get_runtime())
     stages: list[StageResult] = []
 
     cross_checks = {}
@@ -1241,27 +1198,27 @@ def check_open_session(
         stages.append(_timed("final_lab", lambda: _lab_stage("final_lab", net_env)))
         return done()
 
-    cls = get_problem_class(fault)
+    cls = get_failure_class(fault)
     if cls is None or probe == "undeclared":
         stages.append(_stage("baseline_path", "unsupported", f"no symptom for {fault}"))
         return done()
 
     prepared = prepare_failure(session, [fault], identity.inject)
-    problem, parsed = prepared.problem, prepared.params
-    runtime = problem.runtime
+    failure, parsed = prepared.failure, prepared.params
+    runtime = failure.runtime
     size = identity.topo_size or "s"
     before: Any = None
 
     def baseline() -> StageResult:
         nonlocal before
         if probe == "custom":
-            return _custom_baseline_stage(fault, problem, parsed)
-        path = _resolve_path(
-            identity.scenario, parsed, topo_size=size, net_env=problem.net_env
+            return _custom_baseline_stage(fault, failure, parsed)
+        path = resolve_probe_path(
+            identity.scenario, parsed, topo_size=size, net_env=failure.net_env
         )
         if path is None:
             return _stage("baseline_path", "no_evidence", "no_probe_path")
-        before = run_probe_snapshot(runtime, probe, path, params=parsed)
+        before = run_probe_snapshot(runtime, probe, path, params=parsed)  # type: ignore[arg-type]
         return _baseline_path(probe, before)
 
     def observe() -> tuple[bool, dict[str, Any]]:
@@ -1272,7 +1229,7 @@ def check_open_session(
             scenario=identity.scenario,
             topo_size=size,
             before=before,
-            problem=problem,
+            instance=failure,
         )
         return ok, payload if isinstance(payload, dict) else {}
 
@@ -1314,7 +1271,7 @@ def check_open_session(
     stages.append(
         _timed(
             "deployed_effect",
-            lambda: _deployed_effect_stage(problem, Path(session.session_dir)),
+            lambda: _deployed_effect_stage(failure, Path(session.session_dir)),
         )
     )
     symptom_payload: dict[str, Any] = {}
@@ -1323,7 +1280,7 @@ def check_open_session(
         nonlocal symptom_payload
         ok, payload = observe()
         symptom_payload = _note_sibling_control(
-            runtime, identity.scenario, parsed, size, payload, problem
+            runtime, identity.scenario, parsed, size, payload, failure
         )
         return _from_observation("symptom", symptom_payload, ok=ok)
 
@@ -1357,7 +1314,7 @@ def check_open_session(
             _timed(
                 f"{label}_artifact",
                 lambda label=label: _artifact_stage(
-                    f"{label}_artifact", recheck_artifact_with_retry(problem, parsed)
+                    f"{label}_artifact", recheck_artifact_with_retry(failure, parsed)
                 ),
             )
         )
@@ -1373,10 +1330,10 @@ def check_open_session(
 @contextmanager
 def deployed(row):
     """Start the selected deployment and close the owned session on exit."""
+    from nika.execution.env_start import start_net_env
+    from nika.execution.session_close import close_session
     from nika.net_env.net_env_pool import scenario_requires_topo_size
     from nika.utils.session_id import resolve_session_tag
-    from nika.workflows.env.start import start_net_env
-    from nika.workflows.session.close import close_session
 
     scenario = str(row["scenario"])
     size = row.get("topo_size") or None
@@ -1399,7 +1356,6 @@ def deployed(row):
         scenario,
         size,
         session_tag=resolve_session_tag(context="test"),
-        release=row.get("_release"),
         **kwargs,
     )
     try:
@@ -1407,7 +1363,7 @@ def deployed(row):
             from nika.utils.session import Session
 
             session = Session().load_running_session(session_id=session_id)
-            session.update_session("benchmark_version", release)
+            session.update_session(benchmark_version=release)
         yield session_id
     finally:
         close_session(session_id, undeploy=True, status="finished")
@@ -1419,7 +1375,7 @@ def check_case(row, *, reverse=(), shared=()):
         case_result = check_open_session(
             sid, row, reverse=reverse, defer_neighbors=True
         )
-    if not is_healthy_case(row["problem"]):
+    if not is_healthy_case(row["failure"]):
         targets, skipped = neighbor_rows(row, shared)
         checks = {
             actual: _stage(
@@ -1430,7 +1386,9 @@ def check_case(row, *, reverse=(), shared=()):
         }
         for target in targets:
             key = identity_from_row(target).key()
-            checks[key] = _timed("neighbor_oracle", lambda: fallback_check(row, target))
+            checks[key] = _timed(
+                "neighbor_oracle", lambda target=target: fallback_check(row, target)
+            )
         case_result.stages.append(neighbor_stage(checks, skipped))
     if case_result.provenance is not None:
         case_result.provenance.completed_at = datetime.now(UTC).isoformat()

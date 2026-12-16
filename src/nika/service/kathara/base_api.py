@@ -3,18 +3,17 @@ import json
 import re
 import shlex
 import time
-from typing import Dict, Literal, Optional, Protocol, runtime_checkable
+from typing import Literal
 
 from func_timeout import func_timeout
 from func_timeout.exceptions import FunctionTimedOut
 from Kathara.exceptions import MachineNotFoundError
-from Kathara.manager.docker.stats.DockerLinkStats import DockerLinkStats
-from Kathara.manager.Kathara import Kathara, Lab
-from Kathara.model.Machine import Machine
+from Kathara.foundation.manager.stats.ILinkStats import ILinkStats
+from Kathara.manager.Kathara import Kathara
 
 import nika.runtime.kathara.patch  # noqa: F401  # agent shell output and exec errors
-from nika.runtime.shared.execution import merge_exec_output
 from nika.runtime.shared.containers import isolated_container_pid
+from nika.runtime.shared.execution import EXEC_TIMEOUT_MARKER, merge_exec_output
 from nika.runtime.spec import MachineInventory, NodeRole
 from nika.service.kathara.docker_utils import link_members, link_neighbors
 from nika.service.lab.reachability import PingReachabilityMixin
@@ -31,16 +30,6 @@ from nika.service.shell import (
 # the unit state for up to this long instead of sleeping a fixed 5 s.
 _SERVICE_SETTLE_SEC = 5.0
 _SERVICE_POLL_SEC = 0.5
-
-
-@runtime_checkable
-class _SupportsBase(Protocol):
-    instance: "Kathara"
-    lab: "Lab"
-
-    def _run_cmd(self, host_name: str, command: str) -> str: ...
-
-    def _require_machine_inventory(self) -> MachineInventory: ...
 
 
 class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
@@ -61,9 +50,10 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
             ]
             if len(matches) == 1:
                 session_meta = store.get_session(str(matches[0]["session_id"]))
-        self.lab = self.instance.get_lab_from_api(lab_name=lab_name)
-        if self.lab is None:
+        lab = self.instance.get_lab_from_api(lab_name=lab_name)
+        if lab is None:
             raise ValueError(f"Lab {lab_name} not found.")
+        self.lab = lab
         self._shell = ShellResolver()
         raw_identities = ((session_meta or {}).get("metadata") or {}).get(
             "machine_identities"
@@ -83,7 +73,7 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
         self.machine_inventory.validate(set(self.lab.machines))
         return self.machine_inventory
 
-    def _get_lab_link_stats(self) -> Dict[str, DockerLinkStats]:
+    def _get_lab_link_stats(self) -> dict[str, ILinkStats]:
         """Get the link stats of the lab."""
         return next(self.instance.get_links_stats(lab_name=self.lab.name))
 
@@ -96,7 +86,6 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
     # Sentinel returned to AGENT-FACING callers on exec timeout (the agent can
     # reason about it). Internal orchestration code must never treat it as
     # data — use exec_cmd_checked instead.
-    TIMEOUT_SENTINEL = "[TIMEOUT]"
 
     def exec_cmd(self, host_name: str, command: str, timeout: float = 10) -> str:
         """
@@ -116,9 +105,12 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
             )
 
         try:
-            return func_timeout(cmd_timeout, _run)
+            output = func_timeout(cmd_timeout, _run)
+            if not isinstance(output, str):
+                raise RuntimeError(f"Missing command output from {host_name}")
+            return output
         except FunctionTimedOut:
-            return f"{self.TIMEOUT_SENTINEL} Command '{command}' on '{host_name}' exceeded {cmd_timeout}s."
+            return f"{EXEC_TIMEOUT_MARKER} Command '{command}' on '{host_name}' exceeded {cmd_timeout}s."
 
     def exec_cmd_checked(
         self,
@@ -138,7 +130,7 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
         last_output = ""
         for attempt in range(retries + 1):
             output = self.exec_cmd(host_name, command, timeout=timeout)
-            if not output.startswith(self.TIMEOUT_SENTINEL):
+            if not output.startswith(EXEC_TIMEOUT_MARKER):
                 return output
             last_output = output
             if attempt < retries:
@@ -148,11 +140,11 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
             f"attempts ({timeout}s each): {last_output}"
         )
 
-    def get_hosts(self) -> list[Machine]:
+    def get_hosts(self) -> list[str]:
         """Get explicitly declared host machines."""
         return self._require_machine_inventory().names_for_role(NodeRole.HOST)
 
-    def get_base_hosts(self) -> list[Machine]:
+    def get_base_hosts(self) -> list[str]:
         """Get machines explicitly declaring the generic Linux capability."""
         return self._require_machine_inventory().names_for_capability("linux")
 
@@ -167,25 +159,21 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
         config["ip_route"] = self.exec_cmd(host_name, "ip route")
         return config
 
-    def get_bmv2_switches(self) -> list[Machine]:
-        """Get machines explicitly declaring the BMv2 capability."""
-        return self._require_machine_inventory().names_for_capability("bmv2")
-
     def get_connected_devices(self, host_name: str) -> list[str]:
         """
         Get the list of devices connected to a host.
         """
-        links: Dict[str, DockerLinkStats] = self._get_lab_link_stats()
+        links = self._get_lab_link_stats()
         return link_neighbors(links.values(), host_name)
 
     def get_host_ip(
-        self, host_name: str, iface: str = "eth0", with_prefix: bool = False
+        self, node: str, iface: str = "eth0", *, with_prefix: bool = False
     ) -> str | None:
         """
         Get the IPv4 address of a host via `ip -j addr`.
         Prefer the given interface (default: eth0).
 
-        :param host_name: target host
+        :param node:      target host
         :param iface:     interface name, default "eth0"
         :param with_prefix: if True, return "ip/prefix" (e.g. 192.168.1.10/24)
                             if False, return only "ip" (e.g. 192.168.1.10)
@@ -196,8 +184,9 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
         # "[TIMEOUT] ..." string to json.loads below.
         # A successful address read is JSON even when no address is assigned.
         # Retry one empty exec response before treating it as a parsing failure.
+        output = ""
         for _ in range(2):
-            result = self.exec_cmd_checked(host_name, cmd)
+            result = self.exec_cmd_checked(node, cmd)
             output = "\n".join(result) if isinstance(result, list) else result
             if output.strip():
                 break
@@ -206,11 +195,11 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
             ifaces = json.loads(output)
         except json.JSONDecodeError as e:
             raise RuntimeError(
-                f"Failed to parse `ip -j addr` output from '{host_name}': {e}; "
+                f"Failed to parse `ip -j addr` output from '{node}': {e}; "
                 f"raw output started with: {output[:200]!r}"
             ) from e
 
-        def format_ip(ip: str, prefix: Optional[int]) -> str:
+        def format_ip(ip: str, prefix: int | None) -> str:
             if with_prefix and prefix is not None:
                 return f"{ip}/{prefix}"
             return ip
@@ -244,8 +233,12 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
         """
         Get the links of the network.
         """
-        links: Dict[str, DockerLinkStats] = self._get_lab_link_stats()
-        return {link.name: link_members(link) for link in links.values() if link.name}
+        links = self._get_lab_link_stats()
+        return {
+            name: link_members(link)
+            for link in links.values()
+            if (name := getattr(link, "name", None))
+        }
 
     async def exec_cmd_async(
         self, host_name: str, command: str, timeout: float = 10
@@ -272,26 +265,32 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
                     machine_name=host_name, lab_name=self.lab.name
                 )
             )
-            # stream=False returns (stdout, stderr, exit_code).
-            stdout, stderr, _ = self.instance.exec(
+            result = self.instance.exec(
                 machine_name=host_name,
                 command=command,
                 lab_name=self.lab.name,
                 stream=False,
             )
+            if not isinstance(result, tuple):
+                raise RuntimeError(
+                    "Kathara returned a stream for a non-streaming command"
+                )
+            stdout, stderr, _ = result
             return merge_exec_output(stdout, stderr)
 
         except MachineNotFoundError:
             return f"Machine {host_name} not found in lab {self.lab.name}."
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - return exec error string to caller
             return f"Error executing command on {host_name}: {e}"
 
     async def get_reachability(self) -> str:
         return await self._get_reachability_async()
 
-    def load_machines(self):
-        inventory = self._require_machine_inventory()
+    def load_machines(self) -> None:
+        self._load_inventory(self._require_machine_inventory())
+
+    def _load_inventory(self, inventory: MachineInventory) -> None:
         self.bmv2_switches = inventory.names_for_capability("bmv2")
         self.ovs_switches = inventory.names_for_capability("ovs")
         self.sdn_controllers = inventory.names_for_role(NodeRole.CONTROLLER)
@@ -301,8 +300,9 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
         self.servers = inventory.services()
 
     async def _get_reachability_async(self) -> str:
-        self.load_machines()
-        host_names = self.machine_inventory.reachability_targets()
+        inventory = self._require_machine_inventory()
+        self._load_inventory(inventory)
+        host_names = inventory.reachability_targets()
         host_ips = {host_name: self.get_host_ip(host_name) for host_name in host_names}
         return await self._sampled_reachability(host_ips)
 
@@ -376,7 +376,7 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
         deadline = time.monotonic() + _SERVICE_SETTLE_SEC
         while True:
             state = self.exec_cmd(host_name, probe, timeout=5).strip()
-            if state.startswith(self.TIMEOUT_SENTINEL):
+            if state.startswith(EXEC_TIMEOUT_MARKER):
                 state = ""
             elif "not found" in state.lower():
                 return  # no systemd in this image; nothing to wait for

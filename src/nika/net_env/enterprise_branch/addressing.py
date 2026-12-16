@@ -35,7 +35,7 @@ def lan_edge_ip(site_id: int, role: str) -> IPv4Interface:
 
 
 def lan_host_ip(site_id: int, role: str, host_index: int = 0) -> IPv4Interface:
-    """Host address on a LAN; index 0 is .2 (legacy primary endpoint)."""
+    """Host address on a LAN; index 0 is .2 (primary endpoint)."""
     if host_index < 0:
         raise ValueError("host_index must be >= 0")
     net = lan_network(site_id, role)
@@ -44,13 +44,6 @@ def lan_host_ip(site_id: int, role: str, host_index: int = 0) -> IPv4Interface:
     if host not in net:
         raise ValueError(f"host_index {host_index} overflows {net} for role {role!r}")
     return IPv4Interface(f"{host}/{net.prefixlen}")
-
-
-def assign_p2p_ips(subnet: IPv4Network) -> tuple[str, str]:
-    base = subnet.network_address
-    ip0 = IPv4Interface(f"{base}/30")
-    ip1 = IPv4Interface(f"{base + 1}/30")
-    return str(ip0), str(ip1)
 
 
 def host_name_for(site_name: str, role: str, host_index: int = 0) -> str:

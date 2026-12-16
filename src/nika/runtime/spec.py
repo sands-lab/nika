@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -41,9 +42,12 @@ class NodeIdentity:
 
     @classmethod
     def from_dict(cls, value: dict[str, object]) -> NodeIdentity:
+        capabilities = value.get("capabilities", ())
+        if not isinstance(capabilities, Iterable):
+            raise ValueError("Node capabilities must be iterable")
         return cls(
             role=NodeRole(str(value["role"])),
-            capabilities=tuple(str(item) for item in value.get("capabilities", [])),
+            capabilities=tuple(str(item) for item in capabilities),
             service_type=(
                 str(value["service_type"])
                 if value.get("service_type") is not None
@@ -107,15 +111,12 @@ class MachineInventory:
 
     @classmethod
     def from_dict(cls, value: dict[str, object]) -> MachineInventory:
-        malformed = sorted(
-            name for name, identity in value.items() if not isinstance(identity, dict)
-        )
-        if malformed:
+        identities = {name: row for name, row in value.items() if isinstance(row, dict)}
+        if malformed := sorted(value.keys() - identities.keys()):
             raise ValueError(f"Malformed machine identities: {malformed}")
         return cls(
             nodes={
-                name: NodeIdentity.from_dict(identity)
-                for name, identity in value.items()
+                name: NodeIdentity.from_dict(row) for name, row in identities.items()
             }
         )
 
@@ -139,3 +140,24 @@ class LabSpec:
     name: str
     nodes: list[NodeSpec] = field(default_factory=list)
     links: list[LinkSpec] = field(default_factory=list)
+
+
+# Helper container prefix running flow probes in a router's network namespace.
+FLOW_PROBE_PREFIX = "telemetry_flow_"
+
+# RouterOS's mgmt IP lives on vrnetlab's internal bridge, reachable only from
+# inside the container's network namespace. `vrnetlab`/`VR-netlab9` are
+# vrnetlab's own fixed, non-secret internal defaults for that loopback-only
+# segment, not real credentials protecting anything outside the container.
+ROUTEROS_MGMT_USER = "vrnetlab"
+ROUTEROS_MGMT_PASSWORD = "VR-netlab9"
+ROUTEROS_MGMT_ADDR = "172.31.255.30"
+
+# A busy single-vCPU VM can be slow to accept SSH, so allow time to connect
+# and retry transport failures (ssh exit 255); RouterOS's own replies pass through.
+ROUTEROS_CLI_COMMAND = (
+    "for _try in 1 2 3; do "
+    f"sshpass -p {ROUTEROS_MGMT_PASSWORD} ssh -q -oStrictHostKeyChecking=no "
+    f"-oConnectTimeout=5 {ROUTEROS_MGMT_USER}@{ROUTEROS_MGMT_ADDR} '{{command}}'; "
+    "_rc=$?; [ $_rc -ne 255 ] && break; sleep 1; done; exit $_rc"
+)

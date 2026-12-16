@@ -43,9 +43,10 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from nika.probes.exec import exec_for_discovery
 from nika.traffic.workload import (
     PROFILE_RATE_SHARE,
-    BusinessWorkload,
+    Workload,
     WorkloadProcess,
     rate_budget_kbps,
 )
@@ -280,7 +281,7 @@ def plan_background(
     *,
     isolated: Callable[[str, str], bool] = lambda a, b: False,
     demands: Mapping[tuple[str, str], float] | None = None,
-) -> BusinessWorkload:
+) -> Workload:
     """The processes that realize ``profile`` between ``endpoints``."""
     ips = {e.name: e.ip for e in endpoints}
     matrix = traffic_matrix(profile, ips, isolated=isolated, demands=demands)
@@ -330,7 +331,7 @@ def plan_background(
         )
     if profile.pattern == "incast":
         processes += _incast_processes(profile, ips, isolated)
-    return BusinessWorkload(processes=tuple(processes))
+    return Workload(processes=tuple(processes))
 
 
 def _incast_processes(
@@ -338,7 +339,7 @@ def _incast_processes(
     ips: Mapping[str, str],
     isolated: Callable[[str, str], bool],
 ) -> list[WorkloadProcess]:
-    from nika.net_env.utils.rack_workload import fanout_processes
+    from nika.traffic.rack_workload import fanout_processes
 
     rng = random.Random(f"{profile.seed}:incast")
     names = sorted(ips)
@@ -367,14 +368,19 @@ def _parse_addresses(
     output: str, *, skip_eth0: bool, excluded_networks: tuple = ()
 ) -> str | None:
     """Pick the data-plane IPv4 address from ``ip -4 -o addr`` output."""
-    from nika.problems.support.oracle import service_addresses
+    from nika.service.lab.addresses import is_service_ipv4
 
     found: list[tuple[int, str]] = []
-    for iface, cidr in service_addresses(output, excluded_networks=excluded_networks):
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or fields[2] != "inet":
+            continue
+        iface = fields[1].split("@", 1)[0]
         match = _ETH.match(iface)
         if not match or (skip_eth0 and iface == "eth0"):
             continue
-        found.append((int(match.group(1)), cidr.split("/", 1)[0]))
+        if is_service_ipv4(fields[3], excluded_networks):
+            found.append((int(match.group(1)), fields[3].split("/", 1)[0]))
     return min(found)[1] if found else None
 
 
@@ -383,7 +389,7 @@ _DISCOVER = f"command -v python3 >/dev/null 2>&1 || exit 0; {_ADDRESSES}"
 
 
 def discover_endpoints(
-    runtime: "LabRuntime",
+    runtime: LabRuntime,
     hosts: Iterable[str],
     *,
     python_elsewhere: Iterable[str] = (),
@@ -395,7 +401,7 @@ def discover_endpoints(
     """
     hosts = sorted(set(hosts))
     elsewhere = set(python_elsewhere)
-    from nika.problems.support.oracle import containerlab_data_eth0, management_networks
+    from nika.service.lab.addresses import containerlab_data_eth0, management_networks
 
     data_eth0 = containerlab_data_eth0(runtime)
     skip_eth0 = data_eth0 is not None
@@ -405,7 +411,7 @@ def discover_endpoints(
     def probe(host: str) -> Endpoint | None:
         script = _ADDRESSES if host in elsewhere else _DISCOVER
         ip = _parse_addresses(
-            runtime.exec(host, script),
+            exec_for_discovery(runtime, host, script),
             skip_eth0=skip_eth0 and host not in data_eth0,
             excluded_networks=excluded_networks,
         )
@@ -414,7 +420,7 @@ def discover_endpoints(
     return [e for e in bounded_parallel_map(probe, hosts) if e is not None]
 
 
-def endpoint_names(net_env: "NetworkEnvBase") -> list[str]:
+def endpoint_names(net_env: NetworkEnvBase) -> list[str]:
     """Hosts, reachability targets, and service nodes of the scenario."""
     from nika.runtime.spec import MachineInventory
 
@@ -425,11 +431,11 @@ def endpoint_names(net_env: "NetworkEnvBase") -> list[str]:
     return sorted(names)
 
 
-def stop_background_traffic(net_env: "NetworkEnvBase") -> None:
+def stop_background_traffic(net_env: NetworkEnvBase) -> None:
     """Stop the programs an earlier profile left on a reused lab."""
     import shlex
 
-    runtime = net_env._build_runtime()
+    runtime = net_env.get_runtime()
     pods = net_env.traffic_pod_nodes()
     alternatives = "|".join(BACKGROUND_COMMANDS)
     pattern = shlex.quote(f"^python3 /usr/local/bin/({alternatives})( |$)")
@@ -441,14 +447,14 @@ def stop_background_traffic(net_env: "NetworkEnvBase") -> None:
 
 
 def prepare_background_traffic(
-    net_env: "NetworkEnvBase", profile: TrafficProfile
-) -> tuple[TrafficProfile, BusinessWorkload]:
+    net_env: NetworkEnvBase, profile: TrafficProfile
+) -> tuple[TrafficProfile, Workload]:
     """Resolve a profile and its programs on the deployed lab without starting it.
 
     Returns the rate-adjusted profile and its programs.
     """
     profile = fit_to_rate_limit(profile, net_env.background_rate_limit_kbps())
-    runtime = net_env._build_runtime()
+    runtime = net_env.get_runtime()
     names = endpoint_names(net_env)
     endpoints = discover_endpoints(
         runtime, names, python_elsewhere=net_env.traffic_pod_nodes()
@@ -468,12 +474,3 @@ def prepare_background_traffic(
         demands=net_env.traffic_demands() if profile.pattern == "demand" else None,
     )
     return profile, workload
-
-
-def start_background_traffic(
-    net_env: "NetworkEnvBase", profile: TrafficProfile
-) -> tuple[TrafficProfile, BusinessWorkload]:
-    """Resolve and start a background traffic profile (idempotent)."""
-    effective, workload = prepare_background_traffic(net_env, profile)
-    net_env.start_traffic_programs(workload)
-    return effective, workload

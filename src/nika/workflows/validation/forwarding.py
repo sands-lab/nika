@@ -1,26 +1,21 @@
 """Use the shared specification/analysis/execution workflow for packet fabrics."""
 
 import json
-
-from nika.net_env.utils.endpoint_network import restore_endpoint_network
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
-from uuid import uuid4
+from typing import Literal
 
+from nika.failures.rca.inventory import load_offline_net_env
+from nika.failures.support.polling import wait_until
 from nika.net_env import p4_dc_fabric, p4_dc_gateway
-
 from nika.net_env.clos.requirements import communication_contract
-from nika.net_env.contract import (
-    TrafficSelector,
-)
-from nika.net_env.isp.kathara.verify import verify_isp_contract
+from nika.net_env.contract import TrafficSelector, ValidationReport
+from nika.net_env.isp.kathara.intents import verify_isp_contract
 from nika.net_env.p4_dc_fabric.topology_model import ClosFabricModel as P4Clos
 from nika.net_env.p4_dc_gateway.topology_model import GatewayFabricModel
 from nika.net_env.sdn_l3_clos.topology_model import ClosFabricModel as OpenFlowClos
-from nika.problems.rca.inventory import load_offline_net_env
-from nika.problems.support.polling import wait_until
-from nika.runtime.factory import runtime_for_session
-from nika.utils.session import Session
+from nika.net_env.utils.endpoint_network import restore_endpoint_network
 from nika.validation.dispatcher import VerifierDispatcher
 from nika.validation.netkat.adapters import (
     endpoints_from_model,
@@ -29,9 +24,11 @@ from nika.validation.netkat.adapters import (
 )
 from nika.validation.netkat.p4 import compile_forwarding_slice
 from nika.validation.netkat.verifier import NetKatVerifier, write_snapshot
-from nika.workflows.env.start import start_net_env
-from nika.workflows.session.close import close_session
-from nika.workflows.validation.scenario_build import scenario_start_kwargs
+from nika.workflows.validation.impact import matches_counterexample
+from nika.workflows.validation.scenario_build import (
+    configuration_manifest,
+    validation_session,
+)
 from nika.workflows.validation.scenario_spec import ScenarioExperiment, ScenarioIncident
 
 
@@ -56,26 +53,35 @@ def _frontend(env):
             Path(p4_dc_gateway.__file__).parent / "gateway.p4",
         ),
     }
-    if type(getattr(env, "model", None)) not in frontends:
+    model = getattr(env, "model", None)
+    if type(model) not in frontends:
         raise ValueError(
             "No supported packet-forwarding frontend for this topology model"
         )
-    return frontends[type(env.model)]
+    return model, frontends[type(model)]
 
 
-def build_forwarding_experiment(scenario, *, topo_size="s"):
+def build_forwarding_experiment(
+    scenario: str, *, topo_size: Literal["s", "m", "l"] = "s"
+):
     """Declare endpoint communication independently of generated forwarding rules."""
     env = load_offline_net_env(scenario, topo_size=topo_size)
-    _frontend(env)
-    healthy = communication_contract(env.model, scenario=scenario, topo_size=topo_size)
-    endpoints = endpoints_from_model(env.model)
+    model, _ = _frontend(env)
+    healthy = communication_contract(model, scenario=scenario, topo_size=topo_size)
+    endpoints = endpoints_from_model(model)
     target = next(iter(endpoints))
     failed = []
     for intent in healthy.intents:
-        if intent.property == "reachability" and target in {
-            intent.source.name,
-            intent.destination.name,
-        }:
+        if (
+            intent.property == "reachability"
+            and intent.source
+            and intent.destination
+            and target
+            in {
+                intent.source.name,
+                intent.destination.name,
+            }
+        ):
             intent = intent.model_copy(
                 update={
                     "property": "isolation",
@@ -112,12 +118,13 @@ def _accepted(report):
     )
 
 
-def validate_forwarding_design(spec, output, *, runtime=False):
-    """Analyze candidates and exercise original predicates without altering startup defaults."""
-    output = Path(output).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    (output / "summary.json").unlink(missing_ok=True)
-    (output / "original-spec.json").write_text(spec.model_dump_json(indent=2) + "\n")
+def _coverage(report: ValidationReport) -> dict:
+    if report.coverage is None:
+        raise ValueError("Forwarding validation report has no coverage")
+    return report.coverage.model_dump()
+
+
+def _check_spec(spec: ScenarioExperiment, runtime: bool) -> None:
     if (
         spec.completion
         or spec.behavior
@@ -142,14 +149,9 @@ def validate_forwarding_design(spec, output, *, runtime=False):
         raise ValueError(
             "Native waypoint identity mapping is not supported for packet fabrics yet"
         )
-    env = load_offline_net_env(spec.scenario, topo_size=spec.topo_size)
-    generator, adapter, program = _frontend(env)
-    candidate = generator(env.model)
-    (output / "candidate.json").write_text(json.dumps(candidate, indent=2) + "\n")
-    network = adapter(env.model, candidate)
-    if program:
-        compiled = compile_forwarding_slice(program, output / "p4")
-        network.metadata["compiled_forwarding_slice"] = compiled
+
+
+def _check_incidents(spec: ScenarioExperiment, endpoints) -> None:
     contracts = {
         "healthy": spec.healthy,
         **{i.name: i.requirements for i in spec.incidents},
@@ -160,7 +162,6 @@ def validate_forwarding_design(spec, output, *, runtime=False):
         raise ValueError(
             "Operating states need unique names and nonempty original requirements for this scenario"
         )
-    endpoints = network.endpoints
     for incident in spec.incidents:
         if (
             incident.host_name not in endpoints
@@ -170,40 +171,11 @@ def validate_forwarding_design(spec, output, *, runtime=False):
             raise ValueError(
                 "This forwarding projection supports endpoint eth0 outages"
             )
-    verifier = NetKatVerifier(timeout=spec.solver_timeout_sec)
-    summary = {
-        "scenario": spec.scenario,
-        "configuration": {
-            "generator": "existing-domain-generator",
-            "completion": "not-applicable: forwarding entries have no routing-parameter holes",
-        },
-        "assumptions": network.assumptions,
-        "static": {},
-        "runtime": {},
-        "counterexamples": {},
-    }
 
-    def analyze(name, contract, model, *, require=True):
-        snapshot = write_snapshot(model, output / name)
-        report = VerifierDispatcher([verifier]).run(
-            contract, {"netkat": snapshot}, names=["netkat"]
-        )["netkat"]
-        report.write(output / f"static-{name}.json")
-        if require and not _accepted(report):
-            raise RuntimeError(f"Original predicates failed static analysis: {name}")
-        summary["static"][name] = report.coverage.model_dump()
-        return report
 
-    analyze("healthy", spec.healthy, network)
-    for incident in spec.incidents:
-        down = network.model_copy(
-            update={
-                "disabled_links": (
-                    (incident.host_name, endpoints[incident.host_name].switch),
-                )
-            }
-        )
-        analyze(incident.name, incident.requirements, down)
+def _counterexample(
+    spec: ScenarioExperiment, output: Path, endpoints, candidate, program
+):
     # Expectations follow endpoint ownership, before modifying any candidate rule.
     target = next(iter(endpoints))
     ep = endpoints[target]
@@ -211,6 +183,9 @@ def validate_forwarding_design(spec, output, *, runtime=False):
         i.id
         for i in spec.healthy.intents
         if i.property in {"reachability", "waypoint"}
+        and i.destination
+        and i.traffic
+        and i.source
         and (
             i.destination.name == target
             or (i.traffic.round_trip and i.source.name == target)
@@ -252,17 +227,194 @@ def validate_forwarding_design(spec, output, *, runtime=False):
     (output / "counterexample-candidate.json").write_text(
         json.dumps(mutated, indent=2) + "\n"
     )
+    return ep, expected_ids, mutated
+
+
+@contextmanager
+def _withdraw_p4(backend, ep):
+    from nika.failures.support.p4runtime_writes import p4runtime_write
+    from nika.net_env.p4_dc_fabric.fabric_manager.apply import run_manager
+
+    result = p4runtime_write(
+        backend,
+        ep.switch,
+        [{"type": "DELETE", "lpm": {"prefix": f"{ep.address}/32"}}],
+    )
+    if not result.get("ok"):
+        raise RuntimeError("Native LPM withdrawal failed")
+    try:
+        yield
+    finally:
+        if not run_manager(backend, "apply", "--switch", ep.switch).get("ok"):
+            raise RuntimeError("Native LPM restoration failed")
+
+
+@contextmanager
+def _drop_openflow(backend, ep, mutated, timeout):
+    from nika.net_env.sdn_l3_clos.fabric_manager.apply import (
+        install_onos_flow_body,
+        onos_batch_resilient,
+        onos_json,
+    )
+
+    # Controller-owned rules survive ONOS reconciliation during a
+    # complete predicate scan, including larger topology sizes.
+    body = install_onos_flow_body(mutated["flows"][-1], {})
+    if body is None:
+        raise ValueError("Cannot encode the declared OpenFlow counterexample")
+    flow_path = f"/onos/v1/flows/{body['deviceId']}"
+    onos_batch_resilient(
+        backend,
+        [("POST", flow_path, body)],
+        operation="counterexample install",
+    )
+    installed = []
+
+    def counterexample_ready():
+        installed[:] = [
+            f
+            for f in onos_json(backend, flow_path).get("flows", [])
+            if f.get("priority") == body["priority"]
+            and any(
+                c.get("type") == "IPV4_DST" and c.get("ip") == f"{ep.address}/32"
+                for c in f.get("selector", {}).get("criteria", [])
+            )
+            # ONOS serializes an empty drop treatment as NOACTION.
+            and all(
+                instruction.get("type") == "NOACTION"
+                for instruction in f.get("treatment", {}).get("instructions", [])
+            )
+            and f.get("state") == "ADDED"
+        ]
+        return len(installed) == 1
+
+    if not wait_until(counterexample_ready, timeout):
+        raise RuntimeError("ONOS did not install the declared counterexample")
+    flow_id = installed[0]["id"]
+    try:
+        yield
+    finally:
+        onos_batch_resilient(
+            backend,
+            [("DELETE", f"{flow_path}/{flow_id}", None)],
+            operation="counterexample restore",
+        )
+
+
+def _exercise_runtime(spec, output, backend, env, change, expected_ids, summary):
+    def observe(name, contract):
+        coverage = None
+
+        def ready():
+            nonlocal coverage
+            report = verify_isp_contract(backend, contract=contract, plan=None)
+            report.write(output / f"runtime-{name}.json")
+            if not _accepted(report):
+                return False
+            coverage = _coverage(report)
+            return True
+
+        if not wait_until(ready, spec.convergence_timeout_sec):
+            raise RuntimeError(f"Original predicates failed native execution: {name}")
+        summary["runtime"][name] = coverage
+
+    observe("healthy", spec.healthy)
+    with change:
+        observed = verify_isp_contract(backend, contract=spec.healthy, plan=None)
+        observed.write(output / "runtime-missing-endpoint-route.json")
+        if not matches_counterexample(observed, expected_ids):
+            raise RuntimeError(
+                "Native route counterexample differs from the static prediction"
+            )
+        summary["counterexamples"]["missing-endpoint-route"]["runtime_status"] = (
+            "rejected"
+        )
+    observe("route-restored", spec.healthy)
+    for incident in spec.incidents:
+        host, interface = incident.host_name, incident.intf_name
+        # The model removes this endpoint attachment. Disable its own
+        # interface only; mutating the switch's packet-I/O interfaces
+        # adds implementation behavior outside that fault model.
+        backend.set_interface_state(host, interface, "down")
+        try:
+            observe(incident.name, incident.requirements)
+        finally:
+
+            def restore_endpoint(host=host, interface=interface):
+                backend.set_interface_state(host, interface, "up")
+                restore_endpoint_network(backend, env, host)
+                return backend.get_interface_operstate(host, interface) == "up"
+
+            if not wait_until(
+                restore_endpoint,
+                spec.convergence_timeout_sec,
+            ):
+                raise RuntimeError("Native endpoint link restoration failed")
+        observe(incident.name + "-recovered", spec.healthy)
+
+
+def validate_forwarding_design(spec: ScenarioExperiment, output, *, runtime=False):
+    """Analyze candidates and exercise original predicates without altering startup defaults."""
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "summary.json").unlink(missing_ok=True)
+    (output / "original-spec.json").write_text(spec.model_dump_json(indent=2) + "\n")
+    _check_spec(spec, runtime)
+    env = load_offline_net_env(spec.scenario, topo_size=spec.topo_size or "")
+    model, (generator, adapter, program) = _frontend(env)
+    candidate = generator(model)
+    (output / "candidate.json").write_text(json.dumps(candidate, indent=2) + "\n")
+    network = adapter(model, candidate)
+    if program:
+        compiled = compile_forwarding_slice(program, output / "p4")
+        network.metadata["compiled_forwarding_slice"] = compiled
+    endpoints = network.endpoints
+    _check_incidents(spec, endpoints)
+    dispatcher = VerifierDispatcher([NetKatVerifier(timeout=spec.solver_timeout_sec)])
+    summary = {
+        "scenario": spec.scenario,
+        "configuration": {
+            **configuration_manifest(output, spec),
+            "generator": "existing-domain-generator",
+            "completion": "not-applicable: forwarding entries have no routing-parameter holes",
+        },
+        "assumptions": network.assumptions,
+        "static": {},
+        "runtime": {},
+        "counterexamples": {},
+    }
+
+    def analyze(name, contract, model, *, require=True):
+        snapshot = write_snapshot(model, output / name)
+        report = dispatcher.run(contract, {"netkat": snapshot}, names=["netkat"])[
+            "netkat"
+        ]
+        report.write(output / f"static-{name}.json")
+        if require and not _accepted(report):
+            raise RuntimeError(f"Original predicates failed static analysis: {name}")
+        summary["static"][name] = _coverage(report)
+        return report
+
+    analyze("healthy", spec.healthy, network)
+    for incident in spec.incidents:
+        down = network.model_copy(
+            update={
+                "disabled_links": (
+                    (incident.host_name, endpoints[incident.host_name].switch),
+                )
+            }
+        )
+        analyze(incident.name, incident.requirements, down)
+    ep, expected_ids, mutated = _counterexample(
+        spec, output, endpoints, candidate, program
+    )
     negative = analyze(
         "missing-endpoint-route",
         spec.healthy,
-        adapter(env.model, mutated),
+        adapter(model, mutated),
         require=False,
     )
-    if (
-        any(r.status not in {"passed", "failed"} for r in negative.results)
-        or {r.intent for r in negative.results if r.status == "failed"} != expected_ids
-        or not expected_ids
-    ):
+    if not matches_counterexample(negative, expected_ids):
         raise RuntimeError(
             "Route withdrawal must violate exactly the predeclared endpoint predicates"
         )
@@ -271,155 +423,13 @@ def validate_forwarding_design(spec, output, *, runtime=False):
         "failed_ids": sorted(expected_ids),
     }
     if runtime:
-        session_id = f"forwarding-spec-{uuid4().hex[:12]}"
-        try:
-            start_net_env(
-                **scenario_start_kwargs(spec, None),
-                session_id=session_id,
-                session_dir=str(output / "runtime"),
+        with validation_session(spec, output) as (_, _, backend):
+            change = (
+                _withdraw_p4(backend, ep)
+                if program
+                else _drop_openflow(backend, ep, mutated, spec.convergence_timeout_sec)
             )
-            session = Session().load_running_session(session_id)
-            backend = runtime_for_session(session)
-
-            def observe(name, contract):
-                reports = []
-
-                def ready():
-                    report = verify_isp_contract(backend, contract=contract, plan=None)
-                    report.write(output / f"runtime-{name}.json")
-                    reports[:] = [report]
-                    return _accepted(report)
-
-                if not wait_until(ready, spec.convergence_timeout_sec):
-                    raise RuntimeError(
-                        f"Original predicates failed native execution: {name}"
-                    )
-                summary["runtime"][name] = reports[0].coverage.model_dump()
-
-            observe("healthy", spec.healthy)
-            # Apply the same configuration counterexample through the native API.
-            if program:
-                from nika.net_env.p4_dc_fabric.fabric_manager.apply import run_manager
-                from nika.problems.support.p4runtime_writes import p4runtime_write
-
-                result = p4runtime_write(
-                    backend,
-                    ep.switch,
-                    [{"type": "DELETE", "lpm": {"prefix": f"{ep.address}/32"}}],
-                )
-                if not result.get("ok"):
-                    raise RuntimeError("Native LPM withdrawal failed")
-            else:
-                from nika.net_env.sdn_l3_clos.fabric_manager.apply import (
-                    _install_onos_flow_body,
-                    _onos_batch_resilient,
-                    _onos_json,
-                )
-
-                # Controller-owned rules survive ONOS reconciliation during a
-                # complete predicate scan, including larger topology sizes.
-                body = _install_onos_flow_body(mutated["flows"][-1], {})
-                flow_path = f"/onos/v1/flows/{body['deviceId']}"
-                _onos_batch_resilient(
-                    backend,
-                    [("POST", flow_path, body)],
-                    operation="counterexample install",
-                )
-                installed = []
-
-                def counterexample_ready():
-                    installed[:] = [
-                        f
-                        for f in _onos_json(backend, flow_path).get("flows", [])
-                        if f.get("priority") == body["priority"]
-                        and any(
-                            c.get("type") == "IPV4_DST"
-                            and c.get("ip") == f"{ep.address}/32"
-                            for c in f.get("selector", {}).get("criteria", [])
-                        )
-                        # ONOS serializes an empty drop treatment as NOACTION.
-                        and all(
-                            instruction.get("type") == "NOACTION"
-                            for instruction in f.get("treatment", {}).get(
-                                "instructions", []
-                            )
-                        )
-                        and f.get("state") == "ADDED"
-                    ]
-                    return len(installed) == 1
-
-                if not wait_until(counterexample_ready, spec.convergence_timeout_sec):
-                    raise RuntimeError(
-                        "ONOS did not install the declared counterexample"
-                    )
-                flow_id = installed[0]["id"]
-            try:
-                observed = verify_isp_contract(
-                    backend, contract=spec.healthy, plan=None
-                )
-                observed.write(output / "runtime-missing-endpoint-route.json")
-                if (
-                    any(r.status not in {"passed", "failed"} for r in observed.results)
-                    or {r.intent for r in observed.results if r.status == "failed"}
-                    != expected_ids
-                ):
-                    raise RuntimeError(
-                        "Native route counterexample differs from the static prediction"
-                    )
-                summary["counterexamples"]["missing-endpoint-route"][
-                    "runtime_status"
-                ] = "rejected"
-            finally:
-                if program:
-                    if not run_manager(backend, "apply", "--switch", ep.switch).get(
-                        "ok"
-                    ):
-                        raise RuntimeError("Native LPM restoration failed")
-                else:
-                    _onos_batch_resilient(
-                        backend,
-                        [("DELETE", f"{flow_path}/{flow_id}", None)],
-                        operation="counterexample restore",
-                    )
-            observe("route-restored", spec.healthy)
-            for incident in spec.incidents:
-                params = {
-                    "host_name": incident.host_name,
-                    "intf_name": incident.intf_name,
-                }
-                # The model removes this endpoint attachment. Disable its own
-                # interface only; mutating the switch's packet-I/O interfaces
-                # adds implementation behavior outside that fault model.
-                backend.set_interface_state(
-                    params["host_name"], params["intf_name"], "down"
-                )
-                try:
-                    observe(incident.name, incident.requirements)
-                finally:
-
-                    def restore_endpoint():
-                        backend.set_interface_state(
-                            params["host_name"], params["intf_name"], "up"
-                        )
-                        restore_endpoint_network(backend, env, params["host_name"])
-                        return (
-                            backend.get_interface_operstate(
-                                params["host_name"], params["intf_name"]
-                            )
-                            == "up"
-                        )
-
-                    if not wait_until(
-                        restore_endpoint,
-                        spec.convergence_timeout_sec,
-                    ):
-                        raise RuntimeError("Native endpoint link restoration failed")
-                observe(incident.name + "-recovered", spec.healthy)
-        finally:
-            try:
-                close_session(session_id=session_id)
-            except FileNotFoundError:
-                pass
+            _exercise_runtime(spec, output, backend, env, change, expected_ids, summary)
     summary.update(
         status="passed",
         validation_scope="static-and-runtime" if runtime else "static-only",

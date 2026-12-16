@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
-
-from Kathara.model.Lab import Lab
-from Kathara.model.Machine import Machine
+from typing import TYPE_CHECKING
 
 from nika.net_env.utils.kathara.docker_files.docker_images import image_exists
 from nika.service.lab.routeros_api import CLI_COMMAND
+
+if TYPE_CHECKING:
+    from Kathara.model.Lab import Lab
+    from Kathara.model.Machine import Machine
 
 # MikroTik licensing blocks redistributing / auto-building this image like nika/*.
 IMAGE = "vrnetlab/mikrotik_routeros:7.21.5"
@@ -199,12 +201,12 @@ def configure_routeros_router(
         f"ip link add {_BRIDGED_PREFIX}0 type dummy",
         f"ip link set {_BRIDGED_PREFIX}0 up",
     ]
-    for name, index in zip(interfaces, indices):
+    for name, index in zip(interfaces, indices, strict=True):
         setup.extend(_bridged_link_setup(name, index))
     set_routeros_startup(
         lab,
         machine.name,
-        links=list(zip(interfaces, indices)),
+        links=list(zip(interfaces, indices, strict=True)),
         setup=setup,
         link_commands=link_commands,
     )
@@ -295,7 +297,7 @@ def set_routeros_config(machine: Machine, config: str) -> None:
 
 def routeros_config_check(runtime, routers: Iterable[str]) -> bool:
     """Read every router's import log; see ``routeros_config_applied``."""
-    from nika.net_env.verify import exec_or_empty
+    from nika.probes.exec import exec_or_empty
 
     return routeros_config_applied(
         (router, exec_or_empty(runtime, router, CONFIG_LOG_COMMAND, timeout=20))

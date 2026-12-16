@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from nika.config import CACHE_DIR
+from nika.config import cache_dir
 from nika.net_env.isp.traffic.cache import (
     dynamic_cache_dir,
     load_dynamic_series,
@@ -54,10 +54,10 @@ def resolve_traffic_series(
         )
 
     if traffic_mode == "dynamic":
-        root = cache_root if cache_root is not None else CACHE_DIR
-        cache_dir = dynamic_cache_dir(topo_name, cache_root=root)
+        root = cache_root if cache_root is not None else cache_dir()
+        series_dir = dynamic_cache_dir(topo_name, cache_root=root)
         try:
-            return load_dynamic_series(cache_dir, topology=topo_name)
+            return load_dynamic_series(series_dir, topology=topo_name)
         except (FileNotFoundError, ValueError, OSError) as exc:
             logger.warning(
                 "Dynamic traffic cache unavailable for %s (%s); falling back to demands.",

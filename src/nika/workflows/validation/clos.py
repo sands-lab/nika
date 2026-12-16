@@ -1,6 +1,6 @@
 """Resolve shared Clos requirements into the routing experiment's original inputs."""
 
-from nika.net_env.clos.design import build_clos_fabric_model, rack_prefix
+from nika.net_env.clos.design import TopoSize, build_clos_fabric_model, rack_prefix
 from nika.net_env.clos.requirements import communication_contract
 from nika.net_env.contract import ValidationIntent
 from nika.net_env.dc_clos.design import router_asns, routing_links
@@ -8,7 +8,7 @@ from nika.net_env.isp.igp.ifaces import clab_eth_name
 from nika.workflows.validation.scenario_spec import ScenarioExperiment
 
 
-def build_routing_clos_experiment(topo_size="s", *, device_profile="frr"):
+def build_routing_clos_experiment(topo_size: TopoSize = "s", *, device_profile="frr"):
     model = build_clos_fabric_model(topo_size)
     if device_profile not in {"frr", "iosxr", "routeros", "sonic"}:
         raise ValueError(f"Unsupported Clos router profile: {device_profile}")
@@ -125,6 +125,8 @@ def build_routing_clos_experiment(topo_size="s", *, device_profile="frr"):
         i.id
         for i in healthy.intents
         if i.property == "reachability"
+        and i.source is not None
+        and i.destination is not None
         and (
             (i.source.name in affected_endpoints)
             != (i.destination.name in affected_endpoints)
@@ -133,7 +135,10 @@ def build_routing_clos_experiment(topo_size="s", *, device_profile="frr"):
     failure_ids = affected + (
         [] if device_profile == "routeros" else [f"ecmp.{model.leaves[0]}"]
     )
-    interface = model.port_to_peer(node, failed_link.spine).name
+    port = model.port_to_peer(node, failed_link.spine)
+    if port is None:
+        raise ValueError(f"Missing fabric link from {node} to {failed_link.spine}")
+    interface = port.name
     if device_profile == "sonic":
         interface = clab_eth_name(interface)
     spec = {
@@ -175,7 +180,7 @@ def build_routing_clos_experiment(topo_size="s", *, device_profile="frr"):
         "failure_checks": [
             {
                 "name": "origin-withdrawal",
-                "problem": "bgp_missing_route_advertisement",
+                "failure": "bgp_missing_route_advertisement",
                 "params": {"host_name": target_leaf, "prefix": rack_prefix(2)},
                 "restore_nodes": [target_leaf],
                 "expected_failed_ids": failure_ids,

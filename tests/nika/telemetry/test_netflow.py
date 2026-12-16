@@ -9,18 +9,8 @@ from nika.telemetry import netflow
 pytestmark = pytest.mark.unit
 
 
-class _Runtime:
-    def __init__(self, outputs: dict[str, str]) -> None:
-        self.outputs = outputs
-
-    def exec(self, name: str, command: str, timeout: float = 10) -> str:
-        return "\n".join(
-            output for needle, output in self.outputs.items() if needle in command
-        )
-
-
-def test_probe_prefers_pmacct_over_ovs() -> None:
-    runtime = _Runtime(
+def test_probe_prefers_pmacct_over_ovs(stub_runtime) -> None:
+    runtime = stub_runtime(
         {
             "pmacctd -V": "Promiscuous Mode Accounting Daemon, pmacctd 1.7.7-git",
             "ovs-vsctl --version": "ovs-vsctl (Open vSwitch) 3.1.0",
@@ -29,17 +19,17 @@ def test_probe_prefers_pmacct_over_ovs() -> None:
     assert netflow.probe(runtime, "r1") == "1.7.7-git"
 
 
-def test_probe_falls_back_to_ovs() -> None:
-    runtime = _Runtime({"ovs-vsctl --version": "ovs-vsctl (Open vSwitch) 3.1.0\n"})
+def test_probe_falls_back_to_ovs(stub_runtime) -> None:
+    runtime = stub_runtime({"ovs-vsctl --version": "ovs-vsctl (Open vSwitch) 3.1.0\n"})
     assert netflow.probe(runtime, "leaf_1") == "ovs-3.1.0"
 
 
-def test_probe_returns_none_without_exporters() -> None:
-    assert netflow.probe(_Runtime({}), "pc1") is None
+def test_probe_returns_none_without_exporters(stub_runtime) -> None:
+    assert netflow.probe(stub_runtime({}), "pc1") is None
 
 
-def test_probe_falls_back_to_srl() -> None:
-    runtime = _Runtime(
+def test_probe_falls_back_to_srl(stub_runtime) -> None:
+    runtime = stub_runtime(
         {
             "command -v sr_cli": "/usr/bin/sr_cli",
             "show version": "Software Version: v24.10.1",
@@ -53,8 +43,8 @@ def test_probe_falls_back_to_srl() -> None:
     assert netflow.device_lines({}, "172.26.0.1", version="srl-24.10.1") == []
 
 
-def test_probe_falls_back_to_routeros() -> None:
-    runtime = _Runtime(
+def test_probe_falls_back_to_routeros(stub_runtime) -> None:
+    runtime = stub_runtime(
         {
             "command -v sshpass": "/usr/bin/sshpass",
             "/system resource print": "version: 7.21.5\nuptime: 1m",
@@ -68,8 +58,8 @@ def test_probe_falls_back_to_routeros() -> None:
     assert netflow.device_lines({}, "172.28.0.1", version="ros-7.21.5") == []
 
 
-def test_probe_skips_iosxr_for_netflow() -> None:
-    runtime = _Runtime(
+def test_probe_skips_iosxr_for_netflow(stub_runtime) -> None:
+    runtime = stub_runtime(
         {
             "test -x /pkg/bin/xr_cli": "xr_cli",
             "command -v python3": "/usr/bin/python3",
@@ -98,17 +88,28 @@ def test_ovs_netflow_script_exports_to_collector() -> None:
     ]
 
 
-def test_running_accepts_ovs_netflow() -> None:
-    runtime = _Runtime(
+@pytest.mark.parametrize(
+    ("importer", "prometheus", "ready"),
+    [
+        ("ready", "13", True),
+        ("curl: (7) Failed to connect to 127.0.0.1 port 9102", "13", False),
+        ("ready", "[TIMEOUT] Command 'pgrep -x prometheus' exceeded 10s.", False),
+    ],
+)
+def test_running_requires_working_flow_metrics(
+    stub_runtime, importer, prometheus, ready
+) -> None:
+    runtime = stub_runtime(
         {
             "pgrep -x nfcapd": "12",
-            "pgrep -x prometheus": "13",
-            "curl -fsS": "{}",
+            "pgrep -x prometheus": prometheus,
+            "curl -fsS": importer,
             "pgrep -x pmacctd": "",
             "list NetFlow": 'targets : ["172.28.0.254:9995"]\n',
         }
     )
-    assert netflow.running(runtime, "telemetry_collector", {"leaf_1": "172.28.0.3"})
+    running = netflow.running(runtime, "telemetry_collector", {"leaf_1": "172.28.0.3"})
+    assert bool(running) is ready
 
 
 def test_pmacct_path_unchanged_without_version() -> None:
@@ -151,9 +152,9 @@ def test_pmacct_path_unchanged_without_version() -> None:
     ],
 )
 def test_interface_enrichment_uses_each_exporters_native_index_space(
-    version, outputs, expected
+    stub_runtime, version, outputs, expected
 ):
-    assert netflow.interface_map(_Runtime(outputs), "device", version) == expected
+    assert netflow.interface_map(stub_runtime(outputs), "device", version) == expected
 
 
 def test_inventory_joins_native_interface_names_to_topology_peers(monkeypatch):

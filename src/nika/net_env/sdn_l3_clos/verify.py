@@ -7,8 +7,8 @@ from typing import Any
 from nika.net_env.sdn_l3_clos.fabric_manager.apply import (
     observed_switch_state,
     onos_get_command,
-    switch_observation_commands,
     onos_topology_snapshot,
+    switch_observation_commands,
 )
 from nika.net_env.sdn_l3_clos.fabric_manager.forwarding_rules import (
     build_forwarding_rules,
@@ -18,27 +18,27 @@ from nika.net_env.sdn_l3_clos.topology_model import (
     ClosFabricModel,
     gateway_ip,
 )
-from nika.net_env.verify import (
-    sparse_cross_rack_http,
-    build_lab_verify_result,
+from nika.net_env.verify import build_lab_verify_result, sparse_cross_rack_http
+from nika.probes.collection import (
+    VerifyCollection,
+    VerifyCommand,
+    collect_verify_commands,
+    http_command,
+    ping_command,
+)
+from nika.probes.exec import (
     exec_or_empty,
     host_has_ipv4,
     link_up,
     nodes_deployed,
-    ping_ok,
     process_running,
 )
+from nika.probes.network import ping_ok
 from nika.runtime.base import LabRuntime
-from nika.net_env.verify_collection import (
-    VerifyCommand,
-    collect_verify_commands,
-    ping_command,
-    http_command,
-)
 from nika.utils.parallel import bounded_parallel_map
 
 
-def _ovs_ready(runtime: LabRuntime, switches: list[str]) -> bool:
+def _ovs_ready(runtime: LabRuntime | VerifyCollection, switches: list[str]) -> bool:
     return all(
         bounded_parallel_map(
             lambda switch: bool(
@@ -49,7 +49,9 @@ def _ovs_ready(runtime: LabRuntime, switches: list[str]) -> bool:
     )
 
 
-def _of_sessions_ok(runtime: LabRuntime, model: ClosFabricModel) -> bool:
+def _of_sessions_ok(
+    runtime: LabRuntime | VerifyCollection, model: ClosFabricModel
+) -> bool:
     """All fabric switches must keep a live OpenFlow session with ONOS."""
     snap = onos_topology_snapshot(runtime)
     devices = snap.get("devices", {}).get("devices", [])
@@ -61,7 +63,9 @@ def _of_sessions_ok(runtime: LabRuntime, model: ClosFabricModel) -> bool:
     return len(links) >= max(1, model.expected_leaf_spine_link_count() // 2)
 
 
-def _group_bucket_counts(runtime: LabRuntime, model: ClosFabricModel) -> bool:
+def _group_bucket_counts(
+    runtime: LabRuntime | VerifyCollection, model: ClosFabricModel
+) -> bool:
     """Each leaf should expose SELECT groups with enough buckets for ECMP fanout."""
     if model.leaf_count < 2:
         return True
@@ -77,7 +81,7 @@ def _group_bucket_counts(runtime: LabRuntime, model: ClosFabricModel) -> bool:
 
 
 def _controller_dataplane_consistent(
-    runtime: LabRuntime, model: ClosFabricModel
+    runtime: LabRuntime | VerifyCollection, model: ClosFabricModel
 ) -> bool:
     """Sample switches for L3 flows and leaf SELECT groups."""
     if not build_forwarding_rules(model).get("flows"):
@@ -95,7 +99,9 @@ def _controller_dataplane_consistent(
     return True
 
 
-def _no_normal_or_stp(runtime: LabRuntime, model: ClosFabricModel) -> bool:
+def _no_normal_or_stp(
+    runtime: LabRuntime | VerifyCollection, model: ClosFabricModel
+) -> bool:
     for switch in model.leaves[:1] + model.spines[:1]:
         flows = observed_switch_state(runtime, switch)["flows"]
         if "NORMAL" in flows:
@@ -106,7 +112,9 @@ def _no_normal_or_stp(runtime: LabRuntime, model: ClosFabricModel) -> bool:
     return True
 
 
-def _same_rack_ping(runtime: LabRuntime, model: ClosFabricModel) -> bool:
+def _same_rack_ping(
+    runtime: LabRuntime | VerifyCollection, model: ClosFabricModel
+) -> bool:
     """Ping a same-rack client→web pair (requires local ARP flood rules)."""
     webs = model.web_endpoints()
     clients = model.client_endpoints()
@@ -119,7 +127,9 @@ def _same_rack_ping(runtime: LabRuntime, model: ClosFabricModel) -> bool:
     return ping_ok(runtime, client.name, web.ip)
 
 
-def _sparse_cross_rack_ping(runtime: LabRuntime, model: ClosFabricModel) -> bool:
+def _sparse_cross_rack_ping(
+    runtime: LabRuntime | VerifyCollection, model: ClosFabricModel
+) -> bool:
     """Ping a few representative cross-rack destinations (not full mesh)."""
     clients = model.client_endpoints() or model.endpoints
     webs = model.web_endpoints()
@@ -192,7 +202,7 @@ def verify_sdn_l3_clos_lab_startup(
     scenario_name: str,
     model: ClosFabricModel,
 ) -> dict[str, Any]:
-    runtime = _collect(runtime, model, full=False)
+    collected = _collect(runtime, model, full=False)
     expected_nodes = (
         ["onos", "fabric_mgr"]
         + model.spines
@@ -200,20 +210,22 @@ def verify_sdn_l3_clos_lab_startup(
         + [e.name for e in model.endpoints]
     )
     checks: dict[str, bool] = {
-        "nodes_deployed": nodes_deployed(runtime, expected_nodes),
-        "onos_link_up": link_up(runtime, "onos"),
+        "nodes_deployed": nodes_deployed(collected, expected_nodes),
+        "onos_link_up": link_up(collected, "onos"),
         "onos_process": (
-            bool(exec_or_empty(runtime, "onos", "pgrep -af java").strip())
-            or bool(exec_or_empty(runtime, "onos", "pgrep -af onos").strip())
-            or process_running(runtime, "onos", "java")
+            bool(exec_or_empty(collected, "onos", "pgrep -af java").strip())
+            or bool(exec_or_empty(collected, "onos", "pgrep -af onos").strip())
+            or process_running(collected, "onos", "java")
         ),
-        "ovs_switches_ready": _ovs_ready(runtime, model.spines[:1] + model.leaves[:2]),
-        "of_sessions": _of_sessions_ok(runtime, model),
+        "ovs_switches_ready": _ovs_ready(
+            collected, model.spines[:1] + model.leaves[:2]
+        ),
+        "of_sessions": _of_sessions_ok(collected, model),
         # Default light validation must still catch a broken healthy baseline.
-        "same_rack_ping": _same_rack_ping(runtime, model),
-        "cross_rack_ping": _sparse_cross_rack_ping(runtime, model),
+        "same_rack_ping": _same_rack_ping(collected, model),
+        "cross_rack_ping": _sparse_cross_rack_ping(collected, model),
     }
-    return runtime.finish(
+    return collected.finish(
         build_lab_verify_result(
             scenario_name=scenario_name,
             verified=all(checks.values()),
@@ -228,8 +240,7 @@ def verify_sdn_l3_clos_lab(
     scenario_name: str,
     model: ClosFabricModel,
 ) -> dict[str, Any]:
-    live_runtime = runtime
-    runtime = _collect(runtime, model, full=True)
+    collected = _collect(runtime, model, full=True)
     expected_nodes = (
         ["onos", "fabric_mgr"]
         + model.spines
@@ -238,45 +249,47 @@ def verify_sdn_l3_clos_lab(
     )
     sample_eps = model.endpoints[:2]
     checks: dict[str, bool] = {
-        "nodes_deployed": nodes_deployed(runtime, expected_nodes),
-        "onos_link_up": link_up(runtime, "onos"),
+        "nodes_deployed": nodes_deployed(collected, expected_nodes),
+        "onos_link_up": link_up(collected, "onos"),
         "onos_process": (
-            bool(exec_or_empty(runtime, "onos", "pgrep -af java").strip())
-            or bool(exec_or_empty(runtime, "onos", "pgrep -af onos").strip())
-            or process_running(runtime, "onos", "java")
+            bool(exec_or_empty(collected, "onos", "pgrep -af java").strip())
+            or bool(exec_or_empty(collected, "onos", "pgrep -af onos").strip())
+            or process_running(collected, "onos", "java")
         ),
-        "ovs_switches_ready": _ovs_ready(runtime, model.spines[:1] + model.leaves[:2]),
-        "of_sessions": _of_sessions_ok(runtime, model),
+        "ovs_switches_ready": _ovs_ready(
+            collected, model.spines[:1] + model.leaves[:2]
+        ),
+        "of_sessions": _of_sessions_ok(collected, model),
         "virtual_gateway_mac": VIRTUAL_ROUTER_MAC == "02:00:00:00:00:01",
-        "no_stp_or_normal": _no_normal_or_stp(runtime, model),
-        "ecmp_groups": _group_bucket_counts(runtime, model),
+        "no_stp_or_normal": _no_normal_or_stp(collected, model),
+        "ecmp_groups": _group_bucket_counts(collected, model),
         "controller_dataplane_consistent": _controller_dataplane_consistent(
-            runtime, model
+            collected, model
         ),
-        "same_rack_ping": _same_rack_ping(runtime, model),
-        "cross_rack_ping": _sparse_cross_rack_ping(runtime, model),
-        "cross_rack_http": sparse_cross_rack_http(runtime, model),
+        "same_rack_ping": _same_rack_ping(collected, model),
+        "cross_rack_ping": _sparse_cross_rack_ping(collected, model),
+        "cross_rack_http": sparse_cross_rack_http(collected, model),
     }
-    runtime = runtime.merged(
+    collected = collected.merged(
         collect_verify_commands(
-            live_runtime,
+            runtime,
             [
                 VerifyCommand(ep.name, f"ip neigh show {gateway_ip(ep.leaf_id)}", 10)
                 for ep in sample_eps
             ],
-            nodes=runtime.nodes,
+            nodes=collected.nodes,
         )
     )
     for ep in sample_eps:
-        checks[f"{ep.name}_ipv4"] = host_has_ipv4(runtime, ep.name, ep.ip)
+        checks[f"{ep.name}_ipv4"] = host_has_ipv4(collected, ep.name, ep.ip)
         checks[f"{ep.name}_gateway_neigh"] = (
             VIRTUAL_ROUTER_MAC.lower()
             in exec_or_empty(
-                runtime, ep.name, f"ip neigh show {gateway_ip(ep.leaf_id)}"
+                collected, ep.name, f"ip neigh show {gateway_ip(ep.leaf_id)}"
             ).lower()
         )
 
-    return runtime.finish(
+    return collected.finish(
         build_lab_verify_result(
             scenario_name=scenario_name,
             verified=all(checks.values()),

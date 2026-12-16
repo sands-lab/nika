@@ -12,13 +12,13 @@ from pathlib import Path
 import typer
 
 from nika.cli.commands.env import env_render
+from nika.failures.rca.inventory import load_offline_net_env
 from nika.net_env.contract import ValidationContract
 from nika.net_env.isp.identity import is_isp_scenario
 from nika.net_env.synthesis.rendered import stores_configs
-from nika.problems.rca.inventory import load_offline_net_env
+from nika.release.admission_receipt import case_id
+from nika.release.catalog import read_git_commit
 from nika.utils.session_artifacts import write_json_atomic
-from nika.workflows.benchmark.admission_receipt import case_id
-from nika.workflows.benchmark.release import read_git_commit
 from nika.workflows.validation.impact import assess_fault_impact
 from nika.workflows.validation.scenario import validate_scenario_design
 from scripts.release_admission.environment import deployment_options
@@ -48,7 +48,7 @@ def design_spec(env, row):
         cases = (
             [row]
             if options["device_profile"] not in {"routeros", "iosxr"}
-            or row["problem"] == "link_down"
+            or row["failure"] == "link_down"
             else []
         )
         return build_benchmark_isp_experiment(
@@ -113,7 +113,7 @@ def committed_checks(env, row, directory):
     from nika.validation.batfish.overlay import build_overlay_snapshot
     from nika.validation.batfish.service import ensure_batfish_service
     from nika.validation.batfish.verifier import BatfishVerifier
-    from nika.workflows.validation.static import run_static_validation
+    from nika.validation.static import run_static_validation
 
     contract = env.get_validation_contract()
     if contract and getattr(env, "igp", None) == "isis" and env.device_profile == "frr":
@@ -182,10 +182,10 @@ def committed_checks(env, row, directory):
             raise ValueError(
                 f"Committed configuration failed validation: {impact['violations']}"
             )
-        scope = set(exclusions.values())
+        scope: set[str] = {str(v) for v in exclusions.values() if v}
         snapshot = report.metadata.get("snapshot", {})
-        if snapshot.get("unmodeled_protocols"):
-            scope.add(snapshot["scope"])
+        if snapshot.get("unmodeled_protocols") and snapshot.get("scope"):
+            scope.add(str(snapshot["scope"]))
         if scope:
             reasons["static_scope"] = "; ".join(sorted(scope))[:320]
     return reasons, bool(reports), bool(contract and contract.intents)
@@ -200,7 +200,7 @@ def verify_case(row, directory, baseline, designs, batfish):
         root.mkdir(parents=True, exist_ok=True)
         try:
             baseline[key] = committed_checks(env, row, root)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - cached as deployment failure
             baseline[key] = ValueError(str(exc))
         baseline[key] = baseline[key], evidence_digest(json_digests(root))
     result, digest = baseline[key]
@@ -224,7 +224,7 @@ def verify_case(row, directory, baseline, designs, batfish):
                     if spec.routing_model == "netkat"
                     else batfish(),
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - cached as design failure
                 designs[identity] = ValueError(str(exc))
             designs[identity] = designs[identity], evidence_digest(json_digests(root))
         summary, digest = designs[identity]
@@ -241,7 +241,7 @@ def verify_case(row, directory, baseline, designs, batfish):
         declared_models = [
             f
             for f in spec.failure_checks
-            if f.problem == row["problem"]
+            if f.failure == row["failure"]
             and f.params == params
             and (f.changes or f.static_edits)
         ]
@@ -250,7 +250,7 @@ def verify_case(row, directory, baseline, designs, batfish):
         ):
             raise ValueError("Missing declared fault impact result")
         modeled = any(
-            f.problem == row["problem"]
+            f.failure == row["failure"]
             and f.params == params
             and summary.get("failure_models", {})
             .get(f.name, {})
@@ -258,7 +258,7 @@ def verify_case(row, directory, baseline, designs, batfish):
             .get("must_fail_ids")
             for f in spec.failure_checks
         )
-        modeled |= row["problem"] == "link_down" and any(
+        modeled |= row["failure"] == "link_down" and any(
             i.host_name == params.get("host_name")
             and i.intf_name == params.get("intf_name")
             for i in spec.incidents
@@ -326,7 +326,7 @@ def run_static(rows, directory):
             reasons.update(verify_case(row, evidence, baseline, designs, batfish))
             for stage in stages.keys() & reasons.keys():
                 stages[stage] = "not_applicable"
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - record failure without stopping gate
             stage = "config" if scenario not in configs else "static_healthy"
             if stage == "config":
                 config_errors[scenario] = exc
@@ -401,6 +401,8 @@ if __name__ == "__main__":
             shard_rows(rows, args.shard_count)[args.shard_index], args.output
         )
     )
+    cases_map = result["cases"]
+    assert isinstance(cases_map, dict)
     raise SystemExit(
-        int(any("fail" in item["stages"].values() for item in result["cases"].values()))
+        int(any("fail" in item["stages"].values() for item in cases_map.values()))
     )

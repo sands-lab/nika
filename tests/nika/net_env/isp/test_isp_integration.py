@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from nika.execution.env_start import start_net_env
 from nika.net_env.contract import (
     VALIDATION_CONTRACT_FILENAME,
     VALIDATION_RESULTS_FILENAME,
@@ -24,27 +25,29 @@ from nika.net_env.contract import (
 )
 from nika.net_env.isp.bgp import compile_bgp_plan
 from nika.net_env.isp.igp import IspConfig, compile_isp_plan, igp_components
+from nika.net_env.isp.inject_targets import isp_inject_params
 from nika.net_env.isp.kathara.lab import Isp
 from nika.net_env.net_env_pool import get_net_env_instance
 from nika.net_env.verify import build_lab_verify_result
+from nika.release.catalog import (
+    list_releases,
+    load_release,
+)
 from nika.runtime.factory import resolve_backend, runtime_for_session
 from nika.topology import load_topology
 from nika.topology.catalog import SNDLIB_TOPOLOGY_NAMES
 from nika.utils.session_id import resolve_session_tag
-from nika.workflows.benchmark.release import (
-    is_deprecated_release,
-    list_releases,
-    load_release,
-)
-from nika.workflows.env.start import start_net_env
 from tests.support.ci_depth import artifact_verify_only
 from tests.support.integration_base import CliIntegrationTestCase, IntegrationTestCase
 from tests.support.net_env import assert_verify_success
+from tests.support.prerequisites import commands_available
 from tests.support.scenario_evaluate import evaluate_scenario
-from tests.support.prerequisites import containerlab_prerequisites, docker_available
-from nika.net_env.isp.inject_targets import isp_inject_params
 
-pytestmark = [pytest.mark.integration, pytest.mark.nightly]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.nightly,
+    pytest.mark.usefixtures("docker_daemon"),
+]
 
 
 def _env_subset(name: str, available: set[str]) -> set[str] | None:
@@ -68,8 +71,6 @@ def _release_isp_variants() -> dict[str, set[tuple[str, str, str]]]:
     topos = set(SNDLIB_TOPOLOGY_NAMES)
     variants: dict[str, set[tuple[str, str, str]]] = {}
     for version in list_releases():
-        if is_deprecated_release(version):
-            continue
         for split in ("dev", "test"):
             # Raw rows: a release served only by its pinned engine may name
             # scenarios this NIKA does not have.
@@ -120,7 +121,6 @@ SAMPLED_ISP_INJECT = tuple(
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
 class IspDockerTest(IntegrationTestCase):
     def _assert_contract_artifacts(
         self,
@@ -344,7 +344,7 @@ class IspDockerTest(IntegrationTestCase):
             return env
 
         monkeypatch.setattr(
-            "nika.workflows.env.start.get_net_env_instance", tracking_get
+            "nika.execution.env_start.get_net_env_instance", tracking_get
         )
 
         with pytest.raises(RuntimeError, match="Lab verification failed"):
@@ -365,7 +365,6 @@ class IspDockerTest(IntegrationTestCase):
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
 class IspTrafficCompatDockerTest(IntegrationTestCase):
     """Several topos × static demands and fixture-backed dynamic replay.
 
@@ -430,8 +429,8 @@ class IspTrafficCompatDockerTest(IntegrationTestCase):
         n_flows: int = 3,
     ) -> list:
 
-        from nika.traffic.od_flows import ODFLowGenerator
         from nika.net_env.isp.traffic import resolve_traffic_series, series_to_od_dicts
+        from nika.traffic.od_flows import ODFLowGenerator
 
         env = get_net_env_instance(
             f"isp_{topo_name}",
@@ -456,7 +455,9 @@ class IspTrafficCompatDockerTest(IntegrationTestCase):
         results: list[dict] = []
         odg = ODFLowGenerator(runtime)
 
-        for index, (interval, od) in enumerate(zip(series.intervals, od_list)):
+        for index, (interval, od) in enumerate(
+            zip(series.intervals, od_list, strict=True)
+        ):
             assert od, f"interval {index} produced empty OD"
             hosts = self._hosts_in_od(od)
             for host in hosts:
@@ -586,7 +587,7 @@ class IspTrafficCompatDockerTest(IntegrationTestCase):
 
 @pytest.mark.integration
 @pytest.mark.skipif(
-    not containerlab_prerequisites(), reason="Containerlab/gnmic not available"
+    not commands_available("clab", "gnmic"), reason="Containerlab/gnmic not available"
 )
 class IspClabReprSmokeTest(CliIntegrationTestCase):
     def _env_args(
@@ -649,12 +650,12 @@ class IspClabReprSmokeTest(CliIntegrationTestCase):
                 runtime.exec(host, "pkill -9 iperf3 || true", timeout=10)
 
     def _assert_inject(self, session_id: str, env) -> None:
-        for problem in ("bgp_asn_misconfig", "link_down"):
+        for failure in ("bgp_asn_misconfig", "link_down"):
             inject = isp_inject_params(
-                problem, env.inventory, (env.inventory.get("bgp") or None)
+                failure, env.inventory, (env.inventory.get("bgp") or None)
             )
-            self._inject_failure(problem, inject, session_id=session_id)
-            self._assert_failure_injected(problem, session_id=session_id)
+            self._inject_failure(failure, inject, session_id=session_id)
+            self._assert_failure_injected(failure, session_id=session_id)
 
     @pytest.mark.parametrize("topo", CLAB_REPR_TOPOS)
     def test_repr_topo_verify_tools_traffic_inject(self, topo: str) -> None:
@@ -693,8 +694,8 @@ class IspClabReprSmokeTest(CliIntegrationTestCase):
     def test_live_fib_blackhole_and_recovery(
         self, topo: str, igp: str, bgp_mode: str
     ) -> None:
-        from nika.problems.support.polling import wait_until
-        from nika.service.lab.adapters import lab_api_for_runtime
+        from nika.failures.support.polling import wait_until
+        from nika.service.lab import lab_api_for_runtime
 
         scenario = f"isp_{topo}"
         session_id = self._start_env(
@@ -753,15 +754,14 @@ class IspClabReprSmokeTest(CliIntegrationTestCase):
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
 class IspSampledFailureInjectTest(IntegrationTestCase):
     @pytest.mark.parametrize(
-        "topo,igp,bgp_mode,problem",
+        "topo,igp,bgp_mode,failure",
         SAMPLED_ISP_INJECT,
         ids=[f"{t}-{i}-{b}-{p}" for t, i, b, p in SAMPLED_ISP_INJECT],
     )
     def test_inject_verifies(
-        self, topo: str, igp: str, bgp_mode: str, problem: str
+        self, topo: str, igp: str, bgp_mode: str, failure: str
     ) -> None:
         isp_plan = compile_isp_plan(
             IspConfig(topology=topo, igp=igp)  # type: ignore[arg-type]
@@ -771,13 +771,13 @@ class IspSampledFailureInjectTest(IntegrationTestCase):
             bgp = compile_bgp_plan(isp_plan, bgp_mode)  # type: ignore[arg-type]
             assert bgp is not None
             bgp_inv = bgp.inventory
-        params = isp_inject_params(problem, isp_plan.inventory, bgp_inv)
+        params = isp_inject_params(failure, isp_plan.inventory, bgp_inv)
         scenario = f"isp_{topo}"
         env_args = ["--igp", igp, "--bgp-mode", bgp_mode]
         session_id = self._start_env(scenario, env_args)
         try:
             self._assert_session_ready(session_id, scenario)
-            self._inject_failure(problem, params, session_id=session_id)
-            self._assert_failure_injected(problem, session_id=session_id)
+            self._inject_failure(failure, params, session_id=session_id)
+            self._assert_failure_injected(failure, session_id=session_id)
         finally:
             self._close_session(session_id)

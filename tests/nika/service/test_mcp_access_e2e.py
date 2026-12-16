@@ -20,12 +20,11 @@ from nika.mcp.registry import (
 )
 from nika.utils.session_store import SessionStore
 from tests.support.integration_base import IntegrationTestCase
-from tests.support.prerequisites import docker_available
 
 pytestmark = pytest.mark.e2e
 
 
-@pytest.mark.skipif(not docker_available(), reason="Requires Docker/Kathara")
+@pytest.mark.usefixtures("docker_daemon")
 class McpAccessE2ETest(IntegrationTestCase):
     def test_network_admin_cannot_access_hosts_or_diagnose_after_submission(
         self,

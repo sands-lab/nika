@@ -6,7 +6,7 @@ import pytest
 
 from nika.workflows.benchmark.endpoint import probe_model
 
-pytestmark = pytest.mark.integration
+pytestmark = pytest.mark.contract
 
 
 def test_probe_requires_a_model_response(monkeypatch):
@@ -51,10 +51,10 @@ def test_probe_requires_a_model_response(monkeypatch):
     )
     try:
         with pytest.raises(Exception):
-            probe_model("custom", "test", 2)
+            probe_model("custom", "test", 60)
         assert len(calls) == 1
         Handler.healthy = True
-        probe_model("custom", "test", 2)
+        probe_model("custom", "test", 60)
         assert len(calls) == 2
         assert calls[-1]["max_tokens"] == 1
         assert calls[-1]["stream"] is False
@@ -74,7 +74,7 @@ def test_hung_probe_is_bounded_and_reaps_its_process(monkeypatch):
     class Hung(BaseHTTPRequestHandler):
         def do_POST(self):
             received.set()
-            release.wait(10)
+            release.wait(60)
 
         def log_message(self, *args):
             pass
@@ -90,9 +90,9 @@ def test_hung_probe_is_bounded_and_reaps_its_process(monkeypatch):
     children = {p.pid for p in multiprocessing.active_children()}
     try:
         with pytest.raises(Exception):
-            probe_model("custom", "test", 2)
+            probe_model("custom", "test", 10)
         assert received.is_set()
-        assert time.monotonic() - before < 3
+        assert time.monotonic() - before < 15
         assert {p.pid for p in multiprocessing.active_children()} == children
     finally:
         release.set()

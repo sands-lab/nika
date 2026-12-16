@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
-from nika.problems.base import build_verify_result
-from nika.problems.support.polling import wait_until
+from nika.failures.support.polling import wait_until
+from nika.probes.results import build_verify_result
 
 
-def ipv4_family_baseline(problem, params):
-    baseline = problem.record_baseline(params)
-    problem._audit_ipv4_family = dict(baseline)
+def ipv4_family_baseline(failure, params):
+    baseline = failure.record_baseline(params)
+    failure._audit_ipv4_family = dict(baseline)
     return True, baseline
 
 
-def ipv4_family_missing(problem, params):
-    baseline = getattr(problem, "_audit_ipv4_family", None)
+def ipv4_family_missing(failure, params):
+    baseline = getattr(failure, "_audit_ipv4_family", None)
     if not baseline:
         return False, {"error": "no_healthy_ipv4_family_baseline"}
     reading = {}
 
     def missing():
-        status = problem.ipv4_status(params.host_name, baseline["neighbor_ip"])
-        prefixes = problem.ipv4_prefixes(params.host_name, baseline["neighbor_ip"])
+        status = failure.ipv4_status(params.host_name, baseline["neighbor_ip"])
+        prefixes = failure.ipv4_prefixes(params.host_name, baseline["neighbor_ip"])
         reading.update(status)
         reading["prefixes"] = sorted(prefixes)
         return (
@@ -33,9 +33,9 @@ def ipv4_family_missing(problem, params):
 
     ok = wait_until(missing, 120, interval_s=3)
     return ok, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=ok,
-        details={
+        failure,
+        ok,
+        {
             "host": params.host_name,
             "neighbor_ip": baseline["neighbor_ip"],
             "baseline": baseline,

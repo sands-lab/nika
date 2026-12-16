@@ -27,8 +27,6 @@ from nika.agents.sandbox.sbx.client import (
 
 logger = logging.getLogger(__name__)
 
-_MCP_POLICY_PREFIX = "nika-mcp-"
-
 # Needed when agents install packages from PyPI (offline wheels disabled).
 _PYPI_NETWORK_HOSTS = (
     "pypi.org",

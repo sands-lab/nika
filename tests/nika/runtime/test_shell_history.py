@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
-
 import subprocess
+
+import pytest
 
 from nika.runtime.shared.execution import without_shell_history
 from nika.service.containerlab.sonic_api import SonicAPIMixin

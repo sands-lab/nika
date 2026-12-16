@@ -236,7 +236,6 @@ def convert_frr_routers(env, names) -> NativeConversion:
     from dataclasses import replace
 
     from nika.net_env.utils.iosxr.common import configure_xrd_router
-    from nika.runtime.spec import MachineInventory
 
     configs, netns_commands = {}, {}
     for name in names:
@@ -256,8 +255,5 @@ def convert_frr_routers(env, names) -> NativeConversion:
         configs[name] = router.config
         if router.netns_commands:
             netns_commands[name] = router.netns_commands
-    env.metadata["machine_identities"] = MachineInventory(
-        env.machine_identities
-    ).to_dict()
     env.load_machines()
     return NativeConversion(configs, netns_commands)

@@ -38,6 +38,7 @@ def render_routeros_isp(
             f"interfaces; {', '.join(sorted(oversized))} need more"
         )
     bgp_nodes = {}
+    filters = []
     if bgp_plan is not None:
         if bgp_plan.mode not in {"ibgp_rr", "ebgp"}:
             raise ValueError(f"Unsupported RouterOS BGP mode {bgp_plan.mode!r}")
@@ -48,6 +49,7 @@ def render_routeros_isp(
         bgp_nodes = {node.device_name: node for node in bgp_plan.nodes}
         if set(bgp_nodes) != {node.device_name for node in plan.nodes}:
             raise ValueError("RouterOS BGP and ISP plans must cover the same devices")
+        filters = _business_filters(bgp_plan)
     result = {}
     for node in plan.nodes:
         lines = [
@@ -65,10 +67,10 @@ def render_routeros_isp(
         if site is not None and node.device_name == site.provider:
             lines.append(
                 f"/ip address add address={site.gateway}/{site.prefix.split('/')[1]} "
-                f"interface={routeros_interface(bgp_plan.customer_interface(node))}"
+                f"interface={routeros_interface(site.provider_interface(node))}"
             )
         if bgp_plan is not None:
-            lines.extend(_render_bgp(bgp_nodes[node.device_name], bgp_plan))
+            lines.extend(_render_bgp(bgp_nodes[node.device_name], bgp_plan, filters))
         result[node.device_name] = "\n".join(lines) + "\n"
     return result
 
@@ -119,11 +121,22 @@ def _render_isis(node: PlannedNode) -> list[str]:
     return lines
 
 
-def _filter_rule(chain: str, rule: str) -> str:
+def filter_rule(chain: str, rule: str) -> str:
     return f'/routing filter rule add chain={chain} rule="{rule}"'
 
 
-def _render_bgp(node: BgpNodePlan, plan: BgpPlan) -> list[str]:
+def _business_filters(plan: BgpPlan) -> list[str]:
+    prefixes = business_prefixes(origin.prefix for origin in plan.originated)
+    inbound = [*prefixes, plan.customer_site.prefix] if plan.customer_site else prefixes
+    lines = []
+    for chain, allowed in (("BGP-IN", inbound), ("BGP-OUT", prefixes)):
+        for prefix in allowed:
+            lines.append(filter_rule(chain, f"if (dst == {prefix}) {{ accept; }}"))
+        lines.append(filter_rule(chain, "reject;"))
+    return lines
+
+
+def _render_bgp(node: BgpNodePlan, plan: BgpPlan, filters: list[str]) -> list[str]:
     if (
         node.rov_reject_invalid
         or node.rpki_cache
@@ -134,10 +147,12 @@ def _render_bgp(node: BgpNodePlan, plan: BgpPlan) -> list[str]:
         raise ValueError("RouterOS ISP does not support BGP security profiles")
     lines = []
     site = plan.customer_site
-    customer_provider = site is not None and node.device_name == site.provider
+    customer_provider = (
+        site if site is not None and node.device_name == site.provider else None
+    )
     if node.originated:
         lines.append("/interface bridge add name=lo1 protocol-mode=none")
-    for origin in sorted(node.originated, key=lambda item: item.prefix):
+    for origin in node.ordered_origins:
         plen = IPv4Network(origin.prefix).prefixlen
         lines.extend(
             [
@@ -148,27 +163,17 @@ def _render_bgp(node: BgpNodePlan, plan: BgpPlan) -> list[str]:
         )
     if customer_provider:
         lines.append(
-            f"/ip firewall address-list add list=BGP-ORIGINS address={site.prefix}"
+            f"/ip firewall address-list add list=BGP-ORIGINS address={customer_provider.prefix}"
         )
-    # Match the ordinary FRR BUSINESS policy, including the dormant fault prefix.
-    prefixes = business_prefixes(origin.prefix for origin in plan.originated)
-    for chain in ("BGP-IN", "BGP-OUT"):
-        for prefix in prefixes:
-            lines.append(_filter_rule(chain, f"if (dst == {prefix}) {{ accept; }}"))
-        if site is not None and chain == "BGP-IN":
-            lines.append(
-                _filter_rule(chain, f"if (dst == {site.prefix}) {{ accept; }}")
-            )
-        lines.append(_filter_rule(chain, "reject;"))
+    lines.extend(filters)
     if customer_provider:
         lines += [
-            _filter_rule("CUSTOMER-OUT", f"if (dst == {site.prefix}) {{ accept; }}"),
-            _filter_rule("CUSTOMER-OUT", "jump BGP-OUT;"),
+            filter_rule(
+                "CUSTOMER-OUT", f"if (dst == {customer_provider.prefix}) {{ accept; }}"
+            ),
+            filter_rule("CUSTOMER-OUT", "jump BGP-OUT;"),
         ]
-    inbound = {}
-    for index, (neighbor, terms) in enumerate(node.import_policies):
-        chain = f"NC-IN-{index}"
-        inbound[neighbor] = chain
+    for _, chain, terms in node.named_imports():
         for term in terms:
             action = "reject;"
             if term.permit:
@@ -176,32 +181,26 @@ def _render_bgp(node: BgpNodePlan, plan: BgpPlan) -> list[str]:
                 if term.local_preference is not None:
                     action = f"set bgp-local-pref {term.local_preference}; {action}"
             lines.append(
-                _filter_rule(chain, f"if (dst == {term.prefix}) {{ {action} }}")
+                filter_rule(chain, f"if (dst == {term.prefix}) {{ {action} }}")
             )
-        lines.append(_filter_rule(chain, "jump BGP-IN;"))
+        lines.append(filter_rule(chain, "jump BGP-IN;"))
     instance = (
         f"/routing bgp instance add name=CORE as={node.asn} router-id={node.router_id}"
     )
     if node.cluster_id:
         instance += f" cluster-id={node.cluster_id}"
     lines.append(instance)
-    for index, session in enumerate(
-        sorted(node.sessions, key=lambda item: (item.remote_ip, item.remote_device))
-    ):
+    policies = node.session_policies(site, default_import="BGP-IN")
+    for index, (session, inbound_chain, outbound_chain) in enumerate(policies):
         role = session.session_type
         if session.route_reflector_client:
             role = "ibgp-rr"
-        outbound_chain = "BGP-OUT"
-        if site and session.session_type == "ibgp":
-            outbound_chain = "BGP-IN"
-        elif customer_provider and session.remote_ip == site.partner_ip:
-            outbound_chain = "CUSTOMER-OUT"
         command = (
             f"/routing bgp connection add name=peer-{index} instance=CORE "
             f"local.role={role} local.address={session.local_ip} "
             f"remote.address={session.remote_ip} remote.as={session.remote_asn} "
             "afi=ip connect=yes listen=yes "
-            f"input.filter={inbound.get(session.remote_ip, 'BGP-IN')} "
+            f"input.filter={inbound_chain} "
             f"output.filter-chain={outbound_chain}"
         )
         if node.originated or customer_provider:
@@ -238,7 +237,7 @@ def routeros_isp_readiness(
         routeros_config_applied,
     )
     from nika.net_env.utils.routeros.parse import routeros_terse_rows
-    from nika.net_env.verify_collection import VerifyCommand, collect_verify_commands
+    from nika.probes.collection import VerifyCommand, collect_verify_commands
     from nika.service.lab.routeros_api import CLI_COMMAND
 
     neighbors = CLI_COMMAND.format(

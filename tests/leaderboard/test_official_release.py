@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -13,12 +14,12 @@ from typer.testing import CliRunner
 
 from nika.cli.main import app
 from nika.config import REPO_ROOT
-from nika.workflows.benchmark import official_release
-from nika.workflows.benchmark.official_release import (
+from nika.release import official as official_release
+from nika.release.official import (
     OfficialReleaseUnavailable,
     resolve_release_commit,
 )
-from nika.workflows.benchmark.trials import task_id_for_row
+from nika.task_identity import task_id_for_row
 from nika.workflows.leaderboard.issues import ISSUE_SPECS
 from nika.workflows.leaderboard.pack import LeaderboardPackError
 from nika.workflows.leaderboard.validate import validate_leaderboard_submission
@@ -59,6 +60,11 @@ def _publish_edited(
     payload = yaml.safe_load(files[cases_name])
     edit(payload["cases"][0])
     files[cases_name] = yaml.safe_dump(payload, sort_keys=False).encode()
+    manifest = yaml.safe_load(files["RELEASE.yaml"])
+    manifest["splits"][release.split]["sha256"] = hashlib.sha256(
+        files[cases_name]
+    ).hexdigest()
+    files["RELEASE.yaml"] = yaml.safe_dump(manifest, sort_keys=False).encode()
     commit = fake.publish(release.version, files)
     if tag:
         fake.tag(release.version, commit)
@@ -92,6 +98,66 @@ def test_matching_release_validates_against_the_tag(
     assert report.reference.source == "official"
     assert report.reference.tag == f"v{release.version}"
     assert report.reference.commit == official_releases.resolve(release.version)
+
+
+def test_concurrent_release_checks_keep_both_catalogs_readable(
+    mini_release_env,  # noqa: F811
+    official_releases: FakeOfficialRepo,
+    monkeypatch,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    release, _ = mini_release_env
+    commit = official_releases.publish_dir(release.version, release.root)
+    reads = Barrier(2, timeout=10)
+
+    def read(commit, relpath, *, repo):
+        if relpath.endswith("/RELEASE.yaml"):
+            reads.wait()
+        return official_releases.read(commit, relpath, repo=repo)
+
+    monkeypatch.setattr(official_release, "_read_release_file", read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        checks = [
+            pool.submit(
+                official_release.load_release_at,
+                release.version,
+                commit,
+                split=release.split,
+            )
+            for _ in range(2)
+        ]
+    for check in checks:
+        assert check.result().cases_path.read_bytes() == release.cases_path.read_bytes()
+
+
+@pytest.mark.parametrize("defect", ["wrong_version", "corrupt_split"])
+def test_failed_download_can_be_retried_at_the_same_commit(
+    mini_release, official_releases: FakeOfficialRepo, monkeypatch, defect
+):
+    from nika.release.catalog import ReleaseError
+
+    version = mini_release.version
+    commit = official_releases.publish_dir(version, mini_release.root)
+    broken = True
+
+    def read(commit, relpath, *, repo):
+        data = official_releases.read(commit, relpath, repo=repo)
+        if broken and relpath.endswith("/RELEASE.yaml") and defect == "wrong_version":
+            return yaml.safe_dump({**yaml.safe_load(data), "version": "wrong"}).encode()
+        if broken and relpath.endswith("/dev.yaml") and defect == "corrupt_split":
+            return data + b"\n"
+        return data
+
+    monkeypatch.setattr(official_release, "_read_release_file", read)
+    reason = "declares version" if defect == "wrong_version" else "sha256"
+    with pytest.raises(ReleaseError, match=reason):
+        official_release.load_release_at(version, commit, split="dev")
+    broken = False
+    restored = official_release.load_release_at(version, commit, split="dev")
+    assert restored.version == version
+    assert restored.cases_path.read_bytes() == mini_release.cases_path.read_bytes()
 
 
 def test_drifted_release_reports_one_drift_error(
@@ -255,14 +321,14 @@ def test_resolve_release_commit_reads_the_tagged_commit(
     ("version", "commit"),
     [
         ("0.1.0", "489acb5e74e4607f5c1bde180dd3431485a17509"),
-        ("0.2.0", "5abbbbc3d90f4f0a11f27e5c75cefe96338c0745"),
+        ("0.2.0", "e0d61cc7be6251a49a863e43386cedb194ca81ca"),
     ],
 )
-def test_legacy_release_reference_does_not_depend_on_a_missing_tag(
+def test_release_with_published_commit_does_not_need_a_tag(
     monkeypatch, version, commit
 ):
     def unexpected_network(*args, **kwargs):
-        pytest.fail("A legacy release uses its declared published commit")
+        pytest.fail("The release declares its published commit")
 
     monkeypatch.setattr(official_release.subprocess, "run", unexpected_network)
     assert resolve_release_commit(version) == commit
@@ -273,19 +339,21 @@ def test_release_moved_in_place_still_matches_runs_on_its_first_engine(
     official_releases: FakeOfficialRepo,
     monkeypatch,
 ) -> None:
-    """Runs at a legacy release's first engine, or pinning it, keep validating."""
+    """Runs at a release's first engine, or pinning it, keep validating."""
     release, _result_dir = mini_release_env
     files = {p.name: p.read_bytes() for p in release.root.glob("*.yaml")}
     manifest = yaml.safe_load(files["RELEASE.yaml"])
     manifest.pop("engine", None)
-    engine_files = {**files, "RELEASE.yaml": yaml.safe_dump(manifest).encode()}
-    first = official_releases.publish(release.version, engine_files)
-    moved = official_releases.publish(
-        release.version, {**engine_files, "README.md": b"moved"}
+    # A commit cannot contain its own tag. Both published manifest shapes occur.
+    api_only = {**manifest, "engine": {"api": {"version": 1}}}
+    first = official_releases.publish(
+        release.version, {**files, "RELEASE.yaml": yaml.safe_dump(api_only).encode()}
     )
-    monkeypatch.setitem(official_release.LEGACY_RELEASE_COMMITS, release.version, moved)
+    moved = official_releases.publish(
+        release.version, {**files, "RELEASE.yaml": yaml.safe_dump(manifest).encode()}
+    )
     monkeypatch.setitem(
-        official_release._PREVIOUS_RELEASE_COMMITS, release.version, first
+        official_release.PUBLISHED_COMMITS, release.version, (moved, first)
     )
 
     def pinning(tag: str) -> str:

@@ -4,41 +4,26 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from Kathara.manager.Kathara import Kathara
 from Kathara.model.Lab import Lab
 
-from nika.net_env.base import NetworkEnvBase
-from nika.net_env.isp.bgp import (
-    compile_bgp_plan,
-    normalize_bgp_mode,
-    scope_igp_to_bgp_as,
-)
-from nika.net_env.isp.brief import design_notes, ebgp_scope_note, stub_probe_intent
+from nika.net_env.isp.bgp import normalize_bgp_mode
+from nika.net_env.isp.brief import design_notes
 from nika.net_env.isp.contract import build_isp_validation_contract
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
+from nika.net_env.isp.environment import IspEnvironment
+from nika.net_env.isp.igp.config import IgpProtocol, MetricStrategy
+from nika.net_env.isp.kathara.validation import KatharaIspValidation
 from nika.net_env.isp.profiles import normalize_device_profile, validate_backend_profile
-from nika.net_env.isp.traffic import (
-    TrafficInterval,
-    TrafficMatrixSeries,
-    attach_traffic_stubs,
-)
-from nika.net_env.probe_intent import ProbeIntent
+from nika.net_env.isp.traffic.stubs import attach_router_stubs
 from nika.net_env.utils.kathara.docker_files.docker_images import (
     image_exists,
     nika_image,
 )
-from nika.net_env.isp.rendered import IspRendered
 from nika.runtime.spec import NodeRole
 
 
-class IspVendor(IspRendered, NetworkEnvBase):
+class IspVendor(KatharaIspValidation, IspEnvironment):
     """Compile any catalog ISP graph to a supported native OSPF/BGP platform."""
 
-    # Synthetic WAN traffic matrices follow a gravity model (Roughan, CCR 2005).
-    BASELINE_TRAFFIC = {"pattern": "gravity", "load_mbps": 1.0}
-    ROUTING_PARAMETER_KINDS = frozenset({"ospf_costs", "isis_metrics", "bgp_imports"})
-    LAB_NAME = "isp"
-    TOPO_LEVEL = "medium"
     VERIFY_MAX_WAIT_SEC = 900
     VERIFY_RETRY_DELAY_SEC = 10
 
@@ -48,8 +33,8 @@ class IspVendor(IspRendered, NetworkEnvBase):
         topo: str | Path,
         scenario_id: str,
         device_profile: str,
-        igp: str = "ospf",
-        metric_strategy: str = "constant",
+        igp: IgpProtocol = "ospf",
+        metric_strategy: MetricStrategy = "constant",
         constant_metric: int = 10,
         bgp_mode: str = "none",
         rpki: bool = False,
@@ -82,45 +67,11 @@ class IspVendor(IspRendered, NetworkEnvBase):
         )
         self.bgp_mode = normalize_bgp_mode(bgp_mode)
         self.rpki = self.rtbh = False
-        config = IspConfig(
-            topology=topo,
-            igp=igp,
-            metric_strategy=metric_strategy,
-            constant_metric=constant_metric,
+        plan = self._compile_plan(
+            routing_parameters,
             first_interface_index=1 if self.device_profile == "routeros" else 0,
         )
-        plan = compile_isp_plan(config)
-        self.bgp_plan = compile_bgp_plan(plan, self.bgp_mode)
-        plan = scope_igp_to_bgp_as(plan, self.bgp_plan)
-        if routing_parameters is not None:
-            from nika.net_env.synthesis.parameters import (
-                bind_isp_imports,
-                bind_isp_metrics,
-            )
-
-            plan = bind_isp_metrics(
-                config,
-                plan,
-                self.bgp_plan,
-                routing_parameters,
-                parameter_kinds=self.ROUTING_PARAMETER_KINDS,
-            )
-            self.bgp_plan = bind_isp_imports(self.bgp_plan, routing_parameters)
-        series = TrafficMatrixSeries(
-            topology=plan.topology_name,
-            source="demands",
-            intervals=(TrafficInterval(index=0, duration_sec=5, flows=()),),
-            sample_period_sec=5,
-            unit_note="stub-layout only",
-            path=None,
-        )
-        self.traffic = attach_traffic_stubs(
-            plan,
-            series,
-            scale=1.0,
-            pop_node_ids=tuple(node.node_id for node in plan.nodes),
-            render_frr=False,
-        )
+        self.traffic = attach_router_stubs(plan, render_frr=False)
         self.plan = self.traffic.plan
         self.inventory = dict(self.plan.inventory)
         if self.bgp_plan is not None:
@@ -162,16 +113,9 @@ class IspVendor(IspRendered, NetworkEnvBase):
         self._image = IMAGE
         self.lab = Lab(scenario_id)
         self.name = scenario_id
-        self.instance = Kathara.get_instance()
-        bgp_desc = (
-            f"BGP={self.bgp_mode}."
-            if self.bgp_plan is not None
-            else "Infrastructure loopbacks only; BGP disabled."
-        )
-        bgp_desc += ebgp_scope_note(self.bgp_plan)
         self.desc = (
             f"ISP {self.plan.topology_name}: {self.device_profile}, "
-            f"{self.plan.igp.upper()}, {bgp_desc}"
+            f"{self.plan.igp.upper()}, {self._bgp_description()}"
         )
         self.desc += design_notes(
             self.plan, self.bgp_plan, workload=self.business_workload()
@@ -265,14 +209,6 @@ class IspVendor(IspRendered, NetworkEnvBase):
         )
         self.load_machines()
 
-    def probe_intent(self) -> ProbeIntent | None:
-        return stub_probe_intent(self.bgp_plan, self.traffic)
-
-    def traffic_demands(self):
-        from nika.net_env.isp.workload import stub_demands
-
-        return stub_demands(self.plan, self.traffic, self.topo)
-
     def business_workload(self):
         from nika.net_env.isp.workload import build_isp_workload
 
@@ -284,14 +220,6 @@ class IspVendor(IspRendered, NetworkEnvBase):
             router_services=False,
             rate_limit_kbps=self.router_rate_limit_kbps(),
         )
-
-    @classmethod
-    def default_probe_path(cls, *, topo_size: str = "s", topo=None, **deploy_kwargs):
-        if not isinstance(topo, str):
-            return None
-        from nika.net_env.isp.inject_targets import isp_topology_probe_path
-
-        return isp_topology_probe_path(topo, deploy_kwargs.get("bgp_mode"))
 
     def _memory_inputs(self) -> dict[str, int]:
         from nika.net_env.native_routers import native_platform
@@ -323,16 +251,6 @@ class IspVendor(IspRendered, NetworkEnvBase):
         )
         super().deploy()
 
-    def get_info(self):
-        from nika.net_env.isp.brief import format_isp_network_info
-
-        return format_isp_network_info(
-            super().get_info(),
-            inventory=self.inventory,
-            bgp_mode=self.bgp_mode,
-            device_profile=self.device_profile,
-        )
-
     def startup_verify_lab(self):
         # Readiness covers adjacencies, edge-host ICMP and BGP propagation to
         # the designed prefixes (as FRR readiness does). The full verification
@@ -361,6 +279,8 @@ class IspVendor(IspRendered, NetworkEnvBase):
         )
         from nika.net_env.verify import build_lab_verify_result
 
+        if self.validation_contract is None:
+            raise ValueError("Missing ISP validation contract")
         contract = self.validation_contract.model_copy(
             update={
                 "intents": tuple(
@@ -373,7 +293,7 @@ class IspVendor(IspRendered, NetworkEnvBase):
             if self.device_profile == "iosxr"
             else verify_routeros_contract
         )
-        runtime = self._build_runtime()
+        runtime = self.get_runtime()
         report = verifier(runtime, contract=contract, plan=self.plan)
         checks = {row.intent: row.status == "passed" for row in report.results}
         details = report.model_dump(mode="json")
@@ -390,7 +310,7 @@ class IspVendor(IspRendered, NetworkEnvBase):
                 ISIS_ADJACENCY_COMMAND,
                 iosxr_isis_adjacency_checks,
             )
-            from nika.net_env.verify_collection import (
+            from nika.probes.collection import (
                 VerifyCommand,
                 collect_verify_commands,
             )

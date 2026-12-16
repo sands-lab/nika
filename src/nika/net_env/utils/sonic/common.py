@@ -13,13 +13,13 @@ holds the routing protocols.
 
 from __future__ import annotations
 
-import fcntl
 import re
 import subprocess
 import time
 from collections.abc import Iterable, Mapping
 
 from nika.net_env.utils.kathara.docker_files.docker_images import image_exists
+from nika.utils.locks import host_file_lock
 
 # The mirror preserves the filesystem of SONiC 202505 build 1238524.
 IMAGE = "docker-sonic-vs:202505-1238524"
@@ -68,22 +68,16 @@ def ensure_sonic_image(image: str = IMAGE) -> None:
     """Pull the SONiC-VS mirror by digest and apply the local tag if missing."""
     if image_exists(image):
         return
-    from nika.config import CACHE_DIR
+    from nika.config import cache_dir
 
-    cache = CACHE_DIR / "vendor" / "sonic"
-    cache.mkdir(parents=True, exist_ok=True)
-    with (cache / "image.lock").open("a", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
-            if image_exists(image):
-                return
-            subprocess.run(
-                ["docker", "pull", "--platform", "linux/amd64", SOURCE_IMAGE],
-                check=True,
-            )
-            subprocess.run(["docker", "tag", SOURCE_IMAGE, image], check=True)
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    with host_file_lock(cache_dir() / "vendor" / "sonic" / "image.lock"):
+        if image_exists(image):
+            return
+        subprocess.run(
+            ["docker", "pull", "--platform", "linux/amd64", SOURCE_IMAGE],
+            check=True,
+        )
+        subprocess.run(["docker", "tag", SOURCE_IMAGE, image], check=True)
 
 
 # Services that must run once SONiC's start.sh has finished.
@@ -103,11 +97,11 @@ def _boot_state(runtime, node: str) -> str:
     output = runtime.exec(
         node, "supervisorctl status start.sh " + " ".join(BOOT_SERVICES), timeout=20
     )
-    states = dict(
-        line.split()[:2]
-        for line in (output or "").splitlines()
-        if len(line.split()) > 1
-    )
+    states = {}
+    for line in (output or "").splitlines():
+        fields = line.split()
+        if len(fields) > 1:
+            states[fields[0]] = fields[1]
     if states.get("start.sh") != "EXITED":
         return "booting"
     pending = False

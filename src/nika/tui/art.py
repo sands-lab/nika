@@ -29,7 +29,7 @@ def _blend(t: float) -> str:
     seg = min(int(t * (len(_GRADIENT) - 1)), len(_GRADIENT) - 2)
     local = t * (len(_GRADIENT) - 1) - seg
     a, b = _GRADIENT[seg], _GRADIENT[seg + 1]
-    r, g, bl = (round(x + (y - x) * local) for x, y in zip(a, b))
+    r, g, bl = (round(x + (y - x) * local) for x, y in zip(a, b, strict=True))
     return f"#{r:02x}{g:02x}{bl:02x}"
 
 

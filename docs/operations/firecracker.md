@@ -1,47 +1,54 @@
 # Run benchmark trials in Firecracker (advanced)
 
-With `nika.execution.mode: firecracker`, each trial of `nika benchmark run` runs its network in a disposable [Firecracker](https://firecracker-microvm.github.io/) microVM. The agent and its sandbox stay on the host. NIKA discards the VM after the trial. Firecracker mode applies only to `nika benchmark run`.
-
-What the VM restores depends on the release manifest.
-
-| Run | What the snapshot contains | What happens in each trial |
-| --- | --- | --- |
-| Working YAML matrix or release without an engine pin | A deployed, verified network for one environment variant | NIKA restores the network and injects the failure, or restores a case image with the failure already injected |
-| Release with a [pinned benchmark engine](../development/benchmark-contracts.md#b-lifecycle-protocol) | The guest system, engine container image and runtime images | The pinned engine starts in the VM, deploys the network, waits for convergence and injects the failure |
+To avoid deploying the same network for every trial, save a verified environment as a [Firecracker](https://firecracker-microvm.github.io/) microVM snapshot. Each trial restores its own copy of the saved environment, called a *lab image*, injects the failure and discards the copy afterward. The agent and sandbox stay on the host.
 
 ## When to use it
 
-Use `--release` for published tasks. Releases 0.1.0 and 0.2.0 [run their pinned engines](#run-a-release-with-a-pinned-engine) in disposable VMs. Each trial starts with the same system and images, then deploys the network and waits for convergence.
+Use Firecracker when you compare several agents or repeat tasks in slow-starting environments. See [performance measurements](#performance-reference) for build costs and [compatibility and scores](#compatibility-and-scores) for differences between native and restored runs.
 
-Passing a release's task file to `--config` runs an ad-hoc matrix with the current checkout's environments. A failure can target a node that exists only in the release's topology, so injection can fail even after the restored environment passes verification.
+For a [pinned release](#run-a-release-with-a-pinned-engine), the VM starts the release engine and deploys the lab inside it. Working matrices can reuse snapshots of deployed labs.
 
-For runs without an engine pin, use Firecracker when you repeat tasks on a host or their environments take minutes to deploy. Before release 0.2.0 pinned its engine, restoring deployed labs reduced time outside the agent from 10.8 h to 0.9 h per Test run. The 85 tasks took 2 h 30 min including the one-time builds, down from 5 h 55 min. Restored labs gave the same scores as native ones with the mock agent. With a real agent, scores differed on some tasks in both directions (see [Compatibility and scores](#compatibility-and-scores)).
+Check the host before installing.
 
-Firecracker execution needs:
+* Use Linux on x86-64 with KVM. Environments that run their own VMs, such as RouterOS, need a bare-metal host.
+* Store images on btrfs or XFS. The `0.2.0` test split used about 35 GiB on btrfs, plus up to 20 GiB during builds. Uncompressed XFS images used about 3.5 times as much space.
+* The installer reserves half the host's memory as [huge pages](#huge-pages-and-disk). Other applications lose access to that memory.
 
-* Linux on x86-64 with KVM, on bare metal or in a VM. Labs that run VMs
-  themselves (RouterOS) do not work in a VM inside another VM.
-* A btrfs or XFS filesystem for the images. See [Huge pages and disk](#huge-pages-and-disk) for space requirements.
-* Memory to reserve as huge pages: the installer reserves half of the host's
-  memory, which other applications can then no longer use (see
-  [Huge pages and disk](#huge-pages-and-disk)).
-
-Stay with native execution for a single run of a few tasks, where each
-environment would be deployed once anyway, or on a host without KVM, the
-disk or the memory to reserve as huge pages.
-[Performance reference](#performance-reference) has the measurements per
-environment, including build time, disk use and break-even point.
+Prefer the default `native` mode for a few one-off tasks or when the host cannot spare the memory or disk space.
 
 ## Set up the host (once)
 
-Run the installer with `--with-firecracker` from the NIKA checkout, as a user
-with `sudo`:
+From the NIKA checkout, run the installer as a user with `sudo` access.
 
 ```shell
 ./scripts/install.sh --with-firecracker
 ```
 
-Complete the steps the installer lists, typically a new login shell and sometimes a reboot. Return to the checkout and run `source .venv/bin/activate`. Then run [a release with a pinned engine](#run-a-release-with-a-pinned-engine) or [a working matrix or release without an engine pin](#run-a-working-matrix-or-a-release-without-an-engine-pin).
+Follow the installer's remaining instructions, which may include opening a new login shell or rebooting. The installer sets [`nika.execution.mode`](configuration.md#nika-settings) to `firecracker` in `config/nika.yaml`.
+
+## Run a release with a pinned engine
+
+Configure a [sandboxed agent](agent-sandbox.md), enable Firecracker, and set `nika.remote.enabled` and `nika.execution.firecracker.case_images` to `false`. Choose a task whose images the guest can build or pull. Use native execution for images available only on the host.
+
+```shell
+uv run nika benchmark run --release 0.2.0 --split dev --task-id dc_clos__dns_lookup_latency__h6cf5d9fef358__t01 --result_dir results/vm-check
+```
+
+Check `provenance.engine.firecracker` in `results/vm-check/run.json`. It should be `true`. The case timeout includes deployment and convergence inside the VM.
+
+## Run benchmarks
+
+Select your [task matrix](../benchmarks/benchmark-configuration.md). The first run builds a base image and saves each environment variant. Later runs reuse those images.
+
+```shell
+uv run nika benchmark run --config benchmark/working/cases.yaml
+```
+
+---
+
+Use the details below to plan host capacity, adjust VM sizes and manage saved images.
+
+## Host changes
 
 The installer makes these changes, which persist across reboots:
 
@@ -91,7 +98,12 @@ file that outgrows the real free space stops with I/O errors. On a Kubernetes
 node, keep the disk well below 85%: kubelet then deletes every unused Docker
 image.
 
-Before release 0.2.0 pinned its engine, the Test split used 12 GiB for the base image and 23 GiB for [deployed labs](#per-environment) on btrfs. For XFS without compression, budget about 3.5 times that space. For a pinned engine, allow space for its system, engine and runtime images. NIKA starts a build only while the root has room for the VM's whole `vm_memory` per running build (see [VM size](#vm-size)). Rebuilding the base briefly needs room for two bases.
+The root needs room for the base image (12 GiB) plus the lab images you keep:
+each holds the memory its lab uses, compressed to 0.3–4 GiB, and release 0.2.0's
+test split needs 23 GiB ([per environment](#per-environment)). NIKA starts a
+build only while the root has room for the VM's whole `vm_memory` per running
+build: 4–20 GiB for release 0.2.0, more for RouterOS and IOS XR labs (see
+[VM size](#vm-size)). Rebuilding the base briefly needs room for two bases.
 
 To keep the images elsewhere, such as on a separate disk, set
 `nika.execution.firecracker.root` to a directory on btrfs or XFS before you run
@@ -99,51 +111,26 @@ the installer.
 
 ## Base image
 
-For runs without an engine pin, the base image contains Ubuntu, Docker, NIKA and the host's runtime images. It includes any [RouterOS and Cisco XRd images](installation.md#prepare-vendor-images) on the host and the SONiC virtual switch if you downloaded it with `nika images prepare`. The first build takes about 20 minutes. NIKA rebuilds the base when the host's runtime images, Kathara plugins or base setup change. Lab images receive the current checkout separately.
+Every lab image starts from a base image (Ubuntu with Docker, NIKA and this
+host's runtime images, plus the router images it has: RouterOS and Cisco XRd
+(see [Prepare vendor images](installation.md#prepare-vendor-images)) and the
+SONiC virtual switch that `nika images prepare` downloads). The first
+Firecracker run builds it, which takes about 20 minutes, and later runs rebuild
+it when this host's runtime images or Kathara plugins, or NIKA's installer or
+base image setup, change. Other code changes do not: lab images receive the current
+checkout.
 
-For these lab images, NIKA first builds the checkout's `nika/*` images on the host when they are missing or outdated, as a native deploy does, and then rebuilds the base with them. Other NIKA checkouts on the same host share these image tags. When one with different Dockerfiles deploys a lab while the base image is built, the build stops with an error that names the image; run it again when the other checkout is idle.
+For runs without a pinned engine, NIKA builds missing or outdated `nika/*` images on the host before it assembles the base image. If another checkout changes an image tag during the build, the error names the image. Retry when the other checkout is idle. For [pinned releases](#run-a-release-with-a-pinned-engine), the guest can build or pull lab images through a temporary proxy.
 
 The base is assembled in Docker containers, so it needs no `sudo`. The VM has no
 network of its own: while it is built, it reaches the network through a proxy on
 the host, over vsock.
 
-## Run a release with a pinned engine
+## Schedule trials
 
-Both bundled releases meet the [trial records requirement](../development/benchmark-contracts.md#trial-records). Use only trusted engines. The guest daemon requires a NIKA commit label on the image. If your clone lacks the commit in `engine.tag`, fetch the release branch with `git fetch origin release/0.2.0` or `git fetch origin release/0.1.0`.
+NIKA schedules one VM per trial subject to these limits.
 
-Choose a task whose runtime images the guest can build or pull. The VM does not copy vendor images from the host. For a task that depends on a host-only image such as Cisco XRd, [prepare the image on the host](installation.md#prepare-vendor-images) and use native execution.
-
-To run the first trial of the Dev DNS delay task from release 0.2.0, follow these steps.
-
-1. [Set up the Firecracker host](#set-up-the-host-once) and [a sandbox runtime](agent-sandbox.md#set-up-the-runtime). [Configure a sandboxed agent](../agents/agent-implementations.md) in `config/nika.yaml` and supply its model credentials. The host agents `mock` and `oracle` require native execution.
-2. In `config/nika.yaml`, set `nika.execution.mode: firecracker`, `nika.remote.enabled: false` and `nika.execution.firecracker.case_images: false`. Each VM runs its own NIKA Remote daemon.
-3. Run the command below from the checkout root. Use a new result directory for each run.
-
-```shell
-uv run nika benchmark run --release 0.2.0 --split dev --task-id dc_clos__dns_lookup_latency__h6cf5d9fef358__t01 --result_dir results/vm-check
-```
-
-Check that `results/vm-check/run.json` records `provenance.engine.firecracker: true` and that `provenance.engine.commit` starts with `5abbbbc3d90f`. In the trial's `run.json` under `results/vm-check/trials/`, look for `status: finished`, `outcome: success` and `score_status: scored`.
-
-The first run loads the engine image into a separate guest system and runs the image builder bundled with the engine. The builder needs access to the image registries and package repositories through the host's build proxy. NIKA stops the proxy before saving the snapshot. A disposable VM lists the release's tasks before the trials start.
-
-Trials with the same engine, release split, runtime image requirements and VM size can share a snapshot. NIKA sizes each VM from the scenario the engine reports and the scenario's CPU and memory overrides. The pinned releases use scenario settings for VM sizing. Heavy trials still follow `heavy_batch_size`. The case timeout includes deployment and convergence.
-
-## Run a working matrix or a release without an engine pin
-
-For a working matrix, run
-
-```shell
-nika benchmark run --config benchmark/working/cases.yaml
-```
-
-For a release whose manifest has no `engine` block, run `nika benchmark run --release <version> --split test` with the directory name under `benchmark/releases/`. Both commands schedule trials as follows.
-
-1. **Lab images first.** Before any trial starts, it builds the lab images the
-   run needs and does not have yet, several at a time (bounded by vCPUs and huge
-   pages). Trials then only restore, and `--case-timeout` does not include a
-   build. If a build fails, each trial of that variant retries it within its own
-   case timeout.
+1. **Build images before trials.** For pinned releases, NIKA prepares one engine VM image at a time. A build failure stops the run before any trial starts. The trial timeout includes deployment and convergence after restore. For runs without a pinned engine, NIKA builds missing lab images in parallel. Each affected trial retries a failed build within its own timeout.
 2. **One variant at a time.** Trials of the same environment variant run next to
    each other, so its lab image's memory file stays in the page cache.
 3. **Admission by memory.** `--batch-size` caps concurrent trials. A trial
@@ -154,16 +141,9 @@ For a release whose manifest has no `engine` block, run `nika benchmark run --re
 
 ### Huge pages
 
-Firecracker execution uses the 2 MiB huge pages reserved during [host setup](#set-up-the-host-once). NIKA loads each page into the restored microVM on first access. The first commands can take longer when the host has to read those pages from disk.
+Use huge pages for normal runs (`huge_pages: true`, the default). Each VM uses its own 2 MiB pages from the [host reservation](#set-up-the-host-once). After a restore, the page server copies the memory the lab uses into those pages. In a small `dc_clos` lab, verification passed after 4 seconds with huge pages and 25–44 seconds without them.
 
-The scheduler budgets the full `vm_memory` for each running copy, even if the microVM touches only part of its memory. For [case images](#case-images-optional), NIKA first reads the lab image into the host page cache and applies the saved memory changes in a private mapping.
-
-`huge_pages: false` remains for experiments only. Copies then run on 4 KiB
-pages, and every page a lab touches after a restore costs a separate fault,
-which is expensive on hosts that are themselves VMs. Lab daemons can miss their
-watchdog deadlines (for example FRR's `watchfrr` exits), and with case images,
-where each copy receives its own memory from the page server, a `docker exec`
-in the lab takes 7–9 s while several copies restore at once.
+Reserve `huge_pages: false` for experiments. With 4 KiB pages, each page a lab touches after a restore causes a separate fault. On virtualized hosts, lab daemons such as FRR's `watchfrr` can miss watchdog deadlines. With several case images restoring at once, a single `docker exec` can take 7–9 seconds.
 
 ### VM size
 
@@ -188,9 +168,7 @@ Use `vm_cpus_overrides` the same way for vCPUs (`isp_pdh: 16` or `isp_pdh@sonic:
 
 ### Case images (optional)
 
-Case images work only with the in-process engine. A pinned engine deploys the network in each VM and requires `case_images: false`.
-
-Restoring a deployed lab still leaves verification and failure injection before the agent starts. Before release 0.2.0 pinned its engine, injection took 50–110 s for several `dc_clos`, `enterprise_branch`, `campus_lan`, `k8s_lab` and `llmd_lab` tasks. Verifying `isp_pdh` (SR Linux) took tens of seconds per trial.
+Use case images only for runs without a pinned engine. A trial restored from a healthy lab image still verifies the environment and injects the failure before the agent starts.
 
 To avoid repeating injection for an unscheduled task with one failure, save the VM after injection as a *case image*. The failure must have a supported symptom check. NIKA must also capture a healthy baseline for that check before injection. If either requirement is missing, the build fails. Set `case_images: false` to run the affected tasks from the healthy lab image.
 
@@ -208,10 +186,6 @@ Each trial of a task with a case image resumes from the saved injected state, so
 A case image stores the compressed memory changes and the disk blocks that changed since the lab image. Before release 0.2.0 pinned its engine, case images used a median of 32 MiB per task and 3.5 GiB for the Test split. The first restore may read the lab image from disk. Later trials can use the host page cache. See [per-environment measurements](#per-environment) for build times, storage and break-even points.
 
 ## What changes in a trial
-
-For a release with a pinned engine, the run's `run.json` records `provenance.engine.firecracker: true` and the engine image ID. The frontend copies the engine's trial files from the VM. In each trial's `nika.jsonl`, the [lifecycle stages](../development/benchmark-contracts.md#lifecycle-stages) include deployment and teardown. The `setup` stage covers VM restore, engine startup and network deployment. NIKA discards the VM after the stages finish.
-
-For a working matrix or release **without an engine pin**, the following changes apply.
 
 * A trial's results directory has the same files as a native trial, plus:
   * `image.nika.jsonl`: the image build's events;
@@ -233,7 +207,7 @@ For a working matrix or release **without an engine pin**, the following changes
 To check whether restoring a deployed network changes IPv4 routes or next hops, set `NIKA_FIRECRACKER_VERIFY_FIB=1` for a working matrix or a release without an engine pin. For example, run
 
 ```shell
-NIKA_FIRECRACKER_VERIFY_FIB=1 nika benchmark run --config benchmark/working/cases.yaml
+NIKA_FIRECRACKER_VERIFY_FIB=1 uv run nika benchmark run --config benchmark/working/cases.yaml
 ```
 
 The check selects separate lab and case images, so the first run may rebuild them. Pinned engines deploy the network after restore and skip this check.
@@ -294,7 +268,8 @@ you to clean up.
 
 ## Performance reference
 
-These measurements apply to runs **without an engine pin**. The runner builds one lab image per environment variant. A lab image
+Firecracker execution makes each trial cheaper in exchange for a one-time
+build per environment variant and the disk to keep the result. A lab image
 build costs about one native deploy and holds 0.3–4 GiB; after that, a trial
 restores its lab in seconds instead of deploying and undeploying it.
 
@@ -389,8 +364,6 @@ Lab images pay off within the first run for every environment except `isp_pdh` i
   The router VM then spends all its time on timer interrupts, never leaves its
   BIOS, and verification fails. Labs without inner VMs work at any depth. These
   labs are tested on AMD; the Intel (VMX) path is implemented but not tested.
-* **Huge pages are required.** Without them (`huge_pages: false`), restored
-  labs run slowly for their first minute, and much longer when several case
-  images restore at once (see [Huge pages](#huge-pages)).
+* **Use [huge pages](#huge-pages) for normal runs.** Restoring several case images at once is particularly slow without them.
 * **Only benchmark runs use Firecracker.** `nika env run`, `nika case run` and
   task-mode `nika agent run` still deploy from scratch.

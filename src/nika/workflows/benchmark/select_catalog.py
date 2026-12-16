@@ -6,20 +6,18 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from nika.config import BENCHMARK_DIR
+from nika.config import BENCHMARK_DIR, BENCHMARK_POOL_DIR
 from nika.net_env.net_env_pool import (
     deployment_needs_licensed_images,
     list_all_net_envs,
 )
-from nika.workflows.benchmark.candidate_context import collapse_candidates
+from nika.release.candidate_context import collapse_candidates
+from nika.release.load_config import load_candidate_catalog
+from nika.utils.yaml_io import check_output_file, write_yaml_atomic
 from nika.workflows.benchmark.coverage_report import build_coverage_report
-from nika.workflows.benchmark.load_config import load_candidate_catalog
 from nika.workflows.benchmark.pool_audit import eligible_candidates
 from nika.workflows.benchmark.selection import select_benchmark_cases
 
-DEFAULT_POOL = BENCHMARK_DIR / "working" / "pool"
 DEFAULT_OUTPUT = BENCHMARK_DIR / "working" / "cases.yaml"
 
 
@@ -31,11 +29,15 @@ def write_selected_catalog(
     skip_audit: bool = False,
 ) -> dict[str, Any]:
     """Select cases from the candidate pool and write ``working/cases.yaml``."""
-    pool_path = pool or DEFAULT_POOL
+    pool_path = pool or BENCHMARK_POOL_DIR
     output_path = output or DEFAULT_OUTPUT
-    raw_rows = load_candidate_catalog(pool_path)
+    check_output_file(output_path)
+    if output_path.resolve().is_relative_to(pool_path.resolve()):
+        raise ValueError(
+            f"Choose an output file outside the candidate pool: {output_path}"
+        )
     candidates = (
-        collapse_candidates(raw_rows, seed=seed)
+        collapse_candidates(load_candidate_catalog(pool_path), seed=seed)
         if skip_audit
         else eligible_candidates(str(pool_path), seed=seed)
     )
@@ -61,19 +63,7 @@ def write_selected_catalog(
             f"Selected cases violate benchmark contract: {coverage['selection_contract']}"
         )
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        yaml.safe_dump(
-            {
-                "selection": {
-                    "seed": seed,
-                },
-                "cases": cases,
-            },
-            sort_keys=False,
-        ),
-        encoding="utf-8",
-    )
+    write_yaml_atomic(output_path, {"selection": {"seed": seed}, "cases": cases})
     coverage["output"] = str(output_path)
     return coverage
 
@@ -83,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--pool",
         type=Path,
-        default=DEFAULT_POOL,
+        default=BENCHMARK_POOL_DIR,
         help="Candidate pool directory",
     )
     parser.add_argument(

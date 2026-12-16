@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from ipaddress import IPv4Interface
+from typing import Never
 
 from nika.net_env.isp.igp.frr import ISIS_PROCESS
 from nika.validation.batfish.frr_ibgp import project_frr_ibgp, split_frr_ibgp
-
 
 _IFACE_RE = re.compile(r"(?:lo|eth[0-9]+)\Z")
 _METRIC_RE = re.compile(r"isis metric ([0-9]+)\Z")
@@ -15,6 +16,102 @@ _ADDRESS_RE = re.compile(r"ip address ([0-9.]+/[0-9]+)\Z")
 _NET_RE = re.compile(
     r"(?:[0-9A-Fa-f]{2}|[0-9A-Fa-f]{4})(?:\.(?:[0-9A-Fa-f]{2}|[0-9A-Fa-f]{4}))+\Z"
 )
+
+
+def _reject(node: str, line: str) -> Never:
+    raise ValueError(f"Unsupported FRR IS-IS config on {node}: {line!r}")
+
+
+@dataclass
+class _Circuit:
+    address: IPv4Interface | None = None
+    metric: int | None = None
+    passive: bool = False
+    enabled: bool = False
+    level_two: bool = False
+    point_to_point: bool = False
+
+    def parse(self, node: str, line: str) -> None:
+        if match := _ADDRESS_RE.fullmatch(line):
+            if self.address is not None:
+                _reject(node, line)
+            try:
+                self.address = IPv4Interface(match[1])
+            except ValueError:
+                _reject(node, line)
+        elif match := _METRIC_RE.fullmatch(line):
+            if self.metric is not None:
+                _reject(node, line)
+            metric = int(match[1])
+            if metric > 16_777_214:
+                _reject(node, line)
+            self.metric = metric
+        elif line == f"ip router isis {ISIS_PROCESS}" and not self.enabled:
+            self.enabled = True
+        elif (
+            line in {"isis circuit-type level-2-only", "isis circuit-type level-2"}
+            and not self.level_two
+        ):
+            self.level_two = True
+        elif line == "isis passive" and not self.passive:
+            self.passive = True
+        elif line == "isis network point-to-point" and not self.point_to_point:
+            self.point_to_point = True
+        elif line != "no shutdown" and not line.startswith("description "):
+            _reject(node, line)
+
+    def validated(self, node: str, name: str) -> dict:
+        if not self.enabled:
+            if (
+                self.passive
+                or self.level_two
+                or self.metric is not None
+                or self.point_to_point
+            ):
+                raise ValueError(
+                    f"Incomplete disabled FRR IS-IS interface on {node}:{name}"
+                )
+        elif self.metric == 0 and not self.passive:
+            raise ValueError(f"IS-IS metric 0 requires a passive circuit on {node}")
+        elif name == "lo":
+            if (
+                not self.passive
+                or self.level_two
+                or self.metric not in (None, 0)
+                or self.point_to_point
+            ):
+                raise ValueError(f"Unsupported FRR IS-IS loopback config on {node}")
+        elif not self.level_two:
+            raise ValueError(f"Incomplete FRR IS-IS interface config on {node}:{name}")
+        return {
+            "address": self.address,
+            "metric": self.metric if self.metric is not None else 10,
+            "passive": self.passive,
+            "point_to_point": self.point_to_point,
+            "enabled": self.enabled,
+        }
+
+
+def _router_setting(node: str, line: str, values: dict[str, str]) -> None:
+    # These settings do not alter steady-state routing.
+    if line in {
+        "log-adjacency-changes",
+        "hostname dynamic",
+        "lsp-timers gen-interval 1 refresh-interval 900 max-lifetime 1800",
+    }:
+        return
+    key, _, value = line.partition(" ")
+    if key in values:
+        _reject(node, line)
+    if line.startswith("net "):
+        if not _NET_RE.fullmatch(value):
+            _reject(node, line)
+        octets = bytes.fromhex(value.replace(".", ""))
+        if not 8 <= len(octets) <= 20 or octets[-1] != 0:
+            _reject(node, line)
+    elif line not in {"is-type level-2-only", "is-type level-2", "metric-style wide"}:
+        _reject(node, line)
+    values[key] = value
 
 
 def parse_frr_isis(node: str, config: str) -> tuple[str, dict[str, dict]]:
@@ -26,16 +123,11 @@ def parse_frr_isis(node: str, config: str) -> tuple[str, dict[str, dict]]:
     The saved file omits defaults, so an absent interface metric is FRR's
     default IS-IS metric (10) and an absent metric style is wide.
     """
-    net = None
-    router_values: dict[str, str] = {}
-    interfaces: dict[str, dict] = {}
-    section = "global"
-    current_iface = None
-    seen_global: set[str] = set()
-
-    def reject(line: str) -> None:
-        raise ValueError(f"Unsupported FRR IS-IS config on {node}: {line!r}")
-
+    router: dict[str, str] = {}
+    circuits: dict[str, _Circuit] = {}
+    current: _Circuit | None = None
+    in_router = False
+    seen: set[str] = set()
     for raw in config.splitlines():
         line = raw.strip()
         if not line or line.startswith(("!", "#")):
@@ -43,177 +135,59 @@ def parse_frr_isis(node: str, config: str) -> tuple[str, dict[str, dict]]:
         if line == "exit":
             # FRR's saved configuration closes every interface and router
             # block explicitly.
-            if section == "global":
-                reject(line)
-            section, current_iface = "global", None
+            if current is None and not in_router:
+                _reject(node, line)
+            current, in_router = None, False
             continue
         if line.startswith("interface "):
             name = line.removeprefix("interface ")
             if not _IFACE_RE.fullmatch(name):
-                reject(line)
-            current_iface = name
-            interfaces.setdefault(
-                name,
-                {
-                    "address": None,
-                    "metric": 10,
-                    "passive": False,
-                    "isis_enabled": False,
-                    "circuit_type": None,
-                    "metric_explicit": False,
-                    "point_to_point": False,
-                },
-            )
-            section = "interface"
+                _reject(node, line)
+            current, in_router = circuits.setdefault(name, _Circuit()), False
             continue
-        if line == f"router isis {ISIS_PROCESS}":
-            if section == "router" or "router" in seen_global:
-                reject(line)
-            seen_global.add("router")
-            section = "router"
-            current_iface = None
-            continue
+        # A log directive is legal even inside an existing section.
         if line in {
             "log file /var/log/frr/frr.log",
             "log file /var/log/frr/frr.log informational",
         }:
-            if line in seen_global:
-                reject(line)
-            seen_global.add(line)
+            if line in seen:
+                _reject(node, line)
+            seen.add(line)
             continue
-        if section == "global":
-            if line in {
-                "frr version 10.5.3",
-                "frr defaults traditional",
-                "log file /var/log/frr/frr.log",
-                "ip forwarding",
-                # vtysh's choice of one integrated file; no routing effect.
-                "service integrated-vtysh-config",
-            }:
-                if line in seen_global:
-                    reject(line)
-                seen_global.add(line)
-                continue
-            if line.startswith("hostname "):
-                if "hostname" in seen_global or line != f"hostname {node}":
-                    reject(line)
-                seen_global.add("hostname")
-                continue
-            reject(line)
-        if section == "interface":
-            iface = interfaces[current_iface]
-            match = _ADDRESS_RE.fullmatch(line)
-            if match:
-                if iface["address"] is not None:
-                    reject(line)
-                try:
-                    iface["address"] = IPv4Interface(match.group(1))
-                except ValueError:
-                    reject(line)
-            elif line == f"ip router isis {ISIS_PROCESS}":
-                if iface["isis_enabled"]:
-                    reject(line)
-                iface["isis_enabled"] = True
-            elif line in {
-                "isis circuit-type level-2-only",
-                "isis circuit-type level-2",
-            }:
-                if iface["circuit_type"] is not None:
-                    reject(line)
-                iface["circuit_type"] = "level-2-only"
-            elif line == "isis passive":
-                if iface["passive"]:
-                    reject(line)
-                iface["passive"] = True
-            elif line == "isis network point-to-point":
-                if iface["point_to_point"]:
-                    reject(line)
-                iface["point_to_point"] = True
-            elif line == "no shutdown" or line.startswith("description "):
-                # Cosmetic descriptions and explicit enabled defaults do not
-                # alter the modeled forwarding behavior.
-                continue
-            else:
-                match = _METRIC_RE.fullmatch(line)
-                if not match or iface["metric_explicit"]:
-                    reject(line)
-                metric = int(match.group(1))
-                # Metric 0 occurs only on passive circuits (RouterOS advertises
-                # passive prefixes with metric 0); checked below.
-                if not 0 <= metric <= 16_777_214:
-                    reject(line)
-                iface["metric"] = metric
-                iface["metric_explicit"] = True
+        if line == f"router isis {ISIS_PROCESS}":
+            current, in_router = None, True
+        elif current is not None:
+            current.parse(node, line)
             continue
-        if section == "router":
-            if line.startswith("net "):
-                if net is not None:
-                    reject(line)
-                candidate = line.removeprefix("net ")
-                if not _NET_RE.fullmatch(candidate):
-                    reject(line)
-                octets = bytes.fromhex(candidate.replace(".", ""))
-                if len(octets) < 8 or len(octets) > 20 or octets[-1] != 0:
-                    reject(line)
-                net = candidate
-                router_values["net"] = candidate
-            elif line in {
-                "is-type level-2-only",
-                "is-type level-2",
-                "metric-style wide",
-            }:
-                key, value = line.split(" ", 1)
-                if key in router_values:
-                    reject(line)
-                router_values[key] = "level-2-only" if value == "level-2" else value
-            elif line in {
-                "log-adjacency-changes",
-                "hostname dynamic",
-                "lsp-timers gen-interval 1 refresh-interval 900 max-lifetime 1800",
-            }:
-                # Logging, dynamic hostnames and LSP scheduling are outside
-                # the steady-state route model. Runtime checks cover execution.
-                continue
-            else:
-                reject(line)
+        elif in_router:
+            _router_setting(node, line, router)
+            continue
+        elif line not in {
+            "frr version 10.5.3",
+            "frr defaults traditional",
+            "ip forwarding",
+            # vtysh's choice of one integrated file; no routing effect.
+            "service integrated-vtysh-config",
+            f"hostname {node}",
+        }:
+            _reject(node, line)
+        if line in seen:
+            _reject(node, line)
+        seen.add(line)
 
     # Only ``metric-style wide`` is accepted above, and FRR omits it as the default.
-    if net is None or router_values.get("is-type") != "level-2-only":
+    if not {"net", "is-type"} <= router.keys():
         raise ValueError(f"Incomplete FRR IS-IS configuration on {node}")
-    if not {"frr defaults traditional", "hostname"} <= seen_global:
+    if not {"frr defaults traditional", f"hostname {node}"} <= seen:
         raise ValueError(f"Incomplete FRR configuration header on {node}")
-    if not interfaces:
+    if not circuits:
         raise ValueError(f"FRR IS-IS config on {node} has no interfaces")
-    for name, iface in interfaces.items():
-        if not iface["isis_enabled"]:
-            if (
-                iface["passive"]
-                or iface["circuit_type"] is not None
-                or iface["metric_explicit"]
-                or iface["point_to_point"]
-            ):
-                raise ValueError(
-                    f"Incomplete disabled FRR IS-IS interface on {node}:{name}"
-                )
-        elif iface["metric"] == 0 and not iface["passive"]:
-            raise ValueError(f"IS-IS metric 0 requires a passive circuit on {node}")
-        elif name == "lo":
-            if (
-                not iface["passive"]
-                or iface["circuit_type"] is not None
-                or (iface["metric_explicit"] and iface["metric"] != 0)
-                or iface["point_to_point"]
-            ):
-                raise ValueError(f"Unsupported FRR IS-IS loopback config on {node}")
-        elif iface["circuit_type"] != "level-2-only":
-            raise ValueError(f"Incomplete FRR IS-IS interface config on {node}:{name}")
-        iface["enabled"] = iface["isis_enabled"]
-        del iface["isis_enabled"]
-        del iface["circuit_type"]
-        del iface["metric_explicit"]
+    interfaces = {
+        name: circuit.validated(node, name) for name, circuit in circuits.items()
+    }
     if "lo" not in interfaces:
         raise ValueError(f"FRR IS-IS config on {node} has no loopback")
-    return net, interfaces
+    return router["net"], interfaces
 
 
 def project_frr_isis(

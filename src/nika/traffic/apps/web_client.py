@@ -107,7 +107,7 @@ class Client:
                             self.request("GET", "/events", b"", False),
                             POLL_TIMEOUT_SEC,
                         )
-            except (OSError, ValueError, asyncio.TimeoutError, EOFError):
+            except (TimeoutError, OSError, ValueError, EOFError):
                 await self.backoff()
             finally:
                 if writer is not None:
@@ -124,7 +124,7 @@ class Client:
                 self.request("GET", path, b"", True),
                 REQUEST_TIMEOUT_SEC,
             )
-        except (OSError, ValueError, asyncio.TimeoutError, EOFError):
+        except (TimeoutError, OSError, ValueError, EOFError):
             pass
         finally:
             if writer is not None:
@@ -156,7 +156,7 @@ class Client:
                     self.request("POST", "/upload", body, True),
                     UPLOAD_TIMEOUT_SEC,
                 )
-            except (OSError, ValueError, asyncio.TimeoutError, EOFError):
+            except (TimeoutError, OSError, ValueError, EOFError):
                 pass
             finally:
                 if writer is not None:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-
 import pytest
 
 from nika.agents.registry import create_agent

@@ -6,7 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from nika.validation.symptom.routing_probes import _isis_routes
+from nika.failures.support.routing_state import isis_routes
+from nika.probes.routing import route_query
+from nika.validation.symptom import isis_probes
+from nika.validation.symptom import routing_probes as probes
 
 pytestmark = pytest.mark.unit
 
@@ -15,54 +18,48 @@ pytestmark = pytest.mark.unit
     ("output", "expected"),
     [
         ("[TIMEOUT] command expired", None),
+        (RuntimeError("container gone"), None),
         ("", set()),
         ("10.0.0.0/24 via 10.1.1.1 dev eth0 proto isis metric 20\n", {"10.0.0.0/24"}),
     ],
 )
 def test_linux_isis_routes(output, expected):
-    problem = SimpleNamespace(runtime=SimpleNamespace(exec=lambda *a, **k: output))
-    assert _isis_routes(problem, "r1") == expected
+    def execute(*args, **kwargs):
+        if isinstance(output, Exception):
+            raise output
+        return output
 
-
-def test_linux_isis_routes_exec_error_is_unreadable():
-    def fail(*args, **kwargs):
-        raise RuntimeError("container gone")
-
-    problem = SimpleNamespace(runtime=SimpleNamespace(exec=fail))
-    assert _isis_routes(problem, "r1") is None
+    failure = SimpleNamespace(runtime=SimpleNamespace(exec=execute))
+    assert isis_routes(failure, "r1") == expected
 
 
 def test_stub_baseline_requires_every_observers_route_read(monkeypatch):
-    from nika.validation.symptom import routing_probes as probes
-
-    problem = SimpleNamespace(_audit_isis_stubs={"stale": True})
+    failure = SimpleNamespace(_audit_isis_stubs={"stale": True})
     monkeypatch.setattr(
-        probes,
+        isis_probes,
         "adjacency_baseline",
         lambda *_: (True, {"adjacencies_up": ["isis|r2|eth0"]}),
     )
-    monkeypatch.setattr(probes, "lab_routers", lambda *_: ["r1", "r2", "r3"])
+    monkeypatch.setattr(isis_probes, "lab_routers", lambda *_: ["r1", "r2", "r3"])
     monkeypatch.setattr(
-        probes,
+        isis_probes,
         "_planned_stubs",
         lambda _, node: {"10.0.0.0/24"} if node == "r1" else set(),
     )
     monkeypatch.setattr(
-        probes,
+        isis_probes,
         "_isis_routes",
         lambda _, node: None if node == "r3" else {"10.0.0.0/24"},
     )
-    ok, details = probes.isis_stub_baseline(problem, SimpleNamespace(host_name="r1"))
+    ok, details = probes.isis_stub_baseline(failure, SimpleNamespace(host_name="r1"))
     assert not ok
     assert details == {"error": "isis_route_query_failed", "routers": ["r3"]}
-    assert problem._audit_isis_stubs is None
+    assert failure._audit_isis_stubs is None
 
 
 @pytest.mark.parametrize("status", [0, 255])
 def test_route_query_separates_empty_output_from_silent_transport_failure(status):
     import subprocess
-
-    from nika.validation.symptom.routing_probes import _route_query
 
     def execute(node, command, **kwargs):
         return subprocess.run(
@@ -70,5 +67,53 @@ def test_route_query_separates_empty_output_from_silent_transport_failure(status
         ).stdout
 
     runtime = SimpleNamespace(exec=execute)
-    result = _route_query(runtime, "r1", f"exit {status}", timeout=1)
+    result = route_query(runtime, "r1", f"exit {status}", timeout=1)
     assert result == (None if status else "")
+
+
+@pytest.mark.parametrize(
+    "probe,lose_neighbors",
+    [(probes.isis_adj_and_stubs_lost, True), (probes.isis_stubs_withdrawn, False)],
+)
+def test_stub_withdrawal_requires_matching_and_continuous_evidence(
+    monkeypatch, probe, lose_neighbors
+):
+    up = ["isis|r2|eth0", "isis|r3|eth0"]
+    params = SimpleNamespace(host_name="r1")
+    failure = SimpleNamespace(
+        root_cause_name="isis",
+        _audit_isis_stubs={"stubs": {"r1": {"10.0.0.0/24": ["r2", "r3"]}}},
+        _audit_routing_plan={"up": up, "host": "other"},
+    )
+    assert probe(failure, params) == (
+        False,
+        {"error": "no_healthy_adjacency_baseline", "host": "r1"},
+    )
+    failure._audit_routing_plan["host"] = "r1"
+
+    clock = SimpleNamespace(now=0)
+
+    def advance(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(
+        isis_probes, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=advance)
+    )
+    states = {} if lose_neighbors else dict.fromkeys(up, "Up")
+    monkeypatch.setattr(isis_probes, "_read_view", lambda *_: (states, {}, []))
+
+    def routes(_, router):
+        if router == "r2" and clock.now == 9:
+            return None
+        # A stale prefix at one neighbor is acceptable only after adjacency loss.
+        if router == "r3" and (lose_neighbors or clock.now < 3):
+            return {"10.0.0.0/24"}
+        return set()
+
+    monkeypatch.setattr(isis_probes, "_isis_routes", routes)
+    ok, result = probe(failure, params)
+    assert ok and clock.now >= 22
+    assert result["details"]["remaining"] == {
+        "10.0.0.0/24": ["r3"] if lose_neighbors else []
+    }
+    assert result["details"]["lost"] == (up if lose_neighbors else [])

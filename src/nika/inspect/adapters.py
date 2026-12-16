@@ -3,14 +3,49 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
-from itertools import groupby
-from datetime import UTC, datetime, timedelta
+from bisect import bisect_left, bisect_right
+from collections import defaultdict, deque
+from datetime import datetime, timedelta
+from itertools import groupby, pairwise
 from pathlib import Path
 from typing import Any
 
+from nika.inspect.artifacts import (
+    decode_json,
+    finite_number,
+    iter_jsonl,
+    remote_clock_offset,
+)
 from nika.inspect.models import CanonicalTraceEvent, EventKind, ToolPayload
+from nika.inspect.schedule import format_schedule_event
 from nika.utils.logger import event_summary
+from nika.utils.trace_events import (
+    claude_content_blocks as _claude_content_blocks,
+)
+from nika.utils.trace_events import (
+    claude_event as _claude_event,
+)
+from nika.utils.trace_events import (
+    claude_text_parts as _claude_text,
+)
+from nika.utils.trace_events import (
+    claude_tool_result as _claude_tool_result_fields,
+)
+from nika.utils.trace_events import (
+    codex_error_message as _codex_error_text,
+)
+from nika.utils.trace_events import (
+    codex_item as _codex_item,
+)
+from nika.utils.trace_events import (
+    first_claude_block as _first_content_block,
+)
+from nika.utils.trace_events import (
+    format_event_timestamp as _timestamp,
+)
+from nika.utils.trace_events import (
+    tool_name as _tool_name,
+)
 
 _LIFECYCLE_EVENTS = frozenset(
     {
@@ -81,29 +116,13 @@ def _opt_text(value: Any) -> str | None:
         return str(value)
 
 
-def _timestamp(value: Any) -> str | None:
-    """ISO timestamp from a string or epoch seconds; anything else → ``None``."""
-    if isinstance(value, str):
-        return value or None
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        try:
-            return datetime.fromtimestamp(value, UTC).isoformat()
-        except (OverflowError, OSError, ValueError):
-            return None
-    return None
-
-
 def _unwrap_error_message(text: str) -> str:
     """Peel nested JSON ``{error:{message}}`` / ``{message}`` wrappers."""
     cur = text.strip()
     for _ in range(4):
         if len(cur) < 2 or cur[0] != "{":
             break
-        try:
-            obj = json.loads(cur)
-        except json.JSONDecodeError:
-            # Provider sometimes stores a Python-dict repr; keep as-is.
-            break
+        obj = decode_json(cur)
         if not isinstance(obj, dict):
             break
         nested = obj.get("error")
@@ -155,28 +174,6 @@ def _summarize_error_blob(value: Any) -> str:
             text = f"{prefix} {msg}".strip() if prefix else msg
             break
     return _truncate(text)
-
-
-def _codex_error_text(entry: dict[str, Any]) -> str | None:
-    """Pull human-readable text from Codex ``error`` / ``turn.failed`` events."""
-    if entry.get("message"):
-        return str(entry["message"])
-    if entry.get("error") is not None:
-        err = entry["error"]
-        if isinstance(err, dict) and err.get("message") is not None:
-            return str(err["message"])
-        return str(err)
-    codex = entry.get("codex_event")
-    if not isinstance(codex, dict):
-        return None
-    if codex.get("message") is not None:
-        return str(codex["message"])
-    err = codex.get("error")
-    if isinstance(err, dict) and err.get("message") is not None:
-        return str(err["message"])
-    if err is not None:
-        return str(err)
-    return None
 
 
 def _summarize_subprocess_stderr(value: Any) -> str:
@@ -233,119 +230,13 @@ def _maybe_json(value: Any) -> Any:
     text = value.strip()
     if len(text) < 2 or text[0] not in "{[" or text[-1] not in "}]":
         return value
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return value
-
-
-def _codex_item(entry: dict[str, Any]) -> dict[str, Any] | None:
-    item = (entry.get("codex_event") or {}).get("item")
-    return item if isinstance(item, dict) else None
-
-
-def _claude_event(entry: dict[str, Any]) -> dict[str, Any] | None:
-    claude = entry.get("claude_event")
-    return claude if isinstance(claude, dict) else None
-
-
-def _claude_content_blocks(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    """Content blocks from Claude stream-json ``message.content``."""
-    claude = _claude_event(entry)
-    if not claude:
-        return []
-    message = claude.get("message")
-    if not isinstance(message, dict):
-        return []
-    content = message.get("content")
-    if not isinstance(content, list):
-        return []
-    return [block for block in content if isinstance(block, dict)]
-
-
-def _first_content_block(
-    blocks: list[dict[str, Any]], block_type: str
-) -> dict[str, Any] | None:
-    for block in blocks:
-        if block.get("type") == block_type:
-            return block
-    return None
-
-
-def _claude_text(blocks: list[dict[str, Any]]) -> str:
-    parts: list[str] = []
-    for block in blocks:
-        block_type = block.get("type")
-        if block_type == "text" and block.get("text"):
-            parts.append(str(block["text"]))
-        elif block_type == "thinking" and block.get("thinking"):
-            parts.append(str(block["thinking"]))
-    return "\n".join(parts)
-
-
-def _claude_tool_result_fields(
-    entry: dict[str, Any],
-) -> tuple[Any, str | None, bool] | None:
-    """Parse Claude tool result: ``(output, tool_call_id, is_error)`` or None.
-
-    Handles both structured ``message.content[]`` tool_result blocks and the
-    alternate shape where ``message`` is a string and ``tool_use_result`` is set.
-    """
-    tool_result = _first_content_block(_claude_content_blocks(entry), "tool_result")
-    if tool_result:
-        call_id = tool_result.get("tool_use_id")
-        return (
-            tool_result.get("content"),
-            str(call_id) if call_id is not None else None,
-            bool(tool_result.get("is_error")),
-        )
-
-    claude = _claude_event(entry)
-    if not claude:
-        return None
-    if claude.get("type") != "user" and entry.get("event") != "user":
-        return None
-
-    result = claude.get("tool_use_result")
-    message = claude.get("message")
-    if result is not None:
-        output: Any = result
-    elif isinstance(message, str) and message.strip():
-        output = message
-    else:
-        return None
-
-    call_id = claude.get("tool_use_id")
-    if call_id is None:
-        parent = claude.get("parent_tool_use_id")
-        call_id = parent if parent not in (None, "") else None
-    text = str(output)
-    is_error = text.lower().startswith("error") or (
-        isinstance(message, str) and message.lower().startswith("error")
-    )
-    return output, str(call_id) if call_id is not None else None, is_error
-
-
-def _tool_name(entry: dict[str, Any]) -> str | None:
-    tool = entry.get("tool")
-    if isinstance(tool, dict) and tool.get("name"):
-        return str(tool["name"])
-    if entry.get("name"):
-        return str(entry["name"])
-    codex_item = _codex_item(entry)
-    if codex_item:
-        if codex_item.get("tool"):
-            return str(codex_item["tool"])
-        if codex_item.get("name"):
-            return str(codex_item["name"])
-    tool_use = _first_content_block(_claude_content_blocks(entry), "tool_use")
-    if tool_use and tool_use.get("name"):
-        return str(tool_use["name"])
-    return None
+    return decode_json(text, fallback=value)
 
 
 def _tool_from_entry(entry: dict[str, Any], *, error: str | None = None) -> ToolPayload:
-    tool = entry.get("tool") if isinstance(entry.get("tool"), dict) else {}
+    tool = entry.get("tool")
+    if not isinstance(tool, dict):
+        tool = {}
     name = _tool_name(entry)
     tool_call_id = entry.get("tool_call_id") or tool.get("id")
     codex_item = _codex_item(entry)
@@ -392,11 +283,10 @@ def _tool_from_entry(entry: dict[str, Any], *, error: str | None = None) -> Tool
     )
 
 
-def _agent_kind_and_title(entry: dict[str, Any]) -> tuple[EventKind, str, str]:
-    event = str(entry.get("event") or "other")
-    phase = entry.get("phase")
+def _codex_message(
+    entry: dict[str, Any], event: str
+) -> tuple[EventKind, str, str] | None:
     item = _codex_item(entry)
-
     if event in {"item.started", "item.completed"} and item:
         item_type = str(item.get("type") or "")
         if item_type == "mcp_tool_call":
@@ -431,6 +321,12 @@ def _agent_kind_and_title(entry: dict[str, Any]) -> tuple[EventKind, str, str]:
             )
         return "other", item_type or event, _truncate(item.get("text") or item)
 
+    return None
+
+
+def _claude_message(
+    entry: dict[str, Any], event: str
+) -> tuple[EventKind, str, str] | None:
     # Claude CLI stream-json: tool_use / tool_result / text live under claude_event.
     claude_blocks = _claude_content_blocks(entry)
     if claude_blocks:
@@ -458,15 +354,12 @@ def _agent_kind_and_title(entry: dict[str, Any]) -> tuple[EventKind, str, str]:
             return "tool_error", f"tool error {name}", _truncate(output)
         return "tool_result", f"tool result {name}", _truncate(output)
 
-    if event == "tool_start":
-        name = _tool_name(entry) or "tool"
-        return "tool_call", f"tool {name}", _truncate(entry.get("input"))
-    if event == "tool_end":
-        name = _tool_name(entry) or "tool"
-        return "tool_result", f"tool result {name}", _truncate(entry.get("output"))
-    if event in {"tool_error"}:
-        name = _tool_name(entry) or "tool"
-        return "tool_error", f"tool error {name}", _truncate(entry.get("error"))
+    return None
+
+
+def _model_event(
+    entry: dict[str, Any], event: str
+) -> tuple[EventKind, str, str] | None:
     # Codex CLI turns — pair like llm_start / llm_end in the viewer.
     if event == "turn.started":
         return "llm", "turn", ""
@@ -486,15 +379,9 @@ def _agent_kind_and_title(entry: dict[str, Any]) -> tuple[EventKind, str, str]:
     if event == "error":
         # Stream reconnect chatter stays system-level; fold into the turn in UI.
         return "system", "error", _summarize_error_blob(_codex_error_text(entry))
-    if event == "llm_end_error":
+    if event in {"llm_end_error", "agent_error"}:
         return (
-            "llm",
-            event,
-            _summarize_error_blob(entry.get("error") or _codex_error_text(entry)),
-        )
-    if event == "agent_error":
-        return (
-            "other",
+            "llm" if event == "llm_end_error" else "other",
             event,
             _summarize_error_blob(entry.get("error") or _codex_error_text(entry)),
         )
@@ -506,6 +393,30 @@ def _agent_kind_and_title(entry: dict[str, Any]) -> tuple[EventKind, str, str]:
                 entry.get("stderr") or entry.get("error") or _codex_error_text(entry)
             ),
         )
+    return None
+
+
+_TOOL_EVENTS: dict[str, tuple[EventKind, str, str]] = {
+    "tool_start": ("tool_call", "tool", "input"),
+    "tool_end": ("tool_result", "tool result", "output"),
+    "tool_error": ("tool_error", "tool error", "error"),
+}
+
+
+def _agent_kind_and_title(entry: dict[str, Any]) -> tuple[EventKind, str, str]:
+    event = str(entry.get("event") or "other")
+    phase = entry.get("phase")
+    message = _codex_message(entry, event) or _claude_message(entry, event)
+    if message:
+        return message
+    if event in _TOOL_EVENTS:
+        kind, label, field = _TOOL_EVENTS[event]
+        name = _tool_name(entry) or "tool"
+        return kind, f"{label} {name}", _truncate(entry.get(field))
+    model = _model_event(entry, event)
+    if model:
+        return model
+
     # Codex / CLI bookkeeping — keep off the Agent/Other flood.
     if event in {"mcp_config", "prompt", "subprocess_start", "thread.started"}:
         return (
@@ -590,17 +501,16 @@ def adapt_nika_event(
     if duration_ms is None and isinstance(data, dict):
         duration_ms = data.get("duration_ms")
     try:
-        duration_val = float(duration_ms) if duration_ms is not None else None
-    except (TypeError, ValueError):
+        duration_val = finite_number(duration_ms) if duration_ms is not None else None
+    except (OverflowError, TypeError, ValueError):
         duration_val = None
 
-    from nika.inspect.schedule import format_schedule_event
-
-    schedule_summary = (
-        format_schedule_event(data)
-        if event == "schedule_event" and isinstance(data, dict)
-        else None
-    )
+    title, summary = event, None
+    if event == "schedule_event" and isinstance(data, dict):
+        status = data.get("status", "event")
+        if isinstance(status, str):
+            title = f"schedule: {status}"
+            summary = format_schedule_event(data)
     raw, truncated = _raw_payload(entry, slim=slim)
     return CanonicalTraceEvent(
         id=f"nika-{index}",
@@ -609,40 +519,13 @@ def adapt_nika_event(
         kind=kind,
         # Same text as the CLI line (nika.utils.logger.format_event_line);
         # ``data`` stays in ``raw`` for the detail view.
-        title=f"schedule: {data.get('status', 'event')}"
-        if event == "schedule_event" and isinstance(data, dict)
-        else event,
-        summary=schedule_summary or event_summary(entry),
+        title=title,
+        summary=summary or event_summary(entry),
         event=event,
         duration_ms=duration_val,
         raw=raw,
         truncated=truncated,
     )
-
-
-def iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
-    if not path.is_file():
-        return
-    # Live writers may leave a partial UTF-8 sequence at the end of the file.
-    with path.open(encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(row, dict):
-                yield row
-
-
-def _remote_clock_offset(session_dir: Path) -> float:
-    try:
-        run = json.loads((session_dir / "run.json").read_text(encoding="utf-8"))
-        return float(run.get("remote_clock_offset_sec") or 0.0)
-    except (OSError, ValueError, TypeError, AttributeError):
-        return 0.0
 
 
 def host_clock_entries(session_dir: Path, name: str) -> list[dict[str, Any]]:
@@ -654,7 +537,7 @@ def host_clock_entries(session_dir: Path, name: str) -> list[dict[str, Any]]:
     the lab host's own time stays in ``lab_timestamp``.
     """
     entries = list(iter_jsonl(session_dir / name))
-    offset = _remote_clock_offset(session_dir)
+    offset = remote_clock_offset(session_dir)
     if not offset:
         return entries
     shifted = []
@@ -663,7 +546,7 @@ def host_clock_entries(session_dir: Path, name: str) -> list[dict[str, Any]]:
         if entry.get("origin") == "remote" and isinstance(stamp, str):
             try:
                 moved = datetime.fromisoformat(stamp) + timedelta(seconds=offset)
-            except ValueError:
+            except (ValueError, OverflowError):
                 pass
             else:
                 entry = {
@@ -727,7 +610,7 @@ def _attach_phase_prompts(
     if that is a tool call, no turn gets the prompt.
     """
     pending: tuple[Any, str] | None = None
-    for entry, event in zip(entries, events):
+    for entry, event in zip(entries, events, strict=True):
         if entry.get("event") == "prompt" and isinstance(entry.get("text"), str):
             pending = (entry.get("phase"), entry["text"])
         elif pending is not None and event.kind in {"llm", "tool_call"}:
@@ -778,32 +661,23 @@ def _pair_llm_ends(events: list[CanonicalTraceEvent]) -> dict[str, int]:
     the end must come before the next start, and must share the phase.
     """
     pairs: dict[str, int] = {}
-    used: set[str] = set()
-    for i, start in enumerate(events):
-        if not _is_llm_start(start):
-            continue
-        run_id = _llm_run_id(start)
-        for j in range(i + 1, len(events)):
-            ev = events[j]
-            if ev.id in used or ev.event == "llm_retry":
-                continue
+    pending: dict[str, deque[str]] = defaultdict(deque)
+    anonymous = None
+    for i, event in enumerate(events):
+        if _is_llm_start(event):
+            run_id = _llm_run_id(event)
+            anonymous = None if run_id else event
             if run_id:
-                if _is_llm_end(ev) and _llm_run_id(ev) == run_id:
-                    pairs[start.id] = j
-                    used.add(ev.id)
-                    break
-                continue
-            if not _is_llm_end(ev):
-                if _is_llm_start(ev):
-                    break
-                continue
-            if _llm_run_id(ev):
-                continue
-            if start.phase and ev.phase and ev.phase != start.phase:
-                continue
-            pairs[start.id] = j
-            used.add(ev.id)
-            break
+                pending[run_id].append(event.id)
+        elif _is_llm_end(event):
+            if run_id := _llm_run_id(event):
+                if pending.get(run_id):
+                    pairs[pending[run_id].popleft()] = i
+            elif anonymous and not (
+                anonymous.phase and event.phase and anonymous.phase != event.phase
+            ):
+                pairs[anonymous.id] = i
+                anonymous = None
     return pairs
 
 
@@ -819,11 +693,9 @@ def llm_request_durations(events: list[CanonicalTraceEvent]) -> list[float]:
     """
     pairs = _pair_llm_ends(events)
     durations: list[float] = []
-    starts = [(i, ev) for i, ev in enumerate(events) if _is_llm_start(ev)]
-    next_start_ms: dict[str, float | None] = {}
-    for k, (_, ev) in enumerate(starts):
-        later = starts[k + 1][1] if k + 1 < len(starts) else None
-        next_start_ms[ev.id] = _event_ms(later) if later is not None else None
+    retries = [i for i, ev in enumerate(events) if ev.event == "llm_retry"]
+    starts = (ev for ev in events if _is_llm_start(ev))
+    next_start = {ev.id: _event_ms(later) for ev, later in pairwise(starts)}
     for i, ev in enumerate(events):
         if ev.source != "agent":
             continue
@@ -837,10 +709,8 @@ def llm_request_durations(events: list[CanonicalTraceEvent]) -> list[float]:
         run_id = _llm_run_id(ev)
         until = end_index if end_index is not None else len(events)
         points: list[float | None] = [_event_ms(ev)]
-        for j in range(i + 1, until):
+        for j in retries[bisect_right(retries, i) : bisect_left(retries, until)]:
             retry = events[j]
-            if retry.event != "llm_retry":
-                continue
             retry_run = _llm_run_id(retry)
             if run_id and retry_run and retry_run != run_id:
                 continue
@@ -849,8 +719,8 @@ def llm_request_durations(events: list[CanonicalTraceEvent]) -> list[float]:
             points.append(_event_ms(events[end_index]))
         else:
             # Superseded by the next request: closed at that start.
-            points.append(next_start_ms.get(ev.id))
-        for a, b in zip(points, points[1:]):
+            points.append(next_start.get(ev.id))
+        for a, b in zip(points, points[1:], strict=False):
             if a is not None and b is not None and b >= a:
                 durations.append(b - a)
     return durations

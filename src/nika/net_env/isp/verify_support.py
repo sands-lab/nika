@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from ipaddress import IPv4Network
+from typing import Any
 
-from nika.net_env.contract import ValidationContract, ValidationIntent
+from nika.net_env.contract import NetworkEntity, ValidationContract, ValidationIntent
 from nika.net_env.isp.bgp.plan import BgpPlan
-from nika.net_env.isp.igp.plan import igp_components
+from nika.net_env.isp.fib import FibRoute, verify_fib
+from nika.net_env.isp.igp.plan import IspPlan, igp_components
 from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
-from nika.net_env.verify_collection import VerifyCommand
+from nika.net_env.verify import build_lab_verify_result
+from nika.probes.collection import VerifyCollection, VerifyCommand
 
 
 def sample_traffic(
@@ -40,6 +44,17 @@ def sample_traffic(
         edge_links=tuple(
             edge for edge in traffic.edge_links if edge.host_name in selected
         ),
+    )
+
+
+def probe_address(destination: NetworkEntity) -> str:
+    address = destination.address
+    if not address:
+        raise ValueError(f"entity {destination.name!r} has no address")
+    return (
+        str(IPv4Network(address).network_address + 1)
+        if destination.kind == "prefix"
+        else address.split("/")[0]
     )
 
 
@@ -84,18 +99,11 @@ def intent_command(intent: ValidationIntent) -> VerifyCommand:
         if intent.source.kind in {"node", "endpoint"}
         else intent.source.node
     )
-    if source is None:
+    if not source:
         raise ValueError(
             f"entity {intent.source.name!r} cannot be used as a runtime source"
         )
-    address = intent.destination.address
-    if not address:
-        raise ValueError(f"entity {intent.destination.name!r} has no address")
-    target = (
-        str(IPv4Network(address).network_address + 1)
-        if intent.destination.kind == "prefix"
-        else address.split("/")[0]
-    )
+    target = probe_address(intent.destination)
     if intent.property == "waypoint":
         source_address = f"-s {intent.source.address} " if intent.source.address else ""
         protocol = "-I " if intent.traffic and intent.traffic.protocol == "icmp" else ""
@@ -149,3 +157,37 @@ def intent_commands(contract: ValidationContract) -> list[VerifyCommand]:
             # retaining evidence from the remaining valid requests.
             continue
     return commands
+
+
+def finish_isp_checks(
+    runtime: VerifyCollection, scenario: str, checks: dict, details: dict
+) -> dict:
+    return runtime.finish(
+        build_lab_verify_result(
+            scenario_name=scenario,
+            verified=all(checks.values()),
+            checks=checks,
+            details=details,
+        )
+    )
+
+
+def check_forwarding(
+    runtime: VerifyCollection,
+    plan: IspPlan,
+    command: str,
+    parse: Callable[[Any], tuple[FibRoute, ...]],
+    checks: dict,
+    details: dict,
+) -> None:
+    """Collect errors per router so a malformed FIB cannot hide other paths."""
+    fibs, errors = {}, {}
+    for node in plan.nodes:
+        try:
+            fibs[node.device_name] = parse(runtime.json(node.device_name, command))
+        except (ValueError, TypeError, KeyError) as exc:
+            errors[node.device_name] = str(exc)
+    report = verify_fib(plan, fibs, errors=errors)
+    checks["fib_all_pairs_reachable"] = report["all_pairs_reachable"]
+    checks["fib_shortest_paths"] = report["shortest_paths"]
+    details["fib"] = report

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
 from copy import deepcopy
 from ipaddress import IPv4Network
+from typing import Any
 
 from nika.net_env.isp.bgp.plan import BgpNodePlan, BgpPlan
-
 
 # SR Linux business allow-list. The Kathara-only bgp_hijacking target
 # (198.18.0.0/24) is not part of the SR Linux design.
@@ -23,11 +22,34 @@ SRL_BUSINESS_PREFIXES = (
 
 def render_bgp_srl_block(node: BgpNodePlan, plan: BgpPlan) -> dict[str, Any]:
     """Return an SRL ``srl_nokia-bgp:bgp`` dict for one router."""
-    if plan.mode == "ibgp_rr":
-        return _render_ibgp(node)
-    if plan.mode == "ebgp":
-        return _render_ebgp(node)
-    return {}
+    if plan.mode not in ("ibgp_rr", "ebgp"):
+        return {}
+    ibgp = plan.mode == "ibgp_rr"
+    group_name = "IBGP" if ibgp else "EBGP"
+    group: dict[str, Any] = {"group-name": group_name, "admin-state": "enable"}
+    bgp: dict[str, Any] = {
+        "admin-state": "enable",
+        "autonomous-system": node.asn,
+        "router-id": node.router_id,
+    }
+    if ibgp:
+        group["peer-as"] = node.asn
+    else:
+        # Allow the group's explicit import and export policies to apply.
+        bgp["ebgp-default-policy"] = {
+            "import-reject-all": False,
+            "export-reject-all": False,
+        }
+    ipv4 = {"afi-safi-name": "ipv4-unicast", "admin-state": "enable"}
+    group["afi-safi"] = [
+        {**ipv4, "import-policy": ["BGP-IN"], "export-policy": ["BGP-OUT"]}
+    ]
+    bgp["afi-safi"] = [ipv4]
+    bgp["group"] = [group]
+    bgp["neighbor"] = _neighbors(node, group=group_name)
+    if ibgp and node.cluster_id:
+        bgp["route-reflector"] = {"cluster-id": node.cluster_id}
+    return bgp
 
 
 def routing_policy_document(node: BgpNodePlan | None = None) -> dict[str, Any]:
@@ -87,8 +109,7 @@ def routing_policy_document(node: BgpNodePlan | None = None) -> dict[str, Any]:
     if node:
         routing = document["srl_nokia-routing-policy:routing-policy"]
         base = next(p for p in routing["policy"] if p["name"] == "BGP-IN")
-        for index, (_, terms) in enumerate(node.import_policies):
-            name = f"NC-IN-{index}"
+        for _, name, terms in node.named_imports():
             statements = []
             for seq, term in enumerate(terms, 1):
                 prefix_set = f"{name}-P{seq}"
@@ -126,85 +147,25 @@ def routing_policy_document(node: BgpNodePlan | None = None) -> dict[str, Any]:
     return document
 
 
-def _neighbors(
-    node: BgpNodePlan, *, group: str, rr_clients: bool
-) -> list[dict[str, Any]]:
+def _neighbors(node: BgpNodePlan, *, group: str) -> list[dict[str, Any]]:
     neighbors: list[dict[str, Any]] = []
-    for sess in sorted(node.sessions, key=lambda s: (s.remote_ip, s.remote_device)):
+    imports = {peer: name for peer, name, _ in node.named_imports()}
+    for sess in node.ordered_sessions:
         nb: dict[str, Any] = {
             "peer-address": sess.remote_ip,
             "peer-as": sess.remote_asn,
             "peer-group": group,
             "transport": {"local-address": sess.local_ip},
         }
-        if rr_clients and sess.route_reflector_client:
+        if sess.route_reflector_client:
             nb["route-reflector"] = {"client": True}
-        for index, (neighbor, _) in enumerate(node.import_policies):
-            if neighbor == sess.remote_ip:
-                nb["afi-safi"] = [
-                    {
-                        "afi-safi-name": "ipv4-unicast",
-                        "admin-state": "enable",
-                        "import-policy": [f"NC-IN-{index}"],
-                    }
-                ]
+        if name := imports.get(sess.remote_ip):
+            nb["afi-safi"] = [
+                {
+                    "afi-safi-name": "ipv4-unicast",
+                    "admin-state": "enable",
+                    "import-policy": [name],
+                }
+            ]
         neighbors.append(nb)
     return neighbors
-
-
-def _render_ibgp(node: BgpNodePlan) -> dict[str, Any]:
-    bgp: dict[str, Any] = {
-        "admin-state": "enable",
-        "autonomous-system": node.asn,
-        "router-id": node.router_id,
-        "afi-safi": [{"afi-safi-name": "ipv4-unicast", "admin-state": "enable"}],
-        "group": [
-            {
-                "group-name": "IBGP",
-                "admin-state": "enable",
-                "peer-as": node.asn,
-                "afi-safi": [
-                    {
-                        "afi-safi-name": "ipv4-unicast",
-                        "admin-state": "enable",
-                        "import-policy": ["BGP-IN"],
-                        "export-policy": ["BGP-OUT"],
-                    }
-                ],
-            }
-        ],
-        "neighbor": _neighbors(node, group="IBGP", rr_clients=True),
-    }
-    if node.cluster_id:
-        bgp["route-reflector"] = {"cluster-id": node.cluster_id}
-    return bgp
-
-
-def _render_ebgp(node: BgpNodePlan) -> dict[str, Any]:
-    return {
-        "admin-state": "enable",
-        "autonomous-system": node.asn,
-        "router-id": node.router_id,
-        # SRL rejects eBGP import/export unless a policy matches; disable the
-        # default reject-all so group afi-safi BGP-IN/BGP-OUT policies apply.
-        "ebgp-default-policy": {
-            "import-reject-all": False,
-            "export-reject-all": False,
-        },
-        "afi-safi": [{"afi-safi-name": "ipv4-unicast", "admin-state": "enable"}],
-        "group": [
-            {
-                "group-name": "EBGP",
-                "admin-state": "enable",
-                "afi-safi": [
-                    {
-                        "afi-safi-name": "ipv4-unicast",
-                        "admin-state": "enable",
-                        "import-policy": ["BGP-IN"],
-                        "export-policy": ["BGP-OUT"],
-                    }
-                ],
-            }
-        ],
-        "neighbor": _neighbors(node, group="EBGP", rr_clients=True),
-    }

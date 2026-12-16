@@ -171,7 +171,6 @@ def test_native_cli_tools_cover_every_native_router_profile() -> None:
         ("sonic_exec_cli", {"device_name": "telemetry_collector"}),
         ("iosxr_exec", {"router_name": "telemetry_collector"}),
         ("packet_capture_start", {"device": "telemetry_collector"}),
-        ("run_pingmesh_snapshot", {"sources": ["pc1", "collector"]}),
         ("exec_shell", {"host_name": "collector"}),
     ],
 )
@@ -292,27 +291,7 @@ def test_unmapped_tools_require_unrestricted_node_access(deployed_node_access) -
     ).allowed
 
 
-def test_list_arguments_and_implicit_targets_are_checked() -> None:
-    assert decide_diagnosis_access(
-        policy=_RESTRICTED,
-        tool_name="run_pingmesh_snapshot",
-        arguments={"sources": ["pc1"], "targets": ["pc2"]},
-        node_roles=_ROLES,
-    ).allowed
-    denied = decide_diagnosis_access(
-        policy=_RESTRICTED,
-        tool_name="run_pingmesh_snapshot",
-        arguments={"sources": ["pc1"], "targets": ["pc2", "router1"]},
-        node_roles=_ROLES,
-    )
-    assert denied.reason == "node_not_allowed"
-    omitted = decide_diagnosis_access(
-        policy=_RESTRICTED,
-        tool_name="run_pingmesh_snapshot",
-        arguments={"sources": ["pc1"]},
-        node_roles=_ROLES,
-    )
-    assert omitted.reason == "explicit_targets_required"
+def test_implicit_targets_are_checked() -> None:
     implicit = decide_diagnosis_access(
         policy=_RESTRICTED,
         tool_name="sdn_onos_rest",
@@ -347,8 +326,11 @@ def test_ip_targets_pass_default_policy_and_fail_restricted() -> None:
 
 
 def test_every_scenario_selects_only_mountable_servers() -> None:
-    from nika.mcp.registry import MCP_SERVER_SPECS, SUBMISSION_SERVER
-    from nika.mcp.registry import select_diagnosis_servers
+    from nika.mcp.registry import (
+        MCP_SERVER_SPECS,
+        SUBMISSION_SERVER,
+        select_diagnosis_servers,
+    )
     from nika.net_env.net_env_pool import (
         list_all_net_envs,
         scenario_supported_backends,
@@ -362,3 +344,82 @@ def test_every_scenario_selects_only_mountable_servers() -> None:
             specs = [MCP_SERVER_SPECS[name] for name in servers]
             assert all(s.backend in {None, backend} for s in specs), scenario
             assert sum(s.role == "routing" for s in specs) <= 1, scenario
+
+
+def test_diagnosis_server_parity_across_catalog() -> None:
+    """Pin the ordered server lists before removing ID-based selection."""
+    from nika.mcp.registry import select_diagnosis_servers
+    from nika.net_env.net_env_pool import list_all_net_envs
+
+    common = ["kathara_base_mcp_server", "packet_capture_mcp_server"]
+    kathara = {
+        "iosxr_simple_bgp": ["kathara_iosxr_mcp_server"],
+        "routeros_simple_bgp": ["kathara_routeros_mcp_server"],
+        "isp_abilene_ebgp_rpki": ["kathara_frr_mcp_server"],
+        "isp_geant_ebgp_rpki": ["kathara_frr_mcp_server"],
+        "p4_dc_fabric": ["kathara_bmv2_mcp_server"],
+        "p4_dc_gateway": ["kathara_bmv2_mcp_server", "kathara_telemetry_mcp_server"],
+        "sdn_l3_clos": ["kathara_sdn_mcp_server"],
+    }
+    for name, spec in list_all_net_envs().items():
+        for backend in spec.supported_backends:
+            profiles = (
+                spec.containerlab_device_profiles
+                if backend == "containerlab"
+                else tuple(spec.device_profiles or ())
+            )
+            for profile in (None, *profiles):
+                if backend == "containerlab":
+                    platform = "sonic" if profile == "sonic" else "srl"
+                    devices = [f"containerlab_{platform}_mcp_server"]
+                elif profile:
+                    devices = [f"kathara_{profile}_mcp_server"]
+                else:
+                    devices = kathara.get(name, [])
+                for access, telemetry, extra in (
+                    ("auto", (), []),
+                    (
+                        "kubectl_only",
+                        ("netflow", "syslog"),
+                        [
+                            "kathara_netflow_mcp_server",
+                            "kathara_prometheus_mcp_server",
+                            "kathara_syslog_mcp_server",
+                        ],
+                    ),
+                ):
+                    expected = common + devices + extra
+                    if name in {"k8s_lab", "llmd_lab"} and access == "auto":
+                        expected.append("k8s_mcp_server")
+                    assert (
+                        select_diagnosis_servers(
+                            name,
+                            backend=backend,
+                            device_profile=profile,
+                            telemetry=telemetry,
+                            k8s_access=access,
+                        )
+                        == expected
+                    ), (name, backend, profile, access)
+
+
+def test_tags_select_tools_independently_of_scenario_id(monkeypatch):
+    from nika.mcp.registry import select_diagnosis_servers
+    from nika.net_env import net_env_pool
+
+    tags = ["link", "icmp", "pc"]
+    monkeypatch.setattr(net_env_pool, "scenario_tags", lambda name: tags)
+    common = ["kathara_base_mcp_server", "packet_capture_mcp_server"]
+    for name in ("office_pair", "office_bgp_pair", "rpki_p4_sdn_k8s_telemetry"):
+        for backend in ("containerlab", "kathara"):
+            assert (
+                select_diagnosis_servers(name, backend=backend, k8s_access="auto")
+                == common
+            )
+    tags.append("sonic")
+    assert select_diagnosis_servers("office_pair", backend="containerlab") == common + [
+        "containerlab_sonic_mcp_server"
+    ]
+    assert select_diagnosis_servers(
+        "office_pair", backend="containerlab", device_profile="nokia_srlinux"
+    ) == common + ["containerlab_srl_mcp_server"]

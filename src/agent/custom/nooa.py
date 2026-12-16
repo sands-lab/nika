@@ -81,14 +81,14 @@ def _trace_tool_calls(tool: MCPTool, log: MessageLogger) -> None:
     """Record MCP calls as trace events."""
     invoke = tool._invoke
 
-    async def traced(name, arguments):
-        log.log("tool_start", {"tool": {"name": name}, "input": arguments})
+    async def traced(tool_name, clean_args):
+        log.log("tool_start", {"tool": {"name": tool_name}, "input": clean_args})
         try:
-            result = await invoke(name, arguments)
+            result = await invoke(tool_name, clean_args)
         except Exception as exc:
-            log.log("tool_error", {"tool": {"name": name}, "error": str(exc)})
+            log.log("tool_error", {"tool": {"name": tool_name}, "error": str(exc)})
             raise
-        log.log("tool_end", {"tool": {"name": name}, "output": str(result)})
+        log.log("tool_end", {"tool": {"name": tool_name}, "output": str(result)})
         return result
 
     tool._invoke = traced

@@ -4,21 +4,14 @@ from __future__ import annotations
 
 import textwrap
 from ipaddress import IPv4Network
-from typing import Literal
+from typing import ClassVar, Literal
 
-from Kathara.manager.Kathara import Kathara, Machine
 from Kathara.model.Lab import Lab
+from Kathara.model.Machine import Machine
 
+from nika.net_env.base import LinkTargets, NetworkEnvBase, ProbePath
 from nika.net_env.clos.requirements import communication_contract
-from nika.net_env.utils.static_http import static_http_commands
-from nika.net_env.base import NetworkEnvBase, ProbePath
-from nika.runtime.spec import NodeRole
-from nika.net_env.utils.rack_workload import (
-    bulk_downloads,
-    client_processes,
-    web_content_commands,
-)
-from nika.traffic.workload import BusinessWorkload, pace_browsers
+from nika.net_env.clos.targets import ClosTargets
 from nika.net_env.sdn_l3_clos.topology_model import (
     BASE_IMAGE,
     FABRIC_MGR_OOB_IP,
@@ -35,6 +28,14 @@ from nika.net_env.sdn_l3_clos.topology_model import (
     dpid_for_spine,
     gateway_ip,
 )
+from nika.net_env.utils.rack_workload import (
+    bulk_downloads,
+    client_processes,
+    web_content_commands,
+)
+from nika.net_env.utils.static_http import static_http_commands
+from nika.runtime.spec import NodeRole
+from nika.traffic.workload import BusinessWorkload, pace_browsers
 
 # Host kernels advertise many CPUs while switch containers are ~512MiB; default
 # ovs-vswitchd sizing (~1.25×ncpu upcall threads) aborts and ovs-vsctl hangs.
@@ -85,11 +86,11 @@ class HostMeta:
         self.ip_address: str | None = None
 
 
-class SDNL3Clos(NetworkEnvBase):
-    ARCHIVE_JOBS = True
+class SDNL3Clos(ClosTargets[ClosFabricModel], NetworkEnvBase):
     build_model = staticmethod(build_clos_fabric_model)
     L2_CAPABILITIES = frozenset({"arp-broadcast"})
-    LAB_NAME = "sdn_l3_clos"
+    LAB_NAME: ClassVar[str] = "sdn_l3_clos"
+    LINK_TARGETS = LinkTargets(capacity_rate="10kbit", detach_at_host=True)
     # Leaf IPv4 flows match the leaf's own MACs as eth_dst.
     ROUTERS_CHECK_DST_MAC = True
     TOPO_LEVEL = "medium"
@@ -100,7 +101,6 @@ class SDNL3Clos(NetworkEnvBase):
         super().__init__(**kwargs)
         self.lab = Lab(self.LAB_NAME)
         self.name = self.LAB_NAME
-        self.instance = Kathara.get_instance()
         self.topo_size: TopoSize = topo_size
         self.model: ClosFabricModel = self.build_model(topo_size)
         self.l2_endpoint_groups = tuple(
@@ -357,7 +357,7 @@ class SDNL3Clos(NetworkEnvBase):
         super().deploy()
         from nika.net_env.sdn_l3_clos.fabric_manager import reconcile_fabric
 
-        reconcile_fabric(self._build_runtime(), self.model, wait_onos=True)
+        reconcile_fabric(self.get_runtime(), self.model, wait_onos=True)
 
     def business_workload(self) -> BusinessWorkload:
         clients = [e.name for e in self.model.client_endpoints()]
@@ -378,6 +378,19 @@ class SDNL3Clos(NetworkEnvBase):
             exercises=tuple(bulk_downloads(clients)),
         )
 
+    def forwarding_probe_target(self, ctx, destination):
+        victim = next(
+            (web for web in self.model.web_endpoints() if web.ip == destination), None
+        )
+        if victim is None:
+            return None
+        leaf = f"leaf_{victim.leaf_id}"
+        port = self.model.port_to_peer(leaf, victim.name)
+        return {
+            "forwarding_device": leaf,
+            "intf_name": port.name if port is not None else "eth0",
+        }
+
     def target_roles(self) -> dict[str, list[str]]:
         roles = super().target_roles()
         clients = [h for h in roles["hosts"] if "client" in h] or roles["hosts"]
@@ -395,7 +408,7 @@ class SDNL3Clos(NetworkEnvBase):
     def default_probe_path(cls, *, topo_size: str = "s", **deploy_kwargs) -> ProbePath:
         # Unknown sizes fall back to the small fabric's path.
         model = build_clos_fabric_model(
-            topo_size if topo_size in {"s", "m", "l"} else "s"
+            topo_size if topo_size in ("s", "m", "l") else "s"
         )
         src, dst, peer = model.probe_endpoints(deploy_kwargs.get("probe_source"))
         return ProbePath(
@@ -410,7 +423,7 @@ class SDNL3Clos(NetworkEnvBase):
         from nika.net_env.sdn_l3_clos.verify import verify_sdn_l3_clos_lab_startup
 
         return verify_sdn_l3_clos_lab_startup(
-            self._build_runtime(),
+            self.get_runtime(),
             scenario_name=self.LAB_NAME,
             model=self.model,
         )
@@ -419,7 +432,7 @@ class SDNL3Clos(NetworkEnvBase):
         from nika.net_env.sdn_l3_clos.verify import verify_sdn_l3_clos_lab
 
         return verify_sdn_l3_clos_lab(
-            self._build_runtime(),
+            self.get_runtime(),
             scenario_name=self.LAB_NAME,
             model=self.model,
         )

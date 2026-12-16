@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shlex
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from nika.runtime.base import LabRuntime
 from nika.service.packet_capture import artifact, capture_backend, inspect
@@ -38,7 +38,7 @@ class CaptureManager:
             max_bytes=max_bytes,
         )
         capture_id = uuid.uuid4().hex
-        running = capture_backend.start_capture(
+        meta = capture_backend.start_capture(
             self.runtime,
             capture_id=capture_id,
             device=device,
@@ -46,23 +46,15 @@ class CaptureManager:
             capture_filter=capture_filter,
             limits=limits,
         )
-        meta = CaptureMeta(
-            capture_id=capture_id,
-            device=device,
-            interface=running.interface,
-            capture_filter=capture_filter,
-            remote_path=running.remote_path,
-            pid_path=running.pid_path,
-            capture_backend=running.capture_backend,
-            limits=limits,
-            status="running",
-            started_at=running.started_at,
-        )
-        artifact.write_meta(self.runtime, device, meta.to_dict())
+        try:
+            artifact.write_meta(self.runtime, device, meta.to_dict())
+        except BaseException as error:
+            capture_backend.discard_capture(self.runtime, device, capture_id, error)
+            raise
         return {
             "capture_id": capture_id,
             "status": "running",
-            "started_at": running.started_at,
+            "started_at": meta.started_at,
             "limits_applied": limits.to_dict(),
         }
 
@@ -85,7 +77,7 @@ class CaptureManager:
             meta.status = "failed"
             artifact.write_meta(self.runtime, meta.device, meta.to_dict())
             raise
-        stopped_at = datetime.now(timezone.utc).isoformat()
+        stopped_at = datetime.now(UTC).isoformat()
         meta.status = "stopped"
         meta.stopped_at = stopped_at
         meta.packet_count = stats.packet_count

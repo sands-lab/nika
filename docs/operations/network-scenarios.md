@@ -1,12 +1,21 @@
 # Network scenario reference
 
-This reference helps benchmark operators choose and configure a NIKA network scenario. This checkout lists scenario IDs through `nika env list` (including one ID per SNDlib or Topology Zoo ISP topology plus named ISP specials). Most scenarios use one backend; SNDlib ISP topology scenarios support both Kathara and Containerlab.
-
-The [`net_env_pool.py`](../../src/nika/net_env/net_env_pool.py) registry defines the authoritative scenario IDs, backends, tags, and size controls. Backend implementations live under [`net_env/`](../../src/nika/net_env/). Confirm the installed checkout with:
+To choose an environment, list the IDs available in your checkout. Then find the topology in the [scenario catalog](#scenario-catalog) and check its size options, router platforms and backend requirements.
 
 ```shell
 uv run nika env list
 ```
+
+For example, start a small [data-center Clos](#data-center-clos-scenario) after [installing NIKA](installation.md). The command prints a session ID. Use it to close just that environment when you finish.
+
+```shell
+uv run nika env run dc_clos -s s
+uv run nika session close --session_id SESSION_ID
+```
+
+---
+
+Use the tables below to compare environments and find setup instructions. Each environment declares its IDs, backends and options in `src/nika/net_env/<name>/scenario.py`, as in [`dc_clos`](../../src/nika/net_env/dc_clos/scenario.py). The [registry](../../src/nika/net_env/net_env_pool.py) discovers those declarations.
 
 ## Backend requirements
 
@@ -15,30 +24,17 @@ uv run nika env list
 | Kathará | Docker, `iptables`, Kathará 3.9 or later in the 3.x series and its [network plugins](installation.md#default-install) |
 | Containerlab | Docker, `clab`; `gnmic` for SR Linux routers and for telemetry; passwordless `sudo` for host `ip` and `tc` |
 
-Install with [`./scripts/install.sh`](../../scripts/install.sh). Installer options: [Installation](installation.md). Overview: root [README](../../README.md#-installation).
+Containerlab uses Nokia SR Linux by default. It is the only backend for `min3clos` and an option for supported ISP environments with `--backend containerlab`. Set up [passwordless sudo for Containerlab](installation.md#allow-passwordless-sudo-for-containerlab) so NIKA can connect links and inject faults on the host.
 
-Containerlab scenarios run Nokia SR Linux routers by default, which NIKA configures over gNMI with `gnmic`. `min3clos` is Containerlab-only. `isp_<topology>` scenarios use Containerlab when you pass `--backend containerlab`.
-
-Kathará gives each data interface a port on a Linux bridge on the Docker host. On two-endpoint links, NIKA uses `tc mirred` to redirect frames directly between the two host ports. If the kernel lacks redirect support, the bridge forwards the frames. Shared LANs use the bridge to flood frames to the other ports.
-
-NIKA disables transmit checksum offload on data interfaces so receivers detect packet corruption. On Kathará, each [telemetry](#telemetry) management link connects a device or the collector directly to `telemetry_switch` with a veth pair (P2P).
-
-Containerlab connects each pair of nodes through two veth pairs and joins their host ends with a `tc` redirect. This needs [passwordless sudo](installation.md#allow-passwordless-sudo-for-containerlab) on the Docker host.
-
-Both backends use the host ends of data links for [link impairments](failures.md#link--interface), including links between two RouterOS routers on Kathará. This keeps the injection rules outside the nodes that agents inspect.
+Kathará connects each data interface to a Linux bridge on the Docker host and forwards frames on two-endpoint links directly between the two host ports. Containerlab joins the host ends of each link's veth pairs with a `tc` redirect. Both backends apply [link impairments](failures.md#link--interface) to these host ends, outside the nodes that agents inspect. NIKA disables transmit checksum offload on data interfaces so that receivers detect corrupted packets.
 
 See [SONiC routers on Containerlab](#sonic-routers-on-containerlab) to select SONiC as the router platform and prepare its image. For workload image preparation on Kubernetes, see [Kubernetes scenarios](#kubernetes-scenarios). The [IOS XR environment](#ios-xr-simple-bgp-scenario) needs a Cisco XRd Control Plane image, and the [RouterOS environment](#routeros-simple-bgp-scenario) needs a MikroTik RouterOS image built with vrnetlab.
 
 ### Concurrency and `--batch-size`
 
-Benchmark runs use two concurrency limits (see [`benchmark` settings](configuration.md#benchmark-settings)), both sliding windows that default to `1`:
+Use [benchmark settings](configuration.md#benchmark-settings) to size the two trial queues. Increase `--batch-size` for light environments. Raise `--heavy-batch-size` only when the host can run multiple heavy environments at once.
 
-- `--batch-size` caps light trials: ``s``/``m`` Kathara cases.
-- `--heavy-batch-size` caps heavy trials: Containerlab, `k8s_lab` / `llmd_lab` / `iosxr_simple_bgp`, and any topo_size ``l`` case.
-
-Heavy and light trials never run at the same time. With the default `--heavy-batch-size 1`, each heavy session runs alone on the host. Raise it only when the host has capacity for several heavy labs at once, for example `--batch-size 8 --heavy-batch-size 4`.
-
-Why heavy labs need a separate cap:
+Check these host limits before increasing concurrency.
 
 - `k8s_lab` and `llmd_lab` each run six privileged k3s nodes. Concurrent labs exhaust host inotify capacity and the k3s server exits. `iosxr_simple_bgp` needs the same raised limits. See [Host inotify limits too low](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd).
 - Every lab adds entries to the host's shared neighbor table. Large or concurrent labs overflow the kernel default and drop packets at random. See [Host neighbor table overflows](troubleshooting.md#host-neighbor-table-overflows-large-or-concurrent-labs).
@@ -48,9 +44,9 @@ Why heavy labs need a separate cap:
 
 | Scenario ID | Backend | Scale control | Options | Network |
 | --- | --- | --- | --- | --- |
-| `dc_clos` | Kathara | `-s s\|m\|l` | `--device-profile iosxr` (`s`) | FRR eBGP Clos with DNS/HTTP leaf services |
-| `campus_lan` | Kathara | `-s s\|m\|l` | `--device-profile iosxr` | Hierarchical campus LAN with DHCP/DNS/LB farm |
-| `enterprise_branch` | Kathara | `-s s\|m\|l` | `--device-profile iosxr` | Hub-and-spoke enterprise WAN: provider underlay + WireGuard + eBGP overlay with per-role VRFs |
+| `dc_clos` | Kathara | `-s s\|m\|l` | `--device-profile iosxr` or `routeros` (both `s` only) | FRR eBGP Clos with DNS/HTTP leaf services |
+| `campus_lan` | Kathara | `-s s\|m\|l` | `--device-profile iosxr` or `routeros` (`s` only for RouterOS) | Hierarchical campus LAN with DHCP/DNS/LB farm |
+| `enterprise_branch` | Kathara | `-s s\|m\|l` | `--device-profile iosxr` or `routeros` (`s` only for RouterOS) | Hub-and-spoke enterprise WAN: provider underlay + WireGuard + eBGP overlay with per-role VRFs |
 | `sdn_l3_clos` | Kathara | `-s s\|m\|l` |  | ONOS + OVS L3 Clos with SELECT ECMP |
 | `p4_dc_fabric` | Kathara | `-s s\|m\|l` |  | BMv2 `simple_switch_grpc` L3 Clos under P4Runtime; ActionSelector ECMP |
 | `p4_dc_gateway` | Kathara | `-s s\|m\|l` |  | Gateway-spine-leaf BMv2 fabric with ECMP, [INT-MD](../../GLOSSARY.md#int-md), Explicit Congestion Notification (ECN), queues, and flow tracking |
@@ -64,7 +60,7 @@ Why heavy labs need a separate cap:
 | `k8s_lab` | Kathara | Fixed |  | FRR fat-tree with a six-node k3s cluster |
 | `llmd_lab` | Kathara | Fixed |  | L2 k3s cluster with simulated llm-d inference |
 
-Six scenario IDs accept `s`, `m`, or `l`. Pass a size when you deploy one:
+Pass a size when deploying an environment that supports `s`, `m` or `l`.
 
 ```shell
 uv run nika env run dc_clos -s s
@@ -96,7 +92,7 @@ In `dc_clos`, router ASNs start at 65001 in spine-then-leaf order, and inter-rou
 uv run nika env run dc_clos -s s
 ```
 
-The [construction and verification guide](../development/scenario-verification.md#shared-clos-design) describes the common requirements and the checks specific to each implementation.
+The [construction and verification guide](../../specs/scenario-verification.md#shared-clos-design) describes the common requirements and the checks specific to each implementation.
 
 ## Campus LAN scenario
 
@@ -187,6 +183,8 @@ SERVER-role hosts serve static HTTP objects at `http://<server>/small.bin` (16 K
 
 Use this scenario for underlay vs overlay diagnosis, VRF business isolation, hub-and-spoke VPN reachability, eBGP path preference with backup sessions at every scale, overlay-egress DSCP/QoS faults, and receiver-side TCP receive-window bottlenecks on branch–HQ paths. Verification covers VRF devices on every edge, every designed tunnel (underlay reachability, WireGuard, BGP both sides), per-VRF RIB contents (CORP sees CORP+SERVER leak; GUEST/IOT do not), hub interconnect, every branch CORP↔HQ CORP and CORP↔DC2 CORP plus HTTP to both hub SERVERs, every branch pair via the corp VRF overlay path, every provider without enterprise prefixes, GUEST/IOT isolation from CORP, every backup BGP session with primary-path preference, and HTB EF/BE classes on every WireGuard overlay egress.
 
+Release `0.1.0` uses its own RIP mini-Internet environment, `rip_small_internet_vpn`. Run its tasks through the [release engine](../benchmarks/benchmark-configuration.md#release-runs-and-retries).
+
 Boundary: `campus_lan` is a single-campus L3 network; `dc_clos` is a data-center fabric; `isp_*` scenarios are carrier IGP/BGP itself. This scenario is enterprise multi-site WAN with encrypted overlay and per-role VRFs.
 
 ```shell
@@ -222,6 +220,8 @@ Verification checks `simple_switch_grpc`, OOB reachability, P4Runtime Read vs in
 ```shell
 uv run nika env run p4_dc_fabric -s s
 ```
+
+Release `0.1.0` uses its own Layer 2 counter environment, `p4_counter`. Run its tasks through the [release engine](../benchmarks/benchmark-configuration.md#release-runs-and-retries).
 
 ### `p4_dc_gateway`
 
@@ -562,9 +562,9 @@ For `min3clos`, startup verification checks deployed nodes, client addresses, BG
 
 SONiC routers export all three [telemetry](#telemetry) kinds over the management network.
 
-To check the generated SONiC configuration against the environment's validation contract before deployment, add `--static-validation`. Batfish then reads each router's `config_db.json` and `frr.conf`; [Batfish static validation](../development/scenario-validation.md#batfish-static-validation) lists what it models.
+To check the generated SONiC configuration against the environment's validation contract before deployment, add `--static-validation`. Batfish then reads each router's `config_db.json` and `frr.conf`; [Batfish static validation](../../specs/scenario-validation.md#batfish-static-validation) lists what it models.
 
-[Router platforms](failures.md#router-platforms) lists how failures act on SONiC routers.
+[Router platforms](../../specs/failure-reference.md#router-platforms) lists how failures act on SONiC routers.
 
 ## Kubernetes scenarios
 
@@ -624,7 +624,7 @@ Many faults only hurt traffic that is actually flowing: a NAT that drops live se
 
 Background business traffic belongs to the environment. Some incidents also start traffic of their own after injection. `tcp_syn_flood_attack` launches SYN generators; `web_dos_attack` and `load_balancer_overload` start ApacheBench workers. Those generators are part of the injected incident, not the environment workload. See the [failure reference](failures.md#registered-failures).
 
-Every environment declares business traffic. The programs run on Linux hosts and servers, so the traffic crosses IOS XR, RouterOS, and SR Linux routers the same way it crosses FRR routers. To add a configurable traffic pattern on top of it, see [Background traffic profiles](#background-traffic-profiles).
+Built-in scenarios declare business traffic. Custom environments can leave `business_workload()` unset for a quiet lab. The programs run on Linux hosts and servers, so the traffic crosses IOS XR, RouterOS, and SR Linux routers the same way it crosses FRR routers. To add a configurable traffic pattern on top of it, see [Background traffic profiles](#background-traffic-profiles).
 
 To declare traffic for an environment, return a `BusinessWorkload` from the environment's `business_workload()` method ([`nika.traffic.workload`](../../src/nika/traffic/workload.py)):
 
@@ -681,7 +681,7 @@ Select a profile in a benchmark task with `traffic:`, either as a pattern name o
 cases:
   - scenario: dc_clos
     topo_size: s
-    problem: link_down
+    failure: link_down
     traffic:
       pattern: gravity
       flow_sizes: hadoop
@@ -743,7 +743,7 @@ To enable PingMesh for a benchmark task, save this as `telemetry.yaml` and run i
 cases:
   - scenario: dc_clos
     topo_size: s
-    problem: link_down
+    failure: link_down
     telemetry: [pingmesh]
     inject:
       host_name: leaf_1

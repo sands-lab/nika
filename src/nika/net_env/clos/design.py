@@ -64,7 +64,7 @@ class SwitchPort:
 
 
 @dataclass
-class ClosFabricModel:
+class ClosFabricModel[Port: SwitchPort]:
     topo_size: TopoSize
     spine_count: int
     leaf_count: int
@@ -73,7 +73,7 @@ class ClosFabricModel:
     leaves: list[str] = field(default_factory=list)
     endpoints: list[EndpointInfo] = field(default_factory=list)
     # switch_name -> ordered data ports (excludes OOB)
-    ports: dict[str, list[SwitchPort]] = field(default_factory=dict)
+    ports: dict[str, list[Port]] = field(default_factory=dict)
     # undirected fabric edges (leaf, spine)
     leaf_spine_links: list[tuple[str, str]] = field(default_factory=list)
     web_urls: list[str] = field(default_factory=list)
@@ -97,7 +97,7 @@ class ClosFabricModel:
     def client_endpoints(self) -> list[EndpointInfo]:
         return [e for e in self.endpoints if e.role == "client"]
 
-    def port_to_peer(self, switch: str, peer: str) -> SwitchPort | None:
+    def port_to_peer(self, switch: str, peer: str) -> Port | None:
         for port in self.ports.get(switch, []):
             if port.peer == peer:
                 return port
@@ -122,9 +122,9 @@ class ClosFabricModel:
 
 def build_clos_fabric_model(
     topo_size: TopoSize, *, dimensions: tuple[int, int, int] | None = None
-) -> ClosFabricModel:
+) -> ClosFabricModel[SwitchPort]:
     spines_n, leaves_n, ep_per_leaf = dimensions or fabric_dimensions(topo_size)
-    model = ClosFabricModel(
+    model: ClosFabricModel[SwitchPort] = ClosFabricModel(
         topo_size=topo_size,
         spine_count=spines_n,
         leaf_count=leaves_n,
@@ -167,7 +167,7 @@ def build_clos_fabric_model(
                 )
             )
             eth += 1
-        for spine_id, spine in enumerate(model.spines, start=1):
+        for spine in model.spines:
             ports.append(
                 SwitchPort(
                     name=f"eth{eth}",
@@ -183,7 +183,7 @@ def build_clos_fabric_model(
     for spine_id, spine in enumerate(model.spines, start=1):
         ports = []
         eth = 0
-        for leaf_id, leaf in enumerate(model.leaves, start=1):
+        for leaf in model.leaves:
             ports.append(
                 SwitchPort(
                     name=f"eth{eth}",

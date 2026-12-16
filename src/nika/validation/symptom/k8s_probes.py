@@ -24,16 +24,17 @@ node, and the affected node still reaches pods on a different remote node.
 from __future__ import annotations
 
 import shlex
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from nika.problems.base import build_verify_result
-from nika.problems.management_orchestration_plane.kubernetes import (
+from nika.failures.support.kubernetes.base import (
     LOGS_REQUEST_TIMEOUT_SEC,
-    _SYSTEM_NAMESPACES,
+    SYSTEM_NAMESPACES,
 )
-from nika.problems.support.kubernetes.node_filter import NodeFilter, NodeFilterError
-from nika.problems.support.kubernetes.objects import ingress_backends, traffic_backends
+from nika.failures.support.kubernetes.node_filter import NodeFilter, NodeFilterError
+from nika.failures.support.kubernetes.objects import ingress_backends, traffic_backends
+from nika.probes.results import build_verify_result
 from nika.service.lab.k8s_api import K8sCommandError
 
 
@@ -73,11 +74,11 @@ def _logs(k8s: Any, control: str, pod: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def _sample(problem: Any, params: Any) -> dict[str, Any]:
-    k8s = problem.runtime.lab_api
-    control = problem.control_node(params)
+def _sample(failure: Any, params: Any) -> dict[str, Any]:
+    k8s = failure.runtime.lab_api
+    control = failure.control_node(params)
     node_name = k8s.k8s_node_for_device(
-        control, problem._target_device(params), devices=problem.cluster_nodes()
+        control, failure._target_device(params), devices=failure.cluster_nodes()
     )
     nodes = {entry["name"]: entry for entry in k8s.k8s_nodes(control)}
     target = nodes.get(node_name) or {}
@@ -106,7 +107,7 @@ def _sample(problem: Any, params: Any) -> dict[str, Any]:
         "node_ready": target.get("ready"),
         "node_ip": node_ip,
         "node_pingable": bool(node_ip)
-        and problem.runtime.ping_ok(control, node_ip, count=2),
+        and failure.runtime.ping_ok(control, node_ip, count=2),
         "pods_on_node": len(on_node),
         "pods_ready_on_node": sum(pod["ready"] for pod in on_node),
         "node_endpoints": len(endpoint_ready),
@@ -116,9 +117,9 @@ def _sample(problem: Any, params: Any) -> dict[str, Any]:
     }
 
 
-def worker_partition_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def worker_partition_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     try:
-        sample = _sample(problem, params)
+        sample = _sample(failure, params)
     except K8sCommandError as exc:
         return False, {"error": str(exc)}
     healthy = bool(
@@ -132,10 +133,10 @@ def worker_partition_baseline(problem: Any, params: Any) -> tuple[bool, dict[str
     return healthy, sample
 
 
-def worker_partition(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def worker_partition(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """NotReady worker whose pods leave endpoints and refuse logs, still pingable."""
     try:
-        sample = _sample(problem, params)
+        sample = _sample(failure, params)
     except K8sCommandError as exc:
         return False, {"error": str(exc)}
     control_ok = sample["control_logs"]["ok"] is True
@@ -149,9 +150,7 @@ def worker_partition(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         and sample["logs"]["ok"] is False
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**sample, "control_ok": control_ok},
+        failure, verified, {**sample, "control_ok": control_ok}
     )
 
 
@@ -162,9 +161,9 @@ _DNS_METRICS_PORT = 9153
 _LOOKUPS = 3
 
 
-def _cluster_dns(problem: Any, params: Any) -> dict[str, Any]:
-    k8s = problem.runtime.lab_api
-    control = problem.control_node(params)
+def _cluster_dns(failure: Any, params: Any) -> dict[str, Any]:
+    k8s = failure.runtime.lab_api
+    control = failure.control_node(params)
     name, namespace = _DNS_SERVICE
     return {
         "cluster_ip": k8s.k8s_service_cluster_ip(control, name, namespace=namespace),
@@ -174,34 +173,34 @@ def _cluster_dns(problem: Any, params: Any) -> dict[str, Any]:
     }
 
 
-def _lookups(problem: Any, node: str, server: str) -> int:
+def _lookups(failure: Any, node: str, server: str) -> int:
     """Successful lookups of a cluster name from ``node``'s own network stack."""
-    k8s = problem.runtime.lab_api
+    k8s = failure.runtime.lab_api
     return sum(k8s.k8s_host_dns_ok(node, server) for _ in range(_LOOKUPS))
 
 
-def _clusterip_sample(problem: Any, params: Any) -> dict[str, Any]:
+def _clusterip_sample(failure: Any, params: Any) -> dict[str, Any]:
     if params.service_name:
         return {"error": "single_service_mode_has_no_dns_probe"}
-    target = problem._target_device(params)
-    peer = next((n for n in sorted(problem.cluster_nodes()) if n != target), None)
-    dns = _cluster_dns(problem, params)
+    target = failure._target_device(params)
+    peer = next((n for n in sorted(failure.cluster_nodes()) if n != target), None)
+    dns = _cluster_dns(failure, params)
     if not dns["cluster_ip"] or not dns["pod_ips"] or peer is None:
         return {"error": "no_cluster_dns_probe", **dns, "peer": peer}
     return {
         "node": target,
         "peer": peer,
         **dns,
-        "node_via_cluster_ip": _lookups(problem, target, dns["cluster_ip"]),
-        "node_via_pod_ip": _lookups(problem, target, dns["pod_ips"][0]),
-        "peer_via_cluster_ip": _lookups(problem, peer, dns["cluster_ip"]),
+        "node_via_cluster_ip": _lookups(failure, target, dns["cluster_ip"]),
+        "node_via_pod_ip": _lookups(failure, target, dns["pod_ips"][0]),
+        "peer_via_cluster_ip": _lookups(failure, peer, dns["cluster_ip"]),
         "lookups": _LOOKUPS,
     }
 
 
-def clusterip_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def clusterip_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     try:
-        sample = _clusterip_sample(problem, params)
+        sample = _clusterip_sample(failure, params)
     except K8sCommandError as exc:
         return False, {"error": str(exc)}
     healthy = "error" not in sample and all(
@@ -211,10 +210,10 @@ def clusterip_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]
     return healthy, sample
 
 
-def clusterip_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def clusterip_broken(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The node cannot use a Service VIP; its backend and other nodes still can."""
     try:
-        sample = _clusterip_sample(problem, params)
+        sample = _clusterip_sample(failure, params)
     except K8sCommandError as exc:
         return False, {"error": str(exc)}
     if "error" in sample:
@@ -225,37 +224,35 @@ def clusterip_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     )
     verified = sample["node_via_cluster_ip"] == 0 and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**sample, "control_ok": control_ok},
+        failure, verified, {**sample, "control_ok": control_ok}
     )
 
 
-def _coredns_sample(problem: Any, params: Any) -> dict[str, Any]:
-    k8s = problem.runtime.lab_api
-    hosting = set(problem._dns_pod_nodes(params, k8s))
+def _coredns_sample(failure: Any, params: Any) -> dict[str, Any]:
+    k8s = failure.runtime.lab_api
+    hosting = set(failure._dns_pod_nodes(params, k8s))
     candidates = [params.symptom_host] if params.symptom_host else []
-    candidates += sorted(problem.cluster_nodes())
+    candidates += sorted(failure.cluster_nodes())
     observer = next((n for n in candidates if n and n not in hosting), None)
-    dns = _cluster_dns(problem, params)
+    dns = _cluster_dns(failure, params)
     if observer is None or not dns["cluster_ip"] or not dns["pod_ips"]:
         return {"error": "no_dns_observer", **dns, "coredns_nodes": sorted(hosting)}
     return {
         "observer": observer,
         "coredns_nodes": sorted(hosting),
         **dns,
-        "lookups_ok": _lookups(problem, observer, dns["cluster_ip"]),
+        "lookups_ok": _lookups(failure, observer, dns["cluster_ip"]),
         "lookups": _LOOKUPS,
         # The same CoreDNS pod answers TCP on its metrics port by IP.
-        "pod_reachable": NodeFilter(problem.runtime, observer).tcp_reachable(
+        "pod_reachable": NodeFilter(failure.runtime, observer).tcp_reachable(
             dns["pod_ips"][0], _DNS_METRICS_PORT
         ),
     }
 
 
-def coredns_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def coredns_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     try:
-        sample = _coredns_sample(problem, params)
+        sample = _coredns_sample(failure, params)
     except K8sCommandError as exc:
         return False, {"error": str(exc)}
     healthy = (
@@ -266,10 +263,10 @@ def coredns_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     return healthy, sample
 
 
-def coredns_isolated(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def coredns_isolated(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Another node's lookups fail while the CoreDNS pod stays reachable by IP."""
     try:
-        sample = _coredns_sample(problem, params)
+        sample = _coredns_sample(failure, params)
     except K8sCommandError as exc:
         return False, {"error": str(exc)}
     if "error" in sample:
@@ -277,17 +274,15 @@ def coredns_isolated(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     control_ok = sample["pod_reachable"] is True
     verified = sample["lookups_ok"] == 0 and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**sample, "control_ok": control_ok},
+        failure, verified, {**sample, "control_ok": control_ok}
     )
 
 
-def _pod_ip_on_device(problem: Any, params: Any, device: str) -> str | None:
+def _pod_ip_on_device(failure: Any, params: Any, device: str) -> str | None:
     """A Running, non-hostNetwork pod IP scheduled on ``device``."""
-    k8s = problem.runtime.lab_api
-    control = problem.control_node(params)
-    k8s_node = k8s.k8s_node_for_device(control, device, devices=problem.cluster_nodes())
+    k8s = failure.runtime.lab_api
+    control = failure.control_node(params)
+    k8s_node = k8s.k8s_node_for_device(control, device, devices=failure.cluster_nodes())
     preferred: list[str] = []
     other: list[str] = []
     for item in k8s.kubectl_json(control, "get pods -A").get("items", []):
@@ -308,19 +303,19 @@ def _pod_ip_on_device(problem: Any, params: Any, device: str) -> str | None:
     return (preferred or other or [None])[0]
 
 
-def _overlay_sample(problem: Any, params: Any) -> dict[str, Any]:
+def _overlay_sample(failure: Any, params: Any) -> dict[str, Any]:
     node = params.node_name
     peer = params.peer_name
     others = sorted(
-        name for name in problem.cluster_nodes() if name not in {node, peer}
+        name for name in failure.cluster_nodes() if name not in {node, peer}
     )
-    control_src = others[0] if others else None
-    control_dst_node = others[1] if len(others) > 1 else control_src
-    if not node or not peer or control_src is None:
+    if not node or not peer or not others:
         return {"error": "no_overlay_probe_pair", "node": node, "peer": peer}
+    control_src = others[0]
+    control_dst_node = others[1] if len(others) > 1 else control_src
     try:
-        peer_pod = _pod_ip_on_device(problem, params, peer)
-        other_pod = _pod_ip_on_device(problem, params, control_dst_node)
+        peer_pod = _pod_ip_on_device(failure, params, peer)
+        other_pod = _pod_ip_on_device(failure, params, control_dst_node)
     except K8sCommandError as exc:
         return {"error": str(exc), "node": node, "peer": peer}
     if not peer_pod or not other_pod:
@@ -331,7 +326,7 @@ def _overlay_sample(problem: Any, params: Any) -> dict[str, Any]:
             "peer_pod": peer_pod,
             "other_pod": other_pod,
         }
-    runtime = problem.runtime
+    runtime = failure.runtime
     return {
         "node": node,
         "peer": peer,
@@ -344,9 +339,9 @@ def _overlay_sample(problem: Any, params: Any) -> dict[str, Any]:
     }
 
 
-def vxlan_neighbor_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def vxlan_neighbor_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     try:
-        sample = _overlay_sample(problem, params)
+        sample = _overlay_sample(failure, params)
     except K8sCommandError as exc:
         return False, {"error": str(exc)}
     healthy = "error" not in sample and all(
@@ -356,10 +351,10 @@ def vxlan_neighbor_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, 
     return healthy, sample
 
 
-def vxlan_neighbor_stale(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def vxlan_neighbor_stale(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """One overlay pair is lost; the affected node and a control pair still reach others."""
     try:
-        sample = _overlay_sample(problem, params)
+        sample = _overlay_sample(failure, params)
     except K8sCommandError as exc:
         return False, {"error": str(exc)}
     if "error" in sample:
@@ -367,9 +362,7 @@ def vxlan_neighbor_stale(problem: Any, params: Any) -> tuple[bool, dict[str, Any
     control_ok = sample["node_to_other"] is True and sample["control_to_peer"] is True
     verified = sample["node_to_peer"] is False and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**sample, "control_ok": control_ok},
+        failure, verified, {**sample, "control_ok": control_ok}
     )
 
 
@@ -380,16 +373,16 @@ _HTTP_STATUS_MARKER = "__http_status="
 _ENTRY_WAIT_SEC = 90.0
 
 
-def _client(problem: Any) -> str:
+def _client(failure: Any) -> str:
     from nika.net_env.net_env_pool import get_probe_path
 
-    path = get_probe_path(problem.scenario_name)
+    path = get_probe_path(failure.scenario_name)
     return getattr(path, "src_host", None) or "client"
 
 
-def _http_code(problem: Any, host: str, url: str) -> str:
+def _http_code(failure: Any, host: str, url: str) -> str:
     """HTTP status ``url`` returns to ``host``; ``000`` when the request fails."""
-    return _http_exchange(problem, host, _backend_request(problem, url))[0]
+    return _http_exchange(failure, host, _backend_request(failure, url))[0]
 
 
 @dataclass(frozen=True)
@@ -411,12 +404,14 @@ class HttpProbeRequest:
         return 100 <= code < 500
 
 
-def _backend_request(problem: Any, url: str) -> HttpProbeRequest:
-    net_env = getattr(problem, "net_env", None)
+def _backend_request(failure: Any, url: str) -> HttpProbeRequest:
+    net_env = getattr(failure, "net_env", None)
     builder = getattr(net_env, "http_backend_request", None) if net_env else None
     if not callable(builder):
         return HttpProbeRequest(url=url)
     spec = builder(url)
+    if not isinstance(spec, Mapping):
+        raise TypeError("http_backend_request must return a mapping")
     return HttpProbeRequest(
         method=spec.get("method") or "GET",
         url=spec.get("url") or url,
@@ -427,7 +422,7 @@ def _backend_request(problem: Any, url: str) -> HttpProbeRequest:
 
 
 def _http_exchange(
-    problem: Any, host: str, request: HttpProbeRequest
+    failure: Any, host: str, request: HttpProbeRequest
 ) -> tuple[str, str]:
     extra = ""
     if request.method != "GET":
@@ -438,14 +433,14 @@ def _http_exchange(
         extra += f" --data-binary {shlex.quote(request.body)}"
     output_option = "" if request.success_contains else " -o /dev/null"
     try:
-        output = problem.runtime.exec(
+        output = failure.runtime.exec(
             host,
             f"curl -s{output_option} "
             f"-m {_HTTP_TIMEOUT_SEC} -w '\\n{_HTTP_STATUS_MARKER}%{{http_code}}'{extra} "
             f"{shlex.quote(request.url)}",
             timeout=_HTTP_TIMEOUT_SEC + 10,
         )
-    except Exception as exc:  # noqa: BLE001 - runtime transports use different errors
+    except Exception as exc:
         raise K8sCommandError(f"HTTP probe on {host!r} failed: {exc}") from exc
     body, separator, status = output.rpartition(_HTTP_STATUS_MARKER)
     status = status.strip()
@@ -475,21 +470,28 @@ def _wait_for(check, timeout: float = _ENTRY_WAIT_SEC):
         time.sleep(5.0)
 
 
-def _service_urls(problem: Any) -> dict[str, str]:
+def _verify_when_ready(
+    failure: Any, check: Callable[[], tuple[bool, dict[str, Any]]]
+) -> tuple[bool, dict[str, Any]]:
+    ok, details = _wait_for(check)
+    return ok, build_verify_result(failure, ok, details)
+
+
+def _service_urls(failure: Any) -> dict[str, str]:
     """``namespace/service`` -> the URL that depends on that Service."""
-    k8s = problem.runtime.lab_api
-    control = problem.control_node()
+    k8s = failure.runtime.lab_api
+    control = failure.control_node()
     return {
         f"{namespace}/{service}": url
         for namespace, service, url in traffic_backends(k8s, control)
     }
 
 
-def _service_probes(problem: Any) -> dict[str, HttpProbeRequest]:
+def _service_probes(failure: Any) -> dict[str, HttpProbeRequest]:
     """``namespace/service`` -> the user-facing request that depends on that Service."""
     return {
-        ref: _backend_request(problem, url)
-        for ref, url in _service_urls(problem).items()
+        ref: _backend_request(failure, url)
+        for ref, url in _service_urls(failure).items()
     }
 
 
@@ -498,62 +500,68 @@ def _answered(code: str) -> bool:
     return code.isdigit() and 100 <= int(code) < 500
 
 
-def target_port_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def target_port_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Every Ingress or business-traffic URL gets an answer from its backend."""
-    client = _client(problem)
-    probes = _service_probes(problem)
+    client = _client(failure)
+    probes = _service_probes(failure)
     results = {
-        ref: _http_exchange(problem, client, probe) for ref, probe in probes.items()
+        ref: _http_exchange(failure, client, probe) for ref, probe in probes.items()
     }
     codes = {ref: status for ref, (status, _body) in results.items()}
-    problem._audit_service_codes = codes
-    problem._audit_service_probes = probes
+    failure._audit_service_codes = codes
+    failure._audit_service_probes = probes
     ok = bool(results) and all(
         probes[ref].succeeded(status, body) for ref, (status, body) in results.items()
     )
     return ok, {"client": client, "codes": codes}
 
 
-def target_port_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def target_port_broken(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The changed Service's URL gets no answer; the other URLs answer as before."""
-    client = _client(problem)
-    probes = getattr(problem, "_audit_service_probes", None) or _service_probes(problem)
-    before = getattr(problem, "_audit_service_codes", None) or {}
-    target = problem.service_ref
+    return _service_failure(failure)
+
+
+def _service_failure(
+    failure: Any,
+    observe: Callable[[], tuple[bool, dict[str, Any]]] | None = None,
+) -> tuple[bool, dict[str, Any]]:
+    """Check traffic and optional cluster evidence in the same polling attempt."""
+    client = _client(failure)
+    probes = getattr(failure, "_audit_service_probes", None) or _service_probes(failure)
+    before = getattr(failure, "_audit_service_codes", None) or {}
+    target = failure.service_ref
 
     def check():
         results = {
-            ref: _http_exchange(problem, client, probe) for ref, probe in probes.items()
+            ref: _http_exchange(failure, client, probe) for ref, probe in probes.items()
         }
         codes = {ref: status for ref, (status, _body) in results.items()}
-        others_same = all(
-            codes[ref] == before.get(ref) for ref in codes if ref != target
-        )
-        status, body = results.get(target, ("000", ""))
+        observed, sample = observe() if observe is not None else (True, {})
         ok = (
             target in results
-            and not probes[target].succeeded(status, body)
-            and others_same
+            and not probes[target].succeeded(*results[target])
+            and all(
+                code == before.get(ref) for ref, code in codes.items() if ref != target
+            )
+            and observed
         )
         return ok, {
             "client": client,
             "service": target,
             "before": before,
             "codes": codes,
+            **sample,
         }
 
-    ok, details = _wait_for(check)
-    return ok, build_verify_result(
-        fault_type=problem.root_cause_name, verified=ok, details=details
-    )
+    return _verify_when_ready(failure, check)
 
 
-def _selector_sample(problem: Any) -> dict[str, Any]:
-    k8s = problem.runtime.lab_api
-    control = problem.control_node()
-    namespace, name = (problem.service_ref or "/").split("/", 1)
+def _selector_sample(failure: Any) -> dict[str, Any]:
+    k8s = failure.runtime.lab_api
+    control = failure.control_node()
+    namespace, name = (failure.service_ref or "/").split("/", 1)
     endpoints = k8s.k8s_service_endpoint_addresses(control, name, namespace=namespace)
-    original = getattr(problem, "_original", None) or {}
+    original = getattr(failure, "_original", None) or {}
     selector = ((original.get("spec") or {}).get("selector") or {}) if original else {}
     selector_s = ",".join(f"{key}={value}" for key, value in sorted(selector.items()))
     pods = (
@@ -569,47 +577,19 @@ def _selector_sample(problem: Any) -> dict[str, Any]:
     }
 
 
-def selector_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def selector_broken(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The Service has no endpoints; its URL fails; the original Pods stay Ready."""
-    client = _client(problem)
-    probes = getattr(problem, "_audit_service_probes", None) or _service_probes(problem)
-    before = getattr(problem, "_audit_service_codes", None) or {}
-    target = problem.service_ref
 
-    def check():
-        results = {
-            ref: _http_exchange(problem, client, probe) for ref, probe in probes.items()
-        }
-        codes = {ref: status for ref, (status, _body) in results.items()}
-        sample = _selector_sample(problem)
-        others_same = all(
-            codes[ref] == before.get(ref) for ref in codes if ref != target
-        )
-        status, body = results.get(target, ("000", ""))
-        ok = (
-            target in results
-            and not probes[target].succeeded(status, body)
-            and others_same
-            and not sample["endpoints"]
-            and sample["pods_ready"]
-        )
-        return ok, {
-            "client": client,
-            "service": target,
-            "before": before,
-            "codes": codes,
-            **sample,
-        }
+    def observe():
+        sample = _selector_sample(failure)
+        return not sample["endpoints"] and sample["pods_ready"], sample
 
-    ok, details = _wait_for(check)
-    return ok, build_verify_result(
-        fault_type=problem.root_cause_name, verified=ok, details=details
-    )
+    return _service_failure(failure, observe)
 
 
-def _load_balancer_ips(problem: Any) -> list[str]:
-    k8s = problem.runtime.lab_api
-    items = k8s.kubectl_json(problem.control_node(), "get services -A").get("items", [])
+def _load_balancer_ips(failure: Any) -> list[str]:
+    k8s = failure.runtime.lab_api
+    items = k8s.kubectl_json(failure.control_node(), "get services -A").get("items", [])
     return sorted(
         ingress["ip"]
         for item in items
@@ -621,58 +601,55 @@ def _load_balancer_ips(problem: Any) -> list[str]:
     )
 
 
-def _vip_reachable(problem: Any, client: str, ip: str) -> bool:
+def _vip_reachable(failure: Any, client: str, ip: str) -> bool:
     # Any HTTP status, even 404, means the address answered.
-    return _http_code(problem, client, f"http://{ip}/") != "000"
+    return _http_code(failure, client, f"http://{ip}/") != "000"
 
 
-def lb_advertisement_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def lb_advertisement_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Every LoadBalancer IP answers the external client."""
-    client = _client(problem)
-    ips = _load_balancer_ips(problem)
-    reachable = {ip: _vip_reachable(problem, client, ip) for ip in ips}
-    problem._audit_lb_ips = ips
+    client = _client(failure)
+    ips = _load_balancer_ips(failure)
+    reachable = {ip: _vip_reachable(failure, client, ip) for ip in ips}
+    failure._audit_lb_ips = ips
     return bool(ips) and all(reachable.values()), {
         "client": client,
         "reachable": reachable,
     }
 
 
-def _flush_neighbors(problem: Any, client: str, ips: list[str]) -> None:
+def _flush_neighbors(failure: Any, client: str, ips: list[str]) -> None:
     """Drop cached neighbor entries so the next probe needs a fresh ARP/ND."""
     for ip in ips:
-        problem.runtime.exec(client, f"ip neigh flush to {ip}", timeout=10)
+        failure.runtime.exec(client, f"ip neigh flush to {ip}", timeout=10)
 
 
 def lb_advertisement_withdrawn(
-    problem: Any, params: Any
+    failure: Any, params: Any
 ) -> tuple[bool, dict[str, Any]]:
     """The LoadBalancer IPs keep their assignment but stop answering outside clients."""
-    client = _client(problem)
-    baseline = getattr(problem, "_audit_lb_ips", None) or []
+    client = _client(failure)
+    baseline = getattr(failure, "_audit_lb_ips", None) or []
 
     def check():
-        _flush_neighbors(problem, client, baseline)
-        ips = _load_balancer_ips(problem)
-        reachable = {ip: _vip_reachable(problem, client, ip) for ip in baseline}
+        _flush_neighbors(failure, client, baseline)
+        ips = _load_balancer_ips(failure)
+        reachable = {ip: _vip_reachable(failure, client, ip) for ip in baseline}
         ok = (
             bool(baseline) and set(baseline) <= set(ips) and not any(reachable.values())
         )
         return ok, {"client": client, "assigned": ips, "reachable": reachable}
 
-    ok, details = _wait_for(check)
-    return ok, build_verify_result(
-        fault_type=problem.root_cause_name, verified=ok, details=details
-    )
+    return _verify_when_ready(failure, check)
 
 
-def _ingress_class_sample(problem: Any) -> dict[str, Any]:
-    k8s = problem.runtime.lab_api
-    control = problem.control_node()
-    client = _client(problem)
+def _ingress_class_sample(failure: Any) -> dict[str, Any]:
+    k8s = failure.runtime.lab_api
+    control = failure.control_node()
+    client = _client(failure)
     routes = ingress_backends(k8s, control)
     codes = {
-        f"http://{host}{path}": _http_code(problem, client, f"http://{host}{path}")
+        f"http://{host}{path}": _http_code(failure, client, f"http://{host}{path}")
         for _, _, host, path in routes
     }
     backends = {}
@@ -686,16 +663,16 @@ def _ingress_class_sample(problem: Any) -> dict[str, Any]:
         backends[f"{namespace}/{name}"] = {
             "endpoints": sorted(endpoints),
             "service_spec": service["spec"],
-            "reachable": NodeFilter(problem.runtime, control).tcp_reachable(ip, port),
+            "reachable": NodeFilter(failure.runtime, control).tcp_reachable(ip, port),
         }
     return {"client": client, "codes": codes, "backends": backends}
 
 
-def ingress_class_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def ingress_class_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Record working routes and directly reachable Service backends."""
 
     def check():
-        sample = _ingress_class_sample(problem)
+        sample = _ingress_class_sample(failure)
         ok = (
             bool(sample["codes"])
             and all(
@@ -709,14 +686,14 @@ def ingress_class_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, A
         return ok, sample
 
     ok, sample = _wait_for(check)
-    problem._audit_ingress_class = sample
+    failure._audit_ingress_class = sample
     return ok, sample
 
 
-def ingress_class_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def ingress_class_broken(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The selected Ingress returns 404; its Services still answer directly."""
-    before = getattr(problem, "_audit_ingress_class", None) or {}
-    original = getattr(problem, "_original", None) or problem.live_ingress(params)
+    before = getattr(failure, "_audit_ingress_class", None) or {}
+    original = getattr(failure, "_original", None) or failure.live_ingress(params)
     targets = {
         f"http://{rule.get('host', '')}{path.get('path', '/')}"
         for rule in original["spec"].get("rules", [])
@@ -725,7 +702,7 @@ def ingress_class_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any
     }
 
     def check():
-        sample = _ingress_class_sample(problem)
+        sample = _ingress_class_sample(failure)
         codes = sample["codes"]
         ok = (
             bool(targets)
@@ -741,20 +718,17 @@ def ingress_class_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any
         )
         return ok, {
             **sample,
-            "ingress": problem.ingress_ref,
+            "ingress": failure.ingress_ref,
             "targets": sorted(targets),
         }
 
-    ok, details = _wait_for(check)
-    return ok, build_verify_result(
-        fault_type=problem.root_cause_name, verified=ok, details=details
-    )
+    return _verify_when_ready(failure, check)
 
 
-def _deployment_sample(problem: Any) -> dict[str, Any]:
-    k8s = problem.runtime.lab_api
-    control = problem.control_node()
-    namespace, name = (problem.deployment_ref or "/").split("/", 1)
+def _deployment_sample(failure: Any) -> dict[str, Any]:
+    k8s = failure.runtime.lab_api
+    control = failure.control_node()
+    namespace, name = (failure.deployment_ref or "/").split("/", 1)
     if not name:
         return {"replicas": None, "pods": 0, "ready_pods": 0}
     deploy = k8s.kubectl_json(control, f"get deploy {name} -n {namespace}")
@@ -777,64 +751,35 @@ def _deployment_sample(problem: Any) -> dict[str, Any]:
     }
 
 
-def replicas_zero_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def replicas_zero_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Traffic URLs answer and the target Deployment still has replicas."""
-    if not problem.deployment_ref:
-        namespace, name, service_ns, service = problem._targets(params)
-        problem.deployment_ref = f"{namespace}/{name}"
-        problem.service_ref = f"{service_ns}/{service}" if service else None
-    ok, sample = target_port_baseline(problem, params)
-    deploy = _deployment_sample(problem)
+    if not failure.deployment_ref:
+        namespace, name, service_ns, service = failure._targets(params)
+        failure.deployment_ref = f"{namespace}/{name}"
+        failure.service_ref = f"{service_ns}/{service}" if service else None
+    ok, sample = target_port_baseline(failure, params)
+    deploy = _deployment_sample(failure)
     return ok and bool(deploy["replicas"]), {**sample, **deploy}
 
 
-def replicas_zero_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def replicas_zero_broken(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The Deployment has no replicas or Pods; its URL fails; others still answer."""
-    client = _client(problem)
-    probes = getattr(problem, "_audit_service_probes", None) or _service_probes(problem)
-    before = getattr(problem, "_audit_service_codes", None) or {}
-    target = problem.service_ref
 
-    def check():
-        results = {
-            ref: _http_exchange(problem, client, probe) for ref, probe in probes.items()
-        }
-        codes = {ref: status for ref, (status, _body) in results.items()}
-        sample = _deployment_sample(problem)
-        others_same = all(
-            codes[ref] == before.get(ref) for ref in codes if ref != target
-        )
-        status, body = results.get(target, ("000", ""))
-        ok = (
-            target in results
-            and not probes[target].succeeded(status, body)
-            and others_same
-            and sample["replicas"] == 0
-            and sample["pods"] == 0
-            and sample["ready_pods"] == 0
-        )
-        return ok, {
-            "client": client,
-            "service": target,
-            "deployment": problem.deployment_ref,
-            "before": before,
-            "codes": codes,
-            **sample,
-        }
+    def observe():
+        sample = _deployment_sample(failure)
+        drained = sample["replicas"] == sample["pods"] == sample["ready_pods"] == 0
+        return drained, {"deployment": failure.deployment_ref, **sample}
 
-    ok, details = _wait_for(check)
-    return ok, build_verify_result(
-        fault_type=problem.root_cause_name, verified=ok, details=details
-    )
+    return _service_failure(failure, observe)
 
 
-def _pending_business_pods(problem: Any) -> list[dict[str, Any]]:
-    k8s = problem.runtime.lab_api
-    control = problem.control_node()
+def _pending_business_pods(failure: Any) -> list[dict[str, Any]]:
+    k8s = failure.runtime.lab_api
+    control = failure.control_node()
     pending = []
     for item in k8s.kubectl_json(control, "get pods -A").get("items", []):
         namespace = (item.get("metadata") or {}).get("namespace") or ""
-        if namespace in _SYSTEM_NAMESPACES:
+        if namespace in SYSTEM_NAMESPACES:
             continue
         if (item.get("status") or {}).get("phase") != "Pending":
             continue
@@ -849,11 +794,11 @@ def _pending_business_pods(problem: Any) -> list[dict[str, Any]]:
     return pending
 
 
-def noexecute_taint_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def noexecute_taint_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Traffic URLs answer and the node does not carry the injected taint."""
-    ok, sample = target_port_baseline(problem, params)
-    present = problem._taint_present(params)
-    pending = _pending_business_pods(problem)
+    ok, sample = target_port_baseline(failure, params)
+    present = failure._taint_present(params)
+    pending = _pending_business_pods(failure)
     return ok and not present and not pending, {
         **sample,
         "taint_present": present,
@@ -861,15 +806,15 @@ def noexecute_taint_baseline(problem: Any, params: Any) -> tuple[bool, dict[str,
     }
 
 
-def noexecute_taint_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def noexecute_taint_broken(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The taint is present; one application path fails; a sibling path still answers."""
-    client = _client(problem)
-    urls = _service_urls(problem)
-    before = getattr(problem, "_audit_service_codes", None) or {}
+    client = _client(failure)
+    urls = _service_urls(failure)
+    before = getattr(failure, "_audit_service_codes", None) or {}
 
     def check():
-        codes = {ref: _http_code(problem, client, url) for ref, url in urls.items()}
-        pending = _pending_business_pods(problem)
+        codes = {ref: _http_code(failure, client, url) for ref, url in urls.items()}
+        pending = _pending_business_pods(failure)
         failed = [
             ref
             for ref, code in codes.items()
@@ -880,12 +825,12 @@ def noexecute_taint_broken(problem: Any, params: Any) -> tuple[bool, dict[str, A
             for ref, code in codes.items()
             if before.get(ref) and _answered(before[ref]) and _answered(code)
         ]
-        taint_present = problem._taint_present(params)
+        taint_present = failure._taint_present(params)
         ok = taint_present and bool(failed) and bool(still_ok) and bool(pending)
         return ok, {
             "client": client,
-            "node": problem.k8s_node,
-            "taint": problem.taint,
+            "node": failure.k8s_node,
+            "taint": failure.taint,
             "taint_present": taint_present,
             "before": before,
             "codes": codes,
@@ -894,22 +839,19 @@ def noexecute_taint_broken(problem: Any, params: Any) -> tuple[bool, dict[str, A
             "pending": pending,
         }
 
-    ok, details = _wait_for(check)
-    return ok, build_verify_result(
-        fault_type=problem.root_cause_name, verified=ok, details=details
-    )
+    return _verify_when_ready(failure, check)
 
 
-def readiness_sample(problem: Any, params: Any) -> dict[str, Any]:
+def readiness_sample(failure: Any, params: Any) -> dict[str, Any]:
     """Count running/ready Pods, EndpointSlice readiness, and kubelet failures."""
-    k8s = problem.runtime.lab_api
-    control = problem.control_node(params)
-    namespace, name = problem.deployment_ref.split("/", 1)
+    k8s = failure.runtime.lab_api
+    control = failure.control_node(params)
+    namespace, name = failure.deployment_ref.split("/", 1)
     deploy = k8s.kubectl_json(control, f"get deploy {name} -n {namespace}")
     selector = deploy["spec"]["selector"]["matchLabels"]
     labels = ",".join(f"{key}={value}" for key, value in sorted(selector.items()))
     pods = k8s.k8s_pods(control, namespace=namespace, selector=labels)
-    service_ns, service = problem.service_ref.split("/", 1)
+    service_ns, service = failure.service_ref.split("/", 1)
     slices = k8s.kubectl_json(
         control,
         f"get endpointslices -n {service_ns} -l kubernetes.io/service-name={service}",
@@ -943,9 +885,9 @@ def readiness_sample(problem: Any, params: Any) -> dict[str, Any]:
     }
 
 
-def _readiness_invariants(problem: Any, params: Any) -> dict[str, Any]:
-    k8s = problem.runtime.lab_api
-    control = problem.control_node(params)
+def _readiness_invariants(failure: Any, params: Any) -> dict[str, Any]:
+    k8s = failure.runtime.lab_api
+    control = failure.control_node(params)
     return {
         resource: {
             f"{item['metadata']['namespace']}/{item['metadata']['name']}": item["spec"]
@@ -955,13 +897,13 @@ def _readiness_invariants(problem: Any, params: Any) -> dict[str, Any]:
     }
 
 
-def readiness_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    namespace, name, service_ns, service = problem._targets(params)
-    problem.deployment_ref = f"{namespace}/{name}"
-    problem.service_ref = f"{service_ns}/{service}"
-    problem._audit_readiness_invariants = _readiness_invariants(problem, params)
-    ok, traffic = target_port_baseline(problem, params)
-    sample = readiness_sample(problem, params)
+def readiness_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    namespace, name, service_ns, service = failure._targets(params)
+    failure.deployment_ref = f"{namespace}/{name}"
+    failure.service_ref = f"{service_ns}/{service}"
+    failure._audit_readiness_invariants = _readiness_invariants(failure, params)
+    ok, traffic = target_port_baseline(failure, params)
+    sample = readiness_sample(failure, params)
     healthy = (
         sample["replicas"] > 0
         and sample["ready_pods"] == sample["replicas"]
@@ -971,9 +913,9 @@ def readiness_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]
     return ok and healthy, {**traffic, **sample}
 
 
-def readiness_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def readiness_broken(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     def check():
-        sample = readiness_sample(problem, params)
+        sample = readiness_sample(failure, params)
         ok = (
             sample["pods"] >= sample["replicas"] > 0
             and sample["running_pods"] == sample["pods"]
@@ -986,14 +928,10 @@ def readiness_broken(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         return ok, sample
 
     ok, details = _wait_for(check, timeout=900)
-    traffic_ok, traffic = target_port_broken(problem, params)
+    traffic_ok, traffic = target_port_broken(failure, params)
     unchanged = (
-        _readiness_invariants(problem, params) == problem._audit_readiness_invariants
+        _readiness_invariants(failure, params) == failure._audit_readiness_invariants
     )
     details["services_and_ingresses_unchanged"] = unchanged
     ok = ok and traffic_ok and unchanged
-    return ok, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=ok,
-        details={**details, "traffic": traffic},
-    )
+    return ok, build_verify_result(failure, ok, {**details, "traffic": traffic})

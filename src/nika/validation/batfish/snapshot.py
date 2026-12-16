@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from nika.net_env.contract import ValidationContract
@@ -133,6 +136,52 @@ def build_isp_snapshot(
         path=snapshot_root,
         metadata=metadata,
     )
+
+
+@contextmanager
+def analysis_input(snapshot: ValidationSnapshot) -> Iterator[Path]:
+    """Keep raw deployment evidence intact when importing FRR into Batfish."""
+    if snapshot.metadata.get("snapshot_config_format") == "CUMULUS_CONCATENATED":
+        pattern, normalize = "configs/*.cfg", normalize_frr_for_batfish
+    elif snapshot.metadata.get("routing_model") == "sonic" and snapshot.metadata.get(
+        "unmodeled_protocols"
+    ) == ["isis"]:
+        pattern, normalize = "sonic_configs/*/frr.conf", _ospf_bgp_view
+    else:
+        yield snapshot.path
+        return
+    with TemporaryDirectory(prefix="nika-batfish-") as tmp:
+        root = shutil.copytree(snapshot.path, Path(tmp) / "snapshot")
+        for path in root.glob(pattern):
+            content = path.read_text(encoding="utf-8")
+            path.write_text(normalize(content), encoding="utf-8")
+        yield root
+
+
+def _ospf_bgp_view(config: str) -> str:
+    """Model OSPF and BGP only when a second, independent IS-IS process runs."""
+    if not re.search(r"^router ospf$", config, re.M):
+        raise ValueError("A mixed SONiC snapshot requires OSPF on every router")
+    # Only the rendered parallel Level-2 process is outside this model. Keep
+    # all other statements subject to Batfish's normal parse checks.
+    config = re.sub(
+        r"^router isis default\n net [0-9a-fA-F]{2}(?:\.[0-9a-fA-F]{4}){4}\.00\n is-type level-2-only\n metric-style wide\n",
+        "",
+        config,
+        flags=re.M,
+    )
+    config = re.sub(
+        r"^ (?:ip(?:v6)? router isis default|isis passive|isis network point-to-point)\n",
+        "",
+        config,
+        flags=re.M,
+    )
+    for line in config.splitlines():
+        if not line.lstrip().startswith(("!", "#")) and re.search(
+            r"\bisis\b", line, re.I
+        ):
+            raise ValueError(f"Unsupported IS-IS dependency in OSPF model: {line!r}")
+    return config
 
 
 def normalize_frr_for_batfish(config: str) -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -11,13 +12,15 @@ from nika.telemetry import iosxr, prometheus, routeros, srl
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize("probe", [srl.probe, routeros.probe])
+@pytest.mark.parametrize(
+    "probe", [srl.probe, routeros.probe, iosxr.probe, prometheus.probe]
+)
 def test_vendor_discovery_rejects_timeouts(probe):
     class TimedOutRuntime:
         def exec(self, host, command, *, timeout):
             return f"[TIMEOUT] Command '{command}' on '{host}' exceeded {timeout}s."
 
-    with pytest.raises(TimeoutError, match="Telemetry discovery timed out"):
+    with pytest.raises(TimeoutError, match="Discovery timed out"):
         probe(TimedOutRuntime(), "linux-host")
 
 
@@ -53,15 +56,6 @@ _ROS_BGP = """\
 """
 
 
-def test_parse_xr_interfaces_skips_mgmt_and_loopback() -> None:
-    rows = {row["device"]: row for row in iosxr.parse_interfaces(_XR_SHOW)}
-    assert set(rows) == {"GigabitEthernet0/0/0/0", "GigabitEthernet0/0/0/1"}
-    assert rows["GigabitEthernet0/0/0/0"]["rx_packets"] == 12
-    assert rows["GigabitEthernet0/0/0/0"]["up"] == 1
-    assert rows["GigabitEthernet0/0/0/0"]["rx_drops"] == 0
-    assert rows["GigabitEthernet0/0/0/1"]["tx_bytes"] == 200
-
-
 _XR_BGP = """\
 BGP router identifier 193.10.11.1, local AS number 1
 Neighbor        Spk    AS MsgRcvd MsgSent   TblVer  InQ OutQ  Up/Down  St/PfxRcd
@@ -70,30 +64,32 @@ Neighbor        Spk    AS MsgRcvd MsgSent   TblVer  InQ OutQ  Up/Down  St/PfxRcd
 """
 
 
-def test_parse_xr_bgp_summary() -> None:
-    rows = {row["neighbor"]: row for row in iosxr.parse_bgp_summary(_XR_BGP)}
-    assert rows["193.10.11.2"]["up"] == 1
-    assert rows["193.10.11.2"]["prefixes"] == 1
-    assert rows["10.0.0.9"]["up"] == 0
+def test_iosxr_exporter(scrape):
+    text = scrape(iosxr.exporter_script(), _XR_SHOW, _XR_BGP)
+    assert not any("MgmtEth" in line or "Loopback" in line for line in text)
+    assert 'xr_interface_in_packets{device="GigabitEthernet0/0/0/0"} 12' in text
+    assert 'xr_interface_up{device="GigabitEthernet0/0/0/0"} 1' in text
+    assert 'xr_interface_in_drops{device="GigabitEthernet0/0/0/0"} 0' in text
+    assert 'xr_interface_out_octets{device="GigabitEthernet0/0/0/1"} 200' in text
+    assert 'xr_bgp_peer_up{neighbor="193.10.11.2"} 1' in text
+    assert 'xr_bgp_peer_prefixes{neighbor="193.10.11.2"} 1' in text
+    assert 'xr_bgp_peer_up{neighbor="10.0.0.9"} 0' in text
 
 
-def test_parse_routeros_interface_stats() -> None:
-    rows = {row["device"]: row for row in routeros.parse_interface_stats(_ROS_STATS)}
-    assert rows["ether2"]["rx_bytes"] == 123
-    assert rows["ether2"]["up"] == 1
-    assert rows["ether2"]["rx_drops"] == 1
-    assert rows["ether2"]["rx_errors"] == 2
-    assert rows["ether4"]["tx_packets"] == 4
-    assert rows["ether4"]["up"] == 0
+def test_routeros_exporter(scrape):
+    text = scrape(routeros.exporter_script(), _ROS_STATS, _ROS_BGP, collector=True)
+    assert not any('device="ether1"' in line for line in text)
+    assert 'routeros_interface_rx_bytes{node="r1",device="ether2"} 123' in text
+    assert 'routeros_interface_up{node="r1",device="ether2"} 1' in text
+    assert 'routeros_interface_rx_drops{node="r1",device="ether2"} 1' in text
+    assert 'routeros_interface_rx_errors{node="r1",device="ether2"} 2' in text
+    assert 'routeros_interface_tx_packets{node="r1",device="ether4"} 4' in text
+    assert 'routeros_interface_up{node="r1",device="ether4"} 0' in text
+    assert 'routeros_bgp_peer_up{node="r1",neighbor="193.10.11.2"} 1' in text
+    assert 'routeros_bgp_peer_up{node="r1",neighbor="10.0.0.9"} 0' in text
 
 
-def test_parse_routeros_bgp_sessions() -> None:
-    rows = {row["neighbor"]: row for row in routeros.parse_bgp_sessions(_ROS_BGP)}
-    assert rows["193.10.11.2"]["up"] == 1
-    assert rows["10.0.0.9"]["up"] == 0
-
-
-def test_routeros_bgp_flags_and_configured_peer_without_a_cached_session():
+def test_routeros_bgp_flags_and_configured_peer_without_a_cached_session(scrape):
     output = "\n".join(
         [
             "0 name=primary remote.address=172.30.0.9/32",
@@ -102,14 +98,15 @@ def test_routeros_bgp_flags_and_configured_peer_without_a_cached_session():
             "0 E name=primary-1 remote.address=172.30.0.9@vrf_overlay",
         ]
     )
-    assert routeros.parse_bgp_sessions(output) == [
-        {"neighbor": "172.30.0.9", "up": 1},
-        {"neighbor": "172.30.0.13", "up": 0},
+    text = scrape(routeros.exporter_script(), "", output, collector=True)
+    assert [line for line in text if line.startswith("routeros_bgp_peer_up{")] == [
+        'routeros_bgp_peer_up{node="r1",neighbor="172.30.0.9"} 1',
+        'routeros_bgp_peer_up{node="r1",neighbor="172.30.0.13"} 0',
     ]
 
 
-def test_srl_collect_interfaces_and_bgp() -> None:
-    stats, oper = srl.collect_interfaces(
+def test_srl_collect_interfaces_and_bgp(scrape) -> None:
+    interfaces = json.dumps(
         [
             {
                 "name": "ethernet-1/1",
@@ -123,12 +120,17 @@ def test_srl_collect_interfaces_and_bgp() -> None:
             {"name": "mgmt0", "oper-state": "up", "statistics": {"in-octets": 9}},
         ]
     )
-    assert stats["ethernet-1/1"]["in-error-packets"] == 1
-    assert oper["ethernet-1/1"] == "up"
-    peers = srl.collect_bgp_peers(
-        {"peer-address": "10.0.0.2", "session-state": "established"}
-    )
-    assert peers == [{"neighbor": "10.0.0.2", "state": "established"}]
+    bgp = json.dumps({"peer-address": "10.0.0.2", "session-state": "established"})
+    text = scrape(srl.exporter_script(), interfaces, bgp, collector=True)
+    assert not any('device="mgmt0"' in line for line in text)
+    assert 'srl_interface_up{node="r1",device="ethernet-1/1"} 1' in text
+    assert 'srl_interface_in_errors{node="r1",device="ethernet-1/1"} 1' in text
+    assert 'srl_bgp_peer_up{node="r1",neighbor="10.0.0.2"} 1' in text
+
+    # A slow query loses only its own metrics.
+    slow = subprocess.TimeoutExpired("gnmic", 10)
+    text = scrape(srl.exporter_script(), slow, bgp, collector=True)
+    assert 'srl_bgp_peer_up{node="r1",neighbor="10.0.0.2"} 1' in text
 
 
 def test_linux_to_ether() -> None:

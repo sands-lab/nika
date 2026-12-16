@@ -141,7 +141,6 @@ def convert_frr_routers(env, names) -> NativeConversion:
     translated.
     """
     from nika.net_env.utils.routeros.common import configure_routeros_router
-    from nika.runtime.spec import MachineInventory
 
     configs = {}
     custom = getattr(env, "native_router_config", None)
@@ -167,8 +166,5 @@ def convert_frr_routers(env, names) -> NativeConversion:
             identity, capabilities=tuple(sorted(capabilities))
         )
         configs[name] = router.config
-    env.metadata["machine_identities"] = MachineInventory(
-        env.machine_identities
-    ).to_dict()
     env.load_machines()
     return NativeConversion(configs, {})

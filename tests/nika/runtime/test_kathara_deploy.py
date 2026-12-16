@@ -15,6 +15,12 @@ from nika.runtime.kathara import runtime, wires
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _no_kathara_manager(monkeypatch):
+    """Keep the runtime off the Docker daemon that Kathara's manager pings."""
+    monkeypatch.setattr(runtime.Kathara, "get_instance", Mock)
+
+
 def test_redeploy_keeps_every_link_off_the_sdk_default_driver() -> None:
     lab = Lab("drivers")
     for node in ("a", "b"):
@@ -24,7 +30,7 @@ def test_redeploy_keeps_every_link_off_the_sdk_default_driver() -> None:
     lab.links["external"].add_meta("external", [ExternalLink("uplink")])
     lab.links["management"].add_meta("type", "p2p")
     lab.links["flooded"].add_meta("type", "hub")
-    backend = runtime.KatharaRuntime(SimpleNamespace(lab=lab, instance=Mock()))
+    backend = runtime.KatharaRuntime(SimpleNamespace(lab=lab))
     assert backend._prepare_links() == {"data"}
     # DockerLink.deploy_links appends this untyped link after the first deploy.
     lab.get_or_new_link(BRIDGE_LINK_NAME)
@@ -96,7 +102,7 @@ def test_docker_only_prepares_data_ports_and_skips_management(
     helper = Mock()
     monkeypatch.setattr(runtime, "run_labelled_helper", helper)
 
-    env = SimpleNamespace(lab=lab, name=lab.name, instance=Mock())
+    env = SimpleNamespace(lab=lab, name=lab.name)
     runtime.KatharaRuntime(env)._prepare_interfaces([node])
 
     denied.assert_called_once()

@@ -14,8 +14,6 @@ from nika.workflows.leaderboard.schema import (
     SubmissionMetadata,
 )
 
-DEFAULT_SUBMISSION_DIRNAME = "submission"
-
 META_TEMPLATE: dict[str, Any] = {
     "info": {
         "name": "",

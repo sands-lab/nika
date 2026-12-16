@@ -8,9 +8,10 @@ import time
 from typing import Any
 
 from nika.net_env.p4_dc_gateway.topology_model import INT_REPORTS, VIP_IP
-from nika.problems.base import build_verify_result
+from nika.probes.results import build_verify_result
 from nika.traffic.profiles import endpoint_names
 from nika.traffic.workload import paused_workload
+from nika.validation.symptom.leftovers import HELPER
 
 _REPORTS = INT_REPORTS
 # Transfers the kernel already holds drain within a few seconds on BMv2.
@@ -35,19 +36,19 @@ for source in map(int, sys.argv[4].split(",")):
 """
 
 
-def _clock_ns(problem: Any) -> int:
+def _clock_ns(failure: Any) -> int:
     """Collector clock; hop reports carry ``packet_timestamp`` from the same host."""
-    out = problem.runtime.exec("collector", "date +%s%N", timeout=20)
+    out = failure.runtime.exec("collector", "date +%s%N", timeout=20)
     return int(out.strip().splitlines()[-1])
 
 
-def _reports_since(problem: Any, start_ns: int, dst: str, dst_port: int) -> list[dict]:
+def _reports_since(failure: Any, start_ns: int, dst: str, dst_port: int) -> list[dict]:
     """Collector records for ``dst:dst_port`` stamped at or after ``start_ns``.
 
     The collector trims its file in place, so a line offset taken before a send
     is not stable; timestamps are.
     """
-    raw = problem.runtime.exec(
+    raw = failure.runtime.exec(
         "collector", f"tail -n 40000 {_REPORTS} 2>/dev/null", timeout=60
     )
     records = []
@@ -66,17 +67,17 @@ def _reports_since(problem: Any, start_ns: int, dst: str, dst_port: int) -> list
     return records
 
 
-def _send(problem: Any, ends: dict, size: int, ports: list[int]) -> list[dict]:
+def _send(failure: Any, ends: dict, size: int, ports: list[int]) -> list[dict]:
     """Send three datagrams per source port; return the new collector records."""
-    start_ns = _clock_ns(problem)
-    problem.runtime.exec(
+    start_ns = _clock_ns(failure)
+    failure.runtime.exec(
         ends["client"],
         f"python3 -c {shlex.quote(_SEND)} {ends['service_ip']} {_INT_PORT} {size} "
         f"{','.join(map(str, ports))}",
         timeout=60,
     )
     time.sleep(3)
-    return _reports_since(problem, start_ns, ends["service_ip"], _INT_PORT)
+    return _reports_since(failure, start_ns, ends["service_ip"], _INT_PORT)
 
 
 def _egress_by_source(records: list[dict], device_id: int) -> dict[int, int]:
@@ -88,8 +89,8 @@ def _egress_by_source(records: list[dict], device_id: int) -> dict[int, int]:
     return egress
 
 
-def _int_ends(problem: Any, params: Any) -> dict:
-    model = problem.net_env.model
+def _int_ends(failure: Any, params: Any) -> dict:
+    model = failure.net_env.model
     client = model.client_on_gateway(params.host_name)
     service = model.services[-1]
     return {
@@ -100,10 +101,10 @@ def _int_ends(problem: Any, params: Any) -> dict:
     }
 
 
-def _reports(problem: Any, ends: dict, size: int, ports: list[int]) -> dict:
+def _reports(failure: Any, ends: dict, size: int, ports: list[int]) -> dict:
     """Count traces from ``ports`` with and without the source gateway's hop."""
     counts = {"full": 0, "m_without_source": 0}
-    for record in _send(problem, ends, size, ports):
+    for record in _send(failure, ends, size, ports):
         if int(record["src_port"]) not in ports:
             continue
         ids = {int(hop["switch_id"]) for hop in record["hop_sequence"]}
@@ -114,30 +115,30 @@ def _reports(problem: Any, ends: dict, size: int, ports: list[int]) -> dict:
     return counts
 
 
-def int_headroom_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def int_headroom_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Find flows that leave on the faulted port; near-MTU packets get full traces."""
-    ends = _int_ends(problem, params)
+    ends = _int_ends(failure, params)
     sources = [20000 + 397 * index for index in range(96)]
     egress = _egress_by_source(
-        _send(problem, ends, _SMALL_PAYLOAD, sources), ends["device_id"]
+        _send(failure, ends, _SMALL_PAYLOAD, sources), ends["device_id"]
     )
     selected = sorted(p for p, port in egress.items() if port == params.bmv2_port)[:8]
     others = sorted(p for p, port in egress.items() if port != params.bmv2_port)[:8]
-    problem._audit_int = {**ends, "selected": selected, "others": others}
-    large = _reports(problem, ends, _LARGE_PAYLOAD, selected) if selected else {}
+    failure._audit_int = {**ends, "selected": selected, "others": others}
+    large = _reports(failure, ends, _LARGE_PAYLOAD, selected) if selected else {}
     ok = bool(selected) and bool(others) and large.get("full", 0) > 0
-    return ok, {**problem._audit_int, "large_reports_on_port": large}
+    return ok, {**failure._audit_int, "large_reports_on_port": large}
 
 
-def int_headroom(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def int_headroom(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Near-MTU packets on the faulted port carry M without the gateway's hop."""
-    state = getattr(problem, "_audit_int", None) or {}
+    state = getattr(failure, "_audit_int", None) or {}
     selected, others = state.get("selected") or [], state.get("others") or []
     if not selected or not others:
         return False, {"error": "no_flow_selected_the_faulted_port_and_another"}
-    large_on_port = _reports(problem, state, _LARGE_PAYLOAD, selected)
-    small_on_port = _reports(problem, state, _SMALL_PAYLOAD, selected)["full"]
-    large_elsewhere = _reports(problem, state, _LARGE_PAYLOAD, others)["full"]
+    large_on_port = _reports(failure, state, _LARGE_PAYLOAD, selected)
+    small_on_port = _reports(failure, state, _SMALL_PAYLOAD, selected)["full"]
+    large_elsewhere = _reports(failure, state, _LARGE_PAYLOAD, others)["full"]
     control_ok = large_elsewhere > 0
     verified = (
         large_on_port["full"] == 0
@@ -146,9 +147,9 @@ def int_headroom(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         and control_ok
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **state,
             "large_reports_on_port": large_on_port,
             "small_reports_on_port": small_on_port,
@@ -196,11 +197,11 @@ while not duration or time.time() < opened + duration:
 """
 
 
-def _lb_backends(problem: Any, client_ip: str) -> dict[int, str]:
+def _lb_backends(failure: Any, client_ip: str) -> dict[int, str]:
     """Map client source ports to the backend holding the established socket."""
     owners: dict[int, str] = {}
-    for backend in problem.net_env.model.backend_pool:
-        out = problem.runtime.exec(
+    for backend in failure.net_env.model.backend_pool:
+        out = failure.runtime.exec(
             backend.name,
             f"ss -Htn state established '( sport = :80 )' dst {client_ip}",
             timeout=20,
@@ -212,8 +213,8 @@ def _lb_backends(problem: Any, client_ip: str) -> dict[int, str]:
     return owners
 
 
-def _lb_flows(problem: Any, client: str, path: str) -> dict[str, Any]:
-    out = problem.runtime.exec(client, f"cat {path} 2>/dev/null", timeout=20)
+def _lb_flows(failure: Any, client: str, path: str) -> dict[str, Any]:
+    out = failure.runtime.exec(client, f"cat {path} 2>/dev/null", timeout=20)
     try:
         data = json.loads(out)
     except ValueError:
@@ -223,32 +224,32 @@ def _lb_flows(problem: Any, client: str, path: str) -> dict[str, Any]:
 
 
 def _lb_start(
-    problem: Any, client: str, count: int, path: str, period: float, duration: float
+    failure: Any, client: str, count: int, path: str, period: float, duration: float
 ) -> dict:
-    problem.runtime.exec(
+    failure.runtime.exec(
         client,
-        f"nohup python3 -c {shlex.quote(_LB_KEEPALIVE)} {VIP_IP} {count} {path} "
+        f"{HELPER} python3 -c {shlex.quote(_LB_KEEPALIVE)} {VIP_IP} {count} {path} "
         f"{period} {duration} >/dev/null 2>&1 </dev/null &",
         timeout=20,
     )
     flows: dict[str, Any] = {}
     for _ in range(20):
         time.sleep(0.25)
-        flows = _lb_flows(problem, client, path)
+        flows = _lb_flows(failure, client, path)
         if len(flows.get("flows") or {}) == count:
             break
     return flows
 
 
-def lb_race_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def lb_race_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Long-lived VIP connections, learned on both backends before any update."""
-    model = problem.net_env.model
+    model = failure.net_env.model
     client = model.client_on_gateway(params.host_name)
-    flows = _lb_start(problem, client.name, _LB_FLOWS, _LB_STATUS, 1, 0)
+    flows = _lb_start(failure, client.name, _LB_FLOWS, _LB_STATUS, 1, 0)
     time.sleep(2)
-    status = _lb_flows(problem, client.name, _LB_STATUS).get("flows") or {}
-    owners = _lb_backends(problem, client.ip)
-    problem._audit_lb = {
+    status = _lb_flows(failure, client.name, _LB_STATUS).get("flows") or {}
+    owners = _lb_backends(failure, client.ip)
+    failure._audit_lb = {
         "client": client.name,
         "client_ip": client.ip,
         "gateway": params.host_name,
@@ -261,15 +262,15 @@ def lb_race_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     # the control connections would break on any pool update.
     from nika.net_env.p4_dc_gateway.l4_lb import learner_status
 
-    learner = learner_status(problem.runtime, params.host_name)
+    learner = learner_status(failure.runtime, params.host_name)
     learning = (
         learner.get("learned", 0) >= _LB_FLOWS and learner.get("insert_failures") == 0
     )
     ok = bool(flows) and alive == _LB_FLOWS and spread and learning
-    return ok, {**problem._audit_lb, "alive": alive, "learner": learner}
+    return ok, {**failure._audit_lb, "alive": alive, "learner": learner}
 
 
-def lb_race(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def lb_race(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Connections opened just before a routine pool update break; learned ones do not.
 
     Each read opens fresh trial connections, waits far longer than healthy
@@ -280,26 +281,26 @@ def lb_race(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """
     from nika.net_env.p4_dc_gateway.l4_lb import routine_pool_update
 
-    state = getattr(problem, "_audit_lb", None) or {}
+    state = getattr(failure, "_audit_lb", None) or {}
     if not state:
         return False, {"error": "no_baseline_connections"}
     path = f"/tmp/probe-lb-trial-{time.time_ns()}.status"
-    trial = _lb_start(problem, state["client"], _LB_TRIAL_FLOWS, path, 0.2, 15)
+    trial = _lb_start(failure, state["client"], _LB_TRIAL_FLOWS, path, 0.2, 15)
     opened = trial.get("opened")
-    if len(trial.get("flows") or {}) != _LB_TRIAL_FLOWS:
+    if opened is None or len(trial.get("flows") or {}) != _LB_TRIAL_FLOWS:
         return False, {**state, "error": "trial_connections_not_opened"}
     trial_owners = {
         port: owner
-        for port, owner in _lb_backends(problem, state["client_ip"]).items()
+        for port, owner in _lb_backends(failure, state["client_ip"]).items()
         if port in trial["flows"]
     }
     time.sleep(max(0.0, opened + _LB_TRIAL_LEAD_SEC - time.time()))
-    update = routine_pool_update(problem.runtime, state["gateway"], state["device_id"])
+    update = routine_pool_update(failure.runtime, state["gateway"], state["device_id"])
     if not update.get("ok"):
         return False, {**state, "error": "pool_update_failed", "update": update}
     time.sleep(_LB_TRIAL_SETTLE_SEC)
-    trial_flows = _lb_flows(problem, state["client"], path).get("flows") or {}
-    control = _lb_flows(problem, state["client"], _LB_STATUS).get("flows") or {}
+    trial_flows = _lb_flows(failure, state["client"], path).get("flows") or {}
+    control = _lb_flows(failure, state["client"], _LB_STATUS).get("flows") or {}
     broken = sorted(p for p, s in trial_flows.items() if s == "broken")
     control_alive = sum(1 for s in control.values() if s == "alive")
     control_ok = len(control) == _LB_FLOWS and control_alive == _LB_FLOWS
@@ -309,9 +310,9 @@ def lb_race(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         and control_ok
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **state,
             "pool_update": update,
             "update_after_open_sec": round(float(update["time"]) - opened, 3),
@@ -331,15 +332,15 @@ _HALF_OPEN_MIN = 10
 _HALF_OPEN_IDLE = 5
 
 
-def _half_open(problem: Any, node: str, port: int) -> int:
-    out = problem.runtime.exec(
+def _half_open(failure: Any, node: str, port: int) -> int:
+    out = failure.runtime.exec(
         node, f"ss -Htn state syn-recv '( sport = :{port} )' | wc -l", timeout=20
     )
     return int((out.strip().splitlines() or ["0"])[-1])
 
 
-def _syn_ends(problem: Any, params: Any) -> dict | None:
-    services = problem.net_env.model.services
+def _syn_ends(failure: Any, params: Any) -> dict | None:
+    services = failure.net_env.model.services
     target = next((s for s in services if s.ip == params.target_ip), None)
     control = next((s for s in services if s is not target), None)
     if target is None or control is None:
@@ -347,36 +348,34 @@ def _syn_ends(problem: Any, params: Any) -> dict | None:
     return {"target": target.name, "control": control.name}
 
 
-def _syn_sample(problem: Any, params: Any) -> dict | None:
-    ends = _syn_ends(problem, params)
+def _syn_sample(failure: Any, params: Any) -> dict | None:
+    ends = _syn_ends(failure, params)
     if ends is None:
         return None
     return {
         **ends,
-        "target_half_open": _half_open(problem, ends["target"], params.target_port),
-        "control_half_open": _half_open(problem, ends["control"], params.target_port),
+        "target_half_open": _half_open(failure, ends["target"], params.target_port),
+        "control_half_open": _half_open(failure, ends["control"], params.target_port),
     }
 
 
-def syn_flood_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    sample = _syn_sample(problem, params)
+def syn_flood_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    sample = _syn_sample(failure, params)
     if sample is None:
         return False, {"error": "target_ip_is_not_a_service"}
     ok = sample["target_half_open"] < _HALF_OPEN_IDLE
     return ok, sample
 
 
-def syn_flood(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def syn_flood(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Flood SYNs pile up half-open handshakes on the target listener only."""
-    sample = _syn_sample(problem, params)
+    sample = _syn_sample(failure, params)
     if sample is None:
         return False, {"error": "target_ip_is_not_a_service"}
     control_ok = sample["control_half_open"] < _HALF_OPEN_IDLE
     verified = sample["target_half_open"] >= _HALF_OPEN_MIN and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**sample, "control_ok": control_ok},
+        failure, verified, {**sample, "control_ok": control_ok}
     )
 
 
@@ -408,46 +407,46 @@ for index in range(count):
 """
 
 
-def _loss_round(problem: Any, state: dict) -> set[int]:
+def _loss_round(failure: Any, state: dict) -> set[int]:
     """Send every flow once; return the source ports that reached the service."""
     label = f"l{time.monotonic_ns()}"
-    problem.runtime.exec(
+    failure.runtime.exec(
         state["client"],
         f"python3 -c {shlex.quote(_LOSS_SEND)} {state['service_ip']} {_LOSS_PORT} "
         f"{label} {_LOSS_FLOWS}",
         timeout=120,
     )
     time.sleep(1.5)
-    out = problem.runtime.exec(
+    out = failure.runtime.exec(
         state["service"], f"grep '^{label}:' {_LOSS_LOG} || true", timeout=30
     )
     return {int(line.split(":")[1]) for line in out.splitlines() if ":" in line}
 
 
-def silent_loss_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def silent_loss_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Map flows to the switch egress; every flow arrives before inject."""
-    model = problem.net_env.model
+    model = failure.net_env.model
     switch = params.host_name
     client = model.client_on_gateway(switch) if switch in model.gateways else None
     client = client or model.clients[0]
     service = model.services[0]
     state = {"client": client.name, "service": service.name, "service_ip": service.ip}
-    problem.runtime.exec(
+    failure.runtime.exec(
         service.name,
-        f"nohup python3 -u -c {shlex.quote(_LOSS_LISTEN)} >/dev/null 2>&1 </dev/null &",
+        f"{HELPER} python3 -u -c {shlex.quote(_LOSS_LISTEN)} >/dev/null 2>&1 </dev/null &",
         timeout=20,
     )
     time.sleep(1)
-    start_ns = _clock_ns(problem)
-    arrived = _loss_round(problem, state)
+    start_ns = _clock_ns(failure)
+    arrived = _loss_round(failure, state)
     time.sleep(2)
-    records = _reports_since(problem, start_ns, service.ip, _LOSS_PORT)
+    records = _reports_since(failure, start_ns, service.ip, _LOSS_PORT)
     egress = _egress_by_source(records, model.switch_info[switch].device_id)
     state["on_port"] = sorted(p for p, out in egress.items() if out == params.bmv2_port)
     state["elsewhere"] = sorted(
         p for p, out in egress.items() if out != params.bmv2_port
     )
-    problem._audit_loss = state
+    failure._audit_loss = state
     ok = (
         bool(state["on_port"])
         and bool(state["elsewhere"])
@@ -461,20 +460,20 @@ def silent_loss_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any
     }
 
 
-def silent_loss(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def silent_loss(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Flows on the faulted port lose packets; flows on other ports do not."""
-    state = getattr(problem, "_audit_loss", None) or {}
+    state = getattr(failure, "_audit_loss", None) or {}
     if not state.get("on_port") or not state.get("elsewhere"):
         return False, {"error": "no_flow_selected_the_port_and_another"}
-    arrived = _loss_round(problem, state)
+    arrived = _loss_round(failure, state)
     on_port, elsewhere = set(state["on_port"]), set(state["elsewhere"])
     port_loss = 100 * len(on_port - arrived) / len(on_port)
     other_loss = 100 * len(elsewhere - arrived) / len(elsewhere)
     verified = port_loss >= 0.5 and port_loss - other_loss >= 0.5
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             "client": state["client"],
             "service": state["service"],
             "flows_on_port": len(on_port),
@@ -491,15 +490,15 @@ def _sink_ports(records: list[dict]) -> set[int]:
     return {int(r["src_port"]) for r in records}
 
 
-def tcam_drop_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def tcam_drop_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Find flows to the target that cross the switch; all of them arrive."""
-    model = problem.net_env.model
+    model = failure.net_env.model
     switch = params.host_name
     on_gateway = switch in model.gateways
     source = model.client_on_gateway(switch) if on_gateway else model.clients[0]
     ends = {"client": source.name, "service_ip": params.target_ip}
     sources = [10007 + 1117 * i for i in range(48)]
-    records = _send(problem, ends, _SMALL_PAYLOAD, sources)
+    records = _send(failure, ends, _SMALL_PAYLOAD, sources)
     egress = _egress_by_source(records, model.switch_info[switch].device_id)
     crossing = sorted(egress)
     others = sorted(set(sources) - set(egress))[:16]
@@ -515,7 +514,7 @@ def tcam_drop_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]
         )
         control = {"client": peer.name, "service_ip": params.target_ip}
         others = sources[:16]
-    problem._audit_tcam = {
+    failure._audit_tcam = {
         "path": ends,
         "control": control,
         "crossing": crossing,
@@ -523,26 +522,26 @@ def tcam_drop_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]
     }
     arrived = _sink_ports(records)
     ok = bool(crossing) and set(crossing) <= arrived
-    return ok, {**problem._audit_tcam, "crossing_arrived": len(arrived & set(crossing))}
+    return ok, {**failure._audit_tcam, "crossing_arrived": len(arrived & set(crossing))}
 
 
-def tcam_drop(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def tcam_drop(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Flows through the corrupt entry never reach a leaf; other flows still do."""
-    state = getattr(problem, "_audit_tcam", None) or {}
+    state = getattr(failure, "_audit_tcam", None) or {}
     if not state.get("crossing"):
         return False, {"error": "no_flow_crossed_the_switch"}
     crossing = state["crossing"]
     lost = set(crossing) - _sink_ports(
-        _send(problem, state["path"], _SMALL_PAYLOAD, crossing)
+        _send(failure, state["path"], _SMALL_PAYLOAD, crossing)
     )
     others = state["others"]
-    kept = _sink_ports(_send(problem, state["control"], _SMALL_PAYLOAD, others))
+    kept = _sink_ports(_send(failure, state["control"], _SMALL_PAYLOAD, others))
     control_ok = bool(others) and len(kept & set(others)) >= len(others) * 0.9
     verified = lost == set(crossing) and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **state,
             "crossing_lost": len(lost),
             "control_arrived": len(kept & set(others)),
@@ -602,9 +601,9 @@ os.replace(path + ".tmp", path)
 """
 
 
-def _ecn_ports(problem: Any, switch: str, bmv2_port: int) -> dict | None:
+def _ecn_ports(failure: Any, switch: str, bmv2_port: int) -> dict | None:
     """Return the probed port and a sibling port facing the same kind of peer."""
-    model = problem.net_env.model
+    model = failure.net_env.model
     ports = model.ports[switch]
     probed = next((p for p in ports if p.bmv2_port == bmv2_port), None)
     if probed is None or probed.role not in ("spine", "leaf"):
@@ -615,9 +614,9 @@ def _ecn_ports(problem: Any, switch: str, bmv2_port: int) -> dict | None:
     return {"probed": probed, "sibling": sibling}
 
 
-def _ecn_flows(problem: Any, switch: str, port: Any) -> dict[str, list[str]]:
+def _ecn_flows(failure: Any, switch: str, port: Any) -> dict[str, list[str]]:
     """Per client, ``service_ip:source_port`` flows that leave ``switch`` on ``port``."""
-    model = problem.net_env.model
+    model = failure.net_env.model
     if port.role == "spine":
         clients = [model.client_on_gateway(switch)]
         first_per_leaf = {s.attached_switch: s for s in reversed(model.services)}
@@ -634,7 +633,7 @@ def _ecn_flows(problem: Any, switch: str, port: Any) -> dict[str, list[str]]:
         for service in services:
             ends = {"client": client.name, "service_ip": service.ip}
             egress = _egress_by_source(
-                _send(problem, ends, _SMALL_PAYLOAD, sources), device_id
+                _send(failure, ends, _SMALL_PAYLOAD, sources), device_id
             )
             flows.setdefault(client.name, []).extend(
                 f"{service.ip}:{p}"
@@ -644,7 +643,7 @@ def _ecn_flows(problem: Any, switch: str, port: Any) -> dict[str, list[str]]:
     return {client: found for client, found in flows.items() if found}
 
 
-def _ecn_burst(problem: Any, flows: dict[str, list[str]]) -> dict[str, int]:
+def _ecn_burst(failure: Any, flows: dict[str, list[str]]) -> dict[str, int]:
     """Send the converging burst; return datagrams and CE marks at the services.
 
     A virtual queue drains about 61 packets per second, so the scenario
@@ -652,25 +651,25 @@ def _ecn_burst(problem: Any, flows: dict[str, list[str]]) -> dict[str, int]:
     the burst runs and the marks come from the probed path only.
     """
     with paused_workload(
-        problem.runtime,
-        problem.net_env.business_workload(),
+        failure.runtime,
+        failure.net_env.business_workload(),
         _QUIET_SETTLE_SEC,
-        hosts=endpoint_names(problem.net_env),
+        hosts=endpoint_names(failure.net_env),
     ):
-        return _ecn_burst_counted(problem, flows)
+        return _ecn_burst_counted(failure, flows)
 
 
-def _ecn_burst_counted(problem: Any, flows: dict[str, list[str]]) -> dict[str, int]:
+def _ecn_burst_counted(failure: Any, flows: dict[str, list[str]]) -> dict[str, int]:
     services = {flow.split(":")[0] for found in flows.values() for flow in found}
-    receivers = [s.name for s in problem.net_env.model.services if s.ip in services]
+    receivers = [s.name for s in failure.net_env.model.services if s.ip in services]
     # Senders start in separate execs; a shared start time keeps their bursts
     # overlapping on the probed port.
     lead = 2.0 + len(flows)
     listen = lead + _ECN_SECONDS + 4
     for name in receivers:
-        problem.runtime.exec(
+        failure.runtime.exec(
             name,
-            f"rm -f {_ECN_STATUS}; nohup python3 -c {shlex.quote(_ECN_LISTEN)} "
+            f"rm -f {_ECN_STATUS}; {HELPER} python3 -c {shlex.quote(_ECN_LISTEN)} "
             f"{_INT_PORT} {listen} {_ECN_STATUS} >/dev/null 2>&1 </dev/null &",
             timeout=20,
         )
@@ -678,9 +677,9 @@ def _ecn_burst_counted(problem: Any, flows: dict[str, list[str]]) -> dict[str, i
     pps = _ECN_PPS / len(flows)
     start_at = time.time() + lead
     for client, found in flows.items():
-        problem.runtime.exec(
+        failure.runtime.exec(
             client,
-            f"nohup python3 -c {shlex.quote(_ECN_BURST)} {','.join(found)} "
+            f"{HELPER} python3 -c {shlex.quote(_ECN_BURST)} {','.join(found)} "
             f"{_INT_PORT} {pps} {_ECN_SECONDS} {start_at} "
             ">/dev/null 2>&1 </dev/null &",
             timeout=20,
@@ -688,7 +687,7 @@ def _ecn_burst_counted(problem: Any, flows: dict[str, list[str]]) -> dict[str, i
     time.sleep(max(0.0, start_at - time.time()) + _ECN_SECONDS + 5)
     counts = {"total": 0, "ce": 0}
     for name in receivers:
-        out = problem.runtime.exec(name, f"cat {_ECN_STATUS} 2>/dev/null", timeout=20)
+        out = failure.runtime.exec(name, f"cat {_ECN_STATUS} 2>/dev/null", timeout=20)
         try:
             sample = json.loads(out.strip() or "{}")
         except json.JSONDecodeError:
@@ -698,34 +697,34 @@ def _ecn_burst_counted(problem: Any, flows: dict[str, list[str]]) -> dict[str, i
     return counts
 
 
-def ecn_marking_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def ecn_marking_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """A burst that overruns the probed port gets CE marks there before inject."""
-    ports = _ecn_ports(problem, params.host_name, params.bmv2_port)
+    ports = _ecn_ports(failure, params.host_name, params.bmv2_port)
     if ports is None or ports["sibling"] is None:
         return False, {"error": "port_has_no_downstream_sibling"}
-    flows = _ecn_flows(problem, params.host_name, ports["probed"])
-    control = _ecn_flows(problem, params.host_name, ports["sibling"])
-    problem._audit_ecn = {"flows": flows, "control_flows": control}
+    flows = _ecn_flows(failure, params.host_name, ports["probed"])
+    control = _ecn_flows(failure, params.host_name, ports["sibling"])
+    failure._audit_ecn = {"flows": flows, "control_flows": control}
     if not flows or not control:
-        return False, {**problem._audit_ecn, "error": "no_flow_selected_the_port"}
-    counts = _ecn_burst(problem, flows)
+        return False, {**failure._audit_ecn, "error": "no_flow_selected_the_port"}
+    counts = _ecn_burst(failure, flows)
     ok = counts["total"] > 0 and counts["ce"] > 0
-    return ok, {"probed": counts, **problem._audit_ecn}
+    return ok, {"probed": counts, **failure._audit_ecn}
 
 
-def ecn_marking(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def ecn_marking(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The same burst passes the probed port unmarked; a sibling port still marks."""
-    state = getattr(problem, "_audit_ecn", None) or {}
+    state = getattr(failure, "_audit_ecn", None) or {}
     if not state.get("flows") or not state.get("control_flows"):
         return False, {"error": "no_baseline_flows"}
-    probed = _ecn_burst(problem, state["flows"])
-    control = _ecn_burst(problem, state["control_flows"])
+    probed = _ecn_burst(failure, state["flows"])
+    control = _ecn_burst(failure, state["control_flows"])
     control_ok = control["ce"] > 0
     verified = probed["total"] > 0 and probed["ce"] == 0 and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             "probed": probed,
             "control": control,
             "control_ok": control_ok,

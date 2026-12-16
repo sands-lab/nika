@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import pytest
-
 import json
+
+import pytest
 
 from nika.net_env.isp.kathara.lab import Isp
 from nika.topology.catalog import SNDLIB_TOPOLOGY_NAMES
@@ -47,6 +47,35 @@ def test_snapshot_embeds_exact_deployment_configs_and_standard_supplemental_data
         (snapshot.path / "batfish" / "layer1_topology.json").read_text()
     )
     assert len(layer1["edges"]) == len(env.plan.links) + len(env.traffic.edge_links)
+
+
+def test_analysis_normalizes_passive_interfaces_without_rewriting_evidence(tmp_path):
+    from nika.validation.batfish.snapshot import analysis_input
+
+    env = _environment()
+    snapshot = build_isp_snapshot(
+        root=tmp_path,
+        contract=env.validation_contract,
+        plan=env.plan,
+        traffic=env.traffic,
+        deployment_configs=env.deployment_configs,
+    )
+    raw = {
+        file.name: file.read_bytes()
+        for file in (snapshot.path / "configs").glob("*.cfg")
+    }
+    assert any(b"ip ospf passive" in content for content in raw.values())
+    with analysis_input(snapshot) as candidate:
+        for name, original in raw.items():
+            config = (candidate / "configs" / name).read_bytes()
+            if b"ip ospf passive" in original:
+                assert b" passive-interface " in config
+            assert b"ip ospf passive" not in config
+    assert not candidate.exists()
+    assert {
+        file.name: file.read_bytes()
+        for file in (snapshot.path / "configs").glob("*.cfg")
+    } == raw
 
 
 def test_snapshot_is_deterministic_and_changes_with_topology(tmp_path) -> None:

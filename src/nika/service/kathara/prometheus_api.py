@@ -4,8 +4,9 @@ import re
 import shlex
 import time
 
-from nika.service.kathara.base_api import KatharaBaseAPI, _SupportsBase
 from nika.service.kathara.telemetry_api import time_bound_seconds
+from nika.service.lab.adapters import BoundCommands
+from nika.service.lab.protocols import CommandExecutor
 from nika.telemetry.management import TELEMETRY_COLLECTOR
 from nika.telemetry.prometheus import PROMETHEUS_URL
 
@@ -16,11 +17,11 @@ _STEP = re.compile(r"\d+(\.\d+)?[smh]?")
 _SCRAPE_LABELS = ("instance", "job")
 
 
-class PrometheusAPIMixin:
+class PrometheusAPIMixin(CommandExecutor):
     """Query device metrics stored by Prometheus on the lab telemetry collector."""
 
     def prometheus_query(
-        self: _SupportsBase,
+        self,
         query: str,
         start_time: str | None = None,
         end_time: str | None = None,
@@ -59,6 +60,8 @@ class PrometheusAPIMixin:
             shlex.join(argv)
             + " 2>&1; printf '\n__NIKA_PROMETHEUS_CURL_STATUS__=%s\n' \"$?\""
         )
+        raw = ""
+        body: dict | None = None
         for attempt in range(2):
             raw = self.exec_cmd(TELEMETRY_COLLECTOR, command, timeout=30)
             payload, marker, status = raw.rpartition(_CURL_STATUS)
@@ -67,9 +70,11 @@ class PrometheusAPIMixin:
                     body = json.loads(payload)
                     break
                 except ValueError:
+                    # Retry an incomplete response once, then include it in the error.
                     pass
             if attempt == 1:
                 raise ValueError(f"Prometheus is not answering: {raw[:300]}")
+        assert body is not None
         if body.get("status") != "success":
             raise ValueError(f"Prometheus query failed: {body.get('error', raw[:300])}")
 
@@ -102,22 +107,10 @@ def _number(value: str) -> float | str:
     return number if math.isfinite(number) else value
 
 
-class _ExecPrometheus(PrometheusAPIMixin):
-    """Bind ``PrometheusAPIMixin`` to any lab API that implements ``exec_cmd``."""
-
-    def __init__(self, api) -> None:
-        self._api = api
-
-    def exec_cmd(self, host_name: str, command: str, timeout: float = 10) -> str:
-        return self._api.exec_cmd(host_name, command, timeout=timeout)
+class _ExecPrometheus(BoundCommands, PrometheusAPIMixin):
+    pass
 
 
-def prometheus_query_for(api, **kwargs) -> list[dict]:
+def prometheus_query_for(api: CommandExecutor, **kwargs) -> list[dict]:
     """Query Prometheus through ``api.exec_cmd``."""
     return _ExecPrometheus(api).prometheus_query(**kwargs)
-
-
-class KatharaPrometheusAPI(KatharaBaseAPI, PrometheusAPIMixin):
-    """Kathara API for Prometheus device metrics."""
-
-    pass

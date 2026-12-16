@@ -1,7 +1,7 @@
 """Symptom probes for corruption and capacity link faults (test-path only).
 
 The baseline chooses the probe path on the healthy lab, measures the same
-metrics the symptom reads, and keeps both on the problem.
+metrics the symptom reads, and keeps both on the failure.
 """
 
 from __future__ import annotations
@@ -13,18 +13,25 @@ import re
 import time
 from typing import Any
 
-from nika.net_env.verify import (
-    _start_iperf3_server,
-    _stop_iperf3_server,
-    exec_or_empty,
+from nika.failures.rca.inventory import iter_link_termination_points, parse_endpoint
+from nika.net_env.base import ProbePath
+from nika.probes.exec import exec_or_empty
+from nika.probes.network import (
     ping_stats,
+    start_iperf3_server,
+    stop_iperf3_server,
 )
-from nika.problems.base import build_verify_result
-from nika.problems.rca.inventory import iter_link_termination_points, parse_endpoint
+from nika.probes.results import build_verify_result
 from nika.runtime.base import LabRuntime
 from nika.runtime.spec import NodeRole
 from nika.validation.symptom.addressing_probes import healthy_read, lab_addresses
-from nika.validation.symptom.probe import _resolve_path
+from nika.validation.symptom.path_probes import (
+    declared_probe,
+    direct_peer_probe,
+    link_end_host,
+    link_probe_path,
+)
+from nika.validation.symptom.probe import resolve_probe_path
 
 # Echo train for frame loss: 300 echoes every 30 ms.
 ECHO_COUNT = 300
@@ -45,17 +52,26 @@ CSUM_ERRORS_MIN = 5
 
 
 def _ends(
-    problem: Any, params: Any, addresses: dict[str, list[tuple[str, str]]] | None = None
+    failure: Any,
+    params: Any,
+    addresses: dict[str, list[tuple[str, str]]] | None = None,
+    path: ProbePath | None = None,
 ) -> dict[str, Any]:
-    """The scenario path across the fault and the host that owns its destination."""
-    topo_size = getattr(problem.net_env, "topo_size", None) or "s"
-    path = _resolve_path(
-        problem.scenario_name, params, topo_size=topo_size, net_env=problem.net_env
-    )
+    """The path across the fault and the host that owns its destination.
+
+    Without ``path``, the scenario path for the fault's parameters.
+    """
+    if path is None:
+        path = resolve_probe_path(
+            failure.scenario_name,
+            params,
+            topo_size=getattr(failure.net_env, "topo_size", None) or "s",
+            net_env=failure.net_env,
+        )
     if path is None or not path.dst_ip:
         return {"error": "no_probe_path"}
     if addresses is None:
-        addresses = lab_addresses(problem.runtime)
+        addresses = lab_addresses(failure.runtime)
     dst_ip = ipaddress.ip_address(path.dst_ip)
     owner = next(
         (
@@ -66,12 +82,12 @@ def _ends(
         None,
     )
     if owner is None:
-        return _host_behind(problem, path.src_host, path.dst_ip, addresses)
+        return _host_behind(failure, path.src_host, path.dst_ip, addresses)
     return {"src": path.src_host, "dst": path.dst_ip, "dst_host": owner}
 
 
 def _host_behind(
-    problem: Any, src: str, router_ip: str, addresses: dict[str, list[tuple[str, str]]]
+    failure: Any, src: str, router_ip: str, addresses: dict[str, list[tuple[str, str]]]
 ) -> dict[str, Any]:
     """An end host that ``src`` reaches through the router address ``router_ip``.
 
@@ -79,13 +95,13 @@ def _host_behind(
     no iperf3, so the probe measures toward a host whose traceroute from
     ``src`` passes that address, crossing the same link.
     """
-    runtime = problem.runtime
+    runtime = failure.runtime
     hosts = [
         node
         for node in addresses
         if node != src
         and addresses[node]
-        and getattr(problem.net_env.machine_identities.get(node), "role", None)
+        and getattr(failure.net_env.machine_identities.get(node), "role", None)
         in {NodeRole.HOST, NodeRole.SERVICE}
     ]
     for host in hosts[:12]:
@@ -107,7 +123,7 @@ def _iperf(
     seconds: int,
 ) -> dict[str, Any]:
     """Run one iperf3 test from ``src`` to ``dst_host`` and read both ends."""
-    pid = _start_iperf3_server(runtime, ends["dst_host"], port)
+    pid = start_iperf3_server(runtime, ends["dst_host"], port)
     try:
         raw = exec_or_empty(
             runtime,
@@ -116,7 +132,7 @@ def _iperf(
             timeout=seconds + 30,
         )
     finally:
-        _stop_iperf3_server(runtime, ends["dst_host"], pid)
+        stop_iperf3_server(runtime, ends["dst_host"], pid)
     try:
         data = json.loads(raw[raw.index("{") :])
     except ValueError:
@@ -141,8 +157,8 @@ def _goodput(runtime: LabRuntime, ends: dict[str, Any], port: int) -> dict[str, 
     return _iperf(runtime, ends, port=port, args=args, seconds=15)
 
 
-def _link_corruption_reading(problem: Any, ends: dict[str, Any]) -> dict[str, Any]:
-    runtime = problem.runtime
+def _link_corruption_reading(failure: Any, ends: dict[str, Any]) -> dict[str, Any]:
+    runtime = failure.runtime
     echo = ping_stats(
         runtime,
         ends["src"],
@@ -157,7 +173,7 @@ def _link_corruption_reading(problem: Any, ends: dict[str, Any]) -> dict[str, An
     }
 
 
-def _data_flows_back(problem: Any, params: Any, ends: dict[str, Any]) -> bool:
+def _data_flows_back(failure: Any, params: Any, ends: dict[str, Any]) -> bool:
     """Whether data must flow from ``dst`` to ``src`` to leave the corrupted port.
 
     Corruption acts on the target interface's egress. When the target's route
@@ -165,7 +181,7 @@ def _data_flows_back(problem: Any, params: Any, ends: dict[str, Any]) -> bool:
     the destination), the probe data must flow back toward the observer.
     Without a Linux route lookup on the target, only ownership decides.
     """
-    egress = _egress_device(problem.runtime, params.host_name, ends["dst"])
+    egress = _egress_device(failure.runtime, params.host_name, ends["dst"])
     if egress is None:
         return ends["dst_host"] == params.host_name
     route_interface = egress
@@ -173,7 +189,7 @@ def _data_flows_back(problem: Any, params: Any, ends: dict[str, Any]) -> bool:
         return False
     master = (
         exec_or_empty(
-            problem.runtime,
+            failure.runtime,
             params.host_name,
             f"readlink /sys/class/net/{params.intf_name}/master",
         )
@@ -220,22 +236,35 @@ def _egress_device(runtime: LabRuntime, host: str, ip: str) -> str | None:
     return device
 
 
-def link_corruption_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    ends = _ends(problem, params)
+def _corrupted_link_path(failure: Any, params: Any) -> ProbePath | None:
+    """A path across the corrupted link.
+
+    Between two routers it runs from one end to the other where both hold
+    Linux addresses, since traffic elsewhere may take a redundant link.
+    """
+    if not declared_probe(params) and link_end_host(failure, params) is None:
+        peer = direct_peer_probe(failure, params)
+        if peer is not None:
+            return ProbePath(src_host=params.host_name, dst_ip=peer[1])
+    return link_probe_path(failure, params)
+
+
+def link_corruption_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    ends = _ends(failure, params, path=_corrupted_link_path(failure, params))
     if "error" in ends:
         return False, ends
-    ends["reverse"] = _data_flows_back(problem, params, ends)
+    ends["reverse"] = _data_flows_back(failure, params, ends)
     # A busy host can drop a few healthy echoes; re-read before judging the path.
     reading, _reads = healthy_read(
-        lambda: _link_corruption_reading(problem, ends),
+        lambda: _link_corruption_reading(failure, ends),
         lambda r: 0.0 if r["echo_loss_percent"] <= _HEALTHY_ECHO_LOSS_MAX else 1.0,
     )
     # Host load can only lower a goodput sample, so the higher of two healthy
     # samples is the path's rate.
-    second = _goodput(problem.runtime, ends, port=15221)
+    second = _goodput(failure.runtime, ends, port=15221)
     if (second.get("received_bps") or 0) > (reading["tcp"].get("received_bps") or 0):
         reading = {**reading, "tcp": second}
-    problem._audit_corruption = {"ends": ends, "before": reading}
+    failure._audit_corruption = {"ends": ends, "before": reading}
     ok = reading["echo_loss_percent"] <= _HEALTHY_ECHO_LOSS_MAX and bool(
         reading["tcp"]["received_bps"]
     )
@@ -243,14 +272,14 @@ def link_corruption_baseline(problem: Any, params: Any) -> tuple[bool, dict[str,
 
 
 def evaluate_link_corruption_symptom(
-    problem: Any, params: Any
+    failure: Any, params: Any
 ) -> tuple[bool, dict[str, Any]]:
     """Corrupted frames are dropped: echoes are lost and TCP goodput collapses."""
-    state = getattr(problem, "_audit_corruption", None) or {}
+    state = getattr(failure, "_audit_corruption", None) or {}
     if not state:
         return False, {"error": "no_baseline_reading"}
     before = state["before"]
-    after = _link_corruption_reading(problem, state["ends"])
+    after = _link_corruption_reading(failure, state["ends"])
     before_bps = before["tcp"]["received_bps"]
     after_bps = after["tcp"]["received_bps"]
     frame_loss = (
@@ -263,9 +292,9 @@ def evaluate_link_corruption_symptom(
     )
     verified = frame_loss and goodput_drop
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **state["ends"],
             "before": before,
             "after": after,
@@ -286,9 +315,9 @@ def _tcp_csum_errors(runtime: LabRuntime, host: str) -> int | None:
     return int(rows[1][rows[0].index("InCsumErrors")])
 
 
-def _forwarding_reading(problem: Any, ends: dict[str, Any]) -> dict[str, Any]:
+def _forwarding_reading(failure: Any, ends: dict[str, Any]) -> dict[str, Any]:
     """Checksum failures the two end hosts count during fresh TCP transfers."""
-    runtime = problem.runtime
+    runtime = failure.runtime
     hosts = (ends["src"], ends["dst_host"])
     start = {host: _tcp_csum_errors(runtime, host) for host in hosts}
     transfers = [
@@ -302,36 +331,40 @@ def _forwarding_reading(problem: Any, ends: dict[str, Any]) -> dict[str, Any]:
         for index, reverse in enumerate((False, True) * FLOW_ROUNDS)
     ]
     end = {host: _tcp_csum_errors(runtime, host) for host in hosts}
-    counted = all(start[h] is not None and end[h] is not None for h in hosts)
+    deltas = [
+        after - before
+        for host in hosts
+        if (before := start[host]) is not None and (after := end[host]) is not None
+    ]
     return {
-        "tcp_csum_errors": sum(end[h] - start[h] for h in hosts) if counted else None,
+        "tcp_csum_errors": sum(deltas) if len(deltas) == len(hosts) else None,
         "retransmits": sum(t.get("retransmits") or 0 for t in transfers),
         "flows": len(transfers) * FLOWS_PER_ROUND,
         "transfer_errors": [t["error"] for t in transfers if t.get("error")],
     }
 
 
-def _crossing_ends(problem: Any, params: Any) -> dict[str, Any]:
+def _crossing_ends(failure: Any, params: Any) -> dict[str, Any]:
     """End hosts whose traffic leaves the forwarding device through ``intf_name``.
 
     For Linux-routed paths, check the kernel egress and confirm the router
     appears in the sender's traceroute. Switches and routers that forward
     outside the Linux routing table use the scenario's declared path.
     """
-    from nika.problems.rca.inventory import interfaces_for_node, kernel_data_interface
+    from nika.failures.rca.inventory import interfaces_for_node, kernel_data_interface
 
-    runtime = problem.runtime
+    runtime = failure.runtime
     device, intf = params.forwarding_device, params.intf_name
     addresses = lab_addresses(runtime)
-    ends = _ends(problem, params, addresses)
-    identity = problem.net_env.machine_identities.get(device)
+    ends = _ends(failure, params, addresses)
+    identity = failure.net_env.machine_identities.get(device)
     if getattr(identity, "role", None) is not NodeRole.ROUTER:
         return ends
-    topology_ports = set(interfaces_for_node(problem.net_env, device))
+    topology_ports = set(interfaces_for_node(failure.net_env, device))
     kernel_ports = {
-        kernel_data_interface(problem.net_env, device, name) for name in topology_ports
+        kernel_data_interface(failure.net_env, device, name) for name in topology_ports
     }
-    inject_dev = kernel_data_interface(problem.net_env, device, intf)
+    inject_dev = kernel_data_interface(failure.net_env, device, intf)
 
     def egresses(ip: str) -> bool:
         return _egress_device(runtime, device, ip) == inject_dev
@@ -363,7 +396,7 @@ def _crossing_ends(problem: Any, params: Any) -> dict[str, Any]:
     hosts = [
         node
         for node in addresses
-        if getattr(problem.net_env.machine_identities.get(node), "role", None)
+        if getattr(failure.net_env.machine_identities.get(node), "role", None)
         in {NodeRole.HOST, NodeRole.SERVICE}
         and addresses[node]
     ]
@@ -384,26 +417,26 @@ def _crossing_ends(problem: Any, params: Any) -> dict[str, Any]:
 
 
 def forwarding_corruption_baseline(
-    problem: Any, params: Any
+    failure: Any, params: Any
 ) -> tuple[bool, dict[str, Any]]:
-    ends = _crossing_ends(problem, params)
+    ends = _crossing_ends(failure, params)
     if "error" in ends:
         return False, ends
-    reading = _forwarding_reading(problem, ends)
-    problem._audit_forwarding = {"ends": ends, "before": reading}
+    reading = _forwarding_reading(failure, ends)
+    failure._audit_forwarding = {"ends": ends, "before": reading}
     ok = reading["tcp_csum_errors"] == 0 and not reading["transfer_errors"]
     return ok, {**ends, **reading}
 
 
 def evaluate_device_forwarding_corruption_symptom(
-    problem: Any,
+    failure: Any,
     params: Any,
 ) -> tuple[bool, dict[str, Any]]:
     """End hosts receive TCP segments that fail their checksum."""
-    state = getattr(problem, "_audit_forwarding", None) or {}
+    state = getattr(failure, "_audit_forwarding", None) or {}
     if not state:
         return False, {"error": "no_baseline_reading"}
-    after = _forwarding_reading(problem, state["ends"])
+    after = _forwarding_reading(failure, state["ends"])
     errors = after["tcp_csum_errors"]
     verified = (
         state["before"]["tcp_csum_errors"] == 0
@@ -411,9 +444,7 @@ def evaluate_device_forwarding_corruption_symptom(
         and errors >= CSUM_ERRORS_MIN
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**state["ends"], "before": state["before"], "after": after},
+        failure, verified, {**state["ends"], "before": state["before"], "after": after}
     )
 
 
@@ -439,7 +470,7 @@ def _delivered_rate(runtime: LabRuntime, ends: dict[str, Any]) -> dict[str, Any]
     reading does not depend on iperf3 exchanging results, which a deep queue
     at a bottleneck can hold back for minutes.
     """
-    pid = _start_iperf3_server(runtime, ends["dst_host"], 15201)
+    pid = start_iperf3_server(runtime, ends["dst_host"], 15201)
     try:
         start = _rx_bytes(runtime, ends["dst_host"])
         clock = time.monotonic()
@@ -453,7 +484,7 @@ def _delivered_rate(runtime: LabRuntime, ends: dict[str, Any]) -> dict[str, Any]
         end = _rx_bytes(runtime, ends["dst_host"])
         elapsed = time.monotonic() - clock
     finally:
-        _stop_iperf3_server(runtime, ends["dst_host"], pid)
+        stop_iperf3_server(runtime, ends["dst_host"], pid)
     if start is None or end is None:
         return {"error": "no_rx_counters", "received_bps": None}
     return {
@@ -463,25 +494,25 @@ def _delivered_rate(runtime: LabRuntime, ends: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def capacity_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    ends = _ends(problem, params)
+def capacity_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    ends = _ends(failure, params)
     if "error" in ends:
         return False, ends
-    reading = _delivered_rate(problem.runtime, ends)
-    problem._audit_capacity = {"ends": ends, "before": reading}
+    reading = _delivered_rate(failure.runtime, ends)
+    failure._audit_capacity = {"ends": ends, "before": reading}
     return bool(reading["received_bps"]), {**ends, **reading}
 
 
 def evaluate_link_capacity_symptom(
-    problem: Any,
+    failure: Any,
     params: Any,
 ) -> tuple[bool, dict[str, Any]]:
     """The receiver takes in far less than on the healthy link, but traffic flows."""
-    state = getattr(problem, "_audit_capacity", None) or {}
+    state = getattr(failure, "_audit_capacity", None) or {}
     if not state:
         return False, {"error": "no_baseline_reading"}
     before_bps = state["before"]["received_bps"]
-    after = _delivered_rate(problem.runtime, state["ends"])
+    after = _delivered_rate(failure.runtime, state["ends"])
     after_bps = after["received_bps"]
     verified = (
         bool(before_bps)
@@ -489,9 +520,7 @@ def evaluate_link_capacity_symptom(
         and float(after_bps) < float(before_bps) * CAPACITY_MAX_RATIO
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**state["ends"], "before": state["before"], "after": after},
+        failure, verified, {**state["ends"], "before": state["before"], "after": after}
     )
 
 
@@ -515,9 +544,9 @@ _LISTENER = (
 _LISTENER_B64 = base64.b64encode(_LISTENER.encode()).decode()
 
 
-def _connect_reading(problem: Any, ends: dict[str, Any]) -> dict[str, Any]:
+def _connect_reading(failure: Any, ends: dict[str, Any]) -> dict[str, Any]:
     """Failed fresh TCP connects from ``src`` to ``dst``, and echo loss on the same pair."""
-    runtime = problem.runtime
+    runtime = failure.runtime
     pid = exec_or_empty(
         runtime,
         ends["dst_host"],
@@ -565,49 +594,52 @@ def _connect_reading(problem: Any, ends: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _facing_ends(problem: Any, params: Any) -> dict[str, Any]:
+def _facing_ends(failure: Any, params: Any) -> dict[str, Any]:
     """Send to the end host behind ``intf_name``, so every flow to it crosses the port.
 
     Falls back to ``_crossing_ends`` when the port does not face an end host.
     """
     device, intf = params.forwarding_device, params.intf_name
     peer = None
-    for _key, tps in iter_link_termination_points(problem.net_env):
+    for _key, tps in iter_link_termination_points(failure.net_env):
         ends = [parse_endpoint(str(tp)) for tp in tps]
         if len(ends) == 2 and (device, intf) in ends:
             peer = next(end for end in ends if end != (device, intf))
-    identity = problem.net_env.machine_identities.get(peer[0]) if peer else None
-    if getattr(identity, "role", None) not in {NodeRole.HOST, NodeRole.SERVICE}:
-        return _crossing_ends(problem, params)
-    addresses = dict(lab_addresses(problem.runtime).get(peer[0], []))
-    path = _resolve_path(
-        problem.scenario_name,
+    identity = failure.net_env.machine_identities.get(peer[0]) if peer else None
+    if peer is None or getattr(identity, "role", None) not in {
+        NodeRole.HOST,
+        NodeRole.SERVICE,
+    }:
+        return _crossing_ends(failure, params)
+    addresses = dict(lab_addresses(failure.runtime).get(peer[0], []))
+    path = resolve_probe_path(
+        failure.scenario_name,
         params,
-        topo_size=getattr(problem.net_env, "topo_size", None) or "s",
+        topo_size=getattr(failure.net_env, "topo_size", None) or "s",
     )
     src = path.src_host if path is not None else None
     if peer[1] not in addresses or not src or src == peer[0]:
-        return _crossing_ends(problem, params)
+        return _crossing_ends(failure, params)
     dst = str(ipaddress.ip_interface(addresses[peer[1]]).ip)
     return {"src": src, "dst": dst, "dst_host": peer[0]}
 
 
-def flow_blackhole_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    ends = _facing_ends(problem, params)
+def flow_blackhole_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    ends = _facing_ends(failure, params)
     if "error" in ends:
         return False, ends
-    reading = _connect_reading(problem, ends)
-    problem._audit_flow_blackhole = {"ends": ends, "before": reading}
+    reading = _connect_reading(failure, ends)
+    failure._audit_flow_blackhole = {"ends": ends, "before": reading}
     ok = reading["attempts"] == CONNECT_ATTEMPTS and reading["failed"] == 0
     return ok, {**ends, **reading}
 
 
-def flow_blackhole(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def flow_blackhole(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Some fresh TCP connections across the device fail while echo still passes."""
-    state = getattr(problem, "_audit_flow_blackhole", None) or {}
+    state = getattr(failure, "_audit_flow_blackhole", None) or {}
     if not state:
         return False, {"error": "no_baseline_reading"}
-    after = _connect_reading(problem, state["ends"])
+    after = _connect_reading(failure, state["ends"])
     loss = after["echo_loss_percent"]
     verified = (
         after["attempts"] == CONNECT_ATTEMPTS
@@ -616,7 +648,5 @@ def flow_blackhole(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         and loss <= CONNECT_ECHO_LOSS_MAX
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**state["ends"], "before": state["before"], "after": after},
+        failure, verified, {**state["ends"], "before": state["before"], "after": after}
     )

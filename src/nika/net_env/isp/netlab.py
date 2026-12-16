@@ -6,20 +6,23 @@ supplies the behavior predicates used to accept the resulting configuration.
 
 from __future__ import annotations
 
-from ipaddress import IPv4Network
 import re
-
-import yaml
+from collections.abc import Sequence
+from ipaddress import IPv4Network
 from pathlib import Path
 
-from nika.net_env.isp.bgp.plan import BgpPlan
+import yaml
+
 from nika.net_env.isp.bgp.frr import customer_export_route_map
+from nika.net_env.isp.bgp.plan import BgpNodePlan, BgpPlan
 from nika.net_env.isp.bgp.policy import business_prefixes
-from nika.net_env.isp.igp.plan import IspPlan
 from nika.net_env.isp.igp.frr import ISIS_PROCESS, isis_net_from_router_id
 from nika.net_env.isp.igp.ifaces import srl_ethernet_name
-from nika.net_env.isp.containerlab.lab import SRL_IMAGE, SRL_TYPE
+from nika.net_env.isp.igp.plan import IspPlan, PlannedNode
+from nika.net_env.isp.netlab_security import has_security_policy
 from nika.net_env.synthesis.netlab import run_netlab
+from nika.net_env.utils.nokia_srlinux.common import SRL_IMAGE, SRL_TYPE
+from nika.utils.yaml_io import load_yaml
 
 
 def netlab_topology(
@@ -37,6 +40,41 @@ def netlab_topology(
     the configuration syntax netlab emits for it.
     """
     render = render_device or device_profile
+    _validate_profile(plan, bgp, device_profile, render)
+    bgp_nodes = {n.device_name: n for n in bgp.nodes} if bgp else {}
+    if bgp and set(bgp_nodes) != {n.device_name for n in plan.nodes}:
+        raise ValueError("BGP and IGP plans must contain the same nodes")
+    topology = _isp_defaults(plan, bgp, device_profile, render)
+    business = business_prefixes(o.prefix for o in bgp.originated) if bgp else []
+    if bgp and device_profile == "nokia_srlinux":
+        from nika.net_env.isp.bgp.srl import SRL_BUSINESS_PREFIXES
+
+        business = list(SRL_BUSINESS_PREFIXES)
+    for node in plan.nodes:
+        data = _igp_node(node, plan.igp, render)
+        if bgp:
+            bnode = bgp_nodes[node.device_name]
+            data.update(
+                {
+                    "bgp.as": bnode.asn,
+                    "bgp.router_id": bnode.router_id,
+                }
+            )
+            if "rr" in bnode.roles:
+                data["bgp.rr"] = True
+            if bnode.cluster_id:
+                data["bgp.rr_cluster_id"] = bnode.cluster_id
+            routing = _routing_policy(bgp, bnode, business)
+            if render != "routeros":
+                data["routing"] = routing
+        topology["nodes"][node.device_name] = data
+    topology["links"] = _isp_links(plan, bgp, bgp_nodes, render)
+    return topology
+
+
+def _validate_profile(
+    plan: IspPlan, bgp: BgpPlan | None, device_profile: str, render: str
+) -> None:
     supported = {"frr", "iosxr", "nokia_srlinux", "routeros"}
     if device_profile not in supported or render not in supported:
         raise ValueError(
@@ -51,17 +89,11 @@ def netlab_topology(
         raise ValueError("netlab ISP construction requires OSPF or supported L2 IS-IS")
     if bgp and bgp.mode not in {"ibgp_rr", "ebgp"}:
         raise ValueError("netlab ISP construction requires a supported BGP mode")
-    security = bgp and (
-        any(bgp.inventory.get(k) for k in ("rpki", "rtbh", "leak_prefixes"))
-        or any(
-            n.rpki_cache
-            or n.rov_reject_invalid
-            or n.export_deny_prefixes
-            or n.rtbh_import_policy
-            or n.ebgp_outbound_route_maps
-            for n in bgp.nodes
-        )
-    )
+    if bgp is None:
+        return
+    security = any(
+        bgp.inventory.get(k) for k in ("rpki", "rtbh", "leak_prefixes")
+    ) or any(has_security_policy(n) for n in bgp.nodes)
     if security and (
         device_profile != "frr"
         or plan.igp != "ospf"
@@ -71,26 +103,16 @@ def netlab_topology(
         raise ValueError(
             "netlab security overlays require FRR OSPF/eBGP and one security profile"
         )
-    from nika.net_env.isp.iosxr import iosxr_interface
-    from nika.net_env.isp.routeros import routeros_interface
 
-    native = (
-        iosxr_interface
-        if render == "iosxr"
-        else srl_ethernet_name
-        if render == "nokia_srlinux"
-        else routeros_interface
-        if render == "routeros"
-        else lambda name: name
-    )
+
+def _isp_defaults(
+    plan: IspPlan, bgp: BgpPlan | None, device_profile: str, render: str
+) -> dict:
     netlab_device = {
         "nokia_srlinux": "srlinux",
         "routeros": "routeros7",
     }.get(render, render)
-    bgp_nodes = {n.device_name: n for n in bgp.nodes} if bgp else {}
-    if bgp and set(bgp_nodes) != {n.device_name for n in plan.nodes}:
-        raise ValueError("BGP and IGP plans must contain the same nodes")
-    topology = {
+    topology: dict = {
         "name": "nika",
         "provider": "clab",  # Transformation only: NIKA still owns deployment.
         "defaults.device": netlab_device,
@@ -139,88 +161,81 @@ def netlab_topology(
         )
         if render != "routeros":
             topology["plugin"] = ["bgp.policy"]
-    for node in plan.nodes:
-        data = {
-            "loopback": {
-                "ipv4": f"{node.loopback}/32",
-            },
-        }
-        if render == "nokia_srlinux":
-            data.update({"box": SRL_IMAGE, "clab.type": SRL_TYPE})
-        elif render == "routeros":
-            from nika.net_env.utils.routeros.common import IMAGE
+    return topology
 
-            data.update({"box": IMAGE, "clab.type": "vr-ros"})
-        if plan.igp == "ospf":
-            data["ospf.router_id"] = node.router_id
-        else:
-            data["isis.net"] = isis_net_from_router_id(node.router_id)
-        if bgp:
-            bnode = bgp_nodes[node.device_name]
-            data.update(
-                {
-                    "bgp.as": bnode.asn,
-                    "bgp.router_id": bnode.router_id,
-                }
-            )
-            if "rr" in bnode.roles:
-                data["bgp.rr"] = True
-            if bnode.cluster_id:
-                data["bgp.rr_cluster_id"] = bnode.cluster_id
-            business = business_prefixes(o.prefix for o in bgp.originated)
-            if device_profile == "nokia_srlinux":
-                # Keep the native SR Linux allow-list.
-                from nika.net_env.isp.bgp.srl import SRL_BUSINESS_PREFIXES
 
-                business = list(SRL_BUSINESS_PREFIXES)
-            prefixes = {"BUSINESS": [{"ipv4": p} for p in business]}
-            policies = {
-                name: [{"action": "permit", "match": {"prefix": "BUSINESS"}}]
-                for name in ("BGP-IN", "BGP-OUT")
+def _igp_node(node: PlannedNode, igp: str, render: str) -> dict:
+    data: dict[str, object] = {"loopback": {"ipv4": f"{node.loopback}/32"}}
+    if render == "nokia_srlinux":
+        data.update({"box": SRL_IMAGE, "clab.type": SRL_TYPE})
+    elif render == "routeros":
+        from nika.net_env.utils.routeros.common import IMAGE
+
+        data.update({"box": IMAGE, "clab.type": "vr-ros"})
+    if igp == "ospf":
+        data["ospf.router_id"] = node.router_id
+    else:
+        data["isis.net"] = isis_net_from_router_id(node.router_id)
+    return data
+
+
+def _routing_policy(bgp: BgpPlan, bnode: BgpNodePlan, business: Sequence[str]) -> dict:
+    prefixes = {"BUSINESS": [{"ipv4": p} for p in business]}
+    policies = {
+        name: [{"action": "permit", "match": {"prefix": "BUSINESS"}}]
+        for name in ("BGP-IN", "BGP-OUT")
+    }
+    if site := bgp.customer_site:
+        # Every router admits the customer prefix; only the provider
+        # exports it, on its session to the partner AS.
+        prefixes["CUSTOMERS"] = [{"ipv4": site.prefix}]
+        customer = {"action": "permit", "match": {"prefix": "CUSTOMERS"}}
+        policies["BGP-IN"].append(customer)
+        if bnode.device_name == site.provider:
+            policies[customer_export_route_map(site.partner_asn)] = [
+                policies["BGP-OUT"][0],
+                customer,
+            ]
+    imports = dict(bnode.import_policies)
+    for i, session in enumerate(bnode.sessions):
+        if session.remote_ip not in imports:
+            continue
+        if session.session_type != "ebgp":
+            raise ValueError("netlab import policies require an external peer")
+        entries = []
+        for j, term in enumerate(imports[session.remote_ip]):
+            name = f"NC_PFX_{i}_{j}"
+            prefixes[name] = [{"ipv4": term.prefix}]
+            entry = {
+                "action": "permit"
+                if term.permit and term.prefix in business
+                else "deny",
+                "match": {"prefix": name},
             }
-            if site := bgp.customer_site:
-                # Every router admits the customer prefix; only the provider
-                # exports it, on its session to the partner AS.
-                prefixes["CUSTOMERS"] = [{"ipv4": site.prefix}]
-                customer = {"action": "permit", "match": {"prefix": "CUSTOMERS"}}
-                policies["BGP-IN"].append(customer)
-                if node.device_name == site.provider:
-                    policies[customer_export_route_map(site.partner_asn)] = [
-                        policies["BGP-OUT"][0],
-                        customer,
-                    ]
-            imports = dict(bnode.import_policies)
-            for i, session in enumerate(bnode.sessions):
-                if session.remote_ip not in imports:
-                    continue
-                if session.session_type != "ebgp":
-                    raise ValueError("netlab import policies require an external peer")
-                entries = []
-                for j, term in enumerate(imports[session.remote_ip]):
-                    name = f"NC_PFX_{i}_{j}"
-                    prefixes[name] = [{"ipv4": term.prefix}]
-                    entry = {
-                        "action": "permit"
-                        if term.permit and term.prefix in business
-                        else "deny",
-                        "match": {"prefix": name},
-                    }
-                    if (
-                        entry["action"] == "permit"
-                        and term.local_preference is not None
-                    ):
-                        entry["set"] = {"locpref": term.local_preference}
-                    entries.append(entry)
-                policies[f"NC_IN_{i}"] = entries + policies["BGP-IN"]
-            if render != "routeros":
-                data["routing"] = {"prefix": prefixes, "policy": policies}
-        topology["nodes"][node.device_name] = data
+            if entry["action"] == "permit" and term.local_preference is not None:
+                entry["set"] = {"locpref": term.local_preference}
+            entries.append(entry)
+        policies[f"NC_IN_{i}"] = entries + policies["BGP-IN"]
+    return {"prefix": prefixes, "policy": policies}
 
+
+def _isp_links(
+    plan: IspPlan, bgp: BgpPlan | None, bgp_nodes: dict[str, BgpNodePlan], render: str
+) -> list[dict]:
+    from nika.net_env.isp.iosxr import iosxr_interface
+    from nika.net_env.isp.routeros import routeros_interface
+
+    native = {
+        "iosxr": iosxr_interface,
+        "nokia_srlinux": srl_ethernet_name,
+        "routeros": routeros_interface,
+    }.get(render, lambda name: name)
+    links: list[dict] = []
     by_interface = {
         (n.device_name, i.name): i for n in plan.nodes for i in n.interfaces
     }
 
-    def endpoint(device, interface):
+    def endpoint(device: str, interface: str) -> dict:
         iface = by_interface[device, interface]
         maximum = 65534 if plan.igp == "ospf" else 16777214
         if not 1 <= iface.metric <= maximum:
@@ -262,7 +277,7 @@ def netlab_topology(
         backbone.update(
             ((link.endpoint_a, link.iface_a), (link.endpoint_b, link.iface_b))
         )
-        topology["links"].append(
+        links.append(
             {
                 "type": "p2p",
                 # Keep external subnet reachability inside each AS, without peers.
@@ -277,7 +292,10 @@ def netlab_topology(
         )
     if bgp and (site := bgp.customer_site):
         (provider,) = [n for n in plan.nodes if n.device_name == site.provider]
-        topology["links"].append(
+        interface = bgp.customer_interface(provider)
+        if interface is None:
+            raise ValueError("Missing customer provider interface")
+        links.append(
             {
                 "type": "stub",
                 plan.igp: False,
@@ -285,17 +303,22 @@ def netlab_topology(
                     {
                         "node": site.provider,
                         # The lab attaches the customer after the plan's interfaces.
-                        "ifname": native(bgp.customer_interface(provider)),
+                        "ifname": native(interface),
                         "ipv4": f"{site.gateway}/{IPv4Network(site.prefix).prefixlen}",
                         "bgp.advertise": True,
                     }
                 ],
             }
         )
+    loopback = {
+        "iosxr": "Loopback{}",
+        "nokia_srlinux": "lo0.{}",
+        "routeros": "lo1",
+    }.get(render, "lo{}")
     for node in plan.nodes:
         for iface in node.interfaces:
             if (node.device_name, iface.name) not in backbone:
-                topology["links"].append(
+                links.append(
                     {
                         "type": "stub",
                         "interfaces": [endpoint(node.device_name, iface.name)],
@@ -303,7 +326,7 @@ def netlab_topology(
                 )
         if bgp:
             for index, origin in enumerate(bgp_nodes[node.device_name].originated, 1):
-                topology["links"].append(
+                links.append(
                     {
                         "type": "loopback",
                         plan.igp: False,
@@ -311,19 +334,13 @@ def netlab_topology(
                         "interfaces": [
                             {
                                 "node": node.device_name,
-                                "ifname": f"Loopback{index}"
-                                if render == "iosxr"
-                                else f"lo0.{index}"
-                                if render == "nokia_srlinux"
-                                else "lo1"
-                                if render == "routeros"
-                                else f"lo{index}",
+                                "ifname": loopback.format(index),
                                 "ipv4": f"{origin.ping_address}/{IPv4Network(origin.prefix).prefixlen}",
                             }
                         ],
                     }
                 )
-    return topology
+    return links
 
 
 def generate_netlab_configs(
@@ -379,7 +396,7 @@ def generate_netlab_configs(
                 text,
             )
     if render == "routeros":
-        configs = _routeros_policy_fragments(configs, rendered_model, plan, bgp)
+        configs = _routeros_policy_fragments(configs, rendered_model, bgp)
     # Netlab derives sessions from explicit AS/RR inputs. Reject a different sketch
     # rather than silently changing the authored control-plane design.
     actual, expected = set(), set()
@@ -425,11 +442,11 @@ def generate_isp_configs(env, directory: Path, changes=()) -> dict[str, str]:
     return generated
 
 
-def _routeros_policy_fragments(configs, transformed, plan, bgp):
+def _routeros_policy_fragments(configs, transformed, bgp):
     """Complete RouterOS areas netlab 26.10 does not generate (origins/policy)."""
     if bgp is None:
         return configs
-    from nika.net_env.isp.routeros import _filter_rule
+    from nika.net_env.isp.routeros import filter_rule
 
     bgp_nodes = {node.device_name: node for node in bgp.nodes}
     result = dict(configs)
@@ -462,13 +479,13 @@ def _routeros_policy_fragments(configs, transformed, plan, bgp):
                 )
         for prefix in business:
             lines.append(
-                _filter_rule("POLICY-BGP-IN", f"if (dst == {prefix}) {{ accept; }}")
+                filter_rule("POLICY-BGP-IN", f"if (dst == {prefix}) {{ accept; }}")
             )
             lines.append(
-                _filter_rule("POLICY-BGP-OUT", f"if (dst == {prefix}) {{ accept; }}")
+                filter_rule("POLICY-BGP-OUT", f"if (dst == {prefix}) {{ accept; }}")
             )
         for chain in ("POLICY-BGP-IN", "POLICY-BGP-OUT"):
-            lines.append(_filter_rule(chain, "reject;"))
+            lines.append(filter_rule(chain, "reject;"))
         imports = dict(bnode.import_policies)
         for index, session in enumerate(
             sorted(bnode.sessions, key=lambda s: (s.remote_ip, s.remote_device))
@@ -480,9 +497,9 @@ def _routeros_policy_fragments(configs, transformed, plan, bgp):
                     if term.permit and term.local_preference is not None:
                         action = f"set bgp-local-pref {term.local_preference}; {action}"
                     lines.append(
-                        _filter_rule(chain, f"if (dst == {term.prefix}) {{ {action} }}")
+                        filter_rule(chain, f"if (dst == {term.prefix}) {{ {action} }}")
                     )
-                lines.append(_filter_rule(chain, "jump POLICY-BGP-IN;"))
+                lines.append(filter_rule(chain, "jump POLICY-BGP-IN;"))
             else:
                 chain = "POLICY-BGP-IN"
             peer = session.remote_ip.replace(".", "_")
@@ -513,7 +530,7 @@ def _bind_ibgp_policies(configs, transformed, mode, *, customer=False):
         if not peers:
             continue
         if node["device"] == "srlinux":
-            document = yaml.safe_load(result[name])
+            document = load_yaml(result[name])
             for peer in peers:
                 base = f"/network-instance[name=default]/protocols/bgp/neighbor[peer-address={peer}]/afi-safi[afi-safi-name=ipv4-unicast]"
                 for direction, policies in (

@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from nika.workflows.benchmark.release import read_git_commit
+from nika.release.catalog import read_git_commit
 
 
 class AdmissionProvenance(BaseModel):

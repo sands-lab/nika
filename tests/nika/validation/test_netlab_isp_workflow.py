@@ -5,12 +5,11 @@ from importlib.util import find_spec
 
 import pytest
 
-from tests.support.scenario_validation import assert_scenario_acceptance
-
 from nika.workflows.validation.benchmark_routing import (
     build_benchmark_isp_experiment,
     isp_catalog_profiles,
 )
+from tests.support.scenario_validation import assert_scenario_acceptance
 
 
 @pytest.mark.e2e
@@ -56,10 +55,11 @@ def test_netlab_synthesis_execution_and_recovery(
         pytest.skip("Install the netlab extra for upstream construction tests")
     import docker
     from docker.errors import ImageNotFound
+
+    from nika.net_env.net_env_pool import get_net_env_instance
     from nika.net_env.utils.iosxr.common import IMAGE
     from nika.workflows.validation.scenario import validate_scenario_design
     from nika.workflows.validation.scenario_build import load_scenario_build
-    from nika.net_env.net_env_pool import get_net_env_instance
 
     if vendor == "iosxr":
         client = docker.from_env()

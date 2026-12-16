@@ -1,53 +1,22 @@
 # Browse sessions with `nika inspect`
 
-How-to for operators who want a browser UI over session and benchmark results, and for maintainers who change the React front end.
-
-The CLI flag surface lives in the [CLI reference: `nika inspect`](cli-reference.md#nika-inspect).
-
-![NIKA Inspect timeline of a cli.claude session on dc_clos link_down, with a selected tool call open in the event inspector](../../assets/images/nika-inspect-timeline.png)
+To review an agent's diagnosis, open the session dashboard and select a session. You can follow tool calls on a timeline, inspect the submitted answer and compare scores across runs.
 
 ## Run
 
-The repository and the wheel both include the built front end, so no build step is needed. If the dashboard does not load, see [missing UI assets](#change-the-ui).
-
 ```shell
-uv run nika inspect --result-dir results
+uv run nika inspect
 ```
 
-Default URL: `http://127.0.0.1:7580/`. Override the results root with `--result-dir` or `nika.result_dir` in [`config/nika.yaml`](configuration.md).
+Open <http://127.0.0.1:7580/>. The dashboard uses [`nika.result_dir`](configuration.md#nika-settings) unless you pass `--result-dir`. A benchmark run in an interactive terminal starts the viewer automatically and shows a link. If the dashboard does not load, see [Missing dashboard](#missing-dashboard).
 
-Only one dashboard runs on the default port. A second `nika inspect` errors out with the running dashboard's URL. To run another one alongside it, for example over a different results root, pass a port explicitly:
-
-```shell
-uv run nika inspect --result-dir results/other --port 7581
-```
-
-`nika benchmark run` on a TTY starts this viewer automatically for the run's `--result_dir` and shows a clickable URL on the dashboard. You can still run `nika inspect` yourself for finished results.
-
-To reach the UI from another machine (or Windows from WSL), bind all interfaces and open the host IP:
-
-```shell
-uv run nika inspect --result-dir results --host 0.0.0.0
-# then open http://<this-host-ip>:7580/
-```
-
-`--host` accepts `127.0.0.1`, `localhost`, `::1`, `0.0.0.0`, or `::`. Specific interface IPs are rejected.
-
-With `--host 0.0.0.0` or `--host ::`, the UI is read-only: **Delete** and annotation edits return `403`, and the folder picker cannot leave `--result-dir`. With a loopback `--host`, the server answers only requests addressed to `127.0.0.1`, `localhost`, or `::1`. To delete sessions from another machine, keep the loopback bind and forward the port:
-
-```shell
-ssh -L 7580:127.0.0.1:7580 <host>
-```
-
-Success: stderr prints `url: http://127.0.0.1:<port>/` and the browser shows the session list for that results root.
-
-The Raw tab lists the `.json`, `.jsonl`, `.txt`, `.log`, and `.md` files at the top of the session directory, with the standard artifacts first. It does not open subdirectories or symlinks that point outside the session. Files over 16 MB show only their first 16 MB.
+![NIKA Inspect timeline of a cli.claude session on dc_clos link_down, with a selected tool call open in the event inspector](../../assets/images/nika-inspect-timeline.png)
 
 ## Review sessions
 
 ### Share a view
 
-The address bar tracks the results root, open session, tab, source filter, selected event, and in-session search, for example `/?session=<id>&source=agent&event=agent-61&find=traceroute`. Copy the URL to share the exact event, or reload to restore it. Browser back and forward move between the list and sessions.
+The address bar tracks the results root, open session, tab, source filter, selected event, and in-session search, for example `/?session=<id>&source=agent&event=agent-61&find=traceroute`. Copy the URL to share the exact event. If several runs use the same session ID, open the session from the list and share its full URL. Browser back and forward move between the list and sessions.
 
 ### Navigate a trajectory
 
@@ -99,32 +68,41 @@ Add free-form tags in the session header and filter the list by them in the Tags
 
 The server writes tags to `annotations.json` in the session directory. Edits require a loopback `--host` and a session that has stopped running; otherwise the server refuses the write.
 
-## Change the UI
+---
 
-Source: [`src/nika/inspect/www`](../../src/nika/inspect/www). `nika inspect` serves the build in `src/nika/inspect/www/dist/`, so rebuild it and reload the page to see a UI change, then commit `dist/` to ship it. You need [Node.js](https://nodejs.org/) 18+ with `npm`.
+For another results directory or remote access, choose how to serve the dashboard. See [`nika inspect` options](cli-reference.md#nika-inspect) for the full command.
 
-Hot reload:
+## Serve the dashboard
 
-```shell
-cd src/nika/inspect/www
-npm install
-npm run dev
-```
-
-Proxy `/api` to a running `nika inspect --no-open` on port 7580.
-
-Production build (writes `dist/`):
+Only one dashboard runs on the default port. A second `nika inspect` errors out with the running dashboard's URL. To run another one alongside it, for example over a different results root, pass a port explicitly:
 
 ```shell
-cd src/nika/inspect/www
-npm install
-npm run build
+uv run nika inspect --result-dir results/other --port 7581
 ```
 
-If the dashboard URL shows `Not Found` or `Inspect UI assets missing`, `dist/` is missing or incomplete in your checkout. In a source checkout, rebuild it, or restore the build from your current commit. Restoring replaces both staged and unstaged changes to the `dist/` files in that commit, so first stash or copy any build changes you want to keep:
+To reach a read-only dashboard from another machine on a trusted network, bind all interfaces and open the host address.
+
+```shell
+uv run nika inspect --result-dir results --host 0.0.0.0
+# then open http://<this-host-ip>:7580/
+```
+
+`--host` accepts `127.0.0.1`, `localhost`, `::1`, `0.0.0.0`, or `::`. Specific interface IPs are rejected.
+
+With `--host 0.0.0.0` or `--host ::`, the UI is read-only: **Delete** and annotation edits return `403`, and the folder picker cannot leave `--result-dir`. With a loopback `--host`, the server answers only requests addressed to `127.0.0.1`, `localhost`, or `::1`. To delete sessions from another machine, keep the loopback bind and forward the port:
+
+```shell
+ssh -L 7580:127.0.0.1:7580 <host>
+```
+
+The **Raw** tab lists top-level `.json`, `.jsonl`, `.txt`, `.log` and `.md` files, showing the first 16 MB of each. It skips subdirectories and symlinks that point outside the session.
+
+## Missing dashboard
+
+If the browser shows `Not Found` or `Inspect UI assets missing`, the built dashboard is missing from your installation. With a wheel install, reinstall NIKA. In a source checkout, restore the build from your current commit; this discards any local changes to those files:
 
 ```shell
 git checkout HEAD -- :/src/nika/inspect/www/dist
 ```
 
-The command works from any directory in the checkout. With a wheel install, reinstall `nika`. Then restart `nika inspect`.
+Then restart `nika inspect` and reload the page.

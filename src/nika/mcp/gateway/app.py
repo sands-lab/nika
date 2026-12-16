@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
 from importlib import import_module
 
 import anyio
-
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
@@ -17,20 +15,16 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
-from nika.utils.dependencies import raise_missing_extra
 from agent.protocols import PHASES, SUBMISSION
 from nika.mcp.gateway.middleware import (
     SESSION_HEADER,
     PhaseGateMiddleware,
     _empty_mcp,
 )
-from nika.mcp.gateway.phase import phase_advance_token_matches
+from nika.mcp.gateway.phase import PHASE_TOKEN_HEADER, phase_advance_token_matches
 from nika.mcp.gateway.session_registry import advance_phase, get_session
 from nika.mcp.registry import MCP_SERVER_SPECS
-
-# Host-only secret (see ``phase_advance_token``). The session id alone is known
-# to the agent, so it cannot authorize a jump to the submission context.
-PHASE_TOKEN_HEADER = "NIKA-Phase-Token"
+from nika.utils.dependencies import raise_missing_extra
 
 
 def _offload_sync_tools(mcp: FastMCP) -> None:
@@ -41,7 +35,7 @@ def _offload_sync_tools(mcp: FastMCP) -> None:
     all sessions.  ``anyio.to_thread.run_sync`` copies the caller's context, so
     the gateway's session binding stays visible to the tool.
     """
-    for tool in mcp._tool_manager.list_tools():  # noqa: SLF001 - FastMCP API gap
+    for tool in mcp._tool_manager.list_tools():  # FastMCP API gap
         if tool.is_async:
             continue
         sync_fn = tool.fn
@@ -89,7 +83,7 @@ async def gateway_advance_phase(request: Request) -> JSONResponse:
             status_code=403,
         )
     session = get_session(session_id)
-    if session is None:
+    if session is None or session.agent_session_id != session_id:
         return JSONResponse({"error": "session not registered"}, status_code=404)
     token = request.headers.get(PHASE_TOKEN_HEADER, "").strip()
     if not phase_advance_token_matches(session_id, token):
@@ -113,7 +107,7 @@ async def gateway_advance_phase(request: Request) -> JSONResponse:
     # Sandbox agents cannot write the host trajectory; freeze on the gateway
     # when entering submission so submit() can load the immutable report.
     if phase == SUBMISSION:
-        from nika.workflows.agent.submission import (
+        from nika.mcp.submission import (
             freeze_diagnosis,
             load_frozen_diagnosis_report,
         )
@@ -139,7 +133,7 @@ async def gateway_advance_phase(request: Request) -> JSONResponse:
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
 
-    from nika.workflows.agent.submission import load_submission_context
+    from nika.mcp.submission import load_submission_context
 
     context = load_submission_context(session.canonical_session_id)
     return JSONResponse({"ok": True, "phase": phase, "submission_context": context})
@@ -147,9 +141,9 @@ async def gateway_advance_phase(request: Request) -> JSONResponse:
 
 def _should_relax_host_checks() -> bool:
     """Allow non-localhost Host headers (NIKA Remote / cross-host MCP clients)."""
-    from nika.remote.config import ENV_REMOTE_SERVER
+    from nika.utils.logger import is_remote_server
 
-    return os.environ.get(ENV_REMOTE_SERVER, "").strip() in {"1", "true", "yes", "on"}
+    return is_remote_server()
 
 
 def _apply_transport_security(mcp: FastMCP, *, relax_host_checks: bool) -> None:
@@ -170,6 +164,9 @@ def create_gateway_app(*, backend: str | None = None) -> Starlette:
     global, so callers that may build gateways concurrently must serialize
     this call (see ``McpGatewayManager.start``).
     """
+    from nika.config import bootstrap_environment
+
+    bootstrap_environment()
     reset_gateway_mcp_state(backend=backend)
     relax_host_checks = _should_relax_host_checks()
     routes: list = [

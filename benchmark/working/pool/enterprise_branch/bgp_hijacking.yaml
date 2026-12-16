@@ -65,38 +65,6 @@ failure:
         kind: node
         node: hq_edge
       fault_type: bgp_hijacking
-  - topo_size: s
-    device_profile: routeros
-    traffic:
-      pattern: uniform
-      load_mbps: 1.0
-    inject:
-      host_name: hq_edge
-      observer_host: br1_corp_pc
-      probe_dst_ip: 10.2.10.2
-      symptom_host: br1_edge
-      target_network: 10.2.10.0/24
-    root_causes:
-    - resource:
-        kind: node
-        node: hq_edge
-      fault_type: bgp_hijacking
-  - topo_size: s
-    device_profile: routeros
-    traffic:
-      pattern: uniform
-      load_mbps: 1.0
-    inject:
-      host_name: hq_edge
-      observer_host: br2_corp_pc
-      probe_dst_ip: 10.1.10.2
-      symptom_host: br2_edge
-      target_network: 10.1.10.0/24
-    root_causes:
-    - resource:
-        kind: node
-        node: hq_edge
-      fault_type: bgp_hijacking
   - topo_size: m
     traffic:
       pattern: uniform

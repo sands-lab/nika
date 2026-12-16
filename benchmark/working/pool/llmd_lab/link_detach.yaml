@@ -10,6 +10,8 @@ failure:
     inject:
       host_name: controller
       intf_name: eth0
+      observer_device: client
+      probe_dst_ip: 200.0.0.1
     root_causes:
     - resource:
         kind: interface
@@ -23,6 +25,8 @@ failure:
     inject:
       host_name: controller
       intf_name: eth0
+      observer_device: client
+      probe_dst_ip: 200.0.0.1
     root_causes:
     - resource:
         kind: interface
@@ -36,6 +40,8 @@ failure:
     inject:
       host_name: controller
       intf_name: eth0
+      observer_device: client
+      probe_dst_ip: 200.0.0.1
     root_causes:
     - resource:
         kind: interface

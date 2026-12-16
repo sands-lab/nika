@@ -3,7 +3,7 @@
 Hijacks, RPKI-invalid leaks, and missing advertisements change which routes
 other routers learn. Each probe reads remote observers' BGP tables (and, for a
 hijack, traffic from a host behind the observer). Each ``*_baseline`` records
-the healthy reading of the same signal on the problem before inject.
+the healthy reading of the same signal on the failure before inject.
 """
 
 from __future__ import annotations
@@ -11,21 +11,20 @@ from __future__ import annotations
 import ipaddress
 import json
 import time
+from collections.abc import Container
 from typing import Any
 
+from nika.failures.support.oracle import srl_cli
+from nika.failures.support.router_ops import profile_routes_with_frr, router_fault_ops
 from nika.net_env.net_env_pool import get_probe_path
-from nika.net_env.verify import exec_or_empty, ping_stats
-from nika.problems.base import build_verify_result
-from nika.problems.support.router_ops import router_fault_ops, profile_routes_with_frr
-from nika.problems.support.oracle import srl_cli
-from nika.service.containerlab.srl_api import srl_bgp_prefix_paths, srl_json
+from nika.probes.exec import exec_or_empty
+from nika.probes.network import ping_stats
+from nika.probes.results import build_verify_result
+from nika.probes.routing import bgp_neighbors, host_addresses
+from nika.probes.routing import vtysh_exec as _vtysh
 from nika.runtime.base import LabRuntime
-from nika.validation.symptom.routing_probes import (
-    _vtysh,
-    bgp_neighbors,
-    bgp_speakers_of,
-    host_addresses,
-)
+from nika.service.containerlab.srl_api import srl_bgp_prefix_paths, srl_json
+from nika.validation.symptom.routing_probes import bgp_speakers_of
 
 # BGP UPDATEs propagate in seconds; the bound covers MRAI and RR reflection.
 _ROUTE_WAIT_SEC = 60.0
@@ -42,17 +41,17 @@ def _json(runtime: LabRuntime, node: str, command: str) -> Any:
         return None
 
 
-def prefix_paths(problem: Any, router: str, prefix: str) -> list[dict] | None:
+def prefix_paths(failure: Any, router: str, prefix: str) -> list[dict] | None:
     """Paths ``router`` holds for exactly ``prefix``; ``None`` when unreadable."""
     try:
         ops = (
-            router_fault_ops(problem, router) if not router.startswith("pod:") else None
+            router_fault_ops(failure, router) if not router.startswith("pod:") else None
         )
         if ops is not None and not profile_routes_with_frr(ops.profile):
             return ops.bgp_prefix_paths(prefix)
     except Exception:  # noqa: BLE001 - unreadable is distinct from an empty table
         return None
-    data = _json(problem.runtime, router, f"show bgp ipv4 unicast {prefix} json")
+    data = _json(failure.runtime, router, f"show bgp ipv4 unicast {prefix} json")
     if not isinstance(data, dict) or (data and "paths" not in data):
         return None
     return [
@@ -67,10 +66,10 @@ def prefix_paths(problem: Any, router: str, prefix: str) -> list[dict] | None:
     ]
 
 
-def _table(problem: Any, router: str) -> dict[str, list[dict]] | None:
-    if srl_cli(problem.net_env, router):
+def _table(failure: Any, router: str) -> dict[str, list[dict]] | None:
+    if srl_cli(failure.net_env, router):
         try:
-            output = problem.runtime.lab_api.srl_exec_cli(
+            output = failure.runtime.lab_api.srl_exec_cli(
                 router, "info from state network-instance default bgp-rib | as json"
             )
             data = srl_json(output)
@@ -88,13 +87,13 @@ def _table(problem: Any, router: str) -> dict[str, list[dict]] | None:
             return None
     try:
         ops = (
-            router_fault_ops(problem, router) if not router.startswith("pod:") else None
+            router_fault_ops(failure, router) if not router.startswith("pod:") else None
         )
         if ops is not None and not profile_routes_with_frr(ops.profile):
             return ops.bgp_table()
     except Exception:  # noqa: BLE001 - unreadable is distinct from an empty table
         return None
-    data = _json(problem.runtime, router, "show bgp ipv4 unicast json")
+    data = _json(failure.runtime, router, "show bgp ipv4 unicast json")
     if data == {}:
         return {}
     if data is None or not isinstance(data.get("routes"), dict):
@@ -114,31 +113,31 @@ def _table(problem: Any, router: str) -> dict[str, list[dict]] | None:
     }
 
 
-def _local_asn(problem: Any, router: str) -> int | None:
+def _local_asn(failure: Any, router: str) -> int | None:
     try:
-        if srl_cli(problem.net_env, router):
-            return problem.runtime.lab_api.srl_get_bgp_as(router)
+        if srl_cli(failure.net_env, router):
+            return failure.runtime.lab_api.srl_get_bgp_as(router)
         ops = (
-            router_fault_ops(problem, router) if not router.startswith("pod:") else None
+            router_fault_ops(failure, router) if not router.startswith("pod:") else None
         )
         if ops is not None:
             return ops.bgp_asn()
     except Exception:  # noqa: BLE001 - an unreadable identity cannot identify an origin
         return None
-    data = _json(problem.runtime, router, "show bgp summary json")
+    data = _json(failure.runtime, router, "show bgp summary json")
     unicast = (data or {}).get("ipv4Unicast") or {}
     asn = unicast.get("as")
     return int(asn) if isinstance(asn, int) else None
 
 
-def _router_addresses(problem: Any, router: str) -> set[str] | None:
+def _router_addresses(failure: Any, router: str) -> set[str] | None:
     try:
-        ops = router_fault_ops(problem, router)
+        ops = router_fault_ops(failure, router)
         if ops is not None:
             return ops.ipv4_addresses()
     except Exception:  # noqa: BLE001 - unreadable addresses cannot identify an origin
         return None
-    return host_addresses(problem.runtime, router)
+    return host_addresses(failure.runtime, router)
 
 
 def _origin_asn(path: dict) -> int | None:
@@ -163,11 +162,11 @@ def _from_router(
 # ---------------------------------------------------------------- hijack
 
 
-def _hijack_target(problem: Any, params: Any) -> str:
-    return str(params.target_network or problem._default_target_network())
+def _hijack_target(failure: Any, params: Any) -> str:
+    return str(params.target_network or failure._default_target_network())
 
 
-def _hijack_observer(problem: Any, params: Any) -> tuple[str | None, str | None]:
+def _hijack_observer(failure: Any, params: Any) -> tuple[str | None, str | None]:
     """Remote router that should learn the hijack, and a host routed through it."""
     from nika.net_env.isp.inject_targets import stub_host_for_router
 
@@ -175,13 +174,13 @@ def _hijack_observer(problem: Any, params: Any) -> tuple[str | None, str | None]
     if not observer:
         return None, None
     host = getattr(params, "observer_host", None) or stub_host_for_router(observer)
-    return observer, host if host in problem.runtime.list_nodes() else None
+    return observer, host if host in failure.runtime.list_nodes() else None
 
 
-def _hijack_reading(problem: Any, params: Any) -> dict[str, Any]:
-    runtime = problem.runtime
-    target = _hijack_target(problem, params)
-    observer, stub = _hijack_observer(problem, params)
+def _hijack_reading(failure: Any, params: Any) -> dict[str, Any]:
+    runtime = failure.runtime
+    target = _hijack_target(failure, params)
+    observer, stub = _hijack_observer(failure, params)
     reading: dict[str, Any] = {
         "target": target,
         "hijacker": params.host_name,
@@ -191,14 +190,14 @@ def _hijack_reading(problem: Any, params: Any) -> dict[str, Any]:
     if observer is None:
         reading["error"] = "no_remote_observer_for_hijack"
         return reading
-    hijacker_addrs = _router_addresses(problem, params.host_name)
+    hijacker_addrs = _router_addresses(failure, params.host_name)
     if hijacker_addrs is None:
         reading["error"] = f"address_query_failed_on_{params.host_name}"
         return reading
     # The hijacker also holds the target address; it does not identify the hijacker.
     net = ipaddress.ip_network(target, strict=False)
     hijacker_addrs = {a for a in hijacker_addrs if ipaddress.ip_address(a) not in net}
-    if srl_cli(problem.net_env, observer):
+    if srl_cli(failure.net_env, observer):
         try:
             paths = srl_bgp_prefix_paths(
                 runtime.lab_api.srl_exec_cli(
@@ -210,14 +209,14 @@ def _hijack_reading(problem: Any, params: Any) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 - unreadable is distinct from an empty RIB
             paths = None
     else:
-        paths = prefix_paths(problem, observer, target)
+        paths = prefix_paths(failure, observer, target)
     reading["paths"] = paths
     if paths is None:
         reading["error"] = f"bgp_query_failed_on_{observer}"
         return reading
     # Behind an eBGP hub that rewrites the next hop, the hijacker's AS as the
     # path origin identifies it (``_from_router``).
-    if srl_cli(problem.net_env, params.host_name):
+    if srl_cli(failure.net_env, params.host_name):
         try:
             hijacker_asn = runtime.lab_api.srl_get_bgp_as(params.host_name)
             observer_asn = runtime.lab_api.srl_get_bgp_as(observer)
@@ -225,8 +224,8 @@ def _hijack_reading(problem: Any, params: Any) -> dict[str, Any]:
             reading["error"] = "srl_bgp_identity_query_failed"
             return reading
     else:
-        hijacker_asn = _local_asn(problem, params.host_name)
-        observer_asn = _local_asn(problem, observer)
+        hijacker_asn = _local_asn(failure, params.host_name)
+        observer_asn = _local_asn(failure, observer)
     for router, asn in ((params.host_name, hijacker_asn), (observer, observer_asn)):
         if asn is None:
             reading["error"] = f"bgp_query_failed_on_{router}"
@@ -243,7 +242,7 @@ def _hijack_reading(problem: Any, params: Any) -> dict[str, Any]:
         reading["host_ping_received"] = stats.received
         # Localization control: the same host still reaches the scenario's
         # default destination, which lies outside the hijacked prefix.
-        path = get_probe_path(problem.scenario_name or "", net_env=problem.net_env)
+        path = get_probe_path(failure.scenario_name or "", net_env=failure.net_env)
         control_ip = path.dst_ip if path is not None else None
         if control_ip and ipaddress.ip_address(control_ip) not in net:
             stats = ping_stats(runtime, stub, control_ip, count=5, interval_sec=0.2)
@@ -252,18 +251,18 @@ def _hijack_reading(problem: Any, params: Any) -> dict[str, Any]:
     return reading
 
 
-def hijack_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def hijack_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Before inject the observer has no route to the target via the hijacker."""
-    reading = _hijack_reading(problem, params)
+    reading = _hijack_reading(failure, params)
     ok = "error" not in reading and reading["best_via_hijacker"] is False
     return ok, reading
 
 
-def hijack_attracts(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def hijack_attracts(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The remote observer's best path points at the hijacker and its host's traffic follows."""
     deadline = time.monotonic() + _ROUTE_WAIT_SEC
     while True:
-        reading = _hijack_reading(problem, params)
+        reading = _hijack_reading(failure, params)
         ok = (
             "error" not in reading
             and reading["best_via_hijacker"] is True
@@ -273,17 +272,15 @@ def hijack_attracts(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         if ok or "error" in reading or time.monotonic() >= deadline:
             break
         time.sleep(_POLL_SEC)
-    return ok, build_verify_result(
-        fault_type=problem.root_cause_name, verified=ok, details=reading
-    )
+    return ok, build_verify_result(failure, ok, reading)
 
 
 # ---------------------------------------------------------------- RPKI leak
 
 
-def _rpki_reading(problem: Any) -> dict[str, Any]:
-    runtime = problem.runtime
-    bgp = problem._rpki_bgp_inventory()
+def _rpki_reading(failure: Any) -> dict[str, Any]:
+    runtime = failure.runtime
+    bgp = failure._rpki_bgp_inventory()
     leaker_asn = int(bgp.get("leaker_asn") or 0)
     rov = str(bgp.get("rov_observer") or "")
     non_rov = str(bgp.get("non_rov_observer") or "")
@@ -300,7 +297,7 @@ def _rpki_reading(problem: Any) -> dict[str, Any]:
     for role, router in (("non_rov", non_rov), ("rov", rov)):
         learned: dict[str, bool] = {}
         for prefix in prefixes:
-            paths = prefix_paths(problem, router, prefix)
+            paths = prefix_paths(failure, router, prefix)
             if paths is None:
                 reading["error"] = f"bgp_query_failed_on_{router}"
                 return reading
@@ -311,9 +308,9 @@ def _rpki_reading(problem: Any) -> dict[str, Any]:
     return reading
 
 
-def rpki_leak_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def rpki_leak_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Before inject neither observer holds a leak prefix with the leaker's origin."""
-    reading = _rpki_reading(problem)
+    reading = _rpki_reading(failure)
     ok = (
         "error" not in reading
         and reading["rov_cache_connected"]
@@ -323,11 +320,11 @@ def rpki_leak_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]
     return ok, reading
 
 
-def rpki_leak_split(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def rpki_leak_split(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The non-ROV observer accepts the leaked origin; the ROV observer rejects it."""
     deadline = time.monotonic() + _ROUTE_WAIT_SEC
     while True:
-        reading = _rpki_reading(problem)
+        reading = _rpki_reading(failure)
         ok = (
             "error" not in reading
             and reading["rov_cache_connected"]
@@ -337,23 +334,21 @@ def rpki_leak_split(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         if ok or "error" in reading or time.monotonic() >= deadline:
             break
         time.sleep(_POLL_SEC)
-    return ok, build_verify_result(
-        fault_type=problem.root_cause_name, verified=ok, details=reading
-    )
+    return ok, build_verify_result(failure, ok, reading)
 
 
 # ---------------------------------------------------------- missing advertisement
 
 
 def _advertised_by(
-    problem: Any, observer: str, addrs: set[str], asn: int | None
+    failure: Any, observer: str, addrs: set[str], asn: int | None
 ) -> list[str] | None:
-    table = _table(problem, observer)
+    table = _table(failure, observer)
     if table is None or asn is None:
         return None
     if not table:
         return []
-    observer_asn = _local_asn(problem, observer)
+    observer_asn = _local_asn(failure, observer)
     if observer_asn is None:
         return None
     return sorted(
@@ -363,26 +358,28 @@ def _advertised_by(
     )
 
 
-def advertisement_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def advertisement_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Record the prefixes remote observers learn from the originator before inject."""
     host = params.host_name
-    problem._audit_advertised = None
-    addrs = _router_addresses(problem, host)
-    asn = _local_asn(problem, host)
+    failure._audit_advertised = None
+    addrs = _router_addresses(failure, host)
+    asn = _local_asn(failure, host)
     if addrs is None or asn is None:
         return False, {"host": host, "error": f"bgp_identity_query_failed_on_{host}"}
     wanted = getattr(params, "prefix", None)
     prefixes = {str(ipaddress.ip_network(wanted))} if wanted else None
-    withdrawal = getattr(problem, "withdrawal_prefixes", None)
+    withdrawal = getattr(failure, "withdrawal_prefixes", None)
     if callable(withdrawal):
         prefixes = withdrawal(params)
+        if prefixes is not None and not isinstance(prefixes, Container):
+            raise TypeError("withdrawal_prefixes must return a prefix collection")
     observers = (
         [params.symptom_host]
         if getattr(params, "symptom_host", None)
-        else bgp_speakers_of(problem, host)
+        else bgp_speakers_of(failure, host)
     )
     if not getattr(params, "symptom_host", None):
-        identities = problem.net_env.machine_identities
+        identities = failure.net_env.machine_identities
         observers = [
             node
             for node in observers
@@ -393,10 +390,10 @@ def advertisement_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, A
     for observer in observers:
         if (
             observer.startswith("pod:")
-            and bgp_neighbors(problem.runtime, observer) == {}
+            and bgp_neighbors(failure.runtime, observer) == {}
         ):
             continue
-        learned = _advertised_by(problem, observer, addrs, asn)
+        learned = _advertised_by(failure, observer, addrs, asn)
         if learned is None:
             errors.append(f"bgp_query_failed_on_{observer}")
             continue
@@ -404,7 +401,7 @@ def advertisement_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, A
             learned = [p for p in learned if p in prefixes]
         if learned:
             seen[observer] = learned
-    problem._audit_advertised = (
+    failure._audit_advertised = (
         None
         if errors
         else {
@@ -420,23 +417,23 @@ def advertisement_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, A
         "asn": asn,
         "observers": seen,
         "errors": errors,
-        **_data_path(problem, params),
+        **_data_path(failure, params),
     }
 
 
-def _data_path(problem: Any, params: Any) -> dict[str, Any]:
+def _data_path(failure: Any, params: Any) -> dict[str, Any]:
     """Record (not judge) traffic from the observer toward the withdrawn prefix."""
     src = getattr(params, "symptom_host", None)
     dst = getattr(params, "probe_dst_ip", None)
     if not src or not dst:
         return {}
-    stats = ping_stats(problem.runtime, src, dst, count=5, interval_sec=0.2)
+    stats = ping_stats(failure.runtime, src, dst, count=5, interval_sec=0.2)
     return {"data_path": f"{src}->{dst}", "data_path_received": stats.received}
 
 
-def advertisement_withdrawn(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def advertisement_withdrawn(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Every observer loses the originator's route for the baseline prefixes."""
-    base = getattr(problem, "_audit_advertised", None)
+    base = getattr(failure, "_audit_advertised", None)
     if (
         not isinstance(base, dict)
         or base.get("host") != params.host_name
@@ -449,7 +446,7 @@ def advertisement_withdrawn(problem: Any, params: Any) -> tuple[bool, dict[str, 
         remaining: dict[str, list[str]] = {}
         errors: list[str] = []
         for observer, prefixes in base["seen"].items():
-            learned = _advertised_by(problem, observer, addrs, base["asn"])
+            learned = _advertised_by(failure, observer, addrs, base["asn"])
             if learned is None:
                 errors.append(f"bgp_query_failed_on_{observer}")
                 continue
@@ -465,35 +462,33 @@ def advertisement_withdrawn(problem: Any, params: Any) -> tuple[bool, dict[str, 
         "learned_before": base["seen"],
         "still_learned": remaining,
         "errors": errors,
-        **_data_path(problem, params),
+        **_data_path(failure, params),
     }
-    return ok, build_verify_result(
-        fault_type=problem.root_cause_name, verified=ok, details=details
-    )
+    return ok, build_verify_result(failure, ok, details)
 
 
 # ------------------------------------------------- session policy missing
 
 
-def _policy_probe_ends(problem: Any, router: str) -> dict[str, Any]:
+def _policy_probe_ends(failure: Any, router: str) -> dict[str, Any]:
     """A remote client and the address of an end host behind ``router``."""
-    from nika.problems.rca.inventory import iter_link_termination_points, parse_endpoint
-    from nika.problems.support.benchmark_targets import attached_end_hosts
+    from nika.failures.rca.inventory import iter_link_termination_points, parse_endpoint
+    from nika.failures.support.benchmark_targets import attached_end_hosts
     from nika.runtime.spec import NodeRole
     from nika.validation.symptom.addressing_probes import lab_addresses
 
-    behind = attached_end_hosts(problem.net_env, router)
+    behind = attached_end_hosts(failure.net_env, router)
     if not behind:
         return {"error": "no_end_host_behind_router"}
-    topo_size = getattr(problem.net_env, "topo_size", None) or "s"
-    path = get_probe_path(problem.scenario_name, topo_size=topo_size)
-    identities = problem.net_env.machine_identities or {}
+    topo_size = getattr(failure.net_env, "topo_size", None) or "s"
+    path = get_probe_path(failure.scenario_name, topo_size=topo_size)
+    identities = failure.net_env.machine_identities or {}
 
     def facing_address(host: str) -> str | None:
         intf = next(
             (
                 parse_endpoint(str(tp))[1]
-                for _key, tps in iter_link_termination_points(problem.net_env)
+                for _key, tps in iter_link_termination_points(failure.net_env)
                 if {router, host} <= {parse_endpoint(str(tp))[0] for tp in tps}
                 for tp in tps
                 if parse_endpoint(str(tp))[0] == host
@@ -503,7 +498,7 @@ def _policy_probe_ends(problem: Any, router: str) -> dict[str, Any]:
         address = intf and dict(addresses_by_host.get(host, [])).get(intf)
         return str(ipaddress.ip_interface(address).ip) if address else None
 
-    addresses_by_host = lab_addresses(problem.runtime)
+    addresses_by_host = lab_addresses(failure.runtime)
     addresses = {host: facing_address(host) for host in behind}
     # The scenario's own destination, else a service, else any host: the
     # environment's policy may block traffic between end-user hosts.
@@ -529,12 +524,12 @@ def _policy_probe_ends(problem: Any, router: str) -> dict[str, Any]:
     return {"src": src, "dst_host": target, "dst": address}
 
 
-def session_policy_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def session_policy_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Established sessions on the router and a reachable host behind it."""
-    from nika.problems.support.router_ops import router_fault_ops
+    from nika.failures.support.router_ops import router_fault_ops
 
-    ops = router_fault_ops(problem, params.host_name)
-    ends = _policy_probe_ends(problem, params.host_name)
+    ops = router_fault_ops(failure, params.host_name)
+    ends = _policy_probe_ends(failure, params.host_name)
     if "error" in ends:
         return False, ends
     # A freshly started lab may still be resolving neighbors; read again.
@@ -542,30 +537,30 @@ def session_policy_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, 
     while True:
         peers = sorted(ops.bgp_established_peers()) if ops else []
         loss = ping_stats(
-            problem.runtime, ends["src"], ends["dst"], count=10
+            failure.runtime, ends["src"], ends["dst"], count=10
         ).loss_percent
         if (peers and loss == 0.0) or time.monotonic() >= deadline:
             break
         time.sleep(_POLL_SEC)
-    problem._audit_session_policy = {"peers": peers, "ends": ends}
+    failure._audit_session_policy = {"peers": peers, "ends": ends}
     return bool(peers) and loss == 0.0, {**ends, "peers": peers, "loss": loss}
 
 
 def session_policy_drops_routes(
-    problem: Any, params: Any
+    failure: Any, params: Any
 ) -> tuple[bool, dict[str, Any]]:
     """The sessions stay Established while the host behind the router goes dark."""
-    from nika.problems.support.router_ops import router_fault_ops
+    from nika.failures.support.router_ops import router_fault_ops
 
-    base = getattr(problem, "_audit_session_policy", None)
+    base = getattr(failure, "_audit_session_policy", None)
     if not base:
         return False, {"error": "no_healthy_session_baseline"}
-    ops = router_fault_ops(problem, params.host_name)
+    ops = router_fault_ops(failure, params.host_name)
     ends = base["ends"]
     deadline = time.monotonic() + _ROUTE_WAIT_SEC
     while True:
         loss = ping_stats(
-            problem.runtime, ends["src"], ends["dst"], count=5
+            failure.runtime, ends["src"], ends["dst"], count=5
         ).loss_percent
         peers = sorted(ops.bgp_established_peers()) if ops else []
         verified = loss == 100.0 and set(base["peers"]) <= set(peers)
@@ -573,7 +568,7 @@ def session_policy_drops_routes(
             break
         time.sleep(_POLL_SEC)
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**ends, "loss": loss, "peers_before": base["peers"], "peers": peers},
+        failure,
+        verified,
+        {**ends, "loss": loss, "peers_before": base["peers"], "peers": peers},
     )

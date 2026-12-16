@@ -20,7 +20,7 @@ provenance:
   date: '2026-10-20'
   refs:
   - red-team/postfix/report.md
-  - tests/nika/problems/test_dhcp_address_renewal.py::test_missing_subnet_removes_stale_lease_backup_and_recovers
+  - tests/nika/failures/test_dhcp_address_renewal.py::test_missing_subnet_removes_stale_lease_backup_and_recovers
   - https://github.com/sands-lab/nika/pull/330
   found_by: live_audit
 fixed_in: 06a114a6

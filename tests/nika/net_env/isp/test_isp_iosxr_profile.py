@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from nika.execution.env_start import resolve_isp_kwargs
 from nika.net_env.isp.profiles import (
     normalize_device_profile,
     validate_backend_profile,
 )
-from nika.workflows.env.start import _resolve_isp_kwargs
 
 pytestmark = pytest.mark.unit
 
@@ -29,7 +29,7 @@ def test_containerlab_iosxr_pair_rejected() -> None:
 
 @pytest.mark.parametrize("profile", ["iosxr", "routeros"])
 def test_native_isp_profiles_bind_their_igp(profile) -> None:
-    kwargs = _resolve_isp_kwargs(
+    kwargs = resolve_isp_kwargs(
         "isp_abilene",
         topo=None,
         igp=None,

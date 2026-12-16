@@ -1,0 +1,20 @@
+{
+  "typeCheckingMode": "standard",
+  "pythonVersion": "3.12",
+  "extraPaths": ["src"],
+  "stubPath": ".nika_cache/pyright-stubs",
+  "include": [
+    "src/nika",
+    "sdk/python",
+    "scripts",
+    "src/agent/*.py",
+    "src/agent/byo",
+    "src/agent/cli",
+    "src/agent/community",
+    "src/agent/llm",
+    "src/agent/runtime",
+    "src/agent/sdk",
+    "src/agent/skills",
+    "src/agent/utils"
+  ]
+}

@@ -15,7 +15,6 @@ from nika.net_env.sdn_l3_clos.fabric_manager.forwarding_rules import (
     build_forwarding_rules,
 )
 from nika.net_env.sdn_l3_clos.topology_model import (
-    SIZE_TABLE,
     VIRTUAL_ROUTER_MAC,
     build_clos_fabric_model,
     device_id,
@@ -23,17 +22,27 @@ from nika.net_env.sdn_l3_clos.topology_model import (
     dpid_for_spine,
 )
 from nika.net_env.sdn_l3_clos.verify import verify_sdn_l3_clos_lab_startup
-from nika.net_env.verify import http_ok, ping_ok
+from nika.probes.network import http_ok, ping_ok
 from nika.runtime.factory import runtime_for_session
 from tests.support.integration_base import IntegrationTestCase
-from tests.support.prerequisites import docker_available
 
 
 @pytest.mark.unit
-def test_size_table_matches_plan() -> None:
-    assert SIZE_TABLE["s"] == (2, 4, 3)
-    assert SIZE_TABLE["m"] == (4, 8, 4)
-    assert SIZE_TABLE["l"] == (8, 16, 4)
+def test_openflow_translation_distinguishes_drop_from_unsupported() -> None:
+    from nika.net_env.sdn_l3_clos.fabric_manager import openflow
+
+    ports = {"eth1": "3", "eth2": "5"}
+    assert openflow._parse_actions("output:eth1,eth2,7", ports) == [
+        {"type": "OUTPUT", "port": port} for port in ("3", "5", "7")
+    ]
+    assert openflow._parse_actions("drop", ports) == []
+    assert openflow._parse_actions("unsupported", ports) is None
+    with pytest.raises(KeyError, match="unknown OpenFlow port token"):
+        openflow._parse_match("in_port=eth9", ports)
+    arp = "arp,arp_op=1"
+    assert openflow._parse_match(arp, ports) is None
+    assert openflow._is_skippable_unsupported_flow({"match": arp})
+    assert not openflow._is_skippable_unsupported_flow({"actions": "unsupported"})
 
 
 @pytest.mark.unit
@@ -97,21 +106,7 @@ def test_apply_forwarding_prepares_each_switch_once(
 
 
 @pytest.mark.unit
-def test_model_scales_without_hardcoding() -> None:
-    for size in ("s", "m", "l"):
-        model = build_clos_fabric_model(size)
-        spines, leaves, ep = SIZE_TABLE[size]
-        assert model.spine_count == spines
-        assert model.leaf_count == leaves
-        assert len(model.endpoints) == leaves * ep
-        assert len(model.web_endpoints()) == leaves
-        assert model.ecmp_fanout == spines
-        assert model.expected_leaf_spine_link_count() == spines * leaves
-        assert len(model.expected_device_ids()) == spines + leaves
-
-
-@pytest.mark.unit
-def test_forwarding_rules_ecmp_groups() -> None:
+def test_leaf_and_spine_forwarding_rules() -> None:
     model = build_clos_fabric_model("s")
     rules = build_forwarding_rules(model)
     assert rules["ecmp_fanout"] == 2
@@ -122,27 +117,19 @@ def test_forwarding_rules_ecmp_groups() -> None:
         assert len(group["buckets"]) == 2
         assert group["device_id"] == device_id(dpid_for_leaf(1))
 
-
-@pytest.mark.unit
-def test_forwarding_rules_spine_prefixes() -> None:
-    model = build_clos_fabric_model("s")
-    rules = build_forwarding_rules(model)
     spine_flows = [f for f in rules["flows"] if f["switch"] == "spine_1"]
     assert len(spine_flows) == model.leaf_count
     assert all(f["device_id"] == device_id(dpid_for_spine(1)) for f in spine_flows)
 
-
-@pytest.mark.unit
-def test_leaf_routed_flows_only_accept_own_interface_mac() -> None:
-    """Leaf IPv4 routing matches the router's own MAC, like a real L3 switch."""
-    model = build_clos_fabric_model("s")
+    # Leaf IPv4 routing matches the router's own MAC.
     flows = [
         f
-        for f in build_forwarding_rules(model)["flows"]
+        for f in rules["flows"]
         if f["switch"] == "leaf_1" and f["priority"] in (30000, 40000)
     ]
     spine_macs = {p.mac for p in model.ports["leaf_1"] if p.role == "spine"}
     assert flows
+    ports = {p.name: str(i) for i, p in enumerate(model.ports["leaf_1"], start=1)}
     for flow in flows:
         mac = next(
             p.split("=", 1)[1] for p in flow["match"].split(",") if "dl_dst=" in p
@@ -150,8 +137,7 @@ def test_leaf_routed_flows_only_accept_own_interface_mac() -> None:
         assert mac in {VIRTUAL_ROUTER_MAC, *spine_macs} or mac.endswith(":0b")
         if flow["priority"] == 30000:
             assert mac == VIRTUAL_ROUTER_MAC
-        ports = {p.name: str(i) for i, p in enumerate(model.ports["leaf_1"], start=1)}
-        body = fabric_apply._install_onos_flow_body(flow, ports)
+        body = fabric_apply.install_onos_flow_body(flow, ports)
         assert {"type": "ETH_DST", "mac": mac} in body["selector"]["criteria"]
     local = [f for f in flows if f["priority"] == 40000]
     assert len(local) == len(model.endpoints_on_leaf(1)) * (2 + len(spine_macs))
@@ -220,9 +206,7 @@ def test_onos_batch_resilient_retries_connection_refused(
         ("POST", "/onos/v1/groups/of:0000000000001001", {"type": "SELECT"}),
         ("POST", "/onos/v1/groups/of:0000000000001002", {"type": "SELECT"}),
     ]
-    result = fabric_apply._onos_batch_resilient(
-        object(), ops, operation="group install"
-    )
+    result = fabric_apply.onos_batch_resilient(object(), ops, operation="group install")
     assert calls == [2, 2]
     assert all(item["status"] == 200 for item in __import__("json").loads(result))
 
@@ -255,7 +239,7 @@ def test_onos_batch_resilient_treats_delete_404_as_success(
 
     monkeypatch.setattr(fabric_apply, "_onos_batch", fake_batch)
     ops = [("DELETE", "/onos/v1/groups/of:1/cookie", None)]
-    result = fabric_apply._onos_batch_resilient(object(), ops, operation="fabric clear")
+    result = fabric_apply.onos_batch_resilient(object(), ops, operation="fabric clear")
     assert __import__("json").loads(result)[0]["status"] == 404
 
 
@@ -271,7 +255,7 @@ def test_onos_batch_resilient_does_not_retry_invalid_json(
 
     monkeypatch.setattr(fabric_apply, "_onos_batch", fake_batch)
     with pytest.raises(RuntimeError, match="invalid JSON"):
-        fabric_apply._onos_batch_resilient(
+        fabric_apply.onos_batch_resilient(
             object(),
             [("POST", "/onos/v1/groups/of:1", {})],
             operation="group install",
@@ -328,10 +312,11 @@ def test_prune_groups_removes_only_failed_link_buckets(
 
 
 @pytest.mark.unit
-def test_local_arp_flood_actions_translate_at_all_sizes() -> None:
+def test_device_ids_and_local_arp_translation_at_all_sizes() -> None:
     """Multi-host racks must keep local ARP flood rules installable."""
     for size in ("s", "m", "l"):
         model = build_clos_fabric_model(size)
+        assert len(model.expected_device_ids()) == model.spine_count + model.leaf_count
         arp = [
             f for f in build_forwarding_rules(model)["flows"] if f["priority"] == 42000
         ]
@@ -341,71 +326,34 @@ def test_local_arp_flood_actions_translate_at_all_sizes() -> None:
                 p.name: str(i)
                 for i, p in enumerate(model.ports[flow["switch"]], start=1)
             }
-            body = fabric_apply._install_onos_flow_body(flow, ports)
+            body = fabric_apply.install_onos_flow_body(flow, ports)
             assert body is not None, (size, flow["match"], flow["actions"])
 
 
 @pytest.mark.unit
-def test_apply_forwarding_fails_on_group_build_error(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("kind", ["group", "flow"])
+def test_apply_forwarding_fails_on_build_error(
+    monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     def fail_build(*_args):
         raise KeyError("missing port")
 
     model = build_clos_fabric_model("s")
-    monkeypatch.setattr(
-        fabric_apply,
-        "build_forwarding_rules",
-        lambda _model: {
-            "groups": [{"switch": "leaf_1", "device_id": "of:1"}],
-            "flows": [],
-        },
-    )
-    monkeypatch.setattr(fabric_apply, "_set_dpid", lambda *_args: None)
-    monkeypatch.setattr(fabric_apply, "_ofport_map", lambda *_args: {})
-    monkeypatch.setattr(fabric_apply, "_clear_rest_flows_groups", lambda *_args: None)
-    monkeypatch.setattr(
-        fabric_apply,
-        "_install_onos_group_body",
-        fail_build,
-    )
-
-    with pytest.raises(RuntimeError, match="ONOS group build failed on leaf_1"):
-        apply_forwarding(object(), model)  # type: ignore[arg-type]
-
-
-@pytest.mark.unit
-def test_apply_forwarding_fails_on_flow_build_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fail_build(*_args):
-        raise KeyError("missing port")
-
-    model = build_clos_fabric_model("s")
-    monkeypatch.setattr(
-        fabric_apply,
-        "build_forwarding_rules",
-        lambda _model: {
-            "groups": [],
-            "flows": [{"switch": "leaf_1", "device_id": "of:1"}],
-        },
-    )
+    rules = {"groups": [], "flows": []}
+    rules[f"{kind}s"].append({"switch": "leaf_1", "device_id": "of:1"})
+    monkeypatch.setattr(fabric_apply, "build_forwarding_rules", lambda _model: rules)
     monkeypatch.setattr(fabric_apply, "_set_dpid", lambda *_args: None)
     monkeypatch.setattr(fabric_apply, "_ofport_map", lambda *_args: {})
     monkeypatch.setattr(fabric_apply, "_clear_rest_flows_groups", lambda *_args: None)
     monkeypatch.setattr(fabric_apply, "onos_group_snapshot", lambda *_args: {})
-    monkeypatch.setattr(
-        fabric_apply,
-        "_install_onos_flow_body",
-        fail_build,
-    )
+    monkeypatch.setattr(fabric_apply, f"_install_onos_{kind}_body", fail_build)
 
-    with pytest.raises(RuntimeError, match="ONOS flow build failed on leaf_1"):
+    with pytest.raises(RuntimeError, match=f"ONOS {kind} build failed on leaf_1"):
         apply_forwarding(object(), model)  # type: ignore[arg-type]
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class SDNL3ClosTopologyChangeTest(IntegrationTestCase):
     """SDN Clos dataplane recovery and startup validation regressions."""
 

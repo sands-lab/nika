@@ -38,14 +38,14 @@ def remote_health(
 ) -> None:
     """Probe a remote daemon ``/health`` endpoint."""
     from nika.remote.client import RemoteClient, RemoteError
-    from nika.remote.config import RemoteConfig, load_remote_config, remote_token
+    from nika.remote.config import RemoteConfig, remote_token
 
     if url:
         client = RemoteClient(
             RemoteConfig(enabled=True, url=url, artifact_root="", token=remote_token())
         )
     else:
-        client = RemoteClient(load_remote_config())
+        client = RemoteClient()
     try:
         resp = client.health()
     except RemoteError as exc:

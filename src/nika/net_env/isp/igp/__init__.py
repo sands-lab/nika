@@ -14,11 +14,13 @@ from nika.net_env.isp.igp.errors import (
     IspConfigError,
     IspError,
 )
-from nika.net_env.isp.igp.plan import (
+from nika.net_env.isp.igp.models import (
+    IspPlan,
     PlannedInterface,
     PlannedLink,
     PlannedNode,
-    IspPlan,
+)
+from nika.net_env.isp.igp.plan import (
     active_igp_links,
     compile_isp_plan,
     igp_components,

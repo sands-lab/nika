@@ -8,7 +8,7 @@ import docker
 import pytest
 
 from nika.net_env.utils.kathara.docker_files.docker_images import (
-    build_nika_image,
+    ensure_nika_docker_images,
     host_machine_arch,
     image_architecture,
     image_exists,
@@ -17,18 +17,12 @@ from nika.net_env.utils.kathara.docker_files.docker_images import (
 )
 from nika.service.shell import curl_web_test_command
 from tests.ci.constants import CI_NIKA_IMAGES
-from tests.support.prerequisites import docker_available
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.ci_smoke,
-    pytest.mark.skipif(not docker_available(), reason="Docker not available"),
+    pytest.mark.usefixtures("docker_daemon"),
 ]
-
-# Images whose Dockerfiles FROM another locally built nika/* tag.
-_NIKA_IMAGE_DEPS: dict[str, tuple[str, ...]] = {
-    nika_image("fabric-controller"): (nika_image("base"),),
-}
 
 
 def _selected_images() -> list[str]:
@@ -44,19 +38,12 @@ def _selected_images() -> list[str]:
     return list(CI_NIKA_IMAGES)
 
 
-def _ensure_image(image: str) -> None:
-    for dep in _NIKA_IMAGE_DEPS.get(image, ()):
-        if not image_exists(dep):
-            build_nika_image(dep)
-    build_nika_image(image)
-
-
 @pytest.mark.parametrize(
     "image", _selected_images(), ids=lambda i: i.replace("/", "_").replace(":", "_")
 )
 def test_nika_image_build_and_arch(image: str) -> None:
     """Build (or rebuild) one nika image and assert host-arch + creatable."""
-    _ensure_image(image)
+    ensure_nika_docker_images([image], force_rebuild=True)
     assert image_exists(image), f"{image} missing after build"
 
     expected = host_machine_arch()
@@ -111,7 +98,7 @@ assert "http_code:200" in result.stdout, result.stdout
 
 
 def _probe_frr_dscp(image: str) -> None:
-    from nika.problems.forwarding_encapsulation_policy.vrf_dscp import (
+    from nika.failures.forwarding_encapsulation_policy.vrf_dscp import (
         _NFT_CHAIN,
         _NFT_TABLE,
     )

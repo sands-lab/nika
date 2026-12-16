@@ -60,7 +60,7 @@ def test_boot_state_follows_start_script_and_service_status(
 def test_ensure_sonic_image_reuses_tag_before_or_after_lock(
     monkeypatch, tmp_path, present
 ) -> None:
-    monkeypatch.setattr("nika.config.CACHE_DIR", tmp_path)
+    monkeypatch.setattr("nika.config.cache_dir", lambda: tmp_path)
     exists = Mock(side_effect=present)
     run = Mock()
     monkeypatch.setattr(common, "image_exists", exists)
@@ -78,7 +78,7 @@ def test_ensure_sonic_image_reuses_tag_before_or_after_lock(
 def test_ensure_sonic_image_pulls_amd64_digest_and_tags_locally(
     monkeypatch, tmp_path
 ) -> None:
-    monkeypatch.setattr("nika.config.CACHE_DIR", tmp_path)
+    monkeypatch.setattr("nika.config.cache_dir", lambda: tmp_path)
     monkeypatch.setattr(common, "image_exists", lambda image: False)
     run = Mock()
     monkeypatch.setattr(common.subprocess, "run", run)
@@ -94,7 +94,7 @@ def test_ensure_sonic_image_pulls_amd64_digest_and_tags_locally(
 def test_ensure_sonic_image_does_not_tag_after_failed_pull(
     monkeypatch, tmp_path
 ) -> None:
-    monkeypatch.setattr("nika.config.CACHE_DIR", tmp_path)
+    monkeypatch.setattr("nika.config.cache_dir", lambda: tmp_path)
     monkeypatch.setattr(common, "image_exists", lambda image: False)
     pull = ["docker", "pull", "--platform", "linux/amd64", SOURCE_IMAGE]
     run = Mock(side_effect=subprocess.CalledProcessError(1, pull))

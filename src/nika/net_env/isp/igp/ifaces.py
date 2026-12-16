@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from nika.service.containerlab.srl_api import srl_e1_name as srl_e1_name
+
 _ETH_RE = re.compile(r"^eth(\d+)$")
 
 
@@ -13,11 +15,6 @@ def eth_index(iface_name: str) -> int:
     if not match:
         raise ValueError(f"Expected ethN interface name, got {iface_name!r}.")
     return int(match.group(1))
-
-
-def srl_e1_name(iface_name: str) -> str:
-    """Map plan ``ethN`` → Containerlab endpoint ``e1-{N+1}``."""
-    return f"e1-{eth_index(iface_name) + 1}"
 
 
 def plan_iface_name(endpoint: str) -> str:

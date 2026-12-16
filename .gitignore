@@ -14,6 +14,8 @@ tmp/
 # NIKA Remote's generated daemon token.
 /remote_token
 /.venv
+/build/
+/dist/
 **/*egg-info/**
 /runtime/
 /.vscode/

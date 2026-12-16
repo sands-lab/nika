@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from nika.net_env.isp.bgp.policy import BUSINESS_PREFIXES
-
 from nika.net_env.isp.bgp.plan import BgpNodePlan, BgpPlan
+from nika.net_env.isp.bgp.policy import BUSINESS_PREFIXES
 from nika.net_env.utils.kathara.frr_origin import BGP_ORIGIN_IFACE
 
 # Prefix-list of routes a router must not export to eBGP peers (RPKI profile).
@@ -15,11 +14,83 @@ CUSTOMER_PREFIX_LIST = "CUSTOMERS"
 
 def render_bgp_frr_fragment(node: BgpNodePlan, plan: BgpPlan) -> str:
     """Return BGP + route-map stanzas for one router (appended after IGP)."""
-    if plan.mode == "ibgp_rr":
-        return _render_ibgp(node, plan)
-    if plan.mode == "ebgp":
-        return _render_ebgp(node, plan)
-    return ""
+    if plan.mode not in {"ibgp_rr", "ebgp"}:
+        return ""
+    external = plan.mode == "ebgp"
+    title = "eBGP" if external else "iBGP RR"
+    if external:
+        if plan.inventory.get("rpki"):
+            title += " + RPKI"
+        elif plan.inventory.get("rtbh"):
+            title += " + RTBH"
+    lines = ["!", f"! ISP BGP ({title})", "!"]
+    if node.originated:
+        lines.append(f"interface {BGP_ORIGIN_IFACE}")
+        for prefix in node.ordered_origins:
+            prefixlen = prefix.prefix.rsplit("/", 1)[1]
+            lines.append(f" ip address {prefix.ping_address}/{prefixlen}")
+        lines.append("!")
+    inbound, outbound = {}, {}
+    prefixes = [origin.prefix for origin in node.originated]
+    if external:
+        inbound, outbound = _ebgp_policy(lines, node, plan)
+        if (site := plan.customer_site) and node.device_name == site.provider:
+            prefixes.append(site.prefix)
+    else:
+        lines.extend(
+            _common_prefix_lists(
+                extra_business=tuple(p.prefix for p in plan.originated)
+            )
+        )
+        lines.extend(_route_maps(rov_reject_invalid=False, export_deny_prefixes=()))
+
+    lines.extend(
+        [
+            f"router bgp {node.asn}",
+            f" bgp router-id {node.router_id}",
+            " no bgp default ipv4-unicast",
+            " no bgp network import-check",
+            # Explicit policies required (do not disable ebgp-requires-policy).
+        ]
+    )
+    if not external and node.cluster_id:
+        lines.append(f" bgp cluster-id {node.cluster_id}")
+    if (
+        external
+        and node.rtbh_import_policy
+        and str(plan.inventory.get("discard_next_hop") or "")
+    ):
+        lines.append(RTBH_NEXT_HOP_RESOLUTION)
+    for sess in node.ordered_sessions:
+        lines.append(f" neighbor {sess.remote_ip} remote-as {sess.remote_asn}")
+        if sess.update_source:
+            lines.append(
+                f" neighbor {sess.remote_ip} update-source {sess.update_source}"
+            )
+    lines.append(" !")
+    lines.append(" address-family ipv4 unicast")
+    for prefix in sorted(prefixes):
+        lines.append(f"  network {prefix}")
+    for sess in sorted(node.sessions, key=lambda s: s.remote_ip):
+        peer = sess.remote_ip
+        lines.append(f"  neighbor {peer} activate")
+        if external:
+            lines.append(f"  neighbor {peer} next-hop-self")
+        if sess.route_reflector_client and (
+            not external or sess.session_type != "ebgp"
+        ):
+            lines.append(f"  neighbor {peer} route-reflector-client")
+        # Within an eBGP AS, flood routes to internal peers without an export filter.
+        internal = external and sess.session_type != "ebgp"
+        in_map = "BGP-IN" if internal else inbound.get(peer, "BGP-IN")
+        lines.append(f"  neighbor {peer} route-map {in_map} in")
+        if not internal:
+            lines.append(
+                f"  neighbor {peer} route-map {outbound.get(peer, 'BGP-OUT')} out"
+            )
+    lines.append(" exit-address-family")
+    lines.append("!")
+    return "\n".join(lines) + "\n"
 
 
 def merge_frr_conf(igp_conf: str, bgp_fragment: str) -> str:
@@ -54,7 +125,7 @@ def _common_prefix_lists(*, extra_business: tuple[str, ...] = ()) -> list[str]:
     return lines
 
 
-def _leak_prefix_list(prefixes: tuple[str, ...]) -> list[str]:
+def leak_prefix_list(prefixes: tuple[str, ...]) -> list[str]:
     if not prefixes:
         return []
     lines: list[str] = []
@@ -97,7 +168,7 @@ def _route_maps(
     )
     if rtbh_import_policy and blackhole_community and discard_next_hop:
         lines.extend(
-            _rtbh_import_route_map(
+            rtbh_import_route_map(
                 "BGP-IN",
                 prefix_list="BUSINESS",
                 blackhole_community=blackhole_community,
@@ -105,7 +176,7 @@ def _route_maps(
             )
         )
     if rov_reject_invalid:
-        lines.extend(_rpki_reject_route_map("BGP-IN"))
+        lines.extend(rpki_reject_route_map("BGP-IN"))
     lines.extend(
         [
             "route-map BGP-IN permit 10",
@@ -155,7 +226,7 @@ def _customer_lines(node: BgpNodePlan, plan: BgpPlan) -> list[str]:
     return lines
 
 
-def _leaker_outbound_route_maps(
+def leaker_outbound_route_maps(
     outbound_maps: tuple[tuple[str, str], ...],
     *,
     prefix_list: str = "BUSINESS",
@@ -177,11 +248,11 @@ def _leaker_outbound_route_maps(
     return lines
 
 
-def _rpki_reject_route_map(name: str, sequence: int = 5) -> list[str]:
+def rpki_reject_route_map(name: str, sequence: int = 5) -> list[str]:
     return [f"route-map {name} deny {sequence}", " match rpki invalid", "!"]
 
 
-def _rtbh_import_route_map(
+def rtbh_import_route_map(
     name: str,
     *,
     prefix_list: str,
@@ -207,13 +278,13 @@ def _rtbh_import_route_map(
 RTBH_NEXT_HOP_RESOLUTION = " bgp disable-ebgp-connected-route-check"
 
 
-def _rtbh_discard_static(discard_next_hop: str | None) -> list[str]:
+def rtbh_discard_static(discard_next_hop: str | None) -> list[str]:
     if not discard_next_hop:
         return []
     return [f"ip route {discard_next_hop}/32 Null0", "!"]
 
 
-def _rpki_stanza(cache: tuple[str, int] | None) -> list[str]:
+def rpki_stanza(cache: tuple[str, int] | None) -> list[str]:
     if cache is None:
         return []
     ip, port = cache
@@ -226,77 +297,19 @@ def _rpki_stanza(cache: tuple[str, int] | None) -> list[str]:
     ]
 
 
-def _render_ibgp(node: BgpNodePlan, plan: BgpPlan) -> str:
-    lines = ["!", "! ISP BGP (iBGP RR)", "!"]
-    if node.originated:
-        lines.append(f"interface {BGP_ORIGIN_IFACE}")
-        for prefix in sorted(node.originated, key=lambda item: item.prefix):
-            prefixlen = prefix.prefix.rsplit("/", 1)[1]
-            lines.append(f" ip address {prefix.ping_address}/{prefixlen}")
-        lines.append("!")
-    lines.extend(
-        _common_prefix_lists(
-            extra_business=tuple(origin.prefix for origin in plan.originated)
-        )
-    )
-    lines.extend(_route_maps(rov_reject_invalid=False, export_deny_prefixes=()))
-    lines.extend(
-        [
-            f"router bgp {node.asn}",
-            f" bgp router-id {node.router_id}",
-            " no bgp default ipv4-unicast",
-            " no bgp network import-check",
-        ]
-    )
-    if node.cluster_id:
-        lines.append(f" bgp cluster-id {node.cluster_id}")
-    for sess in sorted(node.sessions, key=lambda s: (s.remote_ip, s.remote_device)):
-        lines.append(f" neighbor {sess.remote_ip} remote-as {sess.remote_asn}")
-        if sess.update_source:
-            lines.append(
-                f" neighbor {sess.remote_ip} update-source {sess.update_source}"
-            )
-    lines.append(" !")
-    lines.append(" address-family ipv4 unicast")
-    for pref in sorted(node.originated, key=lambda p: p.prefix):
-        lines.append(f"  network {pref.prefix}")
-    for sess in sorted(node.sessions, key=lambda s: s.remote_ip):
-        lines.append(f"  neighbor {sess.remote_ip} activate")
-        if sess.route_reflector_client:
-            lines.append(f"  neighbor {sess.remote_ip} route-reflector-client")
-        lines.append(f"  neighbor {sess.remote_ip} route-map BGP-IN in")
-        lines.append(f"  neighbor {sess.remote_ip} route-map BGP-OUT out")
-    lines.append(" exit-address-family")
-    lines.append("!")
-    return "\n".join(lines) + "\n"
-
-
-def _render_ebgp(node: BgpNodePlan, plan: BgpPlan) -> str:
-    rpki_profile = bool(plan.inventory.get("rpki"))
-    rtbh_profile = bool(plan.inventory.get("rtbh"))
-    if rpki_profile:
-        title = "eBGP + RPKI"
-    elif rtbh_profile:
-        title = "eBGP + RTBH"
-    else:
-        title = "eBGP"
-    lines = ["!", f"! ISP BGP ({title})", "!"]
-    if node.originated:
-        lines.append(f"interface {BGP_ORIGIN_IFACE}")
-        for prefix in sorted(node.originated, key=lambda item: item.prefix):
-            prefixlen = prefix.prefix.rsplit("/", 1)[1]
-            lines.append(f" ip address {prefix.ping_address}/{prefixlen}")
-        lines.append("!")
-    lines.extend(_rpki_stanza(node.rpki_cache))
+def _ebgp_policy(
+    lines: list[str], node: BgpNodePlan, plan: BgpPlan
+) -> tuple[dict[str, str], dict[str, str]]:
+    lines.extend(rpki_stanza(node.rpki_cache))
     extra = tuple(plan.inventory.get("leak_prefixes") or ()) + tuple(
         origin.prefix for origin in plan.originated
     )
     lines.extend(_common_prefix_lists(extra_business=extra))
-    lines.extend(_leak_prefix_list(node.export_deny_prefixes))
+    lines.extend(leak_prefix_list(node.export_deny_prefixes))
     discard_nh = str(plan.inventory.get("discard_next_hop") or "") or None
     community = str(plan.inventory.get("blackhole_community") or "") or None
-    lines.extend(_rtbh_discard_static(discard_nh if node.rtbh_import_policy else None))
-    lines.extend(_leaker_outbound_route_maps(node.ebgp_outbound_route_maps))
+    lines.extend(rtbh_discard_static(discard_nh if node.rtbh_import_policy else None))
+    lines.extend(leaker_outbound_route_maps(node.ebgp_outbound_route_maps))
     lines.extend(_customer_lines(node, plan))
     lines.extend(
         _route_maps(
@@ -310,15 +323,12 @@ def _render_ebgp(node: BgpNodePlan, plan: BgpPlan) -> str:
     )
     outbound_by_neighbor = dict(node.ebgp_outbound_route_maps)
     site = plan.customer_site
-    customer_originated: list[str] = []
     if site is not None and node.device_name == site.provider:
         outbound_by_neighbor[site.partner_ip] = customer_export_route_map(
             site.partner_asn
         )
-        customer_originated.append(site.prefix)
     inbound_by_neighbor = {}
-    for index, (neighbor, terms) in enumerate(node.import_policies):
-        name = f"NC-IN-{index}"
+    for neighbor, name, terms in node.named_imports():
         inbound_by_neighbor[neighbor] = name
         for seq, term in enumerate(terms, 1):
             plist = f"{name}-P{seq}"
@@ -336,42 +346,4 @@ def _render_ebgp(node: BgpNodePlan, plan: BgpPlan) -> str:
             lines.append("!")
         # Preserve the original policy for all prefixes outside the sketch.
         lines.extend([f"route-map {name} permit 65535", " call BGP-IN", "!"])
-    lines.extend(
-        [
-            f"router bgp {node.asn}",
-            f" bgp router-id {node.router_id}",
-            " no bgp default ipv4-unicast",
-            " no bgp network import-check",
-            # Explicit policies required (do not disable ebgp-requires-policy).
-        ]
-    )
-    if node.rtbh_import_policy and discard_nh:
-        lines.append(RTBH_NEXT_HOP_RESOLUTION)
-    for sess in sorted(node.sessions, key=lambda s: (s.remote_ip, s.remote_device)):
-        lines.append(f" neighbor {sess.remote_ip} remote-as {sess.remote_asn}")
-        if sess.update_source:
-            lines.append(
-                f" neighbor {sess.remote_ip} update-source {sess.update_source}"
-            )
-    lines.append(" !")
-    lines.append(" address-family ipv4 unicast")
-    for prefix in sorted([p.prefix for p in node.originated] + customer_originated):
-        lines.append(f"  network {prefix}")
-    for sess in sorted(node.sessions, key=lambda s: s.remote_ip):
-        lines.append(f"  neighbor {sess.remote_ip} activate")
-        if sess.session_type == "ebgp":
-            lines.append(f"  neighbor {sess.remote_ip} next-hop-self")
-            in_map = inbound_by_neighbor.get(sess.remote_ip, "BGP-IN")
-            out_map = outbound_by_neighbor.get(sess.remote_ip, "BGP-OUT")
-            lines.append(f"  neighbor {sess.remote_ip} route-map {in_map} in")
-            lines.append(f"  neighbor {sess.remote_ip} route-map {out_map} out")
-        else:
-            # Intra-AS iBGP: flood without the export deny so borders can
-            # re-advertise once eBGP BGP-OUT permits the leak prefixes.
-            lines.append(f"  neighbor {sess.remote_ip} next-hop-self")
-            if sess.route_reflector_client:
-                lines.append(f"  neighbor {sess.remote_ip} route-reflector-client")
-            lines.append(f"  neighbor {sess.remote_ip} route-map BGP-IN in")
-    lines.append(" exit-address-family")
-    lines.append("!")
-    return "\n".join(lines) + "\n"
+    return inbound_by_neighbor, outbound_by_neighbor

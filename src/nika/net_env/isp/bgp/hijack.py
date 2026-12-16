@@ -11,12 +11,13 @@ prefix's service.
 
 from __future__ import annotations
 
-import heapq
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from ipaddress import IPv4Address
 from typing import TYPE_CHECKING
+
+from nika.net_env.isp.igp.plan import shortest_distances
 
 if TYPE_CHECKING:
     from nika.net_env.isp.bgp.plan import BgpPlan
@@ -34,25 +35,6 @@ class HijackTarget:
     observer: str
     observer_host: str
     probe_ip: str
-
-
-def _igp_costs(plan: "IspPlan", members: set[str], src: str) -> dict[str, int]:
-    edges: dict[str, list[tuple[str, int]]] = defaultdict(list)
-    for node in plan.nodes:
-        for iface in node.interfaces:
-            if not iface.passive and iface.peer_device in members:
-                edges[node.device_name].append((iface.peer_device, iface.metric))
-    dist = {src: 0}
-    queue = [(0, src)]
-    while queue:
-        cost, node = heapq.heappop(queue)
-        if cost > dist[node]:
-            continue
-        for peer, metric in edges[node]:
-            if cost + metric < dist.get(peer, cost + metric + 1):
-                dist[peer] = cost + metric
-                heapq.heappush(queue, (cost + metric, peer))
-    return dist
 
 
 def best_origin(
@@ -81,8 +63,8 @@ def best_origin(
 
 
 def hijack_targets(
-    plan: "IspPlan",
-    bgp_plan: "BgpPlan",
+    plan: IspPlan,
+    bgp_plan: BgpPlan,
     stub_of: Mapping[str, str],
     session_clients: Mapping[str, set[str]],
 ) -> list[HijackTarget]:
@@ -97,13 +79,27 @@ def hijack_targets(
     for node in bgp_plan.nodes:
         if "rr" in node.roles:
             reflectors_of[node.asn].append(node.device_name)
+    # IGP costs depend only on the AS, not on the business prefix.
+    costs: dict[int, dict[str, dict[str, int]]] = {}
     targets: list[HijackTarget] = []
     for pref in sorted(bgp_plan.originated, key=lambda p: (p.prefix, p.device)):
         clients = session_clients.get(pref.prefix) or set()
         asn = asn_of[pref.device]
-        members = {d for d, a in asn_of.items() if a == asn}
-        cost = {r: _igp_costs(plan, members, r) for r in members}
-        for hijacker in sorted(members & set(stub_of)):
+        if not clients:
+            continue
+        if asn not in costs:
+            members = {name for name, owner in asn_of.items() if owner == asn}
+            edges = {member: [] for member in members}
+            for node in plan.nodes:
+                if node.device_name in members:
+                    edges[node.device_name] = [
+                        (iface.peer_device, iface.metric)
+                        for iface in node.interfaces
+                        if not iface.passive and iface.peer_device in members
+                    ]
+            costs[asn] = {r: shortest_distances(edges, r) for r in members}
+        cost = costs[asn]
+        for hijacker in sorted(cost.keys() & stub_of.keys()):
             if hijacker == pref.device:
                 continue
             origins = [pref.device, hijacker]
@@ -128,10 +124,10 @@ def hijack_targets(
 
 
 def lab_hijack_targets(
-    plan: "IspPlan",
-    bgp_plan: "BgpPlan | None",
-    traffic: "IspTrafficAttachment",
-    workload: "BusinessWorkload | None",
+    plan: IspPlan,
+    bgp_plan: BgpPlan | None,
+    traffic: IspTrafficAttachment,
+    workload: BusinessWorkload | None,
 ) -> list[HijackTarget]:
     """Hijack targets of a deployed ISP lab.
 

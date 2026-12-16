@@ -5,7 +5,6 @@ from __future__ import annotations
 import uuid
 from typing import Protocol
 
-
 SHELL_PROBE_CMD = (
     "/bin/sh -c 'if [ -x /bin/bash ]; then echo /bin/bash; "
     "elif [ -x /bin/sh ]; then echo /bin/sh; else echo /bin/sh; fi'"

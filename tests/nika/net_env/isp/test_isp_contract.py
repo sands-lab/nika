@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
-from tests.support.net_env import stub_verify_collection  # noqa: F401
 
 from nika.net_env.isp.bgp import compile_bgp_plan
 from nika.net_env.isp.contract import build_isp_validation_contract
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
 from nika.net_env.isp.igp.ifaces import srl_e1_name, srl_ethernet_name
-from nika.net_env.isp.kathara.verify import verify_isp_contract, verify_isp_lab
+from nika.net_env.isp.kathara.intents import verify_isp_contract
+from nika.net_env.isp.kathara.verify import _rpki_rtr_ok, verify_isp_lab
 from nika.net_env.isp.traffic.models import TrafficInterval, TrafficMatrixSeries
 from nika.net_env.isp.traffic.stubs import attach_traffic_stubs
 from nika.net_env.net_env_pool import (
@@ -17,25 +17,19 @@ from nika.net_env.net_env_pool import (
     resolve_scenario_backend,
     scenario_supported_backends,
 )
-from nika.topology.models import NetworkTopology, TopoLink, TopoNode
+from tests.support.net_env import stub_verify_collection  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("stub_verify_collection")
 
 
-def _plan():
-    topology = NetworkTopology(
+@pytest.fixture
+def intent_plan(synthetic_isp_plan):
+    return synthetic_isp_plan(
+        nodes=("D", "C", "B", "A"),
+        links=(("A", "B"), ("B", "D"), ("B", "C")),
         name="intent-test",
-        source_format="sndlib-xml",
-        meta={},
-        nodes=tuple(TopoNode(id=name) for name in ("D", "C", "B", "A")),
-        links=(
-            TopoLink(id="L1", source="A", target="B"),
-            TopoLink(id="L2", source="B", target="D"),
-            TopoLink(id="L3", source="B", target="C"),
-        ),
-        demands=(),
+        igp="ospf",
     )
-    return compile_isp_plan(IspConfig(topology="polska", igp="ospf"), topology=topology)
 
 
 def _traffic(plan):
@@ -50,8 +44,8 @@ def _traffic(plan):
 
 
 @pytest.mark.contract
-def test_ospf_contract_covers_v1_properties_and_is_deterministic() -> None:
-    original = _plan()
+def test_ospf_contract_covers_v1_properties_and_is_deterministic(intent_plan) -> None:
+    original = intent_plan
     traffic = _traffic(original)
     first = build_isp_validation_contract(traffic.plan, traffic=traffic)
     second = build_isp_validation_contract(traffic.plan, traffic=traffic)
@@ -81,8 +75,10 @@ def test_ospf_contract_covers_v1_properties_and_is_deterministic() -> None:
 
 
 @pytest.mark.contract
-def test_bgp_contract_uses_bgp_plan_sessions_and_prefix_expectations() -> None:
-    original = _plan()
+def test_bgp_contract_uses_bgp_plan_sessions_and_prefix_expectations(
+    intent_plan,
+) -> None:
+    original = intent_plan
     traffic = _traffic(original)
     bgp = compile_bgp_plan(traffic.plan, "ibgp_rr")
     assert bgp is not None
@@ -114,10 +110,10 @@ class _ContractRuntime:
 
 @pytest.mark.contract
 @pytest.mark.parametrize("level", ["required", "optional"])
-def test_unsupported_entity_retains_other_intent_evidence(level) -> None:
+def test_unsupported_entity_retains_other_intent_evidence(intent_plan, level) -> None:
     from nika.net_env.isp.verify_support import intent_command
 
-    traffic = _traffic(_plan())
+    traffic = _traffic(intent_plan)
     contract = build_isp_validation_contract(traffic.plan, traffic=traffic)
     valid = next(
         intent for intent in contract.intents if intent.property == "reachability"
@@ -129,7 +125,14 @@ def test_unsupported_entity_retains_other_intent_evidence(level) -> None:
             "destination": valid.destination.model_copy(update={"address": None}),
         }
     )
-    contract = contract.model_copy(update={"intents": (invalid, valid)})
+    missing_node = valid.model_copy(
+        update={
+            "id": "reach.missing-node",
+            "level": level,
+            "source": valid.source.model_copy(update={"kind": "service", "node": ""}),
+        }
+    )
+    contract = contract.model_copy(update={"intents": (invalid, missing_node, valid)})
     request = intent_command(valid)
     runtime = _ContractRuntime(
         {
@@ -141,14 +144,15 @@ def test_unsupported_entity_retains_other_intent_evidence(level) -> None:
     )
     report = verify_isp_contract(runtime, contract=contract, plan=traffic.plan)
     results = {result.intent: result for result in report.results}
-    assert results[invalid.id].status == "error"
+    assert results[invalid.id].status == results[missing_node.id].status == "error"
+    assert "cannot be used as a runtime source" in results[missing_node.id].reason
     assert results[valid.id].status == "passed"
     assert (report.status == "passed") is (level == "optional")
 
 
 @pytest.mark.contract
-def test_runtime_verifier_reports_per_intent_evidence() -> None:
-    original = _plan()
+def test_runtime_verifier_reports_per_intent_evidence(intent_plan) -> None:
+    original = intent_plan
     traffic = _traffic(original)
     contract = build_isp_validation_contract(traffic.plan, traffic=traffic)
     outputs: dict[tuple[str, str], str] = {}
@@ -258,16 +262,8 @@ class _FakeRuntime:
 
 
 @pytest.mark.unit
-def test_verify_success_isis() -> None:
-    topo = NetworkTopology(
-        name="tiny",
-        source_format="sndlib-xml",
-        meta={},
-        nodes=(TopoNode(id="A"), TopoNode(id="B")),
-        links=(TopoLink(id="L1", source="A", target="B"),),
-        demands=(),
-    )
-    plan = compile_isp_plan(IspConfig(topology="polska", igp="isis"), topology=topo)
+def test_verify_success_isis(synthetic_isp_plan) -> None:
+    plan = synthetic_isp_plan(igp="isis")
     devices = {n.device_name for n in plan.nodes}
     healthy: dict[tuple[str, str], str] = {}
     for node in plan.nodes:
@@ -337,3 +333,21 @@ def test_verify_success_isis() -> None:
     )
     assert not result["verified"]
     assert result["checks"]["igp_adjacencies"] is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("output", "connected"),
+    [
+        ("rpki tcp cache 192.0.2.9 3323 pref 1 (connected)", True),
+        # The configured cache is listed even while it is unreachable.
+        ("rpki tcp cache 192.0.2.9 3323 pref 1", False),
+        ("No connection to RPKI cache server.", False),
+    ],
+)
+def test_rpki_health_needs_an_established_cache_session(output, connected) -> None:
+    runtime = SimpleNamespace(exec=lambda *_args, **_kwargs: output)
+    plan = SimpleNamespace(
+        inventory={"rov_observer": "r1", "rpki_rtr": {"address": "192.0.2.9"}}
+    )
+    assert _rpki_rtr_ok(runtime, plan) is connected

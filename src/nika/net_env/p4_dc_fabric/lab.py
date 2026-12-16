@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import textwrap
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
-from Kathara.manager.Kathara import Kathara, Machine
 from Kathara.model.Lab import Lab
+from Kathara.model.Machine import Machine
 
+from nika.net_env.base import LinkTargets, NetworkEnvBase, ProbePath
 from nika.net_env.clos.requirements import communication_contract
-from nika.net_env.base import NetworkEnvBase, ProbePath
+from nika.net_env.clos.targets import ClosTargets
 from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER, MANAGER_DIR
 from nika.net_env.p4_dc_fabric.topology_model import (
-    ENDPOINT_PORT_RATE,
-    ENDPOINT_PORT_BURST,
-    ENDPOINT_QUEUE_LIMIT,
     BASE_IMAGE,
+    ENDPOINT_PORT_BURST,
+    ENDPOINT_PORT_RATE,
+    ENDPOINT_QUEUE_LIMIT,
     FABRIC_CONTROLLER_IMAGE,
     FABRIC_MGR_OOB_IP,
     NGINX_IMAGE,
@@ -27,7 +28,6 @@ from nika.net_env.p4_dc_fabric.topology_model import (
     build_clos_fabric_model,
     gateway_ip,
 )
-from nika.runtime.spec import NodeRole
 from nika.net_env.utils.rack_workload import (
     FANOUT_PORT,
     bulk_downloads,
@@ -35,9 +35,11 @@ from nika.net_env.utils.rack_workload import (
     fanout_processes,
     web_content_commands,
 )
+from nika.runtime.spec import NodeRole
 from nika.traffic.workload import FAN_IN_BURSTS, BusinessWorkload, WorkloadExercise
 
 _MANAGER = Path(__file__).resolve().parents[1] / "utils" / "kathara" / "p4rt_manager.py"
+_CLIENT = Path(__file__).resolve().parents[1] / "utils" / "kathara" / "p4rt_client.py"
 # BMv2 paths carry about 5 Mbit/s of TCP, so a 2 MB object takes a few seconds.
 LARGE_OBJECT_MB = 2
 # Search front end and its shards. Each shard answers a query with a block of
@@ -72,7 +74,7 @@ class HostMeta:
         self.ip_address: str | None = None
 
 
-def _switch_startup(
+def switch_startup(
     ports: list,
     device_id: int,
     oob_eth: int,
@@ -109,10 +111,11 @@ def _switch_startup(
     return cmds
 
 
-class P4DcFabric(NetworkEnvBase):
+class P4DcFabric(ClosTargets[ClosFabricModel], NetworkEnvBase):
     build_model = staticmethod(build_clos_fabric_model)
     L2_CAPABILITIES = frozenset()
-    LAB_NAME = "p4_dc_fabric"
+    LAB_NAME: ClassVar[str] = "p4_dc_fabric"
+    LINK_TARGETS = LinkTargets(capacity_rate="10kbit", detach_at_host=True)
     TOPO_LEVEL = "medium"
     VERIFY_MAX_WAIT_SEC = 420
 
@@ -120,7 +123,6 @@ class P4DcFabric(NetworkEnvBase):
         super().__init__(**kwargs)
         self.lab = Lab(self.LAB_NAME)
         self.name = self.LAB_NAME
-        self.instance = Kathara.get_instance()
         self.topo_size: TopoSize = topo_size
         self.model: ClosFabricModel = self.build_model(topo_size)
         self.web_urls = list(self.model.web_urls)
@@ -255,10 +257,11 @@ class P4DcFabric(NetworkEnvBase):
             info = self.model.switch_info[meta.name]
             ports = self.model.ports[meta.name]
             oob_eth = len(ports)
-            cmds = _switch_startup(ports, info.device_id, oob_eth, info.oob_ip)
+            cmds = switch_startup(ports, info.device_id, oob_eth, info.oob_ip)
             self.lab.create_file_from_list(cmds, f"{meta.machine.name}.startup")
 
         fabric_mgr.create_file_from_path(str(_MANAGER), "p4rt_manager.py")
+        fabric_mgr.create_file_from_path(str(_CLIENT), "p4rt_client.py")
         self.lab.create_file_from_list(
             [
                 f"ip addr add {FABRIC_MGR_OOB_IP}/16 dev eth0",
@@ -266,6 +269,8 @@ class P4DcFabric(NetworkEnvBase):
                 f"mkdir -p /tmp/p4_fabric {MANAGER_DIR}",
                 f"cp p4rt_manager.py {MANAGER} 2>/dev/null || "
                 f"cp /p4rt_manager.py {MANAGER} || true",
+                f"cp p4rt_client.py {MANAGER_DIR}/p4rt_client.py 2>/dev/null || "
+                f"cp /p4rt_client.py {MANAGER_DIR}/p4rt_client.py || true",
                 f"chmod +x {MANAGER} || true",
             ],
             "fabric_mgr.startup",
@@ -282,7 +287,7 @@ class P4DcFabric(NetworkEnvBase):
         super().deploy()
         from nika.net_env.p4_dc_fabric.fabric_manager import reconcile_fabric
 
-        reconcile_fabric(self._build_runtime(), self.model)
+        reconcile_fabric(self.get_runtime(), self.model)
 
     def _frontend(self):
         return next(w for w in self.model.web_endpoints() if w.leaf_id == QUERY_LEAF)
@@ -315,6 +320,12 @@ class P4DcFabric(NetworkEnvBase):
             ),
         )
 
+    def p4_client_ingresses(self):
+        return [
+            {"host_name": f"leaf_{client.leaf_id}", "observer_device": client.name}
+            for client in self.model.client_endpoints()
+        ]
+
     def target_roles(self) -> dict[str, list[str]]:
         roles = super().target_roles()
         clients = [h for h in roles["hosts"] if "client" in h] or roles["hosts"]
@@ -331,7 +342,7 @@ class P4DcFabric(NetworkEnvBase):
     def default_probe_path(cls, *, topo_size: str = "s", **deploy_kwargs) -> ProbePath:
         # Unknown sizes fall back to the small fabric's path.
         model = build_clos_fabric_model(
-            topo_size if topo_size in {"s", "m", "l"} else "s"
+            topo_size if topo_size in ("s", "m", "l") else "s"
         )
         src, dst, peer = model.probe_endpoints(deploy_kwargs.get("probe_source"))
         return ProbePath(
@@ -346,7 +357,7 @@ class P4DcFabric(NetworkEnvBase):
         from nika.net_env.p4_dc_fabric.verify import verify_p4_dc_fabric_lab_startup
 
         return verify_p4_dc_fabric_lab_startup(
-            self._build_runtime(),
+            self.get_runtime(),
             scenario_name=self.LAB_NAME,
             model=self.model,
         )
@@ -355,7 +366,7 @@ class P4DcFabric(NetworkEnvBase):
         from nika.net_env.p4_dc_fabric.verify import verify_p4_dc_fabric_lab
 
         return verify_p4_dc_fabric_lab(
-            self._build_runtime(),
+            self.get_runtime(),
             scenario_name=self.LAB_NAME,
             model=self.model,
         )

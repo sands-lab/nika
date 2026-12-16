@@ -1,6 +1,6 @@
 """Per-failure symptom contracts read from the fault classes.
 
-Each ``ProblemBase`` subclass declares ``symptom_probe`` and ``symptom_class``.
+Each ``Failure`` subclass declares ``symptom_probe`` and ``symptom_class``.
 Benchmark inject uses only the artifact check ``verify_fault``; the audit and the
 failure E2E tests measure the declared symptom. Scenario probe paths are declared
 by each scenario (``nika.net_env.net_env_pool.get_probe_path``).
@@ -43,16 +43,16 @@ def _contract(cls: type) -> SymptomContract | None:
 
 def get_symptom_contract(failure: str) -> SymptomContract | None:
     """The symptom the fault class declares, or ``None`` when it declares none."""
-    from nika.problems.registry import get_problem_class
+    from nika.failures.registry import get_failure_class
 
-    cls = get_problem_class(failure)
+    cls = get_failure_class(failure)
     return None if cls is None else _contract(cls)
 
 
 def list_symptom_contracts() -> list[SymptomContract]:
-    from nika.problems.registry import list_avail_problem_instances
+    from nika.failures.registry import failure_classes
 
-    contracts = (_contract(cls) for cls in list_avail_problem_instances().values())
+    contracts = (_contract(cls) for cls in failure_classes().values())
     return sorted(
         (item for item in contracts if item is not None), key=lambda c: c.failure
     )

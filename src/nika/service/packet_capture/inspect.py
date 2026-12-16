@@ -43,6 +43,8 @@ def _read_pcap(runtime: LabRuntime, device: str, remote_path: str) -> bytes:
     result = runtime.get_container(device).exec_run(
         ["cat", "--", remote_path], demux=True
     )
+    if not isinstance(result.output, tuple):
+        raise RuntimeError(f"Expected separate capture and error streams on {device!r}")
     stdout, stderr = result.output
     if result.exit_code != 0:
         message = (stderr or b"").decode("utf-8", errors="replace").strip()
@@ -64,8 +66,7 @@ def _host_tshark(
         proc = subprocess.run(
             cmd,
             input=stdin or b"",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             timeout=timeout,
             check=False,
         )
@@ -100,7 +101,7 @@ def _run_tshark(
     """Run tshark on the node, or host-side on a streamed copy if it lacks tshark."""
     if any(
         flag in ("-Y", "-z") and "tcp.checksum" in value
-        for flag, value in zip(args, args[1:])
+        for flag, value in zip(args, args[1:], strict=False)
     ):
         args = ["-o", "tcp.check_checksum:TRUE", *args]
     if has_tshark(runtime, device):
@@ -142,8 +143,6 @@ def inspect_capture(
     page_size = clamp_inspect_limit(limit)
     if offset < 0:
         raise ValueError("offset must be >= 0")
-    if view_name is InspectView.PROTOCOL and not protocol:
-        raise ValueError("protocol is required for protocol view")
 
     if view_name is InspectView.SUMMARY:
         total = count_packets(runtime, device, remote_path, display_filter)
@@ -170,6 +169,8 @@ def inspect_capture(
         )
 
     if view_name is InspectView.PROTOCOL:
+        if not protocol:
+            raise ValueError("protocol is required for protocol view")
         items, total = _inspect_protocol(
             runtime,
             device,
@@ -306,7 +307,7 @@ _BYTE_UNITS = {"bytes": 1, "kB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000*
 
 
 def _stat_bytes(value: str, unit: str | None) -> int:
-    return int(float(value) * _BYTE_UNITS.get(unit, 1))
+    return int(float(value) * _BYTE_UNITS.get(unit or "bytes", 1))
 
 
 def _parse_conversations(output: str) -> list[dict[str, Any]]:

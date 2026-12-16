@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from nika.benchmark_engine.protocol import AgentAccess
+from nika.engine_protocol import AgentAccess
 
 PolicyMode = Literal["two_phase"]
 
@@ -17,7 +17,7 @@ FOLLOWED_LOGS = ("nika.jsonl", "messages.jsonl")
 class HealthResponse(BaseModel):
     status: str = "ok"
     role: str = "nika-remote"
-    # Host versions recorded in run provenance; ``None`` from older daemons.
+    # Host versions may be unavailable when the runtime is offline.
     docker: str | None = None
     kernel: str | None = None
 
@@ -29,6 +29,8 @@ class EnvStartRequest(BaseModel):
     instance_tag: str | None = None
     session_tag: str | None = None
     session_id: str | None = None
+    # Names this deployment, so the caller can close it if the reply is lost.
+    agent_session_id: str | None = None
     result_dir: str | None = None
     topo: str | None = None
     igp: str | None = None
@@ -38,7 +40,6 @@ class EnvStartRequest(BaseModel):
     rpki: bool | None = None
     backend: str | None = None
     device_profile: str | None = None
-    release: str | None = None
     static_validation: bool = False
     telemetry: list[str] = Field(default_factory=list)
     traffic: dict[str, Any] | None = None
@@ -61,7 +62,7 @@ class EnvStartResponse(BaseModel):
 
 class FailureInjectRequest(BaseModel):
     session_id: str
-    problem_names: list[str]
+    failure_names: list[str]
     param_overrides: dict[str, Any] = Field(default_factory=dict)
     # Benchmark root causes the injected ground truth must match.
     expected_root_causes: list[dict[str, Any]] | None = None
@@ -93,6 +94,7 @@ class McpAttachResponse(BaseModel):
 
 
 class SessionCloseRequest(BaseModel):
+    agent_session_id: str | None = None
     undeploy: bool = True
     stop_all: bool = False
 

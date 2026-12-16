@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import pytest
 
+from nika.execution.env_start import resolve_isp_kwargs
 from nika.net_env.net_env_pool import get_net_env_instance, scenario_device_profiles
 from nika.net_env.utils.iosxr.frr import translate_frr_router
-from nika.workflows.env.start import _resolve_isp_kwargs
 
 pytestmark = pytest.mark.unit
 
 
 def _profile_kwargs(scenario: str, profile: str | None) -> dict:
-    return _resolve_isp_kwargs(
+    return resolve_isp_kwargs(
         scenario,
         topo=None,
         igp=None,

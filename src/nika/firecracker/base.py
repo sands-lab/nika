@@ -19,7 +19,6 @@ missing or stale, as a native deploy would. Then:
 
 from __future__ import annotations
 
-import fcntl
 import functools
 import hashlib
 import json
@@ -34,7 +33,7 @@ import time
 import uuid
 from pathlib import Path
 
-from nika.config import CACHE_DIR, REPO_ROOT
+from nika.config import REPO_ROOT, cache_dir
 from nika.firecracker.config import firecracker_root, firecracker_settings
 from nika.firecracker.vmm import (
     DISK,
@@ -47,7 +46,9 @@ from nika.firecracker.vmm import (
     connect_vsock,
     firecracker_binary,
     guest_exec,
+    kill_pid_file,
 )
+from nika.utils.locks import host_file_lock
 
 GUEST_REPO = "/home/ubuntu/nika"
 SYNCED_FILES = ".nika-files"  # files of the last code sync, NUL-separated
@@ -126,9 +127,14 @@ def _stream_file(uds: Path, script: str, path: str) -> None:
         raise VmmError(f"{script} failed: {body.decode(errors='replace')[-500:]}")
 
 
+def _temporary_archive():
+    cache_dir().mkdir(parents=True, exist_ok=True)
+    return tempfile.NamedTemporaryFile(dir=cache_dir(), suffix=".tar")
+
+
 def _load_image(uds: Path, image: str) -> None:
     """Stream ``docker save image`` into the guest's ``docker load``."""
-    with tempfile.NamedTemporaryFile(suffix=".tar") as tar:
+    with _temporary_archive() as tar:
         subprocess.run(["docker", "save", "-o", tar.name, image], check=True)
         _stream_file(uds, "docker load -q", tar.name)
 
@@ -139,12 +145,12 @@ def _copy_caches(uds: Path) -> None:
     k8s labs load their in-cluster images and charts from ``.nika_cache``;
     ``nika images prepare`` fills it on this host.
     """
-    caches = [name for name in CACHE_DIRS if (CACHE_DIR / name).is_dir()]
+    caches = [name for name in CACHE_DIRS if (cache_dir() / name).is_dir()]
     if not caches:
         return
-    with tempfile.NamedTemporaryFile(suffix=".tar") as tar:
+    with _temporary_archive() as tar:
         subprocess.run(
-            ["tar", "-cf", tar.name, "-C", str(CACHE_DIR), *caches],
+            ["tar", "-cf", tar.name, "-C", str(cache_dir()), *caches],
             check=True,
         )
         _stream_file(
@@ -240,16 +246,11 @@ def _finish_in_firecracker(
             "config/nika.yaml; chown ubuntu:ubuntu config/nika.yaml",
         )
         from nika.net_env.utils.kathara.docker_files.docker_images import (
-            NIKA_IMAGE_DOCKERFILES,
             dockerfile_parents,
         )
 
         # Release engines prepare their own runtime images on a clean system.
-        images = (
-            []
-            if system_only
-            else sorted(set(_runtime_images()) | set(NIKA_IMAGE_DOCKERFILES))
-        )
+        images = [] if system_only else _runtime_images()
         local = [ref for ref in images if "@sha256:" not in ref]
         # NIKA rebuilds a local image whose build hash (which covers its
         # parents' image IDs) does not match, so its parents must be present.
@@ -472,7 +473,7 @@ def _build_rootfs(build_dir: Path) -> str:
         )
         _log("copying this checkout")
         files = _repo_files(REPO_ROOT)
-        with tempfile.NamedTemporaryFile(suffix=".tar") as tar:
+        with _temporary_archive() as tar:
             subprocess.run(
                 ["tar", "-cf", tar.name, "-C", str(REPO_ROOT), "--null", "-T", "-"],
                 input="\0".join(files).encode(),
@@ -507,32 +508,35 @@ def _build_rootfs(build_dir: Path) -> str:
             check=True,
         )
         _log("writing the ext4 root filesystem")
-        export = subprocess.Popen(["docker", "export", name], stdout=subprocess.PIPE)
-        extract = _extract_vmlinux(CACHE_DIR / "firecracker")
+        extract = _extract_vmlinux(cache_dir() / "firecracker")
         script = PACK_ROOTFS.format(size=ROOTFS_SIZE, uid=os.getuid(), gid=os.getgid())
-        packed = subprocess.run(
-            [
-                "docker",
-                "run",
-                "-i",
-                "--rm",
-                "--network",
-                "host",
-                "-v",
-                f"{build_dir}:/out",
-                "-v",
-                f"{extract}:/x/extract-vmlinux:ro",
-                UBUNTU_IMAGE,
-                "bash",
-                "-c",
-                script,
-            ],
-            stdin=export.stdout,
-            stdout=subprocess.PIPE,
-            check=True,
-        )
-        export.stdout.close()
-        if export.wait() != 0:
+        with subprocess.Popen(
+            ["docker", "export", name], stdout=subprocess.PIPE
+        ) as export:
+            # Popen closes the pipe and reaps the exporter even if packing fails.
+            assert export.stdout is not None
+            packed = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-i",
+                    "--rm",
+                    "--network",
+                    "host",
+                    "-v",
+                    f"{build_dir}:/out",
+                    "-v",
+                    f"{extract}:/x/extract-vmlinux:ro",
+                    UBUNTU_IMAGE,
+                    "bash",
+                    "-c",
+                    script,
+                ],
+                stdin=export.stdout,
+                stdout=subprocess.PIPE,
+                check=True,
+            )
+        if export.returncode != 0:
             raise VmmError("docker export of the base container failed")
         return packed.stdout.decode().split()[-1]
     finally:
@@ -552,10 +556,7 @@ def _ensure_host_images(root: Path) -> None:
         ensure_nika_docker_images,
     )
 
-    locks = root / "locks"
-    locks.mkdir(parents=True, exist_ok=True)
-    with open(locks / "host-images.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with host_file_lock(root / "locks" / "host-images.lock"):
         ensure_nika_docker_images(NIKA_IMAGE_DOCKERFILES)
 
 
@@ -563,11 +564,11 @@ def _check_build_hash(ref: str) -> None:
     """Fail when a ``nika/*`` image no longer matches this checkout."""
     from nika.net_env.utils.kathara.docker_files.docker_images import (
         NIKA_IMAGE_DOCKERFILES,
-        _image_build_hash,
         build_hash,
+        image_build_hash,
     )
 
-    if ref in NIKA_IMAGE_DOCKERFILES and _image_build_hash(ref) != build_hash(ref):
+    if ref in NIKA_IMAGE_DOCKERFILES and image_build_hash(ref) != build_hash(ref):
         raise VmmError(
             f"{ref} on this host changed while the base image was built: another "
             "NIKA checkout with different Dockerfiles rebuilt it. Run Firecracker "
@@ -603,8 +604,8 @@ def _vendor_images() -> list[str]:
     ``install.sh --with-vendor-images`` prepares RouterOS and XRd.
     ``nika images prepare`` pulls and tags the SONiC virtual switch.
     """
-    from nika.net_env.utils.routeros.common import IMAGE as ROUTEROS_IMAGE
     from nika.net_env.utils.iosxr.common import IMAGE as XRD_IMAGE
+    from nika.net_env.utils.routeros.common import IMAGE as ROUTEROS_IMAGE
     from nika.net_env.utils.sonic.common import IMAGE as SONIC_IMAGE
 
     return [
@@ -619,7 +620,7 @@ def _vendor_images() -> list[str]:
 
 @functools.cache
 def base_key(*, system_only: bool = False) -> str:
-    """What the base image must match: its build scripts, runtime images, plugins."""
+    """What the base image must match: installer, build scripts, images, plugins."""
     images = []
     for ref in [] if system_only else _runtime_images() + _vendor_images():
         image_id = subprocess.run(
@@ -629,8 +630,11 @@ def base_key(*, system_only: bool = False) -> str:
             check=False,
         ).stdout.strip()
         images.append(f"{ref}={image_id}")
+    install = (REPO_ROOT / "scripts/install.sh").read_text()
     payload = {
-        "scripts": hashlib.sha256((GUEST_SETUP + PACK_ROOTFS).encode()).hexdigest(),
+        "scripts": hashlib.sha256(
+            (GUEST_SETUP + PACK_ROOTFS + install).encode()
+        ).hexdigest(),
         "boot_args": BOOT_ARGS,
         "ubuntu": UBUNTU_IMAGE,
         "images": images,
@@ -657,10 +661,7 @@ def ensure_base(*, system_only: bool = False) -> Path:
     key = base_key(system_only=system_only)
     if _current(base, key):
         return base
-    locks = root / "locks"
-    locks.mkdir(parents=True, exist_ok=True)
-    with open(locks / "base.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with host_file_lock(root / "locks" / "base.lock"):
         if _current(base, key):  # another process built it meanwhile
             return base
         print(
@@ -670,7 +671,11 @@ def ensure_base(*, system_only: bool = False) -> Path:
         )
         started = time.monotonic()
         work = base.with_suffix(".build")
-        shutil.rmtree(work, ignore_errors=True)
+        if work.exists():
+            # An interrupted build (we hold its lock): stop its VM before deleting it.
+            if kill_pid_file(work / "firecracker.pid") == "uncertain":
+                raise VmmError(f"Could not confirm that the VM of {work} stopped")
+            shutil.rmtree(work)
         work.mkdir(parents=True)
         kernel = _build_rootfs(work)
         _finish_in_firecracker(work, kernel, key, system_only=system_only)

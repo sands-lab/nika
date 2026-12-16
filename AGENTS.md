@@ -1,8 +1,8 @@
 # NIKA
 
-NIKA is a platform for generating and running executable benchmarks for network troubleshooting agents. A benchmark is a set of tasks; each task combines a network environment, a network incident, and a network traffic pattern. Python dependencies and commands use `uv`.
+NIKA is a platform for generating and running executable benchmarks for network troubleshooting agents. A benchmark is a set of tasks. Each task combines an incident specification (network, faults and workload) with a diagnosis objective. Python dependencies and commands use `uv`.
 
-Start from the [documentation index](docs/README.md). It maps each contract to its implementation and lists the registry commands (`uv run nika env list`, `failure list`, `agent list`) to check before you change a catalog or count.
+Start from the [documentation index](docs/README.md). Use the [specification index](specs/README.md) to find the contract and tests for a change. Before changing catalogs or counts, run `uv run nika env list`, `uv run nika failure list` and `uv run nika agent list`.
 
 ## Development rules
 
@@ -13,10 +13,13 @@ Start from the [documentation index](docs/README.md). It maps each contract to i
 * Preserve benchmark reproducibility, ground truth, telemetry semantics, and backend neutrality.
 * Do not weaken tests to make a change pass.
 * Keep scenarios and failures decoupled: scenario- or failure-specific adapters, helpers, and compatibility branches live in that scenario's or failure's own files, not in shared framework code.
+* Write [docs/](docs/README.md) for people completing a task. Give the shortest working path, the expected result and any action the reader must take. Keep development details out of guides. Write [specs/](specs/README.md) for implementing agents and reviewers. State the caller, invariants, error behavior and acceptance checks precisely. Before changing a public interface, evaluation behavior or a boundary between components, describe the intended behavior and acceptance tests. Use a [proposal](specs/architecture.md) for changes spanning multiple PRs.
+* Update the affected contract and its tests in the same PR as the behavior change. For a behavior-preserving refactor, cite the unchanged contract and the evidence that it still holds. Keep proposed APIs out of current guides.
+* Express interfaces in types or protocols, check external input with the shared schema, and test observable guarantees through their callers. Link to these definitions from the spec and explain the semantics that the code alone cannot convey.
 * Write human-facing documentation with the [NIKA documentation skill](.agents/skills/nika-docs/SKILL.md), and use the terms in the [glossary](GLOSSARY.md).
 * In documentation and config comments, state what each option does in one or two plain sentences, without defensive or reassuring narration. Do not hard-wrap Markdown paragraphs; let Markdown wrap them.
 * Prefer decisions NIKA can make itself over new configuration options or environment variables.
-* Keep every file NIKA creates on the host (state, caches, logs, locks, intermediate results) under the state directory from `nika.config` (`RUNTIME_DIR`, `CACHE_DIR`) or the results directory, never under `~` (`~/.cache`, `~/.local`, `~/.config`) or fixed `/tmp` paths; only cross-checkout host locks and paths that must not identify NIKA may live elsewhere.
+* Keep every file NIKA creates on the host (state, caches, logs, locks, intermediate results) under the state directory from `nika.config` (`runtime_dir()`, `cache_dir()`) or the results directory, never under `~` (`~/.cache`, `~/.local`, `~/.config`) or fixed `/tmp` paths; only cross-checkout host locks and paths that must not identify NIKA may live elsewhere.
 * Do not add a CLI command, subcommand, or second entry point when an existing command or interface already does the job. Add one only when it is necessary or clearly more convenient, because each one is another interface to version, document, and test.
 * When the user repeatedly asks for the same reusable coding or workflow practice, add it to the matching section of this file. Do not record task-specific decisions.
 
@@ -49,8 +52,8 @@ Submit with the [leaderboard submission skill](.agents/skills/nika-leaderboard-s
 * Model a failure as a root cause, not a symptom.
 * Keep environments minimal while preserving realistic reproduction and diagnosis.
 * Do not add telemetry, metadata, or interfaces that leak ground truth.
-* Follow the `ProblemBase` model, failure taxonomy, registry, and RCA conventions in [Create benchmark tasks](docs/development/creating-benchmark-tasks.md).
-* Put failure logic shared across domains in `src/nika/problems/support/`, not in a concrete registered failure.
+* Follow the `Failure` model, failure taxonomy, registry, and RCA conventions in [Create benchmark tasks](docs/development/creating-benchmark-tasks.md).
+* Put failure logic shared across domains in `src/nika/failures/support/`, not in a concrete registered failure.
 * Keep environment synthesis and formal-validation experiments opt-in during development, and leave the normal benchmark startup path unchanged unless asked.
 * Use established synthesis and verification tools within their supported semantics. Document the original requirements, the responsibilities NIKA keeps, and the verification limits, and keep the workflow capability-based across environments.
 
@@ -75,7 +78,7 @@ Use unit tests for stable, isolated logic such as parsing, schemas, deterministi
 
 Share acceptance assertions across specification-driven experiments. Keep environment differences in declared specifications and deployment parameters, not in separate test workflows.
 
-Keep a small durable regression set that covers user-visible behavior, important failure modes, benchmark contracts, and reusable core logic. Do not add permanent tests that only mirror implementation details or raise coverage. Temporary tests and helpers are fine during development; remove them when the feature is done.
+Follow the [test contracts](specs/testing.md). Check related effects of one action together. Before adding a test, look for existing coverage and extend it when the setup and guarantee match. Keep a small durable regression set that covers user-visible behavior, important failure modes, benchmark contracts, and reusable core logic. Do not add permanent tests that only mirror implementation details or raise coverage. Temporary tests and helpers are fine during development; remove them when the feature is done.
 
 A test that creates external resources must clean up only what it owns, including on failure. Use NIKA lifecycle commands such as `nika session close` instead of manual Docker or emulator cleanup.
 

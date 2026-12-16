@@ -7,13 +7,15 @@ from typing import Any
 
 import yaml
 
-from nika.workflows.benchmark.release import (
+from nika.release.catalog import (
     RESOURCES_V1,
     SCORING,
     TOOLS_V1,
     BenchmarkRelease,
-    freeze_release,
     load_release_from_dir,
+)
+from nika.release.freeze import (
+    freeze_release,
     write_release_manifest,
 )
 
@@ -21,13 +23,6 @@ CURATED_FIXTURE = (
     Path(__file__).resolve().parent / "fixtures" / "curated_0_2_0_test.yaml"
 )
 CURATED_VERSION = "curated-0.2.0-test"
-RELEASE_TEST_YAML = (
-    Path(__file__).resolve().parents[2]
-    / "benchmark"
-    / "releases"
-    / "0.2.0"
-    / "test.yaml"
-)
 
 
 def load_curated_cases() -> list[dict[str, Any]]:
@@ -38,10 +33,10 @@ def load_curated_cases() -> list[dict[str, Any]]:
 
 
 def case_identity(row: dict[str, Any]) -> tuple[Any, ...]:
-    """Stable identity for subset checks (scenario, problem, size, inject)."""
+    """Stable identity for subset checks (scenario, failure, size, inject)."""
     return (
         row.get("scenario"),
-        row.get("problem"),
+        row.get("failure"),
         row.get("topo_size"),
         yaml.safe_dump(row.get("inject") or {}, sort_keys=True),
     )

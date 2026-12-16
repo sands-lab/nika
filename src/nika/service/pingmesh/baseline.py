@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import math
-import fcntl
 import json
+import math
 import time
 from itertools import permutations
 from pathlib import Path
 from statistics import median
 
 from nika.service.kathara.prometheus_api import prometheus_query_for
+from nika.utils.locks import host_file_lock
 from nika.utils.session_artifacts import write_json_atomic
 
 BASELINE_FILE = "pingmesh-latency-baseline.json"
@@ -66,17 +66,14 @@ def capture_latency_baseline(
 ) -> dict[tuple[str, str], float | None]:
     """Read available healthy samples once, optionally freezing before injection."""
     window_path = Path(directory) / WINDOW_FILE
-    # Older snapshots carry a fixed baseline, with no learning window.
-    if not window_path.exists():
-        return read_latency_baseline(directory)
-    with (Path(directory) / "pingmesh-latency.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with host_file_lock(Path(directory) / "pingmesh-latency.lock"):
+        saved = read_latency_baseline(directory)
         window = json.loads(window_path.read_text())
         if window["frozen_at"] is not None:
-            return read_latency_baseline(directory)
+            return saved
         before = time.time()
         captured = _capture_available(
-            api, directory, intent, window["started_at"], before
+            api, directory, intent, saved, window["started_at"], before
         )
         if freeze:
             window["frozen_at"] = before
@@ -84,8 +81,7 @@ def capture_latency_baseline(
         return captured
 
 
-def _capture_available(api, directory: str, intent, after: float, before: float):
-    saved = read_latency_baseline(directory)
+def _capture_available(api, directory: str, intent, saved, after: float, before: float):
     supported = prometheus_query_for(
         api, query="pingmesh_endpoint_supported == 1", limit=None
     )

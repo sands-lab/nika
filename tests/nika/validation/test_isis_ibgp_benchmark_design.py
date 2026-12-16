@@ -1,31 +1,19 @@
 """Benchmark IS-IS iBGP RR failures keep the original routing design."""
 
-from pathlib import Path
-
 import pytest
+
+from tests.nika.validation.routing_profiles import BENCHMARK_PROFILES, benchmark_design
 
 
 @pytest.mark.contract
 def test_selected_isis_ibgp_benchmark_failures_preserve_original_design():
+    from nika.failures.rca.inventory import load_offline_net_env
     from nika.net_env.isp.igp.plan import active_igp_links
     from nika.net_env.net_env_pool import get_net_env_instance
     from nika.net_env.synthesis.parameters import IsisMetric
     from nika.net_env.synthesis.requirements import resolve_routing_requirements
-    from nika.problems.rca.inventory import load_offline_net_env
-    from nika.workflows.validation.benchmark_routing import (
-        benchmark_isp_profiles,
-        build_benchmark_isp_experiment,
-    )
 
-    root = Path(__file__).resolve().parents[3]
-    profiles = benchmark_isp_profiles(
-        [
-            root / "benchmark/working/cases.yaml",
-            root / "benchmark/releases/0.2.0/dev.yaml",
-            root / "benchmark/releases/0.2.0/test.yaml",
-        ]
-    )
-    selected_problems = {
+    selected_failures = {
         "bgp_asn_misconfig",
         "bgp_acl_block",
         "bgp_missing_route_advertisement",
@@ -33,20 +21,20 @@ def test_selected_isis_ibgp_benchmark_failures_preserve_original_design():
     }
     selected = {
         key: profile
-        for key, profile in profiles.items()
+        for key, profile in BENCHMARK_PROFILES.items()
         if profile["supported"]
         and profile["deployment"]["igp"] == "isis"
         and profile["deployment"]["bgp_mode"] == "ibgp_rr"
         and profile["deployment"]["backend"] == "kathara"
         and any(
-            case["problem"] in selected_problems for case in profile["benchmark_cases"]
+            case["failure"] in selected_failures for case in profile["benchmark_cases"]
         )
     }
     assert selected
     transit_acl_seen = False
 
-    for profile in selected.values():
-        spec = build_benchmark_isp_experiment(profile)
+    for key, profile in selected.items():
+        spec = benchmark_design(key)
         deployment = profile["deployment"]
         original = load_offline_net_env(profile["scenario"], **deployment)
         interfaces = {
@@ -103,7 +91,7 @@ def test_selected_isis_ibgp_benchmark_failures_preserve_original_design():
         selected_cases = [
             case
             for case in profile["benchmark_cases"]
-            if case["problem"] in selected_problems
+            if case["failure"] in selected_failures
         ]
         assert selected_cases
         for case in selected_cases:
@@ -111,10 +99,10 @@ def test_selected_isis_ibgp_benchmark_failures_preserve_original_design():
             (failure,) = (
                 check
                 for check in spec.failure_checks
-                if check.problem == case["problem"] and check.params == case["inject"]
+                if check.failure == case["failure"] and check.params == case["inject"]
             )
             assert set(failure.expected_failed_ids) <= healthy_ids
-            if case["problem"] == "bgp_acl_block":
+            if case["failure"] == "bgp_acl_block":
                 target = case["inject"]["host_name"]
                 assert failure.restore_nft_nodes == (target,)
                 behavior_paths = [
@@ -174,7 +162,7 @@ def test_selected_isis_ibgp_benchmark_failures_preserve_original_design():
                     for identifier in actual_blocked
                     if (adjacency := healthy_adjacencies[identifier])
                 )
-            if case["problem"] == "bgp_hijacking" and any(
+            if case["failure"] == "bgp_hijacking" and any(
                 origin.prefix == case["inject"]["target_network"]
                 for origin in metric_bound.bgp_plan.originated
             ):
@@ -199,7 +187,7 @@ def test_selected_isis_ibgp_benchmark_failures_preserve_original_design():
                 cleanup = failure.recovery_commands[case["inject"]["host_name"]]
                 assert any("ip route del local" in command for command in cleanup)
                 assert any("ip addr del" in command for command in cleanup)
-            elif case["problem"] == "bgp_hijacking":
+            elif case["failure"] == "bgp_hijacking":
                 prefix = case["inject"]["target_network"]
                 original_isolations = [
                     intent

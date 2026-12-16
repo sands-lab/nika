@@ -14,7 +14,6 @@ Under a router send cap the transfers are read at a limited rate
 
 from __future__ import annotations
 
-
 from nika.net_env.utils.rack_workload import seed_for
 from nika.traffic.workload import (
     BULK_DOWNLOAD,

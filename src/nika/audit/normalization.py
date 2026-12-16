@@ -2,28 +2,34 @@
 
 from __future__ import annotations
 
-import hashlib
 import ipaddress
 import json
 import re
 import shlex
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 
 import httpx
 
-from nika.audit.contracts import _object, read_evidence
 from nika.audit.curate import covered_by_signature
 from nika.audit.detectors import TrialContext
 from nika.audit.probe import ProbePlan, run_probe
+from nika.audit.responses import read_or_compute_entry, sha256_json
 from nika.audit.scan import ScanConfig, chat
 from nika.audit.source import (
     SourceUnavailable,
+    acquire_source,
+    parse_json_reply,
+    planning_config,
+    provider_hashes,
+    read_evidence,
+    read_observation_paths,
     read_source,
     request_source,
     source_hash,
+    valid_facts,
 )
+from nika.audit.trace import parse_step_args
 
 READER = """Resolve the selected network node's runtime image from production source.
 Follow node creation, image aliases, and imported constants. Read the creation
@@ -113,7 +119,7 @@ def candidates(groups, trials, kb, learned, repo: Path) -> list[dict]:
             if call is None or call.tool != "exec_shell":
                 continue
             try:
-                args = json.loads(call.text)
+                args = parse_step_args(call)
                 if shlex.split(args["command"]) != ["cat", "-A", "/etc/hosts"]:
                     continue
                 node = args["host_name"]
@@ -158,108 +164,106 @@ def candidates(groups, trials, kb, learned, repo: Path) -> list[dict]:
 
 def resolve_image(candidate: dict, repo: Path, cfg: ScanConfig, work: Path) -> dict:
     packet = {k: candidate[k] for k in ("commit", "scenario", "host")}
-    key = hashlib.sha256(
-        json.dumps(
-            [packet, READER, FACTS, cfg.model, cfg.base_url, cfg.command]
-        ).encode()
-    ).hexdigest()
-    path = work / f"image-{key}.json"
-    if path.is_file():
-        cached = json.loads(path.read_text())
-        if (
-            not cached.get("error")
-            and cached.get("facts", {}).get("node_identified") is True
-        ):
-            return {**cached, "cached": True}
-    observations, calls = [], []
-    record = {
-        "packet": packet,
-        "observations": observations,
-        "calls": calls,
-        "cached": False,
-    }
-    planning = replace(cfg, thinking=False, temperature=0, max_tokens=3072)
-    try:
-        request = {
-            "action": "search",
-            "path": f"src/nika/net_env/{candidate['scenario']}",
-            "query": "new_machine",
+    key = sha256_json([packet, READER, FACTS, cfg.model, cfg.base_url, cfg.command])
+
+    def _compute(_previous: dict) -> dict:
+        observations, calls = [], []
+        record: dict = {
+            "packet": packet,
+            "observations": observations,
+            "calls": calls,
+            "cached": False,
         }
-        observations.append(
-            {
-                "source_request": request,
-                "source_result": request_source(repo, packet["commit"], request),
-            }
-        )
-        with httpx.Client() as client:
-            record["reader"] = read_evidence(
-                client,
-                packet,
-                packet["commit"],
+        planning = planning_config(cfg)
+        try:
+            acquire_source(
                 repo,
-                planning,
-                READER,
-                observations=observations,
-                calls=calls,
+                packet["commit"],
+                {
+                    "action": "search",
+                    "path": f"src/nika/net_env/{candidate['scenario']}",
+                    "query": "new_machine",
+                },
+                observations,
+                request_fn=request_source,
             )
-            response = chat(
-                client,
-                planning,
-                FACTS,
-                json.dumps({"packet": packet, "source_observations": observations}),
+            with httpx.Client() as client:
+                record["reader"] = read_evidence(
+                    client,
+                    packet,
+                    packet["commit"],
+                    repo,
+                    planning,
+                    READER,
+                    observations=observations,
+                    calls=calls,
+                    chat_fn=chat,
+                    request_fn=request_source,
+                )
+                response = chat(
+                    client,
+                    planning,
+                    FACTS,
+                    json.dumps({"packet": packet, "source_observations": observations}),
+                )
+                calls.append(response)
+                facts = parse_json_reply(response)
+                record["facts"] = facts
+            if facts.get("node_identified") is not True:
+                raise ValueError("selected runtime image is unresolved")
+            # Validate image syntax before any local process is started.
+            ProbePlan(
+                image=facts["image"],
+                commit=packet["commit"],
+                source_path=candidate["source_path"],
+                mount_path="/etc/hosts",
+                commands=[["cat", "-A", "/etc/hosts"]],
+                append="\n",
             )
-            calls.append(response)
-            facts = _object(response)
-            record["facts"] = facts
-        if facts.get("node_identified") is not True:
-            raise ValueError("selected runtime image is unresolved")
-        # Validate image syntax before any local process is started.
-        ProbePlan(
-            image=facts["image"],
-            commit=packet["commit"],
-            source_path=candidate["source_path"],
-            mount_path="/etc/hosts",
-            commands=[["cat", "-A", "/etc/hosts"]],
-            append="\n",
-        )
-        read = {
-            o["source_result"].get("path")
-            for o in observations
-            if o["source_request"].get("action") == "read"
-        }
-        providers = facts.get("provider_files")
-        if (
-            not isinstance(providers, list)
-            or not providers
-            or not all(isinstance(p, str) and p in read for p in providers)
-        ):
-            raise ValueError("image providers must have been read")
-        if not isinstance(facts.get("binding"), str) or not facts["binding"].strip():
-            raise ValueError("image binding explanation is missing")
-        if not any(
-            re.search(
-                r"['\"]" + re.escape(packet["host"]) + r"['\"]",
-                read_source(str(repo.resolve()), packet["commit"], p),
+            read = read_observation_paths(observations)
+            providers = facts.get("provider_files")
+            if (
+                not isinstance(providers, list)
+                or not providers
+                or not all(isinstance(p, str) and p in read for p in providers)
+            ):
+                raise ValueError("image providers must have been read")
+            if (
+                not isinstance(facts.get("binding"), str)
+                or not facts["binding"].strip()
+            ):
+                raise ValueError("image binding explanation is missing")
+            if not any(
+                re.search(
+                    r"['\"]" + re.escape(packet["host"]) + r"['\"]",
+                    read_source(str(repo.resolve()), packet["commit"], p),
+                )
+                for p in providers
+            ):
+                raise ValueError(
+                    "selected node has no literal declaration in its providers"
+                )
+            if not any(
+                facts["image"] in read_source(str(repo.resolve()), packet["commit"], p)
+                for p in providers
+            ):
+                raise ValueError("resolved image literal is absent from its providers")
+            record["providers"] = provider_hashes(
+                repo, packet["commit"], providers, hash_fn=source_hash
             )
-            for p in providers
-        ):
-            raise ValueError(
-                "selected node has no literal declaration in its providers"
-            )
-        if not any(
-            facts["image"] in read_source(str(repo.resolve()), packet["commit"], p)
-            for p in providers
-        ):
-            raise ValueError("resolved image literal is absent from its providers")
-        record["providers"] = {
-            p: source_hash(str(repo.resolve()), packet["commit"], p) for p in providers
-        }
-    except (ValueError, TypeError, KeyError, OSError) as exc:
-        record["error"] = str(exc)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(record, indent=1) + "\n")
-    temporary.replace(path)
-    return record
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            record["error"] = str(exc)
+        return record
+
+    return read_or_compute_entry(
+        work / f"image-{key}.json",
+        lambda cached: (
+            valid_facts(cached)
+            and cached.get("packet") == packet
+            and cached["facts"].get("node_identified") is True
+        ),
+        _compute,
+    )
 
 
 def audit_normalizations(
@@ -332,7 +336,7 @@ def audit_normalizations(
                         )
                         if call is None or call.tool != "exec_shell":
                             continue
-                        args = json.loads(call.text)
+                        args = parse_step_args(call)
                         if (
                             trial.scenario != candidate["scenario"]
                             or trial.run.get("nika_git_commit") != candidate["commit"]

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-_CLI_ERROR = re.compile(
+CLI_ERROR = re.compile(
     r"syntax error|bad command|expected end of command|no such item|failure:", re.I
 )
 
@@ -34,7 +34,7 @@ def routeros_terse_rows(output: str) -> list[dict[str, str]]:
     Raises ``ValueError`` on CLI errors so callers do not read a rejected
     command as an empty table.
     """
-    if _CLI_ERROR.search(output):
+    if CLI_ERROR.search(output):
         raise ValueError(f"RouterOS CLI error: {output.strip()}")
     # Most menus number their items; /routing/route prints only flags.
     return [

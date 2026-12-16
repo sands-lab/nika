@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Contents of report.json, preserving the text returned by run_diagnosis.",
+  "properties": {
+    "report": {
+      "title": "Report",
+      "type": "string",
+      "pattern": "\\S"
+    }
+  },
+  "required": [
+    "report"
+  ],
+  "title": "DiagnosisReport",
+  "type": "object"
+}

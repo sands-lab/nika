@@ -6,6 +6,7 @@ SNDlib XML and ``<name>.graphml`` for Topology Zoo GraphML.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 
@@ -413,7 +414,9 @@ def _load_catalog_topology(name: str) -> NetworkTopology:
 def load_topology(name_or_path: str | Path) -> NetworkTopology:
     """Load a vendored topology by catalog name, or parse an XML/GraphML path."""
     if isinstance(name_or_path, str) and name_or_path in ISP_TOPOLOGY_NAMES:
-        return _load_catalog_topology(name_or_path)
+        topology = _load_catalog_topology(name_or_path)
+        # The frozen records are safe to share. Metadata is caller-owned.
+        return replace(topology, meta=dict(topology.meta))
     path = Path(name_or_path)
     if not path.is_file():
         raise SndlibUnsupportedError(

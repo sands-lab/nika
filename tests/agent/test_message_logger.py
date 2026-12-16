@@ -2,72 +2,55 @@
 
 from __future__ import annotations
 
-import pytest
-
-import json
 from pathlib import Path
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
+from agent.llm.callbacks import AgentCallbackLogger
 from agent.protocols import DIAGNOSIS
 from agent.utils.loggers import (
-    AgentCallbackLogger,
     MessageLogger,
     PendingToolCallTracker,
     tool_event_payload,
 )
+from tests.agent._assertions import read_messages
 
 pytestmark = pytest.mark.unit
 
 
-def test_tool_end_includes_tool_name_from_kwargs(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("name", "call_id", "arguments", "explicit"),
+    [
+        pytest.param("get_reachability", "call-1", "{}", True, id="kwargs"),
+        pytest.param(
+            "ping_pair",
+            "call-2",
+            '{"host_a": "pc1", "host_b": "pc2"}',
+            False,
+            id="tool-message",
+        ),
+    ],
+)
+def test_tool_end_preserves_call_identity(tmp_path, name, call_id, arguments, explicit):
     logger = AgentCallbackLogger(phase=DIAGNOSIS, session_dir=str(tmp_path))
     logger.on_tool_start(
-        {"name": "get_reachability"},
-        "{}",
-        tool_call_id="call-1",
+        {"name": name},
+        arguments,
+        tool_call_id=call_id,
         run_id="00000000-0000-0000-0000-000000000001",
     )
+    kwargs = {"name": name, "tool_call_id": call_id} if explicit else {}
     logger.on_tool_end(
-        ToolMessage(content="ok", tool_call_id="call-1", name="get_reachability"),
-        name="get_reachability",
-        tool_call_id="call-1",
+        ToolMessage(content="ok", tool_call_id=call_id, name=name),
         run_id="00000000-0000-0000-0000-000000000002",
+        **kwargs,
     )
-
-    lines = (
-        (tmp_path / "messages.jsonl").read_text(encoding="utf-8").strip().splitlines()
-    )
-    entry = json.loads(lines[-1])
-    assert entry["event"] == "tool_end"
-    assert entry["tool"] == {"name": "get_reachability"}
-    assert entry["tool_call_id"] == "call-1"
-    assert entry["input"] == "{}"
-
-
-def test_tool_end_includes_tool_name_from_tool_message(tmp_path: Path) -> None:
-    logger = AgentCallbackLogger(phase=DIAGNOSIS, session_dir=str(tmp_path))
-    logger.on_tool_start(
-        {"name": "ping_pair"},
-        '{"host_a": "pc1", "host_b": "pc2"}',
-        tool_call_id="call-2",
-        run_id="00000000-0000-0000-0000-000000000003",
-    )
-    logger.on_tool_end(
-        ToolMessage(content="ok", tool_call_id="call-2", name="ping_pair"),
-        run_id="00000000-0000-0000-0000-000000000004",
-    )
-
-    entry = json.loads(
-        (tmp_path / "messages.jsonl")
-        .read_text(encoding="utf-8")
-        .strip()
-        .splitlines()[-1]
-    )
-    assert entry["event"] == "tool_end"
-    assert entry["tool"] == {"name": "ping_pair"}
-    assert entry["tool_call_id"] == "call-2"
-    assert entry["input"] == '{"host_a": "pc1", "host_b": "pc2"}'
+    start, end = read_messages(tmp_path)
+    assert (start["event"], end["event"]) == ("tool_start", "tool_end")
+    assert start["tool"] == end["tool"] == {"name": name}
+    assert start["tool_call_id"] == end["tool_call_id"] == call_id
+    assert start["input"] == end["input"] == arguments
 
 
 def test_pending_tool_call_tracker_pairs_same_name_calls() -> None:
@@ -116,7 +99,7 @@ def test_mcp_agent_post_tool_call_includes_correlation_fields(
 
     trace_logger = MessageLogger(phase=DIAGNOSIS, session_dir=str(tmp_path))
     llm = LoggedOpenAIAugmentedLLM.__new__(LoggedOpenAIAugmentedLLM)
-    llm._trace_logger = trace_logger  # noqa: SLF001
+    llm._trace_logger = trace_logger
     llm._pending_tool_calls = PendingToolCallTracker()
 
     request = CallToolRequest(
@@ -137,11 +120,7 @@ def test_mcp_agent_post_tool_call_includes_correlation_fields(
         asyncio.run(llm.pre_tool_call("call-3", request))
         asyncio.run(llm.post_tool_call("call-3", request, result))
 
-    lines = (
-        (tmp_path / "messages.jsonl").read_text(encoding="utf-8").strip().splitlines()
-    )
-    start = json.loads(lines[0])
-    end = json.loads(lines[1])
+    start, end = read_messages(tmp_path)
     assert start["event"] == "tool_start"
     assert end["event"] == "tool_end"
     assert start["tool_call_id"] == "call-3"
@@ -167,12 +146,7 @@ def test_tool_end_logs_readable_output_and_structured_input(tmp_path: Path) -> N
         tool_call_id="call-3",
     )
 
-    start, end = (
-        json.loads(line)
-        for line in (tmp_path / "messages.jsonl")
-        .read_text(encoding="utf-8")
-        .splitlines()
-    )
+    start, end = read_messages(tmp_path)
     assert start["input"] == '{"host_name": "pc1"}'
     assert end["output"] == '{"host_name": "pc1"}'
     assert end["input"] == '{"host_name": "pc1"}'
@@ -185,9 +159,6 @@ def test_chat_model_logs_phase_prompt_once(tmp_path: Path) -> None:
     later = [*first, AIMessage("checking"), ToolMessage("ok", tool_call_id="c1")]
     logger.on_chat_model_start({"id": ["ChatOpenAI"]}, [later], run_id="r2")
 
-    rows = [
-        json.loads(line)
-        for line in (tmp_path / "messages.jsonl").read_text("utf-8").splitlines()
-    ]
+    rows = read_messages(tmp_path)
     assert [r["event"] for r in rows] == ["prompt", "llm_start", "llm_start"]
     assert rows[0]["text"] == "[system]\nYou diagnose networks.\n\n[human]\nTask: x"

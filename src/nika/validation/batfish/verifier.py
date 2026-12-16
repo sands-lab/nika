@@ -106,23 +106,27 @@ class BatfishVerifier:
                     duration_ms=_elapsed(started),
                 ),
             )
+        # Compile only once. Batfish prefetch and per-intent evidence must
+        # describe the same questions, including unsupported requirements.
+        plans = []
+        for intent in contract.intents:
+            plan = _model_limitation(contract, intent, snapshot)
+            if plan is None:
+                try:
+                    plan = compile_intent(intent)
+                except UnsupportedIntentError as exc:
+                    plan = exc.with_traceback(None)
+            plans.append((intent, plan))
         if isinstance(self._client, BatfishClient):
-            questions = []
-            for intent in contract.intents:
-                if _model_limitation(contract, intent, snapshot) is None:
-                    try:
-                        questions.extend(compile_intent(intent))
-                    except UnsupportedIntentError:
-                        continue
-            self._client.prefetch_flow_queries(questions)
-        results = tuple(
-            self._verify_intent(
-                intent,
-                snapshot,
-                initialized,
-                limitation=_model_limitation(contract, intent, snapshot),
+            self._client.prefetch_flow_queries(
+                [q for _, plan in plans if isinstance(plan, tuple) for q in plan]
             )
-            for intent in contract.intents
+        # A cached adjacency table covers the whole snapshot. Partition it
+        # once, keeping original row order within each router's evidence.
+        adjacency_tables = {} if isinstance(self._client, BatfishClient) else None
+        results = tuple(
+            self._verify_intent(intent, snapshot, initialized, plan, adjacency_tables)
+            for intent, plan in plans
         )
         return ValidationReport.from_results(
             contract,
@@ -144,7 +148,8 @@ class BatfishVerifier:
         intent: ValidationIntent,
         snapshot: ValidationSnapshot,
         initialized: dict[str, Any],
-        limitation: str | None = None,
+        plan: tuple[BatfishQuestion, ...] | str | UnsupportedIntentError,
+        adjacency_tables: dict | None,
     ) -> ValidationResult:
         started = time.monotonic()
         evidence: dict[str, Any] = {
@@ -156,27 +161,16 @@ class BatfishVerifier:
             "batfish_image": BATFISH_IMAGE,
             "semantic_oracle": "static/model-predicted",
         }
-        if limitation is not None:
-            evidence["model_limitation"] = limitation
+        if not isinstance(plan, tuple):
+            if isinstance(plan, str):
+                evidence["model_limitation"] = plan
             return ValidationResult(
                 intent=intent.id,
                 verifier=self.name,
                 status="unsupported",
                 supported=False,
                 evidence=evidence,
-                reason=limitation,
-                duration_ms=_elapsed(started),
-            )
-        try:
-            questions = compile_intent(intent)
-        except UnsupportedIntentError as exc:
-            return ValidationResult(
-                intent=intent.id,
-                verifier=self.name,
-                status="unsupported",
-                supported=False,
-                evidence=evidence,
-                reason=str(exc),
+                reason=str(plan),
                 duration_ms=_elapsed(started),
             )
         try:
@@ -185,11 +179,11 @@ class BatfishVerifier:
                     "purpose": question.purpose,
                     "counterexamples": self._client.execute(question),
                 }
-                for question in questions
+                for question in plan
             ]
             if intent.property == "adjacency":
                 passed, observed, violations, matched = _evaluate_adjacency(
-                    intent.adjacency, answers[0]["counterexamples"]
+                    intent.adjacency, answers[0]["counterexamples"], adjacency_tables
                 )
                 evidence["queries"] = [
                     {
@@ -200,6 +194,7 @@ class BatfishVerifier:
                 ]
             elif intent.property == "route_next_hops":
                 expected = intent.route_next_hops
+                assert expected is not None
                 relevant = [
                     row
                     for row in answers[0]["counterexamples"]
@@ -241,6 +236,7 @@ class BatfishVerifier:
                     passed = expected.satisfied_by(paths)
                 else:
                     relevant = rows
+                    assert intent.route_policy is not None
                     expected_action = "PERMIT" if intent.route_policy.permit else "DENY"
                     passed = bool(relevant) and all(
                         row.get("Action") == expected_action for row in relevant
@@ -327,10 +323,24 @@ def _model_limitation(
 
 
 def _evaluate_adjacency(
-    expected: AdjacencyExpectation | None, rows: list[dict[str, Any]]
+    expected: AdjacencyExpectation | None,
+    rows: list[dict[str, Any]],
+    tables: dict | None = None,
 ) -> tuple[bool, str, list[dict[str, Any]], list[dict[str, Any]]]:
     assert expected is not None
+    field = "Node" if expected.protocol == "bgp" else "Interface"
+    if tables is None:
+        rows = [row for row in rows if _node(row.get(field)) == expected.local_node]
+    else:
+        previous, by_node = tables.get(expected.protocol, (None, None))
+        if previous is not rows:
+            by_node = {}
+            for row in rows:
+                by_node.setdefault(_node(row.get(field)), []).append(row)
+            tables[expected.protocol] = rows, by_node
+        rows = by_node.get(expected.local_node, [])
     if expected.protocol == "isis":
+        assert expected.local_interface and expected.remote_interface
         relevant = [
             row
             for row in rows
@@ -349,76 +359,68 @@ def _evaluate_adjacency(
             "expected IS-IS link is present in the modeled topology"
             if passed
             else "expected IS-IS link is absent from the modeled topology",
-            []
-            if passed
-            else [
-                row
-                for row in rows
-                if _node(row.get("Interface")) == expected.local_node
-            ][:10],
+            [] if passed else rows[:10],
             relevant,
         )
     if expected.protocol == "bgp":
-        compatibility = [
-            row
-            for row in rows
-            if row.get("analysis") == "compatibility"
-            and _node(row.get("Node")) == expected.local_node
-            and _remote_node_matches(row.get("Remote_Node"), expected.remote_node)
-            and _ip_equal(row.get("Local_IP"), expected.local_address)
-            and _ip_equal(row.get("Remote_IP"), expected.remote_address)
-        ]
-        established = [
-            row
-            for row in rows
-            if row.get("analysis") == "establishment"
-            and _node(row.get("Node")) == expected.local_node
-            and _remote_node_matches(row.get("Remote_Node"), expected.remote_node)
-            and _ip_equal(row.get("Local_IP"), expected.local_address)
-            and _ip_equal(row.get("Remote_IP"), expected.remote_address)
-        ]
-        compatible = any(
-            str(row.get("Configured_Status")) in {"UNIQUE_MATCH", "DYNAMIC_MATCH"}
-            and _asn_equal(row.get("Local_AS"), expected.local_asn)
-            and _asn_equal(row.get("Remote_AS"), expected.remote_asn)
-            and _session_type_equal(row.get("Session_Type"), expected.session_type)
-            for row in compatibility
-        )
-        modeled_up = any(
-            str(row.get("Established_Status")) == "ESTABLISHED" for row in established
-        )
-        configured = [
-            row
-            for row in rows
-            if row.get("analysis") == "configuration"
-            and _node(row.get("Node")) == expected.local_node
-            and _ip_equal(row.get("Remote_IP"), expected.remote_address)
-        ]
-        role_matches = expected.route_reflector_client is None or any(
-            row.get("Route_Reflector_Client") == expected.route_reflector_client
-            for row in configured
-        )
-        passed = compatible and modeled_up and role_matches
-        relevant = compatibility + established + configured
-        candidates = [
-            row for row in rows if _node(row.get("Node")) == expected.local_node
-        ][:10]
-        return (
-            passed,
-            "expected BGP session is compatible and predicted established"
-            if passed
-            else "expected BGP route-reflector-client role differs from the specification"
-            if not role_matches
-            else "expected BGP session is absent, incompatible, or not predicted established",
-            [] if passed else relevant or candidates,
-            relevant,
-        )
+        return _evaluate_bgp(expected, rows)
+    return _evaluate_ospf(expected, rows)
 
+
+def _evaluate_bgp(
+    expected: AdjacencyExpectation,
+    rows: list[dict[str, Any]],
+) -> tuple[bool, str, list[dict[str, Any]], list[dict[str, Any]]]:
+    compatibility, established, configured = [], [], []
+    for row in rows:
+        if not _ip_equal(row.get("Remote_IP"), expected.remote_address):
+            continue
+        kind = row.get("analysis")
+        if kind == "configuration":
+            configured.append(row)
+        elif _remote_node_matches(
+            row.get("Remote_Node"), expected.remote_node
+        ) and _ip_equal(row.get("Local_IP"), expected.local_address):
+            if kind == "compatibility":
+                compatibility.append(row)
+            elif kind == "establishment":
+                established.append(row)
+    compatible = any(
+        str(row.get("Configured_Status")) in {"UNIQUE_MATCH", "DYNAMIC_MATCH"}
+        and _asn_equal(row.get("Local_AS"), expected.local_asn)
+        and _asn_equal(row.get("Remote_AS"), expected.remote_asn)
+        and _session_type_equal(row.get("Session_Type"), expected.session_type)
+        for row in compatibility
+    )
+    modeled_up = any(
+        str(row.get("Established_Status")) == "ESTABLISHED" for row in established
+    )
+    role_matches = expected.route_reflector_client is None or any(
+        row.get("Route_Reflector_Client") == expected.route_reflector_client
+        for row in configured
+    )
+    passed = compatible and modeled_up and role_matches
+    relevant = compatibility + established + configured
+    return (
+        passed,
+        "expected BGP session is compatible and predicted established"
+        if passed
+        else "expected BGP route-reflector-client role differs from the specification"
+        if not role_matches
+        else "expected BGP session is absent, incompatible, or not predicted established",
+        [] if passed else relevant or rows[:10],
+        relevant,
+    )
+
+
+def _evaluate_ospf(
+    expected: AdjacencyExpectation,
+    rows: list[dict[str, Any]],
+) -> tuple[bool, str, list[dict[str, Any]], list[dict[str, Any]]]:
     relevant = [
         row
         for row in rows
-        if _node(row.get("Interface")) == expected.local_node
-        and _node(row.get("Remote_Interface")) == expected.remote_node
+        if _node(row.get("Remote_Interface")) == expected.remote_node
         and _ip_equal(row.get("IP"), expected.local_address)
         and _ip_equal(row.get("Remote_IP"), expected.remote_address)
     ]
@@ -435,12 +437,7 @@ def _evaluate_adjacency(
         "expected OSPF session is compatible"
         if passed
         else "expected OSPF session is absent or incompatible",
-        []
-        if passed
-        else relevant
-        or [row for row in rows if _node(row.get("Interface")) == expected.local_node][
-            :10
-        ],
+        [] if passed else relevant or rows[:10],
         relevant,
     )
 

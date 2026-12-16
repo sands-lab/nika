@@ -2,57 +2,36 @@
 
 from __future__ import annotations
 
-import json
 from collections import defaultdict
-from ipaddress import IPv4Address, IPv4Network
-from time import perf_counter
+from ipaddress import IPv4Network
 from typing import Any
 
 from nika.net_env.contract import (
-    NetworkEntity,
     ValidationContract,
-    ValidationIntent,
-    ValidationReport,
-    ValidationResult,
 )
 from nika.net_env.isp.bgp.plan import BgpPlan
+from nika.net_env.isp.fib import LINUX_FIB_COMMAND, linux_fib
 from nika.net_env.isp.igp.plan import IspPlan, active_igp_links, igp_components
-from nika.net_env.isp.igp.frr import isis_net_from_router_id
+from nika.net_env.isp.kathara.intents import selected_bgp_path, verify_isp_contract
 from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
 from nika.net_env.isp.verify_support import (
-    sample_traffic,
-    intent_command,
+    check_forwarding,
+    finish_isp_checks,
     intent_commands,
+    sample_traffic,
 )
-from nika.net_env.isp.fib import LINUX_FIB_COMMAND, linux_fib, verify_fib
-from nika.net_env.verify_collection import VerifyCollection
-from nika.service.pingmesh.parser import parse_ping_output
-from nika.net_env.verify import (
-    build_lab_verify_result,
-    exec_or_empty,
-    frr_active_or_heal,
-    frr_bgp_established_peers,
-    frr_ospf_full_router_ids,
-    host_has_ipv4,
-    nodes_deployed,
-    ping_ok,
-)
-from nika.utils.parallel import bounded_parallel_map
-from nika.runtime.base import LabRuntime
-from nika.net_env.verify_collection import (
+from nika.net_env.verify import frr_active_or_heal
+from nika.probes.collection import (
+    VerifyCollection,
     VerifyCommand,
     collect_verify_commands,
     ping_command,
 )
-
-
-def _selected_bgp_path(path):
-    best = path.get("bestpath")
-    return (
-        (isinstance(best, dict) and best.get("overall") is True)
-        or best is True
-        or path.get("multipath") is True
-    )
+from nika.probes.exec import exec_or_empty, host_has_ipv4, nodes_deployed
+from nika.probes.network import ping_ok
+from nika.probes.routing import frr_bgp_established_peers
+from nika.runtime.base import LabRuntime
+from nika.utils.parallel import bounded_parallel_map
 
 
 def _collect(runtime, plan, bgp_plan, traffic, contract, healed, *, full):
@@ -183,65 +162,6 @@ def _collect(runtime, plan, bgp_plan, traffic, contract, healed, *, full):
     return observed
 
 
-def verify_isp_lab_startup(
-    runtime: LabRuntime,
-    *,
-    plan: IspPlan,
-    scenario_name: str,
-    bgp_plan: BgpPlan | None = None,
-    traffic: IspTrafficAttachment | None = None,
-    frr_healed: set[str] | None = None,
-) -> dict[str, Any]:
-    """Bounded readiness: deployment, FRR, IGP adjacency, and BGP sessions."""
-    expected = [node.device_name for node in plan.nodes]
-    if traffic is not None:
-        expected.extend(h.host_name for h in traffic.hosts)
-    if bgp_plan is not None and bgp_plan.inventory.get("rpki"):
-        rtr = bgp_plan.inventory.get("rpki_rtr") or {}
-        machine = rtr.get("machine")
-        if machine:
-            expected.append(str(machine))
-    if bgp_plan is not None and bgp_plan.customer_site is not None:
-        expected.append(bgp_plan.customer_site.host_name)
-    runtime = _collect(runtime, plan, bgp_plan, None, None, frr_healed, full=False)
-    check_functions = {
-        "nodes_deployed": lambda: nodes_deployed(runtime, expected),
-        "frr_active": lambda: _frr_active(runtime, plan, frr_healed),
-        "igp_adjacencies": lambda: _igp_adjacencies_ok(runtime, plan),
-        # Adjacency alone is a false ready signal on FRR 10.x: LSPs can lack
-        # reachability TLVs until config fully applies and SPF runs.
-        "loopbacks_reachable": lambda: _loopbacks_reachable(runtime, plan),
-    }
-    if bgp_plan is not None:
-        check_functions["bgp_sessions"] = lambda: _bgp_sessions_ok(runtime, bgp_plan)
-        check_functions["bgp_prefixes_propagated"] = lambda: (
-            _bgp_prefixes_propagated_ok(runtime, bgp_plan)
-        )
-        if bgp_plan.inventory.get("rpki"):
-            check_functions["rpki_rtr_connected"] = lambda: _rpki_rtr_ok(
-                runtime, bgp_plan
-            )
-    checks = dict(
-        zip(
-            check_functions,
-            [fn() for fn in check_functions.values()],
-            strict=True,
-        )
-    )
-    return runtime.finish(
-        build_lab_verify_result(
-            scenario_name=scenario_name,
-            verified=all(checks.values()),
-            checks=checks,
-            details={
-                "topology_name": plan.topology_name,
-                "igp": plan.igp,
-                "bgp_mode": bgp_plan.mode if bgp_plan is not None else "none",
-            },
-        )
-    )
-
-
 def verify_isp_lab(
     runtime: LabRuntime,
     *,
@@ -249,6 +169,7 @@ def verify_isp_lab(
     scenario_name: str,
     bgp_plan: BgpPlan | None = None,
     traffic: IspTrafficAttachment | None = None,
+    full: bool = True,
     contract: ValidationContract | None = None,
     frr_healed: set[str] | None = None,
 ) -> dict[str, Any]:
@@ -262,530 +183,86 @@ def verify_isp_lab(
             expected.append(str(machine))
     if bgp_plan is not None and bgp_plan.customer_site is not None:
         expected.append(bgp_plan.customer_site.host_name)
-    all_hosts = [host.host_name for host in traffic.hosts] if traffic else []
-    traffic = sample_traffic(traffic, contract, bgp_plan)
-    runtime = _collect(
-        runtime, plan, bgp_plan, traffic, contract, frr_healed, full=True
+    host_count = len(traffic.hosts) if traffic else 0
+    if not full:
+        contract = None
+    traffic = sample_traffic(traffic, contract, bgp_plan) if full else None
+    collected = _collect(
+        runtime, plan, bgp_plan, traffic, contract, frr_healed, full=full
     )
-    check_functions = {
-        "nodes_deployed": lambda: nodes_deployed(runtime, expected),
-        "frr_active": lambda: _frr_active(runtime, plan, frr_healed),
-        "igp_adjacencies": lambda: _igp_adjacencies_ok(runtime, plan),
-        "loopbacks_reachable": lambda: _loopbacks_reachable(runtime, plan),
-        "inventory_addresses": lambda: _inventory_addresses_ok(runtime, plan),
+    checks = {
+        "nodes_deployed": nodes_deployed(collected, expected),
+        "frr_active": _frr_active(collected, plan, frr_healed),
+        "igp_adjacencies": _igp_adjacencies_ok(collected, plan),
+        # Adjacencies can form before SPF installs the loopback routes.
+        "loopbacks_reachable": _loopbacks_reachable(collected, plan),
     }
     details: dict[str, Any] = {
         "topology_name": plan.topology_name,
         "igp": plan.igp,
-        "node_count": len(plan.nodes),
-        "link_count": len(plan.links),
-        "inventory": plan.inventory,
         "bgp_mode": bgp_plan.mode if bgp_plan is not None else "none",
-        "traffic_stubs": bool(
+    }
+    if not full:
+        if bgp_plan is not None:
+            checks["bgp_sessions"] = _bgp_sessions_ok(collected, bgp_plan)
+            checks["bgp_prefixes_propagated"] = _bgp_prefixes_propagated_ok(
+                collected, bgp_plan
+            )
+            if bgp_plan.inventory.get("rpki"):
+                checks["rpki_rtr_connected"] = _rpki_rtr_ok(collected, bgp_plan)
+        return finish_isp_checks(collected, scenario_name, checks, details)
+
+    checks["inventory_addresses"] = _inventory_addresses_ok(collected, plan)
+    details.update(
+        node_count=len(plan.nodes),
+        link_count=len(plan.links),
+        inventory=plan.inventory,
+        traffic_stubs=bool(
             (plan.inventory.get("traffic") or {}).get("stubs")
             or plan.inventory.get("hosts")
         ),
-    }
+    )
     if traffic is not None:
-        check_functions["stub_hosts_addressed"] = lambda: _stub_hosts_addressed_ok(
-            runtime, traffic
-        )
-        check_functions["stub_gateway_reachable"] = lambda: _stub_gateway_ok(
-            runtime, traffic
-        )
-        check_functions["stub_remote_reachable"] = lambda: _stub_remote_ok(
-            runtime, traffic
-        )
+        checks["stub_hosts_addressed"] = _stub_hosts_addressed_ok(collected, traffic)
+        checks["stub_gateway_reachable"] = _stub_gateway_ok(collected, traffic)
+        checks["stub_remote_reachable"] = _stub_remote_ok(collected, traffic)
         details["hosts"] = plan.inventory.get("hosts")
     if bgp_plan is not None:
-        check_functions["bgp_sessions"] = lambda: _bgp_sessions_ok(runtime, bgp_plan)
-        check_functions["bgp_prefixes_originated"] = lambda: (
-            _bgp_prefixes_originated_ok(runtime, bgp_plan)
+        checks["bgp_sessions"] = _bgp_sessions_ok(collected, bgp_plan)
+        checks["bgp_prefixes_originated"] = _bgp_prefixes_originated_ok(
+            collected, bgp_plan
         )
-        check_functions["bgp_prefixes_propagated"] = lambda: (
-            _bgp_prefixes_propagated_ok(runtime, bgp_plan)
+        checks["bgp_prefixes_propagated"] = _bgp_prefixes_propagated_ok(
+            collected, bgp_plan
         )
-        check_functions["bgp_infra_denied"] = lambda: _bgp_infra_denied_ok(
-            runtime, bgp_plan
-        )
+        checks["bgp_infra_denied"] = _bgp_infra_denied_ok(collected, bgp_plan)
         if bgp_plan.inventory.get("rpki"):
-            check_functions["rpki_rtr_connected"] = lambda: _rpki_rtr_ok(
-                runtime, bgp_plan
-            )
-            check_functions["rpki_leak_absent"] = lambda: _rpki_leak_absent_ok(
-                runtime, bgp_plan
-            )
+            checks["rpki_rtr_connected"] = _rpki_rtr_ok(collected, bgp_plan)
+            checks["rpki_leak_absent"] = _rpki_leak_absent_ok(collected, bgp_plan)
         if bgp_plan.customer_site is not None:
             site = bgp_plan.customer_site
-            check_functions["customer_site_reaches_service"] = lambda: ping_ok(
-                runtime, site.host_name, site.service_address
+            checks["customer_site_reaches_service"] = ping_ok(
+                collected, site.host_name, site.service_address
             )
         if bgp_plan.inventory.get("rtbh"):
-            check_functions["rtbh_baseline_healthy"] = lambda: (
-                _rtbh_baseline_healthy_ok(runtime, bgp_plan, traffic)
+            checks["rtbh_baseline_healthy"] = _rtbh_baseline_healthy_ok(
+                collected, bgp_plan, traffic
             )
         details["bgp"] = bgp_plan.inventory
-    checks = dict(
-        zip(
-            check_functions,
-            [fn() for fn in check_functions.values()],
-            strict=True,
-        )
-    )
-    fibs, fib_errors = {}, {}
-    for node in plan.nodes:
-        try:
-            fibs[node.device_name] = linux_fib(
-                runtime.json(node.device_name, LINUX_FIB_COMMAND)
-            )
-        except (ValueError, TypeError, KeyError) as exc:
-            fib_errors[node.device_name] = str(exc)
-    fib_report = verify_fib(plan, fibs, errors=fib_errors)
-    checks["fib_all_pairs_reachable"] = fib_report["all_pairs_reachable"]
-    checks["fib_shortest_paths"] = fib_report["shortest_paths"]
-    details["fib"] = fib_report
+    check_forwarding(collected, plan, LINUX_FIB_COMMAND, linux_fib, checks, details)
     details["host_coverage"] = {
-        "total": len(all_hosts),
+        "total": host_count,
         "checked": [host.host_name for host in traffic.hosts] if traffic else [],
         "selection": "component endpoints and explicit contract/RTBH endpoints",
     }
     if contract is not None:
-        report = verify_isp_contract(runtime, contract=contract, plan=plan)
+        report = verify_isp_contract(collected, contract=contract, plan=plan)
         checks["contract_required_intents"] = report.status == "passed"
         details["validation"] = report.model_dump(mode="json")
-    return runtime.finish(
-        build_lab_verify_result(
-            scenario_name=scenario_name,
-            verified=all(checks.values()),
-            checks=checks,
-            details=details,
-        )
-    )
+    return finish_isp_checks(collected, scenario_name, checks, details)
 
 
-def verify_isp_contract(
-    runtime: LabRuntime,
-    *,
-    contract: ValidationContract,
-    plan: IspPlan | None,
-) -> ValidationReport:
-    """Evaluate original ISP requirements against observed runtime behavior."""
-    if not isinstance(runtime, VerifyCollection):
-        runtime = collect_verify_commands(runtime, intent_commands(contract))
-    command_cache: dict[tuple[str, str], str] = {}
-    results = [
-        _verify_intent(runtime, intent=intent, plan=plan, command_cache=command_cache)
-        for intent in contract.intents
-    ]
-    return ValidationReport.from_results(contract, "isp-runtime", results)
-
-
-def _verify_intent(
-    runtime: LabRuntime,
-    *,
-    intent: ValidationIntent,
-    plan: IspPlan | None,
-    command_cache: dict[tuple[str, str], str],
-) -> ValidationResult:
-    started = perf_counter()
-    result = None
-    observation_duration = 0.0
-    request = None
-    try:
-        request = intent_command(intent)
-        result = runtime.results[(request.node, request.command)]
-        key = request.node, request.command
-        observation_duration = 0 if key in command_cache else result.duration_ms
-        command_cache[key] = result.output
-        if result.error:
-            raise ValueError(result.error)
-        if intent.route_next_hops is not None:
-            expected = intent.route_next_hops
-            output = runtime.json(request.node, request.command)
-            actual = {
-                hop["ip"]
-                for route in output.get(expected.prefix, [])
-                if route.get("selected")
-                and route.get("destSelected")
-                and route.get("installed")
-                for hop in route.get("nexthops", [])
-                if hop.get("fib") and hop.get("active") and "ip" in hop
-            }
-            passed = bool(actual) and actual == set(expected.next_hops)
-            evidence = {
-                "observed_next_hops": sorted(actual),
-                "expected_next_hops": list(expected.next_hops),
-            }
-            reason = (
-                None
-                if passed
-                else "Installed next hops differ from the original requirement"
-            )
-        elif intent.property in {"bgp_route", "route_policy"}:
-            output = runtime.json(request.node, request.command)
-            if intent.bgp_route is not None:
-                expected = intent.bgp_route
-                selected = [
-                    path
-                    for path in output.get("paths", [])
-                    if not expected.selected or _selected_bgp_path(path)
-                ]
-                paths = [
-                    path.get("aspath", {}).get("string", path.get("path", ""))
-                    for path in selected
-                ]
-                evidence = {
-                    "prefix": expected.prefix,
-                    "observed_present": bool(selected),
-                    "expected_present": expected.present,
-                    "selected_as_paths": paths,
-                    "expected_exit_asn": expected.exit_asn,
-                    "expected_origin_asn": expected.origin_asn,
-                }
-                passed = expected.satisfied_by(path.split() for path in paths)
-            else:
-                expected = intent.route_policy
-                available = runtime.json(
-                    expected.node,
-                    f"vtysh -c 'show bgp ipv4 unicast {expected.prefix} json'",
-                )
-                if not any(
-                    path.get("valid") and _selected_bgp_path(path)
-                    for path in available.get("paths", [])
-                ):
-                    raise ValueError(
-                        "No valid selected input route exists to exercise the export requirement."
-                    )
-                if "advertisedRoutes" not in output:
-                    raise ValueError(
-                        "FRR did not return advertised-route observations."
-                    )
-                advertised = expected.prefix in output["advertisedRoutes"]
-                passed = advertised == expected.permit
-                evidence = {
-                    "prefix": expected.prefix,
-                    "peer": expected.peer,
-                    "advertised": advertised,
-                    "expected_permit": expected.permit,
-                }
-            reason = (
-                None
-                if passed
-                else "observed routing behavior differs from the original requirement"
-            )
-        elif intent.property == "adjacency":
-            passed, evidence, reason = _verify_adjacency(runtime, intent, command_cache)
-        elif intent.property == "waypoint":
-            if plan is None:
-                raise ValueError(
-                    "Runtime waypoint checks require an explicit router/interface plan"
-                )
-            passed, evidence, reason = _verify_waypoint(runtime, intent, plan)
-        else:
-            passed, evidence, reason = _verify_connectivity(runtime, intent)
-        status = "passed" if passed else "failed"
-    except Exception as exc:  # noqa: BLE001 - one intent must not hide other evidence
-        status = "error"
-        evidence = (
-            {
-                "command": request.command,
-                "source": request.node,
-                "output": result.output,
-                "returncode": result.returncode,
-            }
-            if request and result
-            else {}
-        )
-        reason = str(exc)
-    return ValidationResult(
-        intent=intent.id,
-        verifier="isp-runtime",
-        status=status,
-        evidence=evidence,
-        reason=reason,
-        duration_ms=observation_duration + (perf_counter() - started) * 1000,
-    )
-
-
-def _verify_connectivity(
-    runtime: LabRuntime, intent: ValidationIntent
-) -> tuple[bool, dict[str, Any], str | None]:
-    assert intent.source is not None
-    assert intent.destination is not None
-    assert intent.traffic is not None
-    source = _runtime_source(intent.source)
-    target = _probe_address(intent.destination)
-    protocol = intent.traffic.protocol
-    request = intent_command(intent)
-    if protocol in {"tcp", "udp"}:
-        assert intent.traffic.destination_port is not None
-        command = request.command
-        output = exec_or_empty(runtime, source, command, timeout=10)
-        reachable = "PORT_OPEN" in output
-    else:
-        command = request.command
-        output = exec_or_empty(runtime, source, command, timeout=15)
-        stats = parse_ping_output(output)
-        if stats["status"] == "unknown":
-            raise ValueError("unable to determine reachability from probe output")
-        reachable = (stats.get("rx") or 0) > 0
-    passed = reachable if intent.property == "reachability" else not reachable
-    evidence = {
-        "source": source,
-        "target": target,
-        "protocol": protocol,
-        "destination_port": intent.traffic.destination_port,
-        "command": command,
-        "output": output,
-        "observed_reachable": reachable,
-    }
-    reason = None if passed else f"observed_reachable={reachable}"
-    return passed, evidence, reason
-
-
-def _verify_adjacency(
-    runtime: LabRuntime,
-    intent: ValidationIntent,
-    command_cache: dict[tuple[str, str], str],
-) -> tuple[bool, dict[str, Any], str | None]:
-    assert intent.adjacency is not None
-    adjacency = intent.adjacency
-    if adjacency.protocol == "bgp":
-        command = "vtysh -c 'show bgp summary json'"
-        output = _cached_exec(
-            runtime,
-            adjacency.local_node,
-            command,
-            command_cache,
-            timeout=20,
-        )
-        established = sorted(frr_bgp_established_peers(output))
-        passed = adjacency.remote_address in established
-        evidence = {
-            "local_node": adjacency.local_node,
-            "remote_node": adjacency.remote_node,
-            "peer_address": adjacency.remote_address,
-            "command": command,
-            "output": output,
-            "established_peers": established,
-        }
-        if passed and adjacency.route_reflector_client is not None:
-            role_command = "vtysh -c 'show bgp neighbors json'"
-            neighbors = json.loads(
-                _cached_exec(
-                    runtime,
-                    adjacency.local_node,
-                    role_command,
-                    command_cache,
-                    timeout=20,
-                )
-            )
-            family = neighbors[adjacency.remote_address]["addressFamilyInfo"][
-                "ipv4Unicast"
-            ]
-            observed_role = family.get("routeReflectorClient", False)
-            passed = passed and observed_role == adjacency.route_reflector_client
-            evidence.update(
-                expected_rr_client=adjacency.route_reflector_client,
-                observed_rr_client=observed_role,
-            )
-    elif adjacency.protocol == "ospf":
-        command = "vtysh -c 'show ip ospf neighbor'"
-        output = _cached_exec(
-            runtime,
-            adjacency.local_node,
-            command,
-            command_cache,
-            timeout=20,
-        )
-        # Router ID, priority and state precede the peer address. Excluding
-        # those fields also handles a Router ID equal to another link's IP.
-        peer_rows = "\n".join(
-            line
-            for line in output.splitlines()
-            if adjacency.remote_address in line.split()[3:]
-        )
-        full_router_ids = frr_ospf_full_router_ids(peer_rows)
-        remote_router_id = adjacency.remote_router_id or adjacency.remote_address
-        passed = remote_router_id in full_router_ids
-        evidence = {
-            "local_node": adjacency.local_node,
-            "remote_node": adjacency.remote_node,
-            "peer_router_id": remote_router_id,
-            "command": command,
-            "output": output,
-            "full_router_ids": sorted(full_router_ids),
-        }
-    else:
-        command = "vtysh -c 'show isis neighbor'"
-        output = _cached_exec(
-            runtime,
-            adjacency.local_node,
-            command,
-            command_cache,
-            timeout=20,
-        )
-        neighbors = _parse_frr_isis_neighbors(output)
-        expected_system_id = ".".join(
-            isis_net_from_router_id(adjacency.remote_router_id).split(".")[2:-1]
-        )
-        matching = [
-            neighbor
-            for neighbor in neighbors
-            if neighbor["system_id"].casefold()
-            in {adjacency.remote_node.casefold(), expected_system_id.casefold()}
-            and neighbor["interface"] == adjacency.local_interface
-            and neighbor["level"] in {"2", "L2"}
-            and neighbor["state"].casefold() == "up"
-        ]
-        passed = bool(matching)
-        evidence = {
-            "local_node": adjacency.local_node,
-            "local_interface": adjacency.local_interface,
-            "remote_node": adjacency.remote_node,
-            "remote_interface": adjacency.remote_interface,
-            "peer_system_id": expected_system_id,
-            "command": command,
-            "output": output,
-            "neighbors": neighbors,
-            "matching_level2_up_neighbors": matching,
-            "semantic_oracle": "runtime",
-        }
-    return (
-        passed,
-        evidence,
-        None
-        if passed
-        else "expected adjacency or declared RR/client relation was not satisfied",
-    )
-
-
-def _parse_frr_isis_neighbors(output: str) -> list[dict[str, str]]:
-    """Parse the table from FRR ``show isis neighbor``.
-
-    A valid header with no rows means there are no current neighbors. Output
-    without the expected table header is a command or parser error and must not
-    be mistaken for a legitimate down adjacency.
-    """
-    lines = output.splitlines()
-    header_index = next(
-        (
-            index
-            for index, line in enumerate(lines)
-            if {"system", "id", "interface", "state"}.issubset(
-                {field.casefold() for field in line.split()}
-            )
-        ),
-        None,
-    )
-    if header_index is None:
-        raise ValueError("malformed FRR IS-IS neighbor output: table header not found")
-
-    neighbors: list[dict[str, str]] = []
-    for line in lines[header_index + 1 :]:
-        fields = line.split()
-        if not fields:
-            continue
-        if len(fields) < 4 or fields[2].upper() not in {"1", "2", "L1", "L2"}:
-            raise ValueError(f"malformed FRR IS-IS neighbor row: {line.strip()!r}")
-        neighbors.append(
-            {
-                "system_id": fields[0],
-                "interface": fields[1],
-                "level": fields[2].upper(),
-                "state": fields[3],
-            }
-        )
-    return neighbors
-
-
-def _verify_waypoint(
-    runtime: LabRuntime, intent: ValidationIntent, plan: IspPlan
-) -> tuple[bool, dict[str, Any], str | None]:
-    assert intent.source is not None
-    assert intent.destination is not None
-    assert intent.path is not None
-    source = _runtime_source(intent.source)
-    target = _probe_address(intent.destination)
-    command = intent_command(intent).command
-    output = exec_or_empty(
-        runtime,
-        source,
-        command,
-        timeout=40,
-    )
-    address_to_node: dict[str, str] = {}
-    for node in plan.nodes:
-        address_to_node[node.loopback] = node.device_name
-        for interface in node.interfaces:
-            address_to_node[interface.address] = node.device_name
-    hops = []
-    reached_target = False
-    for line in output.splitlines():
-        fields = line.split()
-        for field in fields[1:]:
-            try:
-                address = str(IPv4Address(field))
-            except ValueError:
-                continue
-            reached_target = reached_target or address == target
-            node = address_to_node.get(address)
-            if node and node not in hops:
-                hops.append(node)
-            break
-    required = set(intent.path.must_traverse)
-    forbidden = set(intent.path.must_avoid)
-    passed = (
-        reached_target and required.issubset(hops) and not forbidden.intersection(hops)
-    )
-    evidence = {
-        "source": source,
-        "target": target,
-        "command": command,
-        "output": output,
-        "observed_nodes": hops,
-        "reached_destination": reached_target,
-        "must_traverse": list(intent.path.must_traverse),
-        "must_avoid": list(intent.path.must_avoid),
-    }
-    reason = None if passed else "observed path did not satisfy the path constraint"
-    return passed, evidence, reason
-
-
-def _runtime_source(entity: NetworkEntity) -> str:
-    if entity.kind == "endpoint":
-        return entity.name
-    if entity.kind == "node":
-        return entity.name
-    if entity.node:
-        return entity.node
-    raise ValueError(f"entity {entity.name!r} cannot be used as a runtime source")
-
-
-def _probe_address(entity: NetworkEntity) -> str:
-    if not entity.address:
-        raise ValueError(f"entity {entity.name!r} has no address")
-    if entity.kind == "prefix":
-        network = IPv4Network(entity.address)
-        return str(network.network_address + 1)
-    return entity.address.split("/", 1)[0]
-
-
-def _cached_exec(
-    runtime: LabRuntime,
-    host: str,
-    command: str,
-    cache: dict[tuple[str, str], str],
-    *,
-    timeout: float,
-) -> str:
-    key = (host, command)
-    if key not in cache:
-        cache[key] = exec_or_empty(runtime, host, command, timeout=timeout)
-    return cache[key]
-
-
-def _igp_adjacencies_ok(runtime: LabRuntime, plan: IspPlan) -> bool:
+def _igp_adjacencies_ok(runtime: LabRuntime | VerifyCollection, plan: IspPlan) -> bool:
     if not plan.links:
         return True
     if plan.igp == "isis":
@@ -806,7 +283,7 @@ def _frr_active(
     )
 
 
-def _isis_adjacencies_ok(runtime: LabRuntime, plan: IspPlan) -> bool:
+def _isis_adjacencies_ok(runtime: LabRuntime | VerifyCollection, plan: IspPlan) -> bool:
     degree: dict[str, int] = defaultdict(int)
     for link in active_igp_links(plan):
         degree[link.endpoint_a] += 1
@@ -830,7 +307,7 @@ def _isis_up(line: str) -> bool:
     return len(fields) >= 4 and fields[3] == "Up"
 
 
-def _ospf_adjacencies_ok(runtime: LabRuntime, plan: IspPlan) -> bool:
+def _ospf_adjacencies_ok(runtime: LabRuntime | VerifyCollection, plan: IspPlan) -> bool:
     degree: dict[str, int] = defaultdict(int)
     for link in active_igp_links(plan):
         degree[link.endpoint_a] += 1
@@ -895,7 +372,7 @@ def _inventory_addresses_ok(runtime: VerifyCollection, plan: IspPlan) -> bool:
 
 
 def _stub_hosts_addressed_ok(
-    runtime: LabRuntime, traffic: IspTrafficAttachment
+    runtime: VerifyCollection, traffic: IspTrafficAttachment
 ) -> bool:
     for host in traffic.hosts:
         if not host_has_ipv4(runtime, host.host_name, host.address, intf="eth0"):
@@ -914,7 +391,9 @@ def _stub_hosts_addressed_ok(
     return True
 
 
-def _stub_gateway_ok(runtime: LabRuntime, traffic: IspTrafficAttachment) -> bool:
+def _stub_gateway_ok(
+    runtime: LabRuntime | VerifyCollection, traffic: IspTrafficAttachment
+) -> bool:
     if not traffic.hosts:
         return True
     for host in traffic.hosts:
@@ -941,7 +420,7 @@ def _stub_remote_ok(runtime: LabRuntime, traffic: IspTrafficAttachment) -> bool:
     return True
 
 
-def _bgp_sessions_ok(runtime: LabRuntime, bgp_plan: BgpPlan) -> bool:
+def _bgp_sessions_ok(runtime: LabRuntime | VerifyCollection, bgp_plan: BgpPlan) -> bool:
     """Every planned session endpoint should show Established for the peer IP."""
     needed: dict[str, set[str]] = defaultdict(set)
     for sess in bgp_plan.sessions:
@@ -985,7 +464,7 @@ def _bgp_prefixes_propagated_ok(runtime, bgp_plan):
     try:
         return all(
             any(
-                path.get("valid") and _selected_bgp_path(path)
+                path.get("valid") and selected_bgp_path(path)
                 for path in _bgp_routes(runtime, observer).get(prefix, [])
             )
             for observer, prefix in bgp_plan.expect_reachable
@@ -1055,32 +534,16 @@ def _rtbh_baseline_healthy_ok(
     return True
 
 
-def _rpki_output_ok(output: str, routinator_address: str) -> bool:
-    lowered = output.lower()
-    if "unknown command" in lowered or "failed to connect" in lowered:
-        return False
-    return (
-        "connected" in lowered
-        or "establ" in lowered
-        or "up" in lowered
-        or (routinator_address and routinator_address in output)
-        or "rtr" in lowered
-    )
-
-
-def _rpki_rtr_ok(runtime: LabRuntime, bgp_plan: BgpPlan) -> bool:
+def _rpki_rtr_ok(runtime: LabRuntime | VerifyCollection, bgp_plan: BgpPlan) -> bool:
     """ROV observer has an established RPKI cache connection."""
     observer = str(bgp_plan.inventory.get("rov_observer") or "")
     if not observer:
         return False
-    rtr = bgp_plan.inventory.get("rpki_rtr") or {}
-    routinator_address = str(rtr.get("address") or "")
     output = exec_or_empty(
         runtime, observer, "vtysh -c 'show rpki cache-connection'", timeout=20
     )
-    if _rpki_output_ok(output, routinator_address):
-        return True
-    return False
+    # FRR marks the cache "(connected)" only while the RTR session is up.
+    return "(connected)" in output
 
 
 def _path_origin_asn(path: dict) -> str:

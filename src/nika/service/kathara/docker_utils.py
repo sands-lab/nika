@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from docker.errors import NotFound
 from docker.models.containers import Container
 from Kathara import utils
 from Kathara.exceptions import MachineNotFoundError
-from Kathara.manager.Kathara import Kathara
 from Kathara.manager.docker.DockerManager import DockerManager
+from Kathara.manager.Kathara import Kathara
 
 
 def get_machine_container(*, lab_name: str, host_name: str) -> Container:

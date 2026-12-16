@@ -22,21 +22,20 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import IO, Any
 
-from nika.config import BENCHMARK_VERSION, RUNTIME_DIR
+from nika.config import BENCHMARK_VERSION, runtime_dir
+from nika.incident import is_healthy_case, row_failures
 from nika.net_env.net_env_pool import (
     scenario_fixed_topo_size,
 )
-from nika.utils.session_artifacts import write_json_atomic
-from nika.workflows.benchmark.admission_receipt import (
+from nika.release.admission_receipt import (
     AdmissionReceipt,
     CaseVerdict,
     case_id,
 )
-from nika.workflows.benchmark.admit import resource_class_for_row
-from nika.workflows.benchmark.healthy import is_healthy_case
-from nika.workflows.benchmark.load_config import load_benchmark_yaml
-from nika.workflows.benchmark.multi_fault import row_problems
-from nika.workflows.benchmark.release import read_git_commit
+from nika.release.catalog import read_git_commit
+from nika.release.load_config import load_benchmark_yaml
+from nika.release.resource_class import resource_class_for_row
+from nika.utils.session_artifacts import write_json_atomic
 from scripts.release_admission import admission
 from scripts.release_admission.environment import (
     CaseResult,
@@ -58,7 +57,7 @@ from scripts.release_admission.provenance import (
 
 _ROW_KEYS = (
     "scenario",
-    "problem",
+    "failure",
     "topo_size",
     "inject",
     "topo",
@@ -75,12 +74,12 @@ _ROW_KEYS = (
 
 RESULTS_DIR = Path(
     os.environ.get("NIKA_ADMISSION_RESULTS_DIR")
-    or RUNTIME_DIR / "release-admission-results"
+    or runtime_dir() / "release-admission-results"
 )
 
 
 def _release_rows(release) -> list[dict[str, Any]]:
-    from nika.workflows.benchmark.release import load_release
+    from nika.release.catalog import load_release
 
     rows = []
     for split in ("dev", "test"):
@@ -102,7 +101,7 @@ def effective_class(row: dict[str, Any]) -> str:
 def _copy_row(row: dict[str, Any]) -> dict[str, Any]:
     copied = {key: row[key] for key in _ROW_KEYS if key in row and row[key] is not None}
     copied["scenario"] = str(row["scenario"])
-    copied["problem"] = str(row.get("problem") or row.get("fault") or "")
+    copied["failure"] = str(row["failure"])
     if "inject" in copied and isinstance(copied["inject"], dict):
         copied["inject"] = dict(copied["inject"])
     return copied
@@ -119,7 +118,7 @@ def admission_plan(release=None, cases_file=None) -> list[dict[str, Any]]:
     for row in source:
         concrete = _copy_row(row)
         if (
-            len(row_problems(row)) > 1
+            len(row_failures(row)) > 1
             or case_id(concrete) != case_id(row)
             or row.get("schedule")
         ):
@@ -147,7 +146,7 @@ def result_path(row: dict[str, Any], repeat: int = 0) -> Path:
 
 def agent_view_stages(row: dict[str, Any]) -> set[str]:
     """Agent-view stages this case records."""
-    if is_healthy_case(str(row["problem"])):
+    if is_healthy_case(str(row["failure"])):
         return {"agent_view"}
     return {"baseline_agent_view", "leak_scan"}
 
@@ -172,8 +171,8 @@ def result_current(
     provenance = case_result.provenance
     probe = (
         ""
-        if is_healthy_case(str(row["problem"]))
-        else declared_probe(str(row["problem"]))
+        if is_healthy_case(str(row["failure"]))
+        else declared_probe(str(row["failure"]))
     )
     if (agent_view_stages(row) | {"oracle"}) - {s.stage for s in case_result.stages}:
         return False
@@ -365,7 +364,7 @@ def _agent_view_diagnosis(by_stage: dict[str, StageResult]) -> str | None:
 
 
 def _failed_result(row: dict[str, Any], message: str) -> CaseResult:
-    fault = str(row.get("problem") or "")
+    fault = str(row.get("failure") or "")
     probe = "" if is_healthy_case(fault) else declared_probe(fault)
     status = "fail"
     if "not found locally" in message or "Build it with" in message:
@@ -429,14 +428,14 @@ def share_neighbors(rows):
     """Route observations from selected labs with overlapping injection targets."""
     from collections import defaultdict
 
-    from nika.problems.rca.inventory import iter_link_termination_points, parse_endpoint
+    from nika.failures.rca.inventory import iter_link_termination_points, parse_endpoint
     from scripts.release_admission.confusable import neighbors
 
     by_deployment = defaultdict(list)
     links_by_deployment = {}
 
     def binding(row, fault=""):
-        return identity_from_row({**row, "inject": {}, "problem": fault}).key()
+        return identity_from_row({**row, "inject": {}, "failure": fault}).key()
 
     def targets(row):
         params = row.get("inject") or {}
@@ -478,14 +477,14 @@ def share_neighbors(rows):
         )
 
     for row in rows:
-        by_deployment[binding(row, row["problem"])].append(row)
+        by_deployment[binding(row, row["failure"])].append(row)
         row.pop("_reverse", None)
     for row in rows:
         source = _copy_row(row)
         row["_shared"] = {}
-        if is_healthy_case(row["problem"]):
+        if is_healthy_case(row["failure"]):
             continue
-        for fault in neighbors(row["problem"]):
+        for fault in neighbors(row["failure"]):
             matches = [
                 other
                 for other in by_deployment[binding(source, fault)]
@@ -539,7 +538,7 @@ def resolved_result(row, repeat, selected):
                     continue
                 other = read_result(target, repeat)
                 observation = other.cross_checks.get(case_result.identity.key())
-                if observation is not None:
+                if observation is not None and other.provenance is not None:
                     observation.evidence["provenance"] = other.provenance.model_dump()
                     checks[key] = observation
         case_result.stages[case_result.stages.index(stage)] = neighbor_stage(
@@ -586,7 +585,7 @@ def run_matrix(
     for row in sorted(rows if rows is not None else admission_plan(), key=case_id):
         if scenario and row["scenario"] != scenario:
             continue
-        if fault and row["problem"] != fault:
+        if fault and row["failure"] != fault:
             continue
         if resource_class and effective_class(row) != resource_class:
             continue
@@ -597,12 +596,13 @@ def run_matrix(
     selected = shard_rows(selected, shard_count)[shard_index]
     from scripts.release_admission.static_gate import run_static
 
-    static_report = (
+    static_report: dict[str, Any] = (
         json.loads(static.read_text())
         if static
         else run_static(selected, RESULTS_DIR / "static")
     )
-    if any(case_id(row) not in static_report["cases"] for row in selected):
+    static_cases: dict[str, Any] = static_report["cases"]
+    if any(case_id(row) not in static_cases for row in selected):
         return _refuse("static evidence does not cover the selection")
     commit, dirty = read_git_commit()
     if not allow_dirty:
@@ -654,16 +654,16 @@ def run_matrix(
     cases = {}
     for row in selected:
         key = case_id(row)
-        static_case = static_report["cases"][key]
-        statuses = dict(static_case["stages"])
-        reasons = dict(static_case["reasons"])
+        static_case: dict[str, Any] = static_cases[key]
+        statuses: dict[str, Any] = dict(static_case["stages"])
+        reasons: dict[str, str] = dict(static_case["reasons"])
         digests = [static_case["evidence_sha256"]]
         verdict = "pass"
         for repeat in range(repeats):
             case_result = resolved_result(row, repeat, by_key)
             if row.get("_shared"):
                 print(
-                    f"{row['scenario']} {row['problem']} r{repeat} resolved: {diagnose(case_result)}",
+                    f"{row['scenario']} {row['failure']} r{repeat} resolved: {diagnose(case_result)}",
                     flush=True,
                 )
             digests.append(evidence_digest(case_result.model_dump()))
@@ -690,7 +690,7 @@ def run_matrix(
                             AdmissionProvenance.model_validate(raw) if raw else None
                         )
             for provenance in provenances:
-                if not provenance_current(provenance):
+                if provenance is None or not provenance_current(provenance):
                     verdict = "fail"
                     reasons["provenance"] = "admission evidence is not from this commit"
                     continue
@@ -700,7 +700,7 @@ def run_matrix(
                     verdict = "fail"
                     reasons["provenance"] = str(exc)[:320]
                     print(
-                        f"admission: {row['scenario']} {row['problem']}: {exc}",
+                        f"admission: {row['scenario']} {row['failure']}: {exc}",
                         file=sys.stderr,
                     )
         case = CaseVerdict(
@@ -713,7 +713,7 @@ def run_matrix(
             case.verdict = "fail"
         cases[key] = case
     receipt = AdmissionReceipt(
-        version=1, git_commit=commit, git_dirty=False, images=images, cases=cases
+        version=1, git_commit=commit or "", git_dirty=False, images=images, cases=cases
     )
     write_receipt(output or RESULTS_DIR / "admission.json", receipt)
     return all(case.verdict == "pass" for case in cases.values())

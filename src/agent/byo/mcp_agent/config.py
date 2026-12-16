@@ -78,33 +78,18 @@ def _openai_settings_for_provider(
 ) -> OpenAISettings:
     prov = require_provider(provider)
     effort = _mcp_reasoning_effort(reasoning_effort)
-    # DeepSeek OpenAI-compat does not take reasoning_effort.
-    apply_effort = effort is not None and prov != "deepseek"
-    if prov == "deepseek":
-        return OpenAISettings(
-            default_model=model,
-            api_key=openai_api_key(prov),
-            base_url=openai_base_url(prov),
-        )
-    if prov == "custom":
-        # Match langgraph/autogen: unauthenticated OpenAI-compat servers need a
-        # non-empty key string for the client library.
-        kwargs: dict = {
-            "default_model": model,
-            "api_key": openai_api_key(prov) or UNAUTHENTICATED_API_KEY,
-            "base_url": openai_base_url(prov),
-        }
-        if apply_effort:
-            kwargs["reasoning_effort"] = effort
-        return OpenAISettings(**kwargs)
-    kwargs = {
-        "default_model": model,
-        "api_key": os.environ.get(ENV_OPENAI_API_KEY) or None,
-        "base_url": os.environ.get(ENV_OPENAI_BASE_URL) or None,
-    }
-    if apply_effort:
+    if prov in ("custom", "deepseek"):
+        key = openai_api_key(prov)
+        if prov == "custom":
+            key = key or UNAUTHENTICATED_API_KEY
+        base = openai_base_url(prov)
+    else:
+        key = os.environ.get(ENV_OPENAI_API_KEY) or None
+        base = os.environ.get(ENV_OPENAI_BASE_URL) or None
+    kwargs = {}
+    if effort is not None and prov != "deepseek":
         kwargs["reasoning_effort"] = effort
-    return OpenAISettings(**kwargs)
+    return OpenAISettings(default_model=model, api_key=key, base_url=base, **kwargs)
 
 
 def _anthropic_settings_for_provider(model: str) -> AnthropicSettings:
@@ -171,19 +156,18 @@ def build_mcp_agent_settings(
     """Build mcp-agent Settings for the task's troubleshooting session."""
     servers = session_mcp_config()
     prov = require_provider(provider)
-    common = dict(
-        execution_engine="asyncio",
-        mcp=MCPSettings(
-            servers={name: _to_server_settings(srv) for name, srv in servers.items()}
-        ),
+    mcp = MCPSettings(
+        servers={name: _to_server_settings(srv) for name, srv in servers.items()}
     )
     if prov == "anthropic":
         return Settings(
-            **common,
+            execution_engine="asyncio",
+            mcp=mcp,
             anthropic=_anthropic_settings_for_provider(model),
         )
     return Settings(
-        **common,
+        execution_engine="asyncio",
+        mcp=mcp,
         openai=_openai_settings_for_provider(
             model, provider, reasoning_effort=reasoning_effort
         ),

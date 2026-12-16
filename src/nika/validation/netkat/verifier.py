@@ -92,7 +92,7 @@ class NetKatVerifier:
     name = "netkat"
     supported_properties = frozenset({"reachability", "isolation", "waypoint"})
 
-    def __init__(self, *, image=KATCH_IMAGE, timeout=300):
+    def __init__(self, *, image=KATCH_IMAGE, timeout: float = 300):
         self.image = image
         self.timeout = timeout
 
@@ -172,7 +172,7 @@ class NetKatVerifier:
                     )
                 for index, result in matched.items():
                     outcomes[pending[index][0]] = result
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - record batch error against pending intents
             for key, _ in pending:
                 outcomes[key] = "error"
             error = str(exc)

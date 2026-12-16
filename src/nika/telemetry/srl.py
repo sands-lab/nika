@@ -11,7 +11,8 @@ import re
 import subprocess
 from typing import TYPE_CHECKING
 
-from nika.net_env.verify import exec_for_discovery, exec_or_empty
+from nika.probes.exec import exec_for_discovery, exec_or_empty
+from nika.telemetry.exporter import COLLECTOR_SERVER
 
 if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
@@ -177,59 +178,6 @@ def syslog_enabled(runtime: LabRuntime, name: str) -> bool:
     return "remote-server" in lowered or "remote-port" in lowered
 
 
-def collect_interfaces(payload: object) -> tuple[dict[str, dict], dict[str, str]]:
-    """Walk a gNMI ``/interface`` JSON payload into stats and oper-state."""
-    stats: dict[str, dict] = {}
-    oper: dict[str, str] = {}
-
-    def walk(obj: object) -> None:
-        if isinstance(obj, dict):
-            name = obj.get("name")
-            block = obj.get("statistics") or obj.get("srl_nokia-interfaces:statistics")
-            state = obj.get("oper-state") or obj.get("srl_nokia-interfaces:oper-state")
-            if isinstance(name, str):
-                if isinstance(block, dict):
-                    stats[name] = block
-                if isinstance(state, str):
-                    oper[name] = state
-            for value in obj.values():
-                walk(value)
-        elif isinstance(obj, list):
-            for item in obj:
-                walk(item)
-
-    walk(payload)
-    return stats, oper
-
-
-def collect_bgp_peers(payload: object) -> list[dict[str, str]]:
-    """Walk a gNMI BGP neighbor payload into peer address and session state."""
-    peers: list[dict[str, str]] = []
-
-    def walk(obj: object) -> None:
-        if isinstance(obj, dict):
-            address = (
-                obj.get("peer-address")
-                or obj.get("srl_nokia-bgp:peer-address")
-                or obj.get("neighbor-address")
-            )
-            state = (
-                obj.get("session-state")
-                or obj.get("srl_nokia-bgp:session-state")
-                or obj.get("oper-state")
-            )
-            if isinstance(address, str) and isinstance(state, str):
-                peers.append({"neighbor": address, "state": state.lower()})
-            for value in obj.values():
-                walk(value)
-        elif isinstance(obj, list):
-            for item in obj:
-                walk(item)
-
-    walk(payload)
-    return peers
-
-
 def sflow_enabled(runtime: LabRuntime, name: str) -> bool:
     out = exec_or_empty(
         runtime,
@@ -241,7 +189,8 @@ def sflow_enabled(runtime: LabRuntime, name: str) -> bool:
 
 def exporter_script() -> str:
     """Prometheus textfile exporter: gNMI interface counters labelled ``node``."""
-    return r"""#!/usr/bin/env python3
+    return (
+        r"""#!/usr/bin/env python3
 import json
 import os
 import subprocess
@@ -345,14 +294,14 @@ def metrics():
         try:
             payload = json.loads(_gnmic(mgmt_ip, "get", "--path", "/interface"))
             _walk_ifaces(payload, stats, oper)
-        except (OSError, subprocess.CalledProcessError, ValueError, TypeError):
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
             pass
         try:
             bgp = json.loads(
                 _gnmic(mgmt_ip, "get", "--path", "/network-instance/protocols/bgp/neighbor")
             )
             _walk_bgp(bgp, peers)
-        except (OSError, subprocess.CalledProcessError, ValueError, TypeError):
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
             pass
         return node, stats, oper, peers
 
@@ -411,23 +360,6 @@ def metrics():
                 "srl_bgp_peer_up{%s} %s" % (labels, 1 if state == "established" else 0)
             )
     return ("\n".join(lines) + "\n").encode()
-
-
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path not in ("/metrics", "/"):
-            self.send_error(404)
-            return
-        body = metrics()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain; version=0.0.4")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, format, *args):
-        return
-
-
-HTTPServer((BIND, PORT), Handler).serve_forever()
 """
+        + COLLECTOR_SERVER
+    )

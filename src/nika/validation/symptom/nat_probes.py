@@ -16,8 +16,9 @@ import shlex
 import time
 from typing import Any
 
-from nika.problems.base import build_verify_result
+from nika.probes.results import build_verify_result
 from nika.runtime.base import LabRuntime
+from nika.validation.symptom.leftovers import HELPER
 
 _PORT = 18080
 _SERVER_LOG = "/tmp/probe-nat-peers.log"
@@ -102,14 +103,14 @@ def _addresses(
     return found
 
 
-def _endpoints(problem: Any, edge: str, source_prefix: str) -> dict[str, str]:
+def _endpoints(failure: Any, edge: str, source_prefix: str) -> dict[str, str]:
     """Find an inside host in ``source_prefix`` and an outside server.
 
     Addresses are read on the hosts, so the edge may run any router platform.
     """
-    runtime = problem.runtime
+    runtime = failure.runtime
     prefix = ipaddress.IPv4Network(source_prefix)
-    declared = problem.net_env.nat_probe_server()
+    declared = failure.net_env.nat_probe_server()
     if declared is not None:
         inside = next(
             (
@@ -166,7 +167,7 @@ def _start_server(runtime: LabRuntime, server: str) -> None:
         return
     runtime.exec(
         server,
-        f"nohup python3 -u -c {shlex.quote(_SERVER)} >/dev/null 2>&1 </dev/null &",
+        f"{HELPER} python3 -u -c {shlex.quote(_SERVER)} >/dev/null 2>&1 </dev/null &",
     )
     time.sleep(0.5)
 
@@ -189,45 +190,45 @@ def _snat_pool_size(params: Any) -> int:
     return int(params.port_end) - int(params.port_start) + 1
 
 
-def snat_pool_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def snat_pool_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Before inject, more concurrent flows than the pool size all connect."""
-    ends = _endpoints(problem, params.host_name, params.source_prefix)
-    problem._audit_nat_ends = ends
-    _start_server(problem.runtime, ends["server"])
+    ends = _endpoints(failure, params.host_name, params.source_prefix)
+    failure._audit_nat_ends = ends
+    _start_server(failure.runtime, ends["server"])
     count = _snat_pool_size(params) + 16
-    burst = _burst(problem.runtime, ends, count)
+    burst = _burst(failure.runtime, ends, count)
     ok = burst["connected"] == count
     return ok, {"endpoints": ends, "attempted": count, **burst}
 
 
-def snat_pool_exhaustion(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def snat_pool_exhaustion(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """After inject, concurrent flows stop at the SNAT pool size."""
-    ends = getattr(problem, "_audit_nat_ends", None) or _endpoints(
-        problem, params.host_name, params.source_prefix
+    ends = getattr(failure, "_audit_nat_ends", None) or _endpoints(
+        failure, params.host_name, params.source_prefix
     )
-    _start_server(problem.runtime, ends["server"])
+    _start_server(failure.runtime, ends["server"])
     pool = _snat_pool_size(params)
     count = pool + 16
-    burst = _burst(problem.runtime, ends, count)
+    burst = _burst(failure.runtime, ends, count)
     verified = 0 < burst["connected"] <= pool and burst["failed"] > 0
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={"endpoints": ends, "attempted": count, "pool_size": pool, **burst},
+        failure,
+        verified,
+        {"endpoints": ends, "attempted": count, "pool_size": pool, **burst},
     )
 
 
-def nat_flow_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def nat_flow_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Start one long-lived flow through ``nat_ip_a`` before the mapping moves."""
-    runtime = problem.runtime
-    ends = _endpoints(problem, params.host_name, params.source_prefix)
-    problem._audit_nat_ends = ends
+    runtime = failure.runtime
+    ends = _endpoints(failure, params.host_name, params.source_prefix)
+    failure._audit_nat_ends = ends
     _start_server(runtime, ends["server"])
     before = _peer_count(runtime, ends["server"], params.nat_ip_a)
     runtime.exec(ends["inside"], f"rm -f {_FLOW_STATUS}")
     runtime.exec(
         ends["inside"],
-        f"nohup python3 -c {shlex.quote(_FLOW)} {ends['server_ip']} "
+        f"{HELPER} python3 -c {shlex.quote(_FLOW)} {ends['server_ip']} "
         ">/dev/null 2>&1 </dev/null &",
     )
     status = ""
@@ -243,11 +244,11 @@ def nat_flow_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     }
 
 
-def nat_mapping_removed(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def nat_mapping_removed(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The pre-inject flow breaks and new flows leave through ``nat_ip_b``."""
-    runtime = problem.runtime
-    ends = getattr(problem, "_audit_nat_ends", None) or _endpoints(
-        problem, params.host_name, params.source_prefix
+    runtime = failure.runtime
+    ends = getattr(failure, "_audit_nat_ends", None) or _endpoints(
+        failure, params.host_name, params.source_prefix
     )
     status = ""
     deadline = time.monotonic() + 15
@@ -261,9 +262,9 @@ def nat_mapping_removed(problem: Any, params: Any) -> tuple[bool, dict[str, Any]
     via_b = _peer_count(runtime, ends["server"], params.nat_ip_b) > before_b
     verified = status == "broken" and fresh["connected"] == 1 and via_b
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             "endpoints": ends,
             "old_flow_status": status,
             "new_flow_connected": fresh["connected"] == 1,

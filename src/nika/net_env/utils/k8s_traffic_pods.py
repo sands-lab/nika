@@ -16,11 +16,20 @@ import time
 from collections.abc import Iterable
 
 from nika.config import pkg_path
+from nika.net_env.base import NetworkEnvBase
 from nika.runtime.base import LabRuntime
+from nika.service.lab.k8s_api import KUBECONFIG_PATH
 from nika.traffic.profiles import POD_APPS_DIR
-from nika.traffic.workload import WorkloadProcess
+from nika.traffic.workload import (
+    BusinessWorkload,
+    Workload,
+    WorkloadProcess,
+    start_workload,
+)
 
-KUBECONFIG_REMOTE_PATH = "/etc/rancher/k3s/k3s.yaml"
+# Per-node monitoring agent image and k3s container ulimits shared by Kubernetes labs.
+K8S_AGENT_IMAGE = "busybox:1.37.0-musl@sha256:5cec3fc171c87218698e85a52af7087de727372aae264a787b8112901a5b0092"
+K3S_ULIMITS = ("nproc=65535", "nofile=65535")
 
 NAMESPACE = "backup"
 APPS_CONFIGMAP = "backup-apps"
@@ -136,13 +145,19 @@ def start_pod_programs(
         raise RuntimeError(f"traffic pods did not start: {', '.join(failed)}")
 
 
-class K8sTrafficPods:
+class K8sTrafficPods(NetworkEnvBase):
     """Run background traffic programs of k3s nodes as pods.
 
     A lab sets ``TRAFFIC_POD_IMAGE`` to a cached image with Python 3 and
     keeps its k3s nodes in ``kubernetes_nodes`` and its control plane on
     ``controller``.
     """
+
+    def _prepare_runtime_files(self) -> None:
+        raise NotImplementedError
+
+    def sync_client_hosts(self) -> None:
+        raise NotImplementedError
 
     TRAFFIC_POD_IMAGE: str
     kubernetes_nodes: list[str]
@@ -151,21 +166,23 @@ class K8sTrafficPods:
         return frozenset(self.kubernetes_nodes or ())
 
     def stop_traffic_programs(self) -> None:
-        self._build_runtime().exec(
+        self.get_runtime().exec(
             "controller",
             f"kubectl delete namespace {NAMESPACE} --ignore-not-found --wait=true "
             "--timeout=120s >/dev/null 2>&1 || true",
             timeout=150,
         )
 
-    def start_traffic_programs(self, workload) -> None:
-        from nika.traffic.workload import BusinessWorkload, start_workload
+    def start_traffic_programs(self, workload: Workload) -> None:
+        # Only task traffic belongs to the disposable backup namespace.
+        if isinstance(workload, BusinessWorkload):
+            return super().start_traffic_programs(workload)
 
         pod_nodes = self.traffic_pod_nodes()
-        runtime = self._build_runtime()
+        runtime = self.get_runtime()
         start_workload(
             runtime,
-            BusinessWorkload(
+            Workload(
                 processes=tuple(
                     p for p in workload.processes if p.node not in pod_nodes
                 )
@@ -189,10 +206,11 @@ class K8sTrafficPods:
 
         if self.runtime_workdir is None:
             self._prepare_runtime_files()
+        if self.runtime_workdir is None:
+            raise RuntimeError("Missing Kubernetes runtime directory")
         write_host_kubeconfig(
-            instance=self.instance,
-            controller_machine=self.lab.machines["controller"],
-            remote_kubeconfig_path=KUBECONFIG_REMOTE_PATH,
+            controller_machine=self.require_lab().machines["controller"],
+            remote_kubeconfig_path=KUBECONFIG_PATH,
             runtime_workdir=self.runtime_workdir,
             port=int(port),
             metadata=self.metadata,

@@ -1,15 +1,16 @@
 # Interactive shell (`nika tui`)
 
-`nika tui` opens an interactive shell for people who would rather pick than type flags. It sits on top of the regular CLI: every action runs a normal `nika …` command in a subprocess and prints that command first, so you can copy it into a script later. The CLI keeps working exactly as before.
+To choose a task and agent from a menu, open the shell in an interactive terminal.
 
 ```shell
-uv run nika                                       # bare `nika` in a terminal opens the shell
-uv run nika tui --run-config config/cli.claude.yaml
+uv run nika
 ```
 
-Bare `nika` opens the shell only in an interactive terminal. In scripts and pipes it still fails with "Missing command", and `nika --help` still prints the command list. Use `nika tui --run-config PATH` to start with a specific agent profile.
+Type `/tasks` to search by label, failure domain or symptom. Choose a task and run it with an agent, or start the environment for manual diagnosis. The shell prints the corresponding CLI command so you can reuse it in a script.
 
-The home screen shows the active agent profile, whether its LLM endpoint is up, the number of running sessions, and a network "diagram of the day". The bottom bar keeps the profile, endpoint status, session count, and task count visible while you work.
+---
+
+Use the commands below to switch profiles, check model access or manage sessions. To start with a specific [profile](configuration.md#compare-agent-profiles), use `uv run nika tui --run-config PATH`. In scripts and pipes, `nika` requires an explicit command.
 
 ## Commands
 
@@ -26,7 +27,7 @@ Type `/` to open the command menu. Tab completes commands, subcommands, options,
 | `/lab [SCENARIO]` | Deploy a scenario without a fault | `nika env run` |
 | `/inject` | Inject a failure into a running session | `nika failure inject` |
 | `/shell` | Interactive shell on a lab host; each line runs through `nika exec` | `nika exec` |
-| `/bench` | Run a frozen release split with an agent, or list releases and their tasks | `nika benchmark run --release …` |
+| `/bench` | Run a benchmark release split with an agent, or list releases and their tasks | `nika benchmark run --release …` |
 
 Every CLI group is also a slash command. With arguments it runs directly (`/session ps -a`, `/failure describe link_down`). Without arguments it lets you choose a subcommand and opens a form for its options. Form fields that name a session, host, scenario, failure, task, agent profile, release, or split open a searchable picker. A line that starts with `nika ` runs as typed.
 

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import pytest
-
 import importlib
+import shutil
 from unittest.mock import patch
 
+import pytest
 from typer.testing import CliRunner
 
 from nika.cli.main import app
@@ -31,16 +31,16 @@ CLI_HANDLER_WORKFLOWS = [
     "nika.workflows.agent.run",
     "nika.workflows.benchmark.run",
     "nika.workflows.benchmark.task_label",
-    "nika.workflows.env.start",
+    "nika.execution.env_start",
     "nika.workflows.eval.clean",
     "nika.workflows.eval.session",
     "nika.workflows.eval.summary",
     "nika.workflows.exec.command",
-    "nika.workflows.failure.inject",
-    "nika.workflows.session.close",
-    "nika.workflows.session.containers",
+    "nika.execution.fault_inject",
+    "nika.execution.session_close",
+    "nika.execution.containers",
     "nika.workflows.session.inspect",
-    "nika.workflows.session.list",
+    "nika.execution.sessions",
 ]
 CLI_HELP_ARGS = [
     ["--help"],
@@ -90,40 +90,33 @@ CLI_HELP_ARGS = [
 ]
 CLI_READ_ONLY_ARGS = [
     ["agent", "list"],
-    ["env", "list"],
-    ["failure", "list"],
     ["traffic", "list"],
     ["session", "ps"],
 ]
 
 
 class CliSmokeTest:
-    def test_cli_command_modules_import(self) -> None:
-        for module_name in CLI_COMMAND_MODULES:
+    def test_cli_imports(self) -> None:
+        for module_name in [*CLI_COMMAND_MODULES, *CLI_HANDLER_WORKFLOWS]:
             importlib.import_module(module_name)
-
-    def test_cli_handler_workflow_modules_import(self) -> None:
-        for module_name in CLI_HANDLER_WORKFLOWS:
-            importlib.import_module(module_name)
-
-    def test_eval_clean_import_regression(self) -> None:
-        """``nika eval clean`` imports ``eval.clean`` via the package namespace."""
-        importlib.invalidate_caches()
-        clean = importlib.import_module("nika.workflows.eval.clean")
-
-        assert callable(clean.run_eval_clean)
+        assert callable(
+            importlib.import_module("nika.workflows.eval.clean").run_eval_clean
+        )
 
     def test_cli_help_invocations(self) -> None:
+        expected_flags = {
+            ("agent", "run"): ("--problem", "--reasoning-effort"),
+            ("benchmark", "run"): ("--split", "--task-id", "--reasoning-effort"),
+        }
         for args in CLI_HELP_ARGS:
-            result = _RUNNER.invoke(app, args)
-
-            assert result.exit_code == 0
+            result = _RUNNER.invoke(app, args, env={"COLUMNS": "120", "NO_COLOR": "1"})
+            assert result.exit_code == 0, (args, result.output)
+            for flag in expected_flags.get(tuple(args[:-1]), ()):
+                assert flag in result.output, (args, flag)
 
     def test_cli_read_only_invocations(self) -> None:
         env_list = _RUNNER.invoke(app, ["env", "list"])
         assert env_list.exit_code == 0, env_list.output
-        assert "dc_clos" in env_list.output
-        assert "campus_lan" in env_list.output
         listed = {
             line.split()[0]
             for line in env_list.output.splitlines()
@@ -144,7 +137,7 @@ class CliSmokeTest:
 
     def test_env_run_forwards_published_scenario(self) -> None:
         with patch(
-            "nika.workflows.env.start.start_net_env", return_value="session-test"
+            "nika.execution.env_start.start_net_env", return_value="session-test"
         ) as mocked:
             default = _RUNNER.invoke(app, ["env", "run", "dc_clos", "-s", "s"])
             assert default.exit_code == 0, default.output
@@ -159,8 +152,8 @@ class CliSmokeTest:
             assert mocked.call_args.args[0] == "campus_lan"
             assert mocked.call_args.kwargs["static_validation"] is True
 
-    def test_failure_inject_forwards_problem_and_sets(self) -> None:
-        with patch("nika.workflows.failure.inject.inject_failure") as mocked:
+    def test_failure_inject_forwards_failure_and_sets(self) -> None:
+        with patch("nika.execution.fault_inject.inject_failure") as mocked:
             result = _RUNNER.invoke(
                 app,
                 [
@@ -183,8 +176,43 @@ class CliSmokeTest:
             "intf_name": "eth0",
         }
 
+    @pytest.mark.parametrize("status", [0, 127])
+    def test_web_traffic_runs_one_page_per_client_in_the_session_lab(
+        self, status: int
+    ) -> None:
+        session = {
+            "status": "running",
+            "lab_name": "campus_lan__test",
+            "scenario_name": "campus_lan",
+            "scenario_topo_size": "s",
+        }
+        with (
+            patch(
+                "nika.utils.session_store.SessionStore.get_session",
+                return_value=session,
+            ),
+            patch("nika.traffic.web_access.KatharaAPIALL", autospec=True) as api,
+        ):
+            execute = api.return_value.exec_cmd
+            execute.return_value = f"__rc={status}\n"
+            result = _RUNNER.invoke(
+                app,
+                "traffic run web --session_id web --no-loop --pages-min 1 --pages-max 1 "
+                "--request-delay-min 0 --request-delay-max 0",
+            )
+        api.assert_called_once_with(lab_name=session["lab_name"])
+        calls = execute.call_args_list
+        clients = [call.args[0] for call in calls]
+        assert len(clients) == len(set(clients))
+        if status:
+            assert result.exit_code != 0 and "rc=127" in str(result.exception)
+        else:
+            assert result.exit_code == 0, result.exception
+            assert sorted(clients) == ["pc_1_1_1_1", "pc_2_1_1_1"]
+        assert all("ab -n 500 -c 200 -k http://web" in call.args[1] for call in calls)
+
     def test_session_close_forwards_session_id(self) -> None:
-        with patch("nika.workflows.session.close.close_session") as mocked:
+        with patch("nika.execution.session_close.close_session") as mocked:
             result = _RUNNER.invoke(
                 app, ["session", "close", "--session_id", "sess-1", "-y"]
             )
@@ -193,7 +221,7 @@ class CliSmokeTest:
 
     def test_benchmark_run_defaults_to_candidate_catalog(self) -> None:
         with patch(
-            "nika.workflows.benchmark.run.run_benchmark_from_yaml"
+            "nika.workflows.benchmark.run.run_benchmark_trials"
         ) as run_from_yaml:
             result = _RUNNER.invoke(app, ["benchmark", "run", "-m", "mock-v1"])
         assert result.exit_code == 0, result.output
@@ -218,13 +246,43 @@ class CliSmokeTest:
         both_text = f"{both.output}\n{both.stderr or ''}"
         assert "--config" in both_text and "--release" in both_text
 
-    def test_benchmark_run_help_includes_split(self) -> None:
-        result = _RUNNER.invoke(
-            app, ["benchmark", "run", "--help"], env={"COLUMNS": "120", "NO_COLOR": "1"}
-        )
+    @pytest.mark.parametrize("version", ["0.1.0", "0.2.0", "local", "nika@local"])
+    def test_benchmark_run_bundled_file_uses_release(
+        self, version, tmp_path, monkeypatch
+    ) -> None:
+        from nika.release.catalog import load_release
+
+        if version in {"local", "nika@local"}:
+            from nika.release.freeze import freeze_release
+            from tests.benchmark.trial_helpers import ROW_A, mini_cases_yaml
+
+            monkeypatch.setattr(
+                "nika.release.catalog.RELEASES_DIR", tmp_path / "releases"
+            )
+            freeze_release(
+                version="local",
+                source_cases=mini_cases_yaml(tmp_path / "cases.yaml", [ROW_A]),
+            )
+        path = load_release(version, split="dev", read_tasks=False).cases_path
+        if version == "nika@local":
+            alias = shutil.copytree(path.parent, path.parent.with_name(version))
+            path = alias / path.name
+        with (
+            patch("nika.workflows.benchmark.run.run_benchmark_from_release") as run,
+            patch("nika.workflows.benchmark.run.run_benchmark_trials") as ad_hoc,
+        ):
+            result = _RUNNER.invoke(
+                app, ["benchmark", "run", "--config", str(path), "-m", "mock-v1"]
+            )
+        ad_hoc.assert_not_called()
+        if version == "nika@local":
+            assert result.exit_code == 1, result.output
+            assert "declares version" in result.output
+            run.assert_not_called()
+            return
         assert result.exit_code == 0, result.output
-        assert "--split" in result.output
-        assert "--task-id" in result.output
+        assert run.call_args.kwargs["release_ref"] == version
+        assert run.call_args.kwargs["split"] == "dev"
 
     def test_benchmark_run_forwards_split(self) -> None:
         with patch(
@@ -243,8 +301,13 @@ class CliSmokeTest:
                     "/tmp/nika-split-smoke",
                     "-m",
                     "mock-v1",
+                    "-n",
+                    "17",
                 ],
             )
         assert result.exit_code == 0, result.output
-        assert run_from_release.call_args.kwargs["split"] == "dev"
-        assert run_from_release.call_args.kwargs["continue_on_error"] is True
+        options = run_from_release.call_args.kwargs
+        assert options["split"] == "dev"
+        assert options["continue_on_error"] is True
+        assert options["model"] == "mock-v1"
+        assert options["max_steps"] == 17

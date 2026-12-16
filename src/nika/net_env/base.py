@@ -1,18 +1,22 @@
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, Set
+from random import Random
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
+from nika.net_env.contract import ValidationContract
+from nika.net_env.probe_intent import ProbeIntent
 from nika.runtime.base import LabRuntime
 from nika.runtime.factory import runtime_for_net_env
 from nika.runtime.spec import LabSpec, MachineInventory, NodeIdentity, NodeRole
 
-from nika.net_env.contract import ValidationContract
-from nika.net_env.probe_intent import ProbeIntent
-
 if TYPE_CHECKING:
-    from nika.traffic.workload import BusinessWorkload
+    from Kathara.model.Lab import Lab
+
+    from nika.net_env.contract import ValidationReport
+    from nika.traffic.workload import BusinessWorkload, Workload
+    from nika.validation.base import ValidationSnapshot
 
 
 @dataclass(frozen=True)
@@ -33,16 +37,40 @@ class ProbePath:
     # An address that answers ICMP on the way to ``dst_ip`` when ``dst_ip`` is
     # an L4-only service address such as a load-balancer VIP.
     icmp_ip: str | None = None
+    # The end host that owns ``dst_ip``. A fault on it is probed from
+    # ``src_host``, since a host reaches its own address whatever breaks.
+    dst_host: str | None = None
+
+    @property
+    def echo_ip(self) -> str | None:
+        """Where echoes measure this path."""
+        return self.icmp_ip or self.dst_ip
+
+
+@dataclass(frozen=True)
+class LinkTargets:
+    """Scenario constraints on reproducible link fault targets."""
+
+    capacity_rate: str = "30kbit"
+    corruption_percentage: str = "8"
+    detach_at_host: bool = False
+    detach_excluded_prefixes: tuple[str, ...] = ()
+    canonical_flap_only: bool = False
 
 
 class NetworkEnvBase:
     ROUTING_PARAMETER_KINDS: ClassVar[frozenset[str]] = frozenset()
-    ROUTING_MODELS: ClassVar[frozenset[str]] = frozenset()
+    ROUTING_MODELS: frozenset[str] = frozenset()
 
-    LAB_NAME: ClassVar[str | None] = None
-    # Kubernetes labs (``NetEnvSpec.k8s_image_cache``): lab node images pulled
-    # on the host, and in-cluster images cached as tars and loaded into k3s.
-    K8S_HOST_IMAGES: ClassVar[tuple[str, ...]] = ()
+    LAB_NAME: ClassVar[str] = ""
+    LINK_TARGETS: ClassVar[LinkTargets] = LinkTargets()
+    # Host-local probes use a peer on the other side of the network.
+    PROBE_PEERS: ClassVar[dict[str, str]] = {}
+    # Measure receiver contention with a TCP stream or a controlled download.
+    RECEIVER_PROBE: ClassVar[Literal["tcp_stream", "download"]] = "tcp_stream"
+    # Fixed host images for installation. Otherwise inspect the default lab.
+    DEFAULT_HOST_IMAGES: ClassVar[tuple[str, ...]] = ()
+    # In-cluster images cached as tars and loaded into k3s.
     K8S_WORKLOAD_IMAGES: ClassVar[tuple[str, ...]] = ()
     # Routers route only frames addressed to their own interface MAC, as real
     # L3 devices do (scenario-declared forwarding behaviour).
@@ -62,20 +90,20 @@ class NetworkEnvBase:
         self.runtime: LabRuntime | None = None
         self.topology_file: Path | None = None
         self.runtime_workdir: Path | None = None
-        self.metadata: dict = {}
+        self._metadata: dict = {}
+        self._inventory_changed = False
         self.validation_contract: ValidationContract | None = None
-        self.name = None
-        self.desc = None
-        self.instance = None
-        self.lab = None
-        self.bmv2_switches = None
-        self.ovs_switches = None
-        self.sdn_controllers = None
-        self.hosts = None
-        self.routers = None
+        self.name: str | None = None
+        self.desc: str | None = None
+        self.lab: Lab | None = None
+        self.bmv2_switches: list[str] = []
+        self.ovs_switches: list[str] = []
+        self.sdn_controllers: list[str] = []
+        self.hosts: list[str] = []
+        self.routers: list[str] = []
         self.links = None
-        self.switches = None
-        self.servers = None
+        self.switches: list[str] = []
+        self.servers: dict[str, list[str]] = {}
         self.machine_identities: dict[str, NodeIdentity] = {}
 
     def declare_machine(
@@ -97,15 +125,30 @@ class NetworkEnvBase:
             reachability_target=reachability_target,
         )
         self.machine_identities[name] = identity
-        self.metadata["machine_identities"] = MachineInventory(
-            self.machine_identities
-        ).to_dict()
+        self._inventory_changed = True
+
+    @property
+    def metadata(self) -> dict:
+        """Serialize the sorted inventory once per batch of declarations."""
+        if self._inventory_changed:
+            self._metadata["machine_identities"] = MachineInventory(
+                self.machine_identities
+            ).to_dict()
+            self._inventory_changed = False
+        return self._metadata
 
     def get_lab_spec(self) -> LabSpec | None:
         """Containerlab-native scenarios may override; Kathara scenarios return None."""
         return None
 
-    def bgp_import_peers(self):
+    @classmethod
+    def required_routing_scripts(
+        cls, topo_size: str | None, device_profile: str | None
+    ) -> dict[str, tuple[str, ...]]:
+        """Linux modules each router needs alongside prepared routing configs."""
+        return {}
+
+    def bgp_import_peers(self) -> tuple[Any, ...]:
         """Neighbors in the fixed routing sketch available for policy completion."""
         return ()
 
@@ -152,7 +195,8 @@ class NetworkEnvBase:
         - ``controllers``: SDN / control-plane nodes.
         - ``k8s_nodes`` / ``k8s_controllers``: Kubernetes nodes / control plane.
         - ``access_routers``: routers with attached end hosts.
-        - ``bgp_originators``: routers that originate BGP ``network`` prefixes.
+        - ``bgp_originators``: routers that originate BGP ``network`` prefixes;
+          empty when every router announces its routes another way.
 
         Optional roles, absent unless the scenario declares them:
 
@@ -190,15 +234,37 @@ class NetworkEnvBase:
         """
         return None
 
-    def _build_runtime(self) -> LabRuntime:
+    @classmethod
+    def host_probe_path(
+        cls, host: str, path: ProbePath, *, peer_host: str | None
+    ) -> ProbePath:
+        """Select the peer for a host-local probe without probing the host itself."""
+        peer = cls.PROBE_PEERS.get(host)
+        if peer is None and host.startswith(("pc", "client", "host", "br")):
+            if path.peer_host and path.peer_host != host:
+                peer = path.peer_host
+            else:
+                peer = next((p for p in cls.PROBE_PEERS.values() if p != host), None)
+        return replace(path, peer_host=peer or peer_host or path.peer_host)
+
+    def get_runtime(self) -> LabRuntime:
+        """Return this lab’s runtime, constructing it on first access."""
         if self.runtime is None:
             self.runtime = runtime_for_net_env(self)
         return self.runtime
 
+    def require_lab(self) -> "Lab":
+        """Return the Kathara design only while this environment owns it."""
+        if self.lab is None:
+            raise RuntimeError("This environment has no Kathara lab")
+        return self.lab
+
     def load_machines(self):
         inventory = MachineInventory(self.machine_identities)
-        inventory.validate(set(self.lab.machines))
+        inventory.validate(set(self.require_lab().machines))
         self.machine_inventory = inventory
+        # Native profiles can replace router capabilities after declaration.
+        self._inventory_changed = True
         self.bmv2_switches = inventory.names_for_capability("bmv2")
         self.ovs_switches = inventory.names_for_capability("ovs")
         self.sdn_controllers = inventory.names_for_role(NodeRole.CONTROLLER)
@@ -212,7 +278,7 @@ class NetworkEnvBase:
         from nika.telemetry import is_telemetry_link
 
         topology = defaultdict(list)
-        machines = self.lab.machines
+        machines = self.require_lab().machines
         for machine, stat in machines.items():
             for intf_num, intf in stat.interfaces.items():
                 # The telemetry management network is out-of-band, not a scenario link.
@@ -222,7 +288,7 @@ class NetworkEnvBase:
         # sorted by the link name A, B, C, ...
         topology = sorted(topology.items(), key=lambda x: x[0])
         topo_list = []
-        for link, machines in topology:
+        for _link, machines in topology:
             # A link with a single endpoint (e.g. vrnetlab's reserved
             # placeholder interface) isn't a pairwise connection to report.
             if len(machines) < 2:
@@ -308,15 +374,16 @@ class NetworkEnvBase:
         return self.get_info()
 
     def _ensure_runtime_files(self) -> None:
-        if hasattr(self, "_prepare_runtime_files") and self.topology_file is None:
-            self._prepare_runtime_files()
+        prepare = getattr(self, "_prepare_runtime_files", None)
+        if prepare is not None and self.topology_file is None:
+            prepare()
 
     def lab_exists(self):
         """Check if the lab exists"""
         self._ensure_runtime_files()
-        return self._build_runtime().exists()
+        return self.get_runtime().exists()
 
-    def _collect_lab_images(self) -> Set[str]:
+    def _collect_lab_images(self) -> set[str]:
         if not self.lab or not self.lab.machines:
             return set()
         return {machine.get_image() for machine in self.lab.machines.values()}
@@ -345,7 +412,7 @@ class NetworkEnvBase:
         readiness instead.
         """
         self._ensure_runtime_files()
-        deployed = self._build_runtime().deploy()
+        deployed = self.get_runtime().deploy()
         if deployed is False or self._has_readiness_verifier():
             return
         import time
@@ -361,6 +428,27 @@ class NetworkEnvBase:
     def get_validation_contract(self) -> ValidationContract | None:
         """Return the scenario's backend-independent healthy baseline contract."""
         return self.validation_contract
+
+    def batfish_snapshot(
+        self,
+        contract: ValidationContract,
+        root: Path,
+        *,
+        runtime: LabRuntime | None = None,
+        expectations: dict[str, Any] | None = None,
+    ) -> "ValidationSnapshot | None":
+        """Export the prepared design or the observed faulty state when supported.
+
+        ``expectations`` is snapshot metadata a failure declares for its faulty
+        state, such as ``expected_ospf_router_ids``.
+        """
+        return None
+
+    def fault_contract_report(
+        self, runtime: LabRuntime, contract: ValidationContract
+    ) -> "ValidationReport | None":
+        """Recheck the original intents after fault injection when supported."""
+        return None
 
     def probe_intent(self) -> ProbeIntent | None:
         """Designed isolation and RTT expectations for fleet-wide reachability probes.
@@ -391,10 +479,10 @@ class NetworkEnvBase:
         """
         if not self.SEAL_BASELINE:
             return
-        from nika.problems.support.frr import frr_save_config
+        from nika.runtime.shared.frr import frr_save_config
         from nika.utils.parallel import bounded_parallel_map
 
-        runtime = self._build_runtime()
+        runtime = self.get_runtime()
         runtime.drop_boot_sources()
         bounded_parallel_map(
             lambda router: frr_save_config(runtime, router), self.frr_routers()
@@ -407,9 +495,9 @@ class NetworkEnvBase:
             return
         import time
 
-        from nika.problems.support.frr import frr_rewrite_saved_configs
+        from nika.runtime.shared.frr import frr_rewrite_saved_configs
 
-        runtime = self._build_runtime()
+        runtime = self.get_runtime()
         timestamp = time.time()
         frr_rewrite_saved_configs(runtime, self.frr_routers(), timestamp)
         srl_routers = [
@@ -418,7 +506,14 @@ class NetworkEnvBase:
             if "nokia_srlinux" in identity.capabilities
         ]
         if srl_routers:
-            runtime.lab_api.srl_align_saved_configs(srl_routers, timestamp)
+            align = getattr(runtime.lab_api, "srl_align_saved_configs", None)
+            if align is None:
+                from nika.runtime.base import RuntimeCapabilityError
+
+                raise RuntimeCapabilityError(
+                    "SR Linux routers require saved configuration alignment"
+                )
+            align(srl_routers, timestamp)
 
     def business_workload(self) -> "BusinessWorkload | None":
         """Always-on traffic of the scenario's users and services.
@@ -435,6 +530,49 @@ class NetworkEnvBase:
         (:mod:`nika.traffic.profiles`). ``None`` when the scenario has none.
         """
         return None
+
+    def link_probe_target(self, ctx) -> dict[str, str] | None:
+        """Choose an on-path link and observer for intermittent faults."""
+        return None
+
+    def link_corruption_target(self, ctx) -> dict[str, str] | None:
+        """Select a corruption egress when it differs from the flap target."""
+        return None
+
+    def link_attachment_target(self, ctx, *, detach: bool) -> dict[str, str] | None:
+        """Select a specific attachment for link failure or detachment."""
+        return None
+
+    def forwarding_probe_target(
+        self, ctx, destination: str | None
+    ) -> dict[str, str] | None:
+        """Choose the forwarding port and observer for an intermittent fault."""
+        return None
+
+    def path_mtu_egress(
+        self, rng: Random, routers: list[str], interfaces: dict[str, list[str]]
+    ) -> tuple[str, str] | None:
+        """Choose an intermediate egress for the path MTU probe."""
+        return self.backbone_egress(rng)
+
+    def p4_client_ingresses(self) -> list[dict[str, str]] | None:
+        """Programmable switches paired with clients entering through them."""
+        return None
+
+    def backbone_egress(self, rng: Random) -> tuple[str, str] | None:
+        """Choose a backbone link endpoint, or use the ordinary access path."""
+        return None
+
+    def benchmark_link_observers(self, node: str, intf: str) -> dict[str, str] | None:
+        """Observer overrides for a candidate link, or None to exclude it."""
+        return {}
+
+    def access_router_target(self, failure: str, rng: Random) -> dict[str, str] | None:
+        """Select a router and its victim from inventory, or use role pools."""
+        return None
+
+    def enrich_symptom_params(self, failure: str, params: dict[str, str]) -> None:
+        """Fill in any scenario-specific probe endpoints for this target."""
 
     def link_symptom_targets(self, node: str, intf: str) -> dict[str, str] | None:
         """Observer and destination whose path crosses the link at ``node:intf``.
@@ -501,31 +639,14 @@ class NetworkEnvBase:
         """
         return frozenset()
 
-    def start_traffic_programs(self, workload: "BusinessWorkload") -> None:
-        """Start a background traffic profile's programs (idempotent)."""
+    def start_traffic_programs(self, workload: "Workload") -> None:
+        """Start the prepared business or task programs idempotently."""
         from nika.traffic.workload import start_workload
 
-        start_workload(self._build_runtime(), workload)
+        start_workload(self.get_runtime(), workload)
 
     def stop_traffic_programs(self) -> None:
-        """Stop programs that ``start_traffic_programs`` runs outside the hosts."""
-
-    def start_business_workload(
-        self, *, services_only: bool = False
-    ) -> "BusinessWorkload | None":
-        """Start business programs, or prepare only services and maintenance."""
-        workload = self.business_workload()
-        if workload is None or not workload.processes:
-            return None
-        from nika.traffic.workload import BusinessWorkload, start_workload
-
-        if services_only:
-            workload = BusinessWorkload(
-                processes=tuple(p for p in workload.processes if not p.traffic_source)
-            )
-
-        start_workload(self._build_runtime(), workload)
-        return workload
+        """Stop task profile programs running outside the hosts."""
 
     @classmethod
     def prepare_k8s_image_cache(cls) -> None:
@@ -539,6 +660,6 @@ class NetworkEnvBase:
 
     def undeploy(self):
         """Undeploy the lab"""
-        runtime = self.runtime or self._build_runtime()
+        runtime = self.runtime or self.get_runtime()
         runtime.destroy()
         self.runtime = None

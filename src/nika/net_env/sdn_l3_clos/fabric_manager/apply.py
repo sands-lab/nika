@@ -6,10 +6,28 @@ import base64
 import json
 import shlex
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from nika.probes.collection import VerifyCollection
 
 from nika.net_env.sdn_l3_clos.fabric_manager.forwarding_rules import (
     build_forwarding_rules,
+)
+from nika.net_env.sdn_l3_clos.fabric_manager.openflow import (
+    _is_bare_output_port_token as _is_bare_output_port_token,
+)
+from nika.net_env.sdn_l3_clos.fabric_manager.openflow import (
+    _is_skippable_unsupported_flow as _is_skippable_unsupported_flow,
+)
+from nika.net_env.sdn_l3_clos.fabric_manager.openflow import (
+    _parse_actions as _parse_actions,
+)
+from nika.net_env.sdn_l3_clos.fabric_manager.openflow import (
+    _parse_match as _parse_match,
+)
+from nika.net_env.sdn_l3_clos.fabric_manager.openflow import (
+    _resolve_ofport as _resolve_ofport,
 )
 from nika.net_env.sdn_l3_clos.topology_model import (
     ONOS_OF_PORT,
@@ -44,7 +62,9 @@ _OF_CONTROLLER_COMPONENT = (
 )
 
 
-def _exec(runtime: LabRuntime, host: str, cmd: str, timeout: float = 60.0) -> str:
+def _exec(
+    runtime: LabRuntime | VerifyCollection, host: str, cmd: str, timeout: float = 60.0
+) -> str:
     return runtime.exec(host, cmd, timeout=timeout)
 
 
@@ -56,7 +76,9 @@ def onos_get_command(path: str) -> str:
     return f"curl -s -u {_ONOS_AUTH} --connect-timeout 3 '{_onos_url(path)}' || echo '{{}}'"
 
 
-def _onos_get(runtime: LabRuntime, path: str, *, timeout: float = 30.0) -> str:
+def onos_get(
+    runtime: LabRuntime | VerifyCollection, path: str, *, timeout: float = 30.0
+) -> str:
     return _exec(
         runtime,
         "fabric_mgr",
@@ -65,8 +87,8 @@ def _onos_get(runtime: LabRuntime, path: str, *, timeout: float = 30.0) -> str:
     )
 
 
-def _onos_json(runtime: LabRuntime, path: str) -> Any:
-    raw = _onos_get(runtime, path)
+def onos_json(runtime: LabRuntime | VerifyCollection, path: str) -> Any:
+    raw = onos_get(runtime, path)
     try:
         return json.loads(raw)
     except json.JSONDecodeError:
@@ -116,7 +138,7 @@ def wait_for_onos(
     deadline = time.time() + timeout_sec
     consecutive = 0
     while time.time() < deadline:
-        out = _onos_get(runtime, "/onos/v1/devices")
+        out = onos_get(runtime, "/onos/v1/devices")
         if "devices" in out and "FAIL" not in out:
             consecutive += 1
             if consecutive >= stable_checks:
@@ -220,7 +242,7 @@ def activate_onos_apps(runtime: LabRuntime) -> None:
 
 def get_openflow_listen_ports(runtime: LabRuntime) -> list[int] | None:
     """Return ONOS ``openflowPorts`` from live component config (None if unknown)."""
-    config = _onos_json(runtime, f"/onos/v1/configuration/{_OF_CONTROLLER_COMPONENT}")
+    config = onos_json(runtime, f"/onos/v1/configuration/{_OF_CONTROLLER_COMPONENT}")
     props = config.get(_OF_CONTROLLER_COMPONENT, config) if config else {}
     value = props.get("openflowPorts") if isinstance(props, dict) else None
     if isinstance(value, dict):
@@ -240,20 +262,20 @@ def set_openflow_listen_ports(runtime: LabRuntime, ports: list[int]) -> str:
     )
 
 
-def onos_topology_snapshot(runtime: LabRuntime) -> dict[str, Any]:
+def onos_topology_snapshot(runtime: LabRuntime | VerifyCollection) -> dict[str, Any]:
     return {
-        "devices": _onos_json(runtime, "/onos/v1/devices"),
-        "links": _onos_json(runtime, "/onos/v1/links"),
-        "hosts": _onos_json(runtime, "/onos/v1/hosts"),
+        "devices": onos_json(runtime, "/onos/v1/devices"),
+        "links": onos_json(runtime, "/onos/v1/links"),
+        "hosts": onos_json(runtime, "/onos/v1/hosts"),
     }
 
 
 def onos_flow_snapshot(runtime: LabRuntime) -> dict[str, Any]:
-    return _onos_json(runtime, "/onos/v1/flows")
+    return onos_json(runtime, "/onos/v1/flows")
 
 
 def onos_group_snapshot(runtime: LabRuntime) -> dict[str, Any]:
-    return _onos_json(runtime, "/onos/v1/groups")
+    return onos_json(runtime, "/onos/v1/groups")
 
 
 def wait_for_of_sessions(
@@ -331,123 +353,6 @@ def _ofport_map(
         if name in wanted and ofport.lstrip("-").isdigit() and int(ofport) > 0:
             mapping[name] = ofport
     return mapping
-
-
-def _resolve_ofport(port_map: dict[str, str], token: str) -> str:
-    token = token.strip()
-    if token.upper() == "IN_PORT" or token == "in_port":
-        return "IN_PORT"
-    if token.isdigit():
-        return token
-    if token in port_map:
-        return port_map[token]
-    # ethN without map entry
-    raise KeyError(f"unknown OpenFlow port token {token!r}")
-
-
-def _parse_match(match: str, port_map: dict[str, str]) -> list[dict[str, Any]] | None:
-    """Convert ovs-ofctl match string to ONOS selector criteria. None = skip."""
-    criteria: list[dict[str, Any]] = []
-    for part in match.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if part == "ip":
-            criteria.append({"type": "ETH_TYPE", "ethType": "0x800"})
-        elif part == "arp":
-            criteria.append({"type": "ETH_TYPE", "ethType": "0x806"})
-        elif part.startswith("dl_dst="):
-            criteria.append({"type": "ETH_DST", "mac": part.split("=", 1)[1]})
-        elif part.startswith("nw_dst="):
-            ip = part.split("=", 1)[1]
-            if "/" not in ip:
-                ip = f"{ip}/32"
-            criteria.append({"type": "IPV4_DST", "ip": ip})
-        elif part.startswith("in_port="):
-            port = _resolve_ofport(port_map, part.split("=", 1)[1])
-            criteria.append({"type": "IN_PORT", "port": port})
-        elif part.startswith("arp_tpa=") or part.startswith("arp_op="):
-            # Nicira / detailed ARP matches are skipped (endpoints use static GW neigh).
-            return None
-        else:
-            return None
-    return criteria or None
-
-
-def _is_bare_output_port_token(token: str) -> bool:
-    """True for compact multi-port tails like eth2 in output:eth1,eth2,eth3."""
-    if not token or ":" in token:
-        return False
-    return token not in {"dec_ttl", "in_port", "drop"}
-
-
-def _parse_actions(
-    actions: str, port_map: dict[str, str]
-) -> list[dict[str, Any]] | None:
-    """Convert ovs-ofctl actions to ONOS treatment instructions. None = skip."""
-    if "move:" in actions or "load:" in actions:
-        return None
-    instructions: list[dict[str, Any]] = []
-    if actions.strip() == "drop":
-        return instructions
-    parts = [part.strip() for part in actions.split(",") if part.strip()]
-    i = 0
-    while i < len(parts):
-        part = parts[i]
-        if part == "dec_ttl":
-            instructions.append({"type": "L3MODIFICATION", "subtype": "DEC_TTL"})
-        elif part.startswith("mod_dl_src:"):
-            instructions.append(
-                {
-                    "type": "L2MODIFICATION",
-                    "subtype": "ETH_SRC",
-                    "mac": part.split(":", 1)[1],
-                }
-            )
-        elif part.startswith("mod_dl_dst:"):
-            instructions.append(
-                {
-                    "type": "L2MODIFICATION",
-                    "subtype": "ETH_DST",
-                    "mac": part.split(":", 1)[1],
-                }
-            )
-        elif part.startswith("group:"):
-            instructions.append(
-                {"type": "GROUP", "groupId": int(part.split(":", 1)[1])}
-            )
-        elif part.startswith("output:"):
-            port_tokens = [part.split(":", 1)[1]]
-            # Compact form output:eth1,eth2,eth3 survives a naive comma split as
-            # ["output:eth1", "eth2", "eth3"]; consume bare port continuations.
-            while i + 1 < len(parts) and _is_bare_output_port_token(parts[i + 1]):
-                i += 1
-                port_tokens.append(parts[i])
-            for port_tok in port_tokens:
-                instructions.append(
-                    {
-                        "type": "OUTPUT",
-                        "port": _resolve_ofport(port_map, port_tok),
-                    }
-                )
-        elif part == "in_port":
-            instructions.append({"type": "OUTPUT", "port": "IN_PORT"})
-        else:
-            return None
-        i += 1
-    return instructions
-
-
-def _is_skippable_unsupported_flow(flow: dict[str, Any]) -> bool:
-    """Nicira gateway ARP is covered by static host neigh; other skips are bugs."""
-    match = str(flow.get("match") or "")
-    actions = str(flow.get("actions") or "")
-    return (
-        "arp_tpa=" in match
-        or "arp_op=" in match
-        or "move:" in actions
-        or "load:" in actions
-    )
 
 
 # Cap ops per Kathara-exec sub-batch so a large Clos (size l ≈ 240 groups)
@@ -563,7 +468,7 @@ def _require_onos_batch_success(result: str, *, operation: str) -> None:
         raise RuntimeError(f"ONOS {operation} failed: {failures}")
 
 
-def _onos_batch_resilient(
+def onos_batch_resilient(
     runtime: LabRuntime,
     ops: list[tuple[str, str, dict[str, Any] | None]],
     *,
@@ -641,7 +546,7 @@ def _onos_batch_resilient(
 def _bucket_ids_for_output_port(
     runtime: LabRuntime, device_id: str, cookie: str, output_port: str
 ) -> list[str]:
-    groups = _onos_json(runtime, f"/onos/v1/groups/{device_id}/{cookie}").get(
+    groups = onos_json(runtime, f"/onos/v1/groups/{device_id}/{cookie}").get(
         "groups", []
     )
     return [
@@ -667,7 +572,7 @@ def _wait_for_group_bucket_removal(
     while time.monotonic() < deadline:
         ready = True
         for device_id, cookie, output_port in expected:
-            payload = _onos_json(runtime, f"/onos/v1/groups/{device_id}/{cookie}")
+            payload = onos_json(runtime, f"/onos/v1/groups/{device_id}/{cookie}")
             groups = payload.get("groups", [])
             if len(groups) != 1 or groups[0].get("state") != "ADDED":
                 ready = False
@@ -693,8 +598,8 @@ def _wait_for_rest_resources_absent(
     while time.monotonic() < deadline:
         resources_remain = False
         for device_id in device_ids:
-            flows = _onos_json(runtime, f"/onos/v1/flows/{device_id}").get("flows", [])
-            groups = _onos_json(runtime, f"/onos/v1/groups/{device_id}").get(
+            flows = onos_json(runtime, f"/onos/v1/flows/{device_id}").get("flows", [])
+            groups = onos_json(runtime, f"/onos/v1/groups/{device_id}").get(
                 "groups", []
             )
             if any(flow.get("appId") == _REST_APP for flow in flows) or any(
@@ -711,14 +616,14 @@ def _wait_for_rest_resources_absent(
 def _clear_rest_flows_groups(runtime: LabRuntime, device_ids: list[str]) -> None:
     ops: list[tuple[str, str, dict[str, Any] | None]] = []
     for device_id in device_ids:
-        for flow in _onos_json(runtime, f"/onos/v1/flows/{device_id}").get("flows", []):
+        for flow in onos_json(runtime, f"/onos/v1/flows/{device_id}").get("flows", []):
             if flow.get("appId") != _REST_APP:
                 continue
             fid = flow.get("id")
             if fid is None:
                 continue
             ops.append(("DELETE", f"/onos/v1/flows/{device_id}/{fid}", None))
-        for group in _onos_json(runtime, f"/onos/v1/groups/{device_id}").get(
+        for group in onos_json(runtime, f"/onos/v1/groups/{device_id}").get(
             "groups", []
         ):
             cookie = group.get("appCookie")
@@ -726,7 +631,7 @@ def _clear_rest_flows_groups(runtime: LabRuntime, device_ids: list[str]) -> None
                 continue
             ops.append(("DELETE", f"/onos/v1/groups/{device_id}/{cookie}", None))
     if ops:
-        _onos_batch_resilient(runtime, ops, operation="fabric clear")
+        onos_batch_resilient(runtime, ops, operation="fabric clear")
         if not _wait_for_rest_resources_absent(runtime, device_ids):
             raise RuntimeError(
                 "ONOS REST flows/groups did not disappear before reinstall"
@@ -750,7 +655,7 @@ def _install_onos_group_body(
     }
 
 
-def _install_onos_flow_body(
+def install_onos_flow_body(
     flow: dict[str, Any], port_map: dict[str, str]
 ) -> dict[str, Any] | None:
     criteria = _parse_match(flow["match"], port_map)
@@ -811,12 +716,12 @@ def apply_forwarding(runtime: LabRuntime, model: ClosFabricModel) -> dict[str, A
         try:
             body = _install_onos_group_body(group, port_maps[group["switch"]])
             group_ops.append(("POST", f"/onos/v1/groups/{group['device_id']}", body))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise RuntimeError(
                 f"ONOS group build failed on {group.get('switch')}: {exc}"
             ) from exc
     if group_ops:
-        result = _onos_batch_resilient(runtime, group_ops, operation="group install")
+        result = onos_batch_resilient(runtime, group_ops, operation="group install")
         logger.info("ONOS group install batch: %s", result[:500])
 
     deadline = time.time() + 90
@@ -838,7 +743,7 @@ def apply_forwarding(runtime: LabRuntime, model: ClosFabricModel) -> dict[str, A
     skipped = 0
     for flow in rules["flows"]:
         try:
-            body = _install_onos_flow_body(flow, port_maps[flow["switch"]])
+            body = install_onos_flow_body(flow, port_maps[flow["switch"]])
             if body is None:
                 if _is_skippable_unsupported_flow(flow):
                     skipped += 1
@@ -851,12 +756,12 @@ def apply_forwarding(runtime: LabRuntime, model: ClosFabricModel) -> dict[str, A
             flow_ops.append(("POST", f"/onos/v1/flows/{flow['device_id']}", body))
         except RuntimeError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise RuntimeError(
                 f"ONOS flow build failed on {flow.get('switch')}: {exc}"
             ) from exc
     if flow_ops:
-        result = _onos_batch_resilient(runtime, flow_ops, operation="flow install")
+        result = onos_batch_resilient(runtime, flow_ops, operation="flow install")
         logger.info("ONOS flow install batch: %s", result[:500])
     if skipped:
         logger.info(
@@ -924,9 +829,10 @@ def prune_groups_for_down_link(
         group["buckets"] = retained_buckets
         device_id = group["device_id"]
         cookie = _group_app_cookie(int(group["group_id"]))
-        failed_port = port_maps[group["switch"]][
-            model.port_to_peer(group["switch"], spine).name
-        ]
+        port = model.port_to_peer(group["switch"], spine)
+        if port is None:
+            raise ValueError(f"No link from {group['switch']} to {spine}")
+        failed_port = port_maps[group["switch"]][port.name]
         bucket_ids = _bucket_ids_for_output_port(
             runtime, device_id, cookie, failed_port
         )
@@ -944,7 +850,7 @@ def prune_groups_for_down_link(
             )
         )
     if delete_ops:
-        _onos_batch_resilient(runtime, delete_ops, operation="group bucket delete")
+        onos_batch_resilient(runtime, delete_ops, operation="group bucket delete")
         if not _wait_for_group_bucket_removal(runtime, expected):
             raise RuntimeError("ONOS groups did not remove the failed-link buckets")
     return rules
@@ -957,7 +863,9 @@ def switch_observation_commands(switch: str) -> dict[str, str]:
     }
 
 
-def observed_switch_state(runtime: LabRuntime, switch: str) -> dict[str, str]:
+def observed_switch_state(
+    runtime: LabRuntime | VerifyCollection, switch: str
+) -> dict[str, str]:
     return {
         kind: _exec(runtime, switch, command)
         for kind, command in switch_observation_commands(switch).items()

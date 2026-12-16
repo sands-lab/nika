@@ -13,7 +13,6 @@ build locks live in ``<root>/locks/``.
 
 from __future__ import annotations
 
-import fcntl
 import functools
 import hashlib
 import io
@@ -25,10 +24,10 @@ import socket
 import subprocess
 import tarfile
 import time
-from contextlib import contextmanager
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from nika.config import REPO_ROOT
 from nika.firecracker.base import (
@@ -58,6 +57,7 @@ from nika.firecracker.vmm import (
     pid_alive,
     wait_http_ok,
 )
+from nika.utils.locks import host_file_lock
 
 DAEMON_PORT = 8700
 GATEWAY_PORT = 8800
@@ -91,7 +91,15 @@ VARIANT_KEYS = (
     "defer_business_traffic",
 )
 # Paths whose content can change a deployed lab or the daemon serving it ...
-FINGERPRINT_PATHS = ("src/", "pyproject.toml")
+FINGERPRINT_PATHS = ("src/",)
+_GUEST_INPUTS = (
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+    "scripts/install.sh",
+    "src/nika/firecracker/base.py",
+    "src/nika/firecracker/image.py",
+)
 # ... minus code that only runs on the host: agents, LLM clients, evaluation and
 # the result viewers. Changing them keeps the lab images.
 HOST_ONLY_PATHS = (
@@ -144,8 +152,8 @@ def variant(**params: Any) -> dict[str, Any]:
 
 def variant_for_row(row: dict[str, Any]) -> dict[str, Any]:
     """Environment variant a benchmark case row deploys."""
+    from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
     from nika.net_env.net_env_pool import scenario_requires_topo_size
-    from nika.workflows.benchmark.isp_options import ISP_DEPLOY_KEYS
 
     scenario = row["scenario"]
     size = row.get("topo_size") or None
@@ -171,8 +179,28 @@ def variant_for_row(row: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-@functools.cache
+def _guest_fingerprint() -> str:
+    """Include ignored lock files and refresh installation inputs on warm lookups."""
+    digest = hashlib.sha256()
+    for rel in _GUEST_INPUTS:
+        path = REPO_ROOT / rel
+        if path.is_file():
+            digest.update(rel.encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()[:16]
+
+
+def _base_fingerprint(base_id: str) -> str:
+    """Key a prepared guest disk by its parent build and installation inputs."""
+    return f"{base_id}-{_guest_fingerprint()}"
+
+
 def code_fingerprint() -> str:
+    return _guest_fingerprint() + _source_fingerprint()
+
+
+@functools.cache
+def _source_fingerprint() -> str:
     """Hash of the code a lab image runs (``FINGERPRINT_PATHS`` of this checkout)."""
     files = [
         f
@@ -201,18 +229,22 @@ NODE_MEMORY_MIB = 64
 GUEST_BASE_CPUS = 1
 
 
+def _scenario_spec(scenario: str) -> Any | None:
+    from nika.net_env.net_env_pool import list_all_net_envs
+
+    return list_all_net_envs().get(scenario)
+
+
 def vm_memory_mib(params: dict[str, Any], *, pinned_engine: bool = False) -> int:
     """VM memory of an environment variant.
 
     A configured override for ``<scenario>@<device_profile>`` or the scenario
     applies first. A variant whose routers run a router platform is sized
     from what it deploys: each router needs its platform's
-    ``ROUTER_MEMORY_MIB``, and not below ``DEFAULT_VM_MEMORY_OVERRIDES`` for
+    ``ROUTER_MEMORY_MIB``, and not below the declared ``vm_memory`` for
     that scenario. Other labs reserve ``NODE_MEMORY_MIB`` per declared node
     plus guest overhead, with NIKA's sizes or ``vm_memory`` as a floor.
     """
-    from nika.run_config.schema import DEFAULT_VM_MEMORY_OVERRIDES
-
     if "engine" in params:
         return params["memory_mib"]
     settings = firecracker_settings()
@@ -222,7 +254,8 @@ def vm_memory_mib(params: dict[str, Any], *, pinned_engine: bool = False) -> int
     memory = overrides.get(f"{scenario}@{profile}") or overrides.get(scenario)
     if memory is not None:
         return int(memory[:-3]) * 1024
-    floor = DEFAULT_VM_MEMORY_OVERRIDES.get(scenario)
+    spec = _scenario_spec(scenario)
+    floor = spec.vm_memory if spec is not None else None
     if pinned_engine:
         # Only the pinned engine knows its topology. Preflight has no scenario.
         return int((floor or settings.vm_memory)[:-3]) * 1024
@@ -238,11 +271,9 @@ def vm_cpus(params: dict[str, Any]) -> int:
     A configured override for ``<scenario>@<device_profile>`` or the scenario
     applies first. A variant whose routers run a router platform is sized
     from what it deploys: each router needs its platform's
-    ``ROUTER_CPU_MILLIS``, and not below ``vm_cpus``. Other labs use NIKA's
-    sizes for large labs or ``vm_cpus``.
+    ``ROUTER_CPU_MILLIS``, and not below ``vm_cpus``. Other labs use the
+    scenario's declared ``vm_cpus`` or ``settings.vm_cpus``.
     """
-    from nika.run_config.schema import DEFAULT_VM_CPU_OVERRIDES
-
     if "engine" in params:
         return params["cpus"]
     settings = firecracker_settings()
@@ -250,11 +281,17 @@ def vm_cpus(params: dict[str, Any]) -> int:
     profile = params.get("device_profile")
     overrides = settings.vm_cpus_overrides
     cpus = overrides.get(f"{scenario}@{profile}") or overrides.get(scenario)
-    if cpus is None and _router_attr(profile, "ROUTER_CPU_MILLIS") is not None:
-        return max(_platform_cpus(json.dumps(params, sort_keys=True)), settings.vm_cpus)
-    if cpus is None:
-        cpus = DEFAULT_VM_CPU_OVERRIDES.get(scenario, settings.vm_cpus)
-    return cpus
+    if cpus is not None:
+        return cpus
+    millis = _router_attr(profile, "ROUTER_CPU_MILLIS")
+    if millis is None:
+        spec = _scenario_spec(scenario)
+        if spec is not None and spec.vm_cpus is not None:
+            return spec.vm_cpus
+        return settings.vm_cpus
+    routers, _ = _platform_nodes(json.dumps(params, sort_keys=True))
+    total = GUEST_BASE_CPUS * 1000 + routers * millis
+    return max(1, -(-total // 1000), settings.vm_cpus)
 
 
 def _router_attr(profile: str | None, name: str) -> int | None:
@@ -272,14 +309,14 @@ def _router_attr(profile: str | None, name: str) -> int | None:
 
 def _platform_environment(params_json: str) -> Any:
     """Construct the declared platform environment without deploying it."""
-    from nika.net_env.net_env_pool import get_net_env_instance
+    from nika.execution.env_options import resolve_isp_kwargs
     from nika.net_env.isp.identity import ISP_DEPLOY_KEYS, ISP_METRIC_KEYS
-    from nika.telemetry import apply_telemetry
-    from nika.workflows.env.start import _resolve_isp_kwargs
+    from nika.net_env.net_env_pool import get_net_env_instance
+    from nika.telemetry.lifecycle import apply_telemetry
 
     params = json.loads(params_json)
     scenario = params["scenario"]
-    kwargs = _resolve_isp_kwargs(
+    kwargs = resolve_isp_kwargs(
         scenario,
         **{key: params.get(key) for key in (*ISP_DEPLOY_KEYS, *ISP_METRIC_KEYS)},
     )
@@ -334,15 +371,6 @@ def _platform_memory_mib(params_json: str) -> int:
     return math.ceil(total / 1024) * 1024
 
 
-def _platform_cpus(params_json: str) -> int:
-    routers, _others = _platform_nodes(params_json)
-    millis = _router_attr(
-        json.loads(params_json)["device_profile"], "ROUTER_CPU_MILLIS"
-    )
-    total = GUEST_BASE_CPUS * 1000 + routers * millis
-    return max(1, -(-total // 1000))
-
-
 def base_manifest(name: str = "base") -> dict[str, Any]:
     """The current base image's manifest, or ``{}`` before the first build."""
     try:
@@ -370,17 +398,9 @@ def image_key(params: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
 
 
-@contextmanager
-def _key_lock(key: str) -> Iterator[None]:
+def _key_lock(key: str) -> AbstractContextManager[None]:
     """Serialize builds of one lab image across processes."""
-    locks = root() / "locks"
-    locks.mkdir(parents=True, exist_ok=True)
-    with open(locks / f"{key}.lock", "a") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    return host_file_lock(root() / "locks" / f"{key}.lock")
 
 
 def _ready(key: str) -> LabImage | None:
@@ -428,7 +448,10 @@ def ensure_image(params: dict[str, Any]) -> LabImage:
         _log(
             f"[firecracker] lab image {key} ready in {time.monotonic() - started:.0f}s"
         )
-        return _ready(key)  # type: ignore[return-value]
+        ready = _ready(key)
+        if ready is None:
+            raise RuntimeError(f"Lab image {key} missing after build")
+        return ready
 
 
 def free_root_mib() -> int:
@@ -505,7 +528,8 @@ def _build(build: Path, key: str, params: dict[str, Any]) -> None:
         )
     )
     engine = params.get("engine")
-    prepared = _engine_disk(engine, manifest["id"]) if engine else None
+    base_id = _base_fingerprint(manifest["id"])
+    prepared = _engine_disk(engine, base_id) if engine else None
     _clone(prepared or base / manifest["rootfs"], build / DISK)
     vm = Firecracker(build, firecracker_binary())
     vm.start()
@@ -565,7 +589,7 @@ def _build(build: Path, key: str, params: dict[str, Any]) -> None:
                 "session_id": session_id,
                 "variant": params,
                 "created": time.time(),
-                "base": manifest["id"],
+                "base": base_id,
                 "guest_memory_mib": guest_memory,
                 **({"fib": fib} if fib is not None else {}),
             }
@@ -646,6 +670,9 @@ def sync_code(uds: Path, repo: Path = REPO_ROOT) -> None:
     base image writes the first one), so files deleted here are deleted there.
     """
     files = _repo_files(repo)
+    # uv.lock may be ignored by Git but still governs this checkout's uv sync.
+    if (repo / "uv.lock").is_file() and "uv.lock" not in files:
+        files.append("uv.lock")
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         for rel in files:

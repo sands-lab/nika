@@ -1,15 +1,22 @@
-"""FRR router writing and startup verification shared by the Clos lab classes."""
+"""FRR router configuration and startup verification for Clos networks."""
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 from nika.config import pkg_path
+from nika.net_env.native_env import NativeRouterEnv
 
 
-class ClosFrrLabMixin:
-    """Methods shared by ``dc_clos`` and the published ``compat`` Clos lab.
+class ClosFrrLabMixin(NativeRouterEnv):
+    """Configure Clos routers and check the established sessions.
 
     Subclasses set ``FRR_TEMPLATE`` to their own ``frr.conf`` template.
     """
+
+    LAB_NAME: ClassVar[str]
+    bgp_neighbors: dict
+    client_addresses: dict
 
     FRR_TEMPLATE: str
 
@@ -33,12 +40,12 @@ class ClosFrrLabMixin:
             router_meta.frr_config, "/etc/frr/frr.conf"
         )
         router_meta.cmd_list.append("service frr start")
-        self.lab.create_file_from_list(
+        self.require_lab().create_file_from_list(
             router_meta.cmd_list,
             f"{router_meta.machine.name}.startup",
         )
 
-    def startup_verify_lab(self) -> dict:
+    def startup_verify_lab(self) -> dict | None:
         if self.native_routers:
             # Native routers may defer route selection after sessions
             # establish, so readiness also requires the services.
@@ -46,9 +53,9 @@ class ClosFrrLabMixin:
         from nika.net_env.dc_clos.verify import verify_dc_clos_lab_startup
 
         return verify_dc_clos_lab_startup(
-            self._build_runtime(),
+            self.get_runtime(),
             scenario_name=self.LAB_NAME,
-            nodes=tuple(self.lab.machines),
+            nodes=tuple(self.require_lab().machines),
             bgp_neighbors=self.bgp_neighbors,
             client_addresses=self.client_addresses,
         )

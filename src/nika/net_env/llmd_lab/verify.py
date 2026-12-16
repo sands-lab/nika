@@ -5,35 +5,33 @@ from __future__ import annotations
 from typing import Any
 
 from nika.net_env.llmd_lab.topology import LLMDTopology
-
 from nika.net_env.utils.k8s_client_hosts import models_http_url, sync_llmd_client_hosts
 from nika.net_env.verify import (
     build_lab_verify_result,
-    exec_or_empty,
-    host_has_ipv4,
-    http_ok,
     k8s_namespace_phase_active,
     k8s_ready_node_count,
     k8s_unready_pods,
-    nodes_deployed,
-    ping_ok,
-    ping_unreachable,
 )
-from nika.runtime.base import LabRuntime
-from nika.net_env.verify_collection import (
+from nika.probes.collection import (
+    VerifyCollection,
     VerifyCommand,
     collect_verify_commands,
-    ping_command,
-    mesh_ping_command,
     http_command,
+    mesh_ping_command,
+    ping_command,
 )
+from nika.probes.exec import exec_or_empty, host_has_ipv4, nodes_deployed
+from nika.probes.network import http_ok, ping_ok, ping_unreachable
+from nika.runtime.base import LabRuntime
 
 # Namespaces whose pods carry the serving path: MetalLB (gateway VIP), the
 # agentgateway data plane, and the llm-d router and model servers.
 _SERVING_NAMESPACES = ("metallb-system", "agentgateway-system", "llm-d")
 
 
-def _unready_serving_pods(runtime: LabRuntime) -> dict[str, list[str] | None]:
+def _unready_serving_pods(
+    runtime: LabRuntime | VerifyCollection,
+) -> dict[str, list[str] | None]:
     """Return unready pods per serving namespace (``None``: no pods listed)."""
     result = {}
     for namespace in _SERVING_NAMESPACES:
@@ -61,7 +59,6 @@ def _verify_llmd_lab(
     """
     topology = LLMDTopology(topo_size)
     addresses = topology.addresses
-    live_runtime = runtime
     commands = [
         VerifyCommand("controller", command, 10 if command.startswith("ip ") else 60)
         for command in (
@@ -79,25 +76,25 @@ def _verify_llmd_lab(
             )
             for namespace in _SERVING_NAMESPACES
         )
-    runtime = collect_verify_commands(live_runtime, commands)
+    collected = collect_verify_commands(runtime, commands)
     nodes = exec_or_empty(
-        runtime, "controller", "kubectl get nodes --no-headers", timeout=60
+        collected, "controller", "kubectl get nodes --no-headers", timeout=60
     )
     ready_nodes = k8s_ready_node_count(nodes)
     ns_phase = exec_or_empty(
-        runtime,
+        collected,
         "controller",
         "kubectl get ns llm-d -o jsonpath={.status.phase}",
         timeout=60,
     )
     gateway_addr = exec_or_empty(
-        runtime,
+        collected,
         "controller",
         "kubectl get gateway -n llm-d llm-d-gateway "
         "-o jsonpath={.status.addresses[0].value}",
         timeout=60,
     ).strip()
-    sync_llmd_client_hosts(live_runtime, gateway_addr=gateway_addr)
+    sync_llmd_client_hosts(runtime, gateway_addr=gateway_addr)
     models_url = models_http_url(gateway_addr)
     commands = [
         VerifyCommand("client", ping_command(addresses["controller"], count=3), 15),
@@ -109,28 +106,28 @@ def _verify_llmd_lab(
             VerifyCommand("client", mesh_ping_command(address), 30)
             for address in addresses.values()
         )
-    runtime = runtime.merged(
-        collect_verify_commands(live_runtime, commands, nodes=runtime.nodes)
+    collected = collected.merged(
+        collect_verify_commands(runtime, commands, nodes=collected.nodes)
     )
     checks = {
-        "nodes_deployed": nodes_deployed(runtime, (*addresses, "client")),
+        "nodes_deployed": nodes_deployed(collected, (*addresses, "client")),
         "controller_ipv4": host_has_ipv4(
-            runtime, "controller", addresses["controller"]
+            collected, "controller", addresses["controller"]
         ),
         "client_reaches_controller": ping_ok(
-            runtime, "client", addresses["controller"], count=3
+            collected, "client", addresses["controller"], count=3
         ),
         "k3s_nodes_ready": ready_nodes == len(addresses),
         "metallb_ready": "Running"
         in exec_or_empty(
-            runtime,
+            collected,
             "controller",
             "kubectl get pods -n metallb-system --no-headers",
             timeout=60,
         ),
         "llm_d_namespace": k8s_namespace_phase_active(ns_phase),
         "gateway_addressed": gateway_addr.startswith("200.0.0."),
-        "models_http": http_ok(runtime, "client", models_url),
+        "models_http": http_ok(collected, "client", models_url),
     }
     details = {
         "ready_nodes": ready_nodes,
@@ -138,10 +135,10 @@ def _verify_llmd_lab(
         "models_url": models_url,
     }
     if full:
-        unreachable = ping_unreachable(runtime, "client", addresses.values())
-        unready = _unready_serving_pods(runtime)
+        unreachable = ping_unreachable(collected, "client", addresses.values())
+        unready = _unready_serving_pods(collected)
         checks.update(
-            client_ipv4=host_has_ipv4(runtime, "client", "200.0.0.7"),
+            client_ipv4=host_has_ipv4(collected, "client", "200.0.0.7"),
             client_reaches_k3s_nodes=not unreachable,
             serving_pods_ready=not unready,
         )
@@ -149,7 +146,7 @@ def _verify_llmd_lab(
             "unreachable_k3s_nodes": unreachable,
             "unready_pods": unready,
         }
-    return runtime.finish(
+    return collected.finish(
         build_lab_verify_result(
             scenario_name=scenario_name,
             verified=all(checks.values()),

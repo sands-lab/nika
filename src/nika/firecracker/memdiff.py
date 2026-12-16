@@ -16,9 +16,9 @@ import json
 import mmap
 import os
 import struct
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Iterator
 
 import zstandard
 

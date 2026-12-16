@@ -21,7 +21,6 @@ Two deterministic checks, run by ``python -m scripts.release_admission.matrix``:
 
 from __future__ import annotations
 
-import asyncio
 import ipaddress
 import json
 import re
@@ -454,7 +453,7 @@ class AgentViewProbe:
             snapshot = self.pingmesh()
         except Exception as exc:  # noqa: BLE001 - recorded as not measured
             return {"pingmesh ran": None}, {"error": f"{type(exc).__name__}: {exc}"}
-        results = {
+        results: dict[str, bool | None] = {
             f"pingmesh {a['type']} {a['source']} -> {a['target']}": False
             for a in snapshot.get("anomalies") or []
         }
@@ -1238,7 +1237,7 @@ class LeakScan:
 
     def _capture(self) -> tuple[dict[str, dict[str, Any] | None], dict[str, str]]:
         def one(node: str) -> tuple[str, dict[str, Any] | None, str]:
-            caps = set(getattr(self.machines[node], "capabilities", ()) or ())
+            caps: set[str] = set(getattr(self.machines[node], "capabilities", ()) or ())
             script = snapshot_script(self.pattern, caps)
             # Retry once with a longer timeout before the phase changes.
             # Never diff a partial manifest.
@@ -1435,8 +1434,10 @@ def session_host_api(session_id: str) -> tuple[Any, dict[str, Any]]:
     from nika.utils.session_store import SessionStore
 
     meta = SessionStore().get_session(session_id)
-    lab_name = meta.get("lab_name") or (meta.get("scenario_params") or {}).get(
-        "lab_name"
+    lab_name = str(
+        meta.get("lab_name")
+        or (meta.get("scenario_params") or {}).get("lab_name")
+        or ""
     )
     api = create_host_api(
         lab_name=lab_name, backend=resolve_backend(meta), session_meta=meta
@@ -1457,7 +1458,6 @@ def run_agent_view(
     """Run the healthy agent-view probes on a deployed session."""
     from nika.net_env.net_env_pool import get_probe_path
     from nika.net_env.probe_intent import ProbeIntent
-    from nika.problems.compat import is_published_legacy_release
     from nika.service.pingmesh.baseline import capture_latency_baseline
     from nika.service.pingmesh.recorded import recorded_mesh
     from nika.telemetry import PINGMESH, telemetry_for_session
@@ -1465,10 +1465,9 @@ def run_agent_view(
     from nika.validation.symptom.probe import run_probe_snapshot
 
     api, meta = session_host_api(session_id)
-    runtime = net_env._build_runtime()
+    runtime = net_env.get_runtime()
     intent = ProbeIntent.from_metadata(meta.get("metadata"))
-    legacy = is_published_legacy_release(meta.get("benchmark_version"))
-    mesh_enabled = PINGMESH in telemetry_for_session(meta) and not legacy
+    mesh_enabled = PINGMESH in telemetry_for_session(meta)
     baselines = (
         capture_latency_baseline(api, meta["session_dir"], intent)
         if mesh_enabled
@@ -1477,10 +1476,6 @@ def run_agent_view(
     isolated = intent.isolation_matcher() if intent else (lambda _a, _b: False)
 
     def pingmesh() -> dict[str, Any]:
-        if legacy:
-            from nika.service.pingmesh.engine import run_pingmesh_snapshot
-
-            return asyncio.run(run_pingmesh_snapshot(api, intent=intent))
         return recorded_mesh(api, intent=intent, baselines=baselines)
 
     bgp_mode = getattr(net_env, "bgp_mode", None)
@@ -1509,7 +1504,7 @@ def run_agent_view(
         backend=runtime.backend,
         isolated=isolated,
         zone_files=_lab_zone_files(net_env),
-        pingmesh=pingmesh if legacy or mesh_enabled else None,
+        pingmesh=pingmesh if mesh_enabled else None,
         path_probe=path_probe if path is not None else None,
     )
     result = probe.run()
@@ -1519,16 +1514,18 @@ def run_agent_view(
 
 def leak_scan_for(net_env: Any, fault: str) -> LeakScan:
     """A leak scanner over every node of the session, plus P4Runtime tables."""
-    runtime = net_env._build_runtime()
+    runtime = net_env.get_runtime()
     machines = _machines(net_env, runtime)
-    p4_read = None
+    p4_read: Callable[[], str] | None = None
     if "fabric_mgr" in machines and runtime.backend == "kathara":
         from nika.service.kathara import KatharaBMv2API
 
         bmv2 = KatharaBMv2API(lab_name=runtime.lab_name)
 
-        def p4_read() -> str:
+        def _read_p4() -> str:
             return bmv2.p4rt_exec("read")
+
+        p4_read = _read_p4
 
     return LeakScan(
         lambda node, command, timeout: runtime.exec(node, command, timeout=timeout),

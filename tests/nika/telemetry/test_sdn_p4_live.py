@@ -5,12 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Callable
 
 import pytest
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from nika.agents.mcp_config import load_session_mcp_config
+from nika.execution.env_start import start_net_env
 from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
 from nika.net_env.p4_dc_fabric.topology_model import build_clos_fabric_model
 from nika.net_env.p4_dc_gateway.topology_model import build_gateway_fabric_model
@@ -20,28 +20,12 @@ from nika.net_env.sdn_l3_clos.topology_model import (
 from nika.net_env.utils.kathara.docker_files.docker_images import KATHARA_P4_IMAGE
 from nika.runtime.factory import runtime_for_session
 from nika.utils.session_id import resolve_session_tag
-from nika.workflows.env.start import start_net_env
 from tests.support.integration_base import IntegrationTestCase
 from tests.support.integration_pipeline import tool_text_list
-from tests.support.prerequisites import docker_available, docker_image_available
+from tests.support.prerequisites import docker_image_available
+from tests.support.telemetry import Telemetry, poll
 
 pytestmark = pytest.mark.integration
-
-
-def _tool_rows(name: str, raw: object) -> list[dict]:
-    rows: list[dict] = []
-    for text in tool_text_list(raw):
-        assert text, f"{name} returned empty output"
-        lowered = text.lower()
-        for bad in ("traceback", "tool_execution_error", "nika_session_id is not set"):
-            assert bad not in lowered, f"{name} looks like an error:\n{text[:800]}"
-        item = json.loads(text)
-        # Flow tools return {"command", "rows", "truncated"}; Prometheus rows
-        # arrive one per text item.
-        rows.extend(
-            item["rows"] if isinstance(item, dict) and "rows" in item else [item]
-        )
-    return rows
 
 
 def _int_rows(raw: object) -> list[dict]:
@@ -74,14 +58,6 @@ def _int_rows(raw: object) -> list[dict]:
     return rows
 
 
-def _poll(deadline: float, interval: float, probe: Callable[[], object]) -> object:
-    value = probe()
-    while not value and time.monotonic() < deadline:
-        time.sleep(interval)
-        value = probe()
-    return value
-
-
 class _YamlTelemetryLive(IntegrationTestCase):
     """Start a lab with the telemetry kinds this scenario exports."""
 
@@ -105,25 +81,22 @@ class _YamlTelemetryLive(IntegrationTestCase):
             assert "syslog" in (plan.get("kinds") or {})
         return plan
 
-    def _assert_syslog(self, runtime, config: dict, node: str) -> None:
+    def _assert_syslog(self, runtime, telemetry: Telemetry, node: str) -> None:
         runtime.exec(
             node, "logger -p local7.info -t bgpd 'neighbor 10.0.0.2 Up' || true"
         )
 
-        async def _syslog(**args) -> list[dict]:
-            client = MultiServerMCPClient(connections=config)
-            tools = {t.name: t for t in await client.get_tools()}
-            return _tool_rows("syslog_query", await tools["syslog_query"].ainvoke(args))
-
-        logs = _poll(
+        logs = poll(
             time.monotonic() + 30,
             2,
-            lambda: asyncio.run(_syslog(start_time="-180", host=node, limit=50)),
+            lambda: telemetry.query(
+                "syslog_query", start_time="-180", host=node, limit=50
+            ),
         )
         assert logs
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class TestSdnTelemetryYamlLive(_YamlTelemetryLive):
     """sdn_l3_clos YAML: OVS NetFlow and OpenFlow port metrics."""
 
@@ -157,44 +130,30 @@ class TestSdnTelemetryYamlLive(_YamlTelemetryLive):
 
             with mcp_gateway_for_session(session_id, scenario_name=self.scenario):
                 config = load_session_mcp_config(session_id, self.scenario)
+                telemetry = Telemetry(config)
                 assert "kathara_netflow_mcp_server" in config
                 assert "kathara_prometheus_mcp_server" in config
                 assert "kathara_syslog_mcp_server" in config
 
-                async def _netflow(**args) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
-                    tools = {t.name: t for t in await client.get_tools()}
-                    return _tool_rows(
-                        "flow_top_talkers",
-                        await tools["flow_top_talkers"].ainvoke(args),
-                    )
-
-                async def _prom(**args) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
-                    tools = {t.name: t for t in await client.get_tools()}
-                    return _tool_rows(
-                        "prometheus_query",
-                        await tools["prometheus_query"].ainvoke(args),
-                    )
-
-                ports = asyncio.run(
-                    _prom(query='openflow_port_rx_packets{node="leaf_1"}', limit=50)
+                ports = telemetry.query(
+                    "prometheus_query",
+                    query='openflow_port_rx_packets{node="leaf_1"}',
+                    limit=50,
                 )
                 assert ports
                 assert any(row["value"] >= 0 for row in ports)
-                self._assert_syslog(runtime, config, "leaf_1")
+                self._assert_syslog(runtime, telemetry, "leaf_1")
 
                 def _exporters() -> set[str]:
-                    rows = asyncio.run(
-                        _netflow(
-                            start_time="-120",
-                            filter=f"src ip {src.ip} and dst ip {dst.ip}",
-                            aggregate_by=["router"],
-                        )
+                    rows = telemetry.query(
+                        "flow_top_talkers",
+                        start_time="-120",
+                        filter=f"src ip {src.ip} and dst ip {dst.ip}",
+                        aggregate_by=["router"],
                     )
                     return {item["exporter"] for item in rows}
 
-                exporters = _poll(time.monotonic() + 180, 10, _exporters)
+                exporters = poll(time.monotonic() + 180, 10, _exporters)
             assert "leaf_1" in exporters
             assert "leaf_" in "".join(exporters)
         finally:
@@ -202,11 +161,7 @@ class TestSdnTelemetryYamlLive(_YamlTelemetryLive):
                 self._close_session(session_id)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
-@pytest.mark.skipif(
-    not docker_image_available(KATHARA_P4_IMAGE),
-    reason="kathara/p4 image not available",
-)
+@pytest.mark.usefixtures("docker_daemon")
 class TestP4FabricTelemetryYamlLive(_YamlTelemetryLive):
     """p4_dc_fabric YAML: P4Runtime counters in Prometheus."""
 
@@ -214,6 +169,8 @@ class TestP4FabricTelemetryYamlLive(_YamlTelemetryLive):
     telemetry = ("prometheus", "syslog")
 
     def test_yaml_enables_p4_counter_metrics(self) -> None:
+        if not docker_image_available(KATHARA_P4_IMAGE):
+            pytest.skip("kathara/p4 image not available")
         session_id = None
         try:
             session_id, row = self._start_from_yaml()
@@ -231,23 +188,18 @@ class TestP4FabricTelemetryYamlLive(_YamlTelemetryLive):
 
             with mcp_gateway_for_session(session_id, scenario_name=self.scenario):
                 config = load_session_mcp_config(session_id, self.scenario)
+                telemetry = Telemetry(config)
                 assert "kathara_prometheus_mcp_server" in config
                 assert "kathara_syslog_mcp_server" in config
                 assert "kathara_netflow_mcp_server" not in config
 
-                async def _prom(**args) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
-                    tools = {t.name: t for t in await client.get_tools()}
-                    return _tool_rows(
-                        "prometheus_query",
-                        await tools["prometheus_query"].ainvoke(args),
+                def _counters() -> list[dict]:
+                    return telemetry.query(
+                        "prometheus_query", query="p4_ingress_packets", limit=100
                     )
 
-                def _counters() -> list[dict]:
-                    return asyncio.run(_prom(query="p4_ingress_packets", limit=100))
-
-                counters = _poll(time.monotonic() + 90, 5, _counters)
-                self._assert_syslog(runtime, config, "fabric_mgr")
+                counters = poll(time.monotonic() + 90, 5, _counters)
+                self._assert_syslog(runtime, telemetry, "fabric_mgr")
             assert counters
             assert {row["node"] for row in counters} & set(model.leaves + model.spines)
         finally:
@@ -255,11 +207,7 @@ class TestP4FabricTelemetryYamlLive(_YamlTelemetryLive):
                 self._close_session(session_id)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
-@pytest.mark.skipif(
-    not docker_image_available(KATHARA_P4_IMAGE),
-    reason="kathara/p4 image not available",
-)
+@pytest.mark.usefixtures("docker_daemon")
 class TestP4GatewayTelemetryYamlLive(_YamlTelemetryLive):
     """p4_dc_gateway YAML: Prometheus counters plus always-on INT-MD."""
 
@@ -267,6 +215,8 @@ class TestP4GatewayTelemetryYamlLive(_YamlTelemetryLive):
     telemetry = ("prometheus", "syslog")
 
     def test_yaml_prometheus_and_int_traces(self) -> None:
+        if not docker_image_available(KATHARA_P4_IMAGE):
+            pytest.skip("kathara/p4 image not available")
         session_id = None
         try:
             session_id, row = self._start_from_yaml()
@@ -285,18 +235,10 @@ class TestP4GatewayTelemetryYamlLive(_YamlTelemetryLive):
 
             with mcp_gateway_for_session(session_id, scenario_name=self.scenario):
                 config = load_session_mcp_config(session_id, self.scenario)
+                telemetry = Telemetry(config)
                 assert "kathara_prometheus_mcp_server" in config
                 assert "kathara_syslog_mcp_server" in config
                 assert "kathara_telemetry_mcp_server" in config
-
-                async def _prom(**args) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
-                    tools = {t.name: t for t in await client.get_tools()}
-                    assert "prometheus_query" in tools
-                    return _tool_rows(
-                        "prometheus_query",
-                        await tools["prometheus_query"].ainvoke(args),
-                    )
 
                 async def _wait_traces() -> list[dict]:
                     client = MultiServerMCPClient(connections=config)
@@ -312,24 +254,29 @@ class TestP4GatewayTelemetryYamlLive(_YamlTelemetryLive):
                             return traces
                         await asyncio.sleep(1)
 
-                counters = _poll(
+                counters = poll(
                     time.monotonic() + 90,
                     5,
-                    lambda: asyncio.run(_prom(query="p4_ingress_packets", limit=100)),
-                )
-                traces = asyncio.run(_wait_traces())
-                int_metrics = _poll(
-                    time.monotonic() + 30,
-                    2,
-                    lambda: asyncio.run(
-                        _prom(query="int_hop_latency_nanoseconds_sum", limit=100)
+                    lambda: telemetry.query(
+                        "prometheus_query", query="p4_ingress_packets", limit=100
                     ),
                 )
-                self._assert_syslog(runtime, config, "fabric_mgr")
+                traces = asyncio.run(_wait_traces())
+                int_metrics = poll(
+                    time.monotonic() + 30,
+                    2,
+                    lambda: telemetry.query(
+                        "prometheus_query",
+                        query="int_hop_latency_nanoseconds_count",
+                        limit=100,
+                    ),
+                )
+                self._assert_syslog(runtime, telemetry, "fabric_mgr")
             assert counters
             assert traces
-            assert int_metrics
-            assert any(row["value"] > 0 for row in int_metrics)
+            assert any(
+                row["value"] > 0 and row["metric"].get("port") for row in int_metrics
+            )
             assert all("flow_id" not in row["metric"] for row in int_metrics)
             assert any(
                 row.get("trace_complete") and row.get("hop_sequence") for row in traces

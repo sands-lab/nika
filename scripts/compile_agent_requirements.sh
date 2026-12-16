@@ -3,15 +3,20 @@
 #
 # Each src/nika/agents/sandbox/requirements/<set>.in lists the top-level
 # packages of one agent environment; <set>.txt pins them and their
-# dependencies at the versions of uv.lock, for the sandbox's Python 3.14.
+# dependencies at the versions of uv.lock, which is created if missing.
+# Resolve for Python 3.14 on Linux x86_64 (manylinux_2_17), independent
+# of the machine running this script.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dir="$root/src/nika/agents/sandbox/requirements"
-constraints="$(mktemp)"
-trap 'rm -f "$constraints"' EXIT
+cache="$(PYTHONPATH="$root/src" python3 -BS -c 'from nika.config import cache_dir; print(cache_dir() / "compile-agent-reqs")')"
+mkdir -p "$cache"
+workdir="$(mktemp -d "$cache/XXXXXXXX")"
+trap 'rm -rf "$workdir"' EXIT
+constraints="$workdir/constraints.txt"
 
-uv export --frozen --all-extras --no-hashes --no-emit-project --no-dev \
+uv export --all-extras --no-hashes --no-emit-project --no-dev \
     --prerelease=allow --project "$root" \
     | grep -E '^[A-Za-z0-9]' | sed 's/ *\\$//' >"$constraints"
 

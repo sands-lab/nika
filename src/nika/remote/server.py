@@ -44,16 +44,18 @@ def serve_remote(
     port: int = 8700,
 ) -> None:
     """Start the remote control-plane HTTP server (blocking)."""
+    from nika.config import bootstrap_environment
+
+    bootstrap_environment()
     os.environ[ENV_REMOTE_SERVER] = "1"
     configure_host_logging()
     # Prepare the index before concurrent requests create their first sessions.
     SessionStore()
     # Import the MCP submission path up front: the first phase advance otherwise
     # pays for it, which is slow on a lab host restored from a VM snapshot.
-    import nika.workflows.agent.submission  # noqa: F401
-    import nika.workflows.failure.inject  # noqa: F401
-
-    from nika.config import STATE_DIR
+    import nika.execution.fault_inject
+    import nika.mcp.submission  # noqa: F401
+    from nika.config import state_dir
     from nika.remote.config import ENV_REMOTE_TOKEN, daemon_token, remote_token
 
     app = create_remote_app(token=daemon_token())
@@ -64,6 +66,6 @@ def serve_remote(
             "every request except /health needs this lab host's token: set %s "
             "on agent hosts to the contents of %s",
             ENV_REMOTE_TOKEN,
-            STATE_DIR / "remote_token",
+            state_dir() / "remote_token",
         )
     uvicorn.run(app, host=host, port=port, log_level="info")

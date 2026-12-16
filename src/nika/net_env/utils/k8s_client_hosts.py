@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from nika.net_env.verify import exec_or_empty
+from nika.probes.exec import exec_or_empty
 from nika.runtime.base import LabRuntime
 
 

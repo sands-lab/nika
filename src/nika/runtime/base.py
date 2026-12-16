@@ -51,7 +51,7 @@ class LabRuntime(ExecSemanticOpsMixin, ABC):
     @property
     def lab_api(self):
         """Backend-neutral lab operations API (host, tc, nft, frr, …)."""
-        from nika.service.lab.adapters import lab_api_for_runtime
+        from nika.service.lab import lab_api_for_runtime
 
         return lab_api_for_runtime(self)
 

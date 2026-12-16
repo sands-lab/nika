@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from nika.net_env.isp.igp.models import PlannedInterface, PlannedNode
 
 # IS-IS process tag of ISP routers; neutral, since agents read device configs.
 ISIS_PROCESS = "CORE"
-
-if TYPE_CHECKING:
-    from nika.net_env.isp.igp.plan import PlannedInterface, PlannedNode
 
 
 def isis_net_from_router_id(router_id: str) -> str:

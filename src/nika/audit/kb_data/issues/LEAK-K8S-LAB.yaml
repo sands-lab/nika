@@ -3,7 +3,7 @@ title: Kubernetes guidance appears only in fault prompts
 class: shortcut
 severity: warn
 status: fixed
-summary: "At recorded commit 8f04c8422623f9f785fa391d7e2ead62f4bfab9c, KubernetesProblemBase.get_task_description\
+summary: "At recorded commit 8f04c8422623f9f785fa391d7e2ead62f4bfab9c, K8sProblemBase.get_task_description\
   \ appended Kubernetes device and kubectl guidance only to affected tasks. The same deployment\u2019\
   s healthy prompts lacked that paragraph. Commit 7edc92aa moved the guidance into the shared environment\
   \ description, removing this task-class cue."

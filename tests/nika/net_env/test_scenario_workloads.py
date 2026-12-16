@@ -6,18 +6,18 @@ import pytest
 
 from nika.config import pkg_path
 from nika.net_env.net_env_pool import get_net_env_instance
-from nika.traffic.workload import FAN_IN_BURSTS
+from nika.traffic.workload import FAN_IN_BURSTS, BusinessWorkload
 
 pytestmark = pytest.mark.unit
 
-SCENARIOS = ("campus_lan", "dc_clos", "sdn_l3_clos", "p4_dc_fabric", "p4_dc_gateway")
+FAN_IN_RECEIVERS = {"p4_dc_fabric": "web_2", "p4_dc_gateway": "service_1_1"}
 
 
 @pytest.mark.parametrize("size", ["s", "m", "l"])
-@pytest.mark.parametrize("scenario", SCENARIOS)
-def test_workload_runs_installed_programs_on_lab_nodes(
-    scenario: str, size: str
-) -> None:
+@pytest.mark.parametrize(
+    "scenario", ["campus_lan", "dc_clos", "sdn_l3_clos", *FAN_IN_RECEIVERS]
+)
+def test_workload_programs_and_traffic(scenario: str, size: str) -> None:
     env = get_net_env_instance(scenario, topo_size=size)
     workload = env.business_workload()
     assert workload is not None and workload.processes
@@ -25,16 +25,17 @@ def test_workload_runs_installed_programs_on_lab_nodes(
     for process in workload.processes:
         assert pkg_path("traffic", "apps", f"{process.app}.py").is_file()
 
+    if scenario in FAN_IN_RECEIVERS:
+        _assert_fan_in_workers(workload, FAN_IN_RECEIVERS[scenario])
+    elif scenario == "campus_lan" and size == "l":
+        syncing = {p.node for p in workload.processes if "--gzip" in p.args}
+        assert len(syncing) == 64
+        assert all(node.startswith("pc_2_") for node in syncing)
+    elif scenario == "sdn_l3_clos":
+        _assert_browser_budget(workload)
 
-@pytest.mark.parametrize("size", ["s", "m", "l"])
-@pytest.mark.parametrize(
-    ("scenario", "receiver"),
-    [("p4_dc_fabric", "web_2"), ("p4_dc_gateway", "service_1_1")],
-)
-def test_fan_in_receiver_has_several_workers(
-    scenario: str, receiver: str, size: str
-) -> None:
-    workload = get_net_env_instance(scenario, topo_size=size).business_workload()
+
+def _assert_fan_in_workers(workload: BusinessWorkload, receiver: str) -> None:
     assert workload.targets(FAN_IN_BURSTS) == [(receiver,)]
     front = next(p for p in workload.processes if "aggregator" in p.args)
     assert front.node == receiver
@@ -43,7 +44,8 @@ def test_fan_in_receiver_has_several_workers(
 
 def test_campus_load_balancer_scheduling_is_set_at_deploy(monkeypatch):
     from unittest.mock import MagicMock
-    from nika.net_env.native_routers import NativeRouterEnv
+
+    from nika.net_env.native_env import NativeRouterEnv
 
     env = get_net_env_instance("campus_lan", topo_size="s")
     assert env.lab.machines["load_balancer"].get_cpu(1000) == 500
@@ -51,7 +53,7 @@ def test_campus_load_balancer_scheduling_is_set_at_deploy(monkeypatch):
     runtime = MagicMock()
     runtime.exec.return_value = "Cpus_allowed_list:\t2-5,8\n"
     monkeypatch.setattr(NativeRouterEnv, "deploy", lambda self: None)
-    monkeypatch.setattr(env, "_build_runtime", lambda: runtime)
+    monkeypatch.setattr(env, "get_runtime", lambda: runtime)
     env.deploy()
     runtime.get_container.assert_called_once_with("load_balancer")
     runtime.get_container.return_value.update.assert_called_once_with(cpuset_cpus="2")
@@ -60,16 +62,7 @@ def test_campus_load_balancer_scheduling_is_set_at_deploy(monkeypatch):
         env.deploy()
 
 
-def test_campus_lab_pcs_refresh_the_catalog_with_gzip() -> None:
-    workload = get_net_env_instance("campus_lan", topo_size="l").business_workload()
-    syncing = {p.node for p in workload.processes if "--gzip" in p.args}
-    assert syncing and all(node.startswith("pc_2_") for node in syncing)
-    assert len(syncing) == 64
-
-
-@pytest.mark.parametrize("size", ["s", "m", "l"])
-def test_sdn_web_traffic_stays_within_the_fabric_budget(size: str) -> None:
-    workload = get_net_env_instance("sdn_l3_clos", topo_size=size).business_workload()
+def _assert_browser_budget(workload: BusinessWorkload) -> None:
     rates = [
         float(p.args[p.args.index("--max-kbps") + 1])
         for p in workload.processes

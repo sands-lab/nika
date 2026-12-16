@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-import pytest
 import json
 from unittest.mock import MagicMock
+
+import pytest
+
+from nika.failures.base import Failure
 from nika.runtime.base import LabRuntime, RuntimeCapabilityError
-from nika.problems.base import ProblemBase
 
 pytestmark = pytest.mark.unit
 
@@ -66,8 +68,8 @@ class _LimitedRuntime(_StubRuntime):
         return frozenset({"exec"})
 
 
-class _CapabilityProblem(ProblemBase):
-    root_cause_name = "capability_problem"
+class _CapabilityFailure(Failure):
+    root_cause_name = "capability_failure"
     required_capabilities = ("tc",)
 
 
@@ -97,19 +99,32 @@ class LabOpsTest:
         with pytest.raises(RuntimeCapabilityError, match="does not support.*tc"):
             runtime.tc_show_intf("pc1", "eth0")
 
-    def test_problem_runtime_capability_check_uses_runtime_declaration(self):
-        problem = _CapabilityProblem()
-        problem.runtime = _LimitedRuntime()
-        problem.net_env = object()
+    def test_failure_runtime_capability_check_uses_runtime_declaration(self):
+        failure = _CapabilityFailure()
+        failure.runtime = _LimitedRuntime()
+        failure.net_env = object()
         with pytest.raises(
-            RuntimeCapabilityError, match="capability_problem|_CapabilityProblem.*tc"
+            RuntimeCapabilityError, match="capability_failure|_CapabilityFailure.*tc"
         ):
-            problem.check_runtime_compatible(operation="inject_fault")
+            failure.check_runtime_compatible(operation="inject_fault")
 
     def test_get_interface_operstate(self):
         runtime = _StubRuntime({("pc1", "cat /sys/class/net/eth0/operstate"): "down\n"})
 
         assert runtime.get_interface_operstate("pc1", "eth0") == "down"
+
+    def test_address_lookup_excludes_telemetry_before_interface_preference(self):
+        links = [
+            {"ifname": name, "addr_info": [{"family": "inet", "local": ip}]}
+            for name, ip in [
+                ("eth0", "172.28.0.2"),
+                ("eth1", "172.28.0.3"),
+                ("eth2", "192.0.2.7"),
+            ]
+        ]
+        runtime = _StubRuntime({("pc1", "ip -j addr"): json.dumps(links)})
+        assert runtime.get_host_ip("pc1") == "192.0.2.7"
+        assert runtime.get_data_plane_host_ip("pc1") == "192.0.2.7"
 
     def test_get_host_ip_prefers_interface(self):
         addr_json = json.dumps(
@@ -153,9 +168,9 @@ class LabOpsTest:
         runtime.add_nft_drop_rule("router1", "tcp dport 179 drop")
         cmds = [cmd for _, cmd in runtime.calls]
 
-        assert any(("nft add table inet filter" in cmd for cmd in cmds))
+        assert any("nft add table inet filter" in cmd for cmd in cmds)
 
-        assert any(("tcp dport 179 drop" in cmd for cmd in cmds))
+        assert any("tcp dport 179 drop" in cmd for cmd in cmds)
 
     def test_add_nft_drop_rule_raises_on_nft_failure(self):
         class _FailingNft(_StubRuntime):
@@ -194,9 +209,9 @@ class LabOpsTest:
         runtime.dhcp_set_option_routers("dhcp1", "192.168.1.0", "192.168.1.254")
         cmds = [cmd for _, cmd in runtime.calls]
 
-        assert any(("option routers 192.168.1.254" in cmd for cmd in cmds))
+        assert any("option routers 192.168.1.254" in cmd for cmd in cmds)
 
-        assert any(("systemctl restart isc-dhcp-server" in cmd for cmd in cmds))
+        assert any("systemctl restart isc-dhcp-server" in cmd for cmd in cmds)
 
     def test_tc_set_netem_command(self):
         runtime = _StubRuntime()
@@ -281,7 +296,7 @@ class LabOpsTest:
         from ipaddress import ip_network
 
         monkeypatch.setattr(
-            "nika.service.lab.semantic_mixin._docker_bridge_networks",
+            "nika.service.lab.addresses._docker_bridge_networks",
             lambda: (ip_network(f"{bridge_address}/24", strict=False),),
         )
         links = [
@@ -358,6 +373,8 @@ class LabOpsTest:
         )
 
         assert not runtime.process_running("pc1", "stress-ng")
+        # An unreadable process list does not prove that the process is gone.
+        assert not runtime.process_not_running("pc1", "stress-ng")
 
     def test_process_not_running(self):
         runtime = _StubRuntime(

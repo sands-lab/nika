@@ -25,8 +25,13 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
+from nika.execution.trial_lab import (
+    active_trial_lab as active_trial_lab,
+)
+from nika.execution.trial_lab import (
+    set_active_trial_lab,
+)
 from nika.firecracker.base import guest_remote_token
-from nika.remote.config import RemoteConfig, remote_override
 from nika.firecracker.case import ZDIFF, CaseImage, ensure_case
 from nika.firecracker.config import firecracker_settings
 from nika.firecracker.fib import (
@@ -50,34 +55,40 @@ from nika.firecracker.vmm import (
     Firecracker,
     VmmError,
     VsockForwarder,
+    _process_start,
     firecracker_binary,
     guest_exec,
     kill_pid_file,
     pid_alive,
+    rollback_child,
+    terminate_and_reap,
     wait_http_ok,
+    write_pid_file,
 )
+from nika.remote.config import RemoteConfig, remote_override
+from nika.utils.locks import host_file_lock
+from nika.utils.session_artifacts import write_json_atomic
 
 TRIAL_META = "trial.json"
 CASE_SYMPTOM_READY_SEC = 600.0
 LAB_RESTORE_VERIFY_SEC = 2100.0
-_active: TrialLab | None = None
 
 
 def _wait_for_case_symptom(session_id: str, case: CaseImage) -> None:
     """Wait for the existing combined symptom and artifact check."""
-    from nika.remote.workflows import _client
+    from nika.remote.client import RemoteClient, RemoteTimeoutError
 
     if not case.has_symptom_baseline:
         raise VmmError(f"Case image {case.key} has no healthy symptom baseline")
     deadline = time.monotonic() + CASE_SYMPTOM_READY_SEC
-    client = _client()
+    client = RemoteClient()
     result = {"error": "Symptom probe returned no result"}
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             result = client.symptom(
                 session_id, baseline_session=case.session_id, timeout=remaining
             )
-        except TimeoutError as exc:
+        except RemoteTimeoutError as exc:
             result = {"error": f"Symptom probe timed out: {exc}"}
             break
         if result.get("ok"):
@@ -108,6 +119,7 @@ class TrialLab:
         params: dict[str, Any],
         *,
         trial_key: str,
+        generation: str | None = None,
         owner: str,  # results root of the run, for finding its orphaned copies
         sandbox_backend: str | None = None,
         # Restore this row's case image (already injected) instead of the lab image.
@@ -116,6 +128,8 @@ class TrialLab:
         self.params = params
         self.trial_key = trial_key
         self.owner = owner
+        self.generation = generation or os.urandom(16).hex()
+        self._lease = ExitStack()
         # Sandbox runtime of the trial's agent ("sbx", "e2b"), None when unsandboxed.
         self.sandbox_backend = sandbox_backend
         self.dir = trial_dir(trial_key)
@@ -128,7 +142,6 @@ class TrialLab:
         self._stack = ExitStack()
 
     def __enter__(self) -> TrialLab:
-        global _active
         started = time.monotonic()
         if self.case_row is not None:
             self.case = ensure_case(self.case_row)
@@ -136,13 +149,19 @@ class TrialLab:
         else:
             self.image = ensure_image(self.params)
         self.timings["image_sec"] = round(time.monotonic() - started, 2)
-        release_trial(self.trial_key)  # leftovers of an earlier attempt
+        self._lease = ExitStack()
+        self._lease.enter_context(_trial_lock(self.dir))
+        try:
+            _release_dir(self.dir)
+        except BaseException:
+            self._lease.close()
+            raise
         try:
             self._restore()
         except BaseException:
             self.__exit__(*sys.exc_info())
             raise
-        _active = self
+        set_active_trial_lab(self)
         return self
 
     def _restore(self) -> None:
@@ -150,17 +169,18 @@ class TrialLab:
         settings = firecracker_settings()
         started = time.monotonic()
         self.dir.mkdir(parents=True)
-        (self.dir / TRIAL_META).write_text(
-            json.dumps(
-                {
-                    "trial": self.trial_key,
-                    "owner": self.owner,
-                    "image": self.image.key,
-                    "case": self.case.key if self.case else None,
-                    "pid": os.getpid(),
-                    "host": socket.gethostname(),
-                }
-            )
+        write_json_atomic(
+            self.dir / TRIAL_META,
+            {
+                "trial": self.trial_key,
+                "owner": self.owner,
+                "image": self.image.key,
+                "case": self.case.key if self.case else None,
+                "pid": os.getpid(),
+                "birth": _process_start(os.getpid()),
+                "generation": getattr(self, "generation", None),
+                "host": socket.gethostname(),
+            },
         )
         source = self.case.path if self.case else self.image.path
         _clone(source / DISK, self.dir / DISK)
@@ -189,8 +209,7 @@ class TrialLab:
                 uds,
                 DAEMON_PORT,
                 alive=lambda: (
-                    (server is None or server.poll() is None)
-                    and pid_alive(int(vm.pid_file.read_text()))
+                    (server is None or server.poll() is None) and vm.is_alive()
                 ),
             )
         except VmmError as err:
@@ -262,31 +281,61 @@ class TrialLab:
         session_dir: str | None = None,
     ) -> str:
         """Give the restored lab session the trial's identity; return its id."""
-        from nika.remote.workflows import _client, remote_rebind_session
-        from nika.workflows.session.close import close_session
+        from nika.execution.session_close import close_session
+        from nika.remote.client import RemoteClient, RemoteTimeoutError
+        from nika.remote.workflows import remote_rebind_session
+        from nika.utils.session_store import SessionStore
 
         assert self.image is not None
         started = time.monotonic()
-        new_id = remote_rebind_session(
-            self.case.session_id if self.case else self.image.session_id,
-            new_session_id=session_id,
-            result_dir=result_dir,
-            session_dir=session_dir,
-            restore_runtime=True,
-        )
-        fib = None
+        from nika.utils.agent_session_id import make_agent_session_id
+        from nika.utils.session_store import capture_registration
+
+        agent = make_agent_session_id()
+        with capture_registration() as registered:
+            new_id = remote_rebind_session(
+                self.case.session_id if self.case else self.image.session_id,
+                new_session_id=session_id,
+                result_dir=result_dir,
+                session_dir=session_dir,
+                restore_runtime=True,
+                agent_session_id=agent,
+            )
+        agent = registered.get("agent_session_id", agent)
+        expected: dict[str, Any] = {"agent_session_id": agent, "remote": True}
+        if session_dir:
+            expected["session_dir"] = str(Path(session_dir))
         try:
+            try:
+                meta = SessionStore().get_session(new_id)
+            except FileNotFoundError:
+                if registered:
+                    raise
+                meta = None
+            if meta is not None and any(
+                meta.get(k) != val for k, val in expected.items()
+            ):
+                raise ValueError("Restored session replaced")
+            if meta and (self.dir / TRIAL_META).is_file():
+                data = json.loads((self.dir / TRIAL_META).read_text())
+                if data.get("generation") != self.generation:
+                    raise VmmError("Restored VM changed")
+                write_json_atomic(
+                    self.dir / TRIAL_META,
+                    dict(data, agent_session_id=agent, session_id=new_id),
+                )
+            fib = None
             if self.case is not None:
                 _wait_for_case_symptom(new_id, self.case)
             elif firecracker_settings().verify_after_restore:
                 # The saved lab is already sealed. The remote verifier uses a
                 # full health check when rebind recovered transient protocols.
                 try:
-                    check = _client().verify_session(
+                    check = RemoteClient().verify_session(
                         new_id,
                         timeout=LAB_RESTORE_VERIFY_SEC,
                     )
-                except TimeoutError as exc:
+                except RemoteTimeoutError as exc:
                     raise VmmError(
                         f"Lab image {self.image.key} readiness check timed out"
                     ) from exc
@@ -305,50 +354,111 @@ class TrialLab:
                 changed = ", ".join(fib["changed_routers"])
                 raise VmmError(f"IPv4 FIB mismatch after restore on {changed}")
         except BaseException as exc:
+            # As a failed cold start does: leave no running mirror behind.
             try:
-                close_session(session_id=new_id, undeploy=False, status="error")
-            except Exception as cleanup_error:  # noqa: BLE001
-                from nika.utils.session_store import SessionStore
+                from nika.execution.session_close import selected_owner
 
+                with selected_owner(expected):
+                    close_session(session_id=new_id, undeploy=False, status="error")
+            except Exception as cleanup_error:  # noqa: BLE001
                 exc.add_note(f"Could not close restored guest session: {cleanup_error}")
-                SessionStore().delete_session(new_id, status="error")
+                if isinstance(cleanup_error, PermissionError):
+                    try:
+                        RemoteClient().close_session(
+                            new_id, undeploy=False, agent_session_id=agent
+                        )
+                    except Exception as remote_error:  # noqa: BLE001 - preserve attach error
+                        exc.add_note(f"Could not release guest: {remote_error}")
+                if expected:
+                    try:
+                        SessionStore().delete_session(
+                            new_id, status="error", expected=expected
+                        )
+                    except Exception as delete_error:  # noqa: BLE001
+                        exc.add_note(
+                            f"Could not remove restored session mirror: {delete_error}"
+                        )
             raise
         return new_id
 
     def __exit__(self, *exc_info: object) -> None:
-        global _active
-        _active = None
+        set_active_trial_lab(None)
+        errors = []
         try:
-            self._stack.close()
-        finally:
-            for forwarder in self._forwarders:
-                forwarder.close()
-            self._forwarders = []
+            for close in [
+                self._stack.close,
+                *(item.close for item in self._forwarders),
+            ]:
+                try:
+                    close()
+                except BaseException as error:  # noqa: BLE001 - Drain all resources before reporting failures.
+                    errors.append(error)
+            self._forwarders.clear()
             if exc_info[0] is not None:
-                _print_console_tail(trial_dir(self.trial_key), self.trial_key)
+                try:
+                    _print_console_tail(self.dir, self.trial_key)
+                except Exception as error:  # noqa: BLE001 - Drain all resources before reporting failures.
+                    errors.append(error)
+        finally:
             self._released.set()
-            release_trial(self.trial_key)
+            try:
+                _release_dir(
+                    self.dir,
+                    generation=self.generation,
+                    unconfirmed_children=len(exc_info) > 1
+                    and getattr(exc_info[1], "unconfirmed_children", False),
+                )
+            except Exception as error:  # noqa: BLE001 - Drain all resources before reporting failures.
+                errors.append(error)
+            finally:
+                self._lease.close()
+        if errors:
+            if len(exc_info) > 1 and isinstance(exc_info[1], BaseException):
+                exc_info[1].add_note(str(errors))
+            else:
+                raise errors[0]
 
 
 def _start_page_server(
     run_dir: Path, sock: Path, memory: Path, diff: Path | None = None
-) -> subprocess.Popen:
-    log = open(run_dir / "uffd.log", "ab")
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "nika.firecracker.uffd", str(sock), str(memory)]
-        + ([str(diff)] if diff else []),
-        stdin=subprocess.DEVNULL,
-        stdout=log,
-        stderr=log,
-        start_new_session=True,
-    )
-    log.close()
-    (run_dir / "uffd.pid").write_text(str(proc.pid))
-    deadline = time.monotonic() + 10
-    while not sock.exists():
-        if proc.poll() is not None or time.monotonic() > deadline:
-            raise VmmError(f"page server did not start; see {run_dir}/uffd.log")
-        time.sleep(0.01)
+) -> subprocess.Popen[bytes]:
+    pid_file = run_dir / "uffd.pid"
+    proc = None
+    published = False
+    try:
+        with open(run_dir / "uffd.log", "ab") as log:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "nika.firecracker.uffd", str(sock), str(memory)]
+                + ([str(diff)] if diff else []),
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
+            )
+        write_pid_file(
+            pid_file,
+            proc,
+            executable=sys.executable,
+            run_dir=run_dir,
+        )
+        published = True
+        deadline = time.monotonic() + 10
+        while not sock.exists():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise VmmError(f"page server did not start; see {run_dir}/uffd.log")
+            time.sleep(0.01)
+    except BaseException as error:
+        if proc is not None:
+            rollback_child(
+                proc,
+                pid_file,
+                sys.executable,
+                error,
+                terminate_and_reap,
+                write_pid_file,
+                published,
+            )
+        raise
     return proc
 
 
@@ -371,11 +481,6 @@ def _watch_page_server(
             vm.kill()
 
     threading.Thread(target=watch, daemon=True).start()
-
-
-def active_trial_lab() -> TrialLab | None:
-    """The trial lab this process is running in, if any."""
-    return _active
 
 
 def gateway_route(sandbox_backend: str | None) -> tuple[str, str | None]:
@@ -406,7 +511,10 @@ def _record_trial_timings(
     from nika.utils.logger import log_event
     from nika.utils.session_store import SessionStore
 
-    restored = {"image": image.key, **({"case": case.key} if case else {})}
+    restored: dict[str, Any] = {
+        "image": image.key,
+        **({"case": case.key} if case else {}),
+    }
     if fib is not None:
         restored["fib_verification"] = fib
     SessionStore().update_session(session_id, {"firecracker": {**restored, **timings}})
@@ -430,15 +538,76 @@ def _print_console_tail(path: Path, trial_key: str, lines: int = 40) -> None:
     print(f"[firecracker] console of failed copy {trial_key}:\n{tail}", flush=True)
 
 
-def release_trial(trial_key: str) -> None:
-    """Stop a trial's VM copy and page server and delete its run directory."""
-    _release_dir(trial_dir(trial_key))
+def _trial_lock(path: Path):
+    return host_file_lock(
+        path.parent.parent / ".trial-locks" / path.name, blocking=False
+    )
 
 
-def _release_dir(path: Path) -> None:
-    kill_pid_file(path / "firecracker.pid")
-    kill_pid_file(path / "uffd.pid")
-    shutil.rmtree(path, ignore_errors=True)
+def require_trial_disposed(trial_key: str) -> None:
+    """Refuse offline cleanup while any generation still occupies this VM slot."""
+    path = trial_dir(trial_key)
+    with _trial_lock(path):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return
+        raise VmmError(f"VM copy still present at {path}")
+
+
+def release_trial(trial_key: str, *, generation: str | None = None) -> bool:
+    """Confirm disposal or absence. A different generation must be left alone."""
+    path = trial_dir(trial_key)
+    with _trial_lock(path):
+        return _release_dir(path, generation=generation)
+
+
+def _release_dir(
+    path: Path, *, generation: str | None = None, unconfirmed_children: bool = False
+) -> bool:
+    if not path.exists():
+        return True
+    try:
+        meta = json.loads((path / TRIAL_META).read_text())
+    except (FileNotFoundError, ValueError):
+        # A host crash can truncate it. The pid files still identify the VM.
+        meta = {}
+    if generation is not None and generation != meta.get("generation"):
+        return False
+    if generation is None and _live_owner(meta):
+        raise FileExistsError("VM worker still active")
+    results = [kill_pid_file(path / name) for name in ("firecracker.pid", "uffd.pid")]
+    if (
+        unconfirmed_children
+        or "uncertain" in results
+        or (path / "unconfirmed-child").exists()
+    ):
+        raise VmmError(f"Could not confirm VM removal in {path}")
+    if meta.get("agent_session_id") and meta.get("session_id"):
+        from nika.utils.session_store import SessionStore
+
+        try:
+            SessionStore().update_session(
+                meta["session_id"],
+                {
+                    "session_id": meta["session_id"],
+                    "agent_session_id": meta["agent_session_id"],
+                    "remote": True,
+                    "guest_disposed": True,
+                },
+            )
+        except (FileNotFoundError, ValueError):
+            pass  # Already unregistered or replaced.
+    shutil.rmtree(path)
+    return True
+
+
+def _live_owner(meta: dict) -> bool:
+    pid = int(meta.get("pid") or 0)
+    if not pid or not pid_alive(pid):
+        return False
+    birth = _process_start(pid)
+    return not birth or not meta.get("birth") or birth == meta["birth"]
 
 
 def trial_rows(owner: str | None = None) -> list[dict[str, Any]]:
@@ -457,7 +626,6 @@ def trial_rows(owner: str | None = None) -> list[dict[str, Any]]:
             continue
         if owner is not None and meta.get("owner") != owner:
             continue
-        pid = int(meta.get("pid") or 0)
         rows.append(
             {
                 "path": path,
@@ -465,7 +633,7 @@ def trial_rows(owner: str | None = None) -> list[dict[str, Any]]:
                 "owner": meta.get("owner", ""),
                 "image": meta.get("image", ""),
                 "case": meta.get("case") or "",
-                "alive": bool(pid) and pid_alive(pid),
+                "alive": _live_owner(meta),
             }
         )
     return rows
@@ -477,6 +645,7 @@ def reap_orphan_trials(owner: str | None = None) -> list[str]:
     for row in trial_rows(owner):
         if row["alive"]:
             continue
-        _release_dir(row["path"])
+        with _trial_lock(row["path"]):
+            _release_dir(row["path"])
         reaped.append(row["trial"] or row["path"].name)
     return reaped

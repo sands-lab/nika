@@ -1,10 +1,25 @@
-"""Shared CLI formatting utilities."""
+"""Shared CLI utilities."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import typer
 
 from nika.utils.session_resolve import resolve_running_session_id, resolve_session_id
+
+
+def parse_set_options(raw_items: list[str] | None) -> dict[str, str]:
+    overrides: dict[str, str] = {}
+    for raw in raw_items or []:
+        if "=" not in raw:
+            raise typer.BadParameter(f"Invalid --set value {raw!r}. Use key=value.")
+        key, value = raw.split("=", 1)
+        key = key.strip()
+        if not key:
+            raise typer.BadParameter(
+                f"Invalid --set value {raw!r}. Key cannot be empty."
+            )
+        overrides[key] = value.strip()
+    return overrides
 
 
 def env_id_from_lab(lab_name: str | None) -> str:
@@ -30,8 +45,8 @@ def human_age(iso_str: str | None) -> str:
     try:
         then = datetime.fromisoformat(iso_str)
         if then.tzinfo is None:
-            then = then.replace(tzinfo=timezone.utc)
-        total = int((datetime.now(timezone.utc) - then).total_seconds())
+            then = then.replace(tzinfo=UTC)
+        total = int((datetime.now(UTC) - then).total_seconds())
         if total < 60:
             return f"{total}s"
         if total < 3600:
@@ -41,7 +56,7 @@ def human_age(iso_str: str | None) -> str:
             return f"{h}h{rem // 60}m"
         d, rem = divmod(total, 86400)
         return f"{d}d{rem // 3600}h"
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return "—"
 
 
@@ -54,8 +69,10 @@ def fmt_table(headers: list[str], rows: list[list[str]]) -> str:
             max(len(h), max(len(r[i]) for r in rows)) for i, h in enumerate(headers)
         ]
     sep = "  ".join("-" * w for w in widths)
-    header_line = "  ".join(h.ljust(w) for h, w in zip(headers, widths))
-    data_lines = ["  ".join(c.ljust(w) for c, w in zip(row, widths)) for row in rows]
+    header_line = "  ".join(h.ljust(w) for h, w in zip(headers, widths, strict=True))
+    data_lines = [
+        "  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)) for row in rows
+    ]
     return "\n".join([header_line, sep] + data_lines)
 
 

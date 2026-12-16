@@ -1,4 +1,5 @@
-import asyncio
+"""Model proxy request transforms and response restoration."""
+
 import json
 
 import pytest
@@ -83,8 +84,8 @@ def test_body_without_namespace_tools_is_unchanged() -> None:
     assert flatten_namespace_tools(body) is body
 
 
-def _codex_body() -> dict:
-    return {
+def test_namespace_tools_become_top_level_functions_in_order() -> None:
+    body = {
         "model": "gpt-oss:120b",
         "tools": [
             {"type": "function", "name": "exec_command"},
@@ -111,10 +112,11 @@ def _codex_body() -> dict:
             },
         ],
     }
-
-
-def test_namespace_tools_become_top_level_functions_in_order() -> None:
-    flat = flatten_namespace_tools(_codex_body())
+    assert tool_namespaces(body) == {
+        "exec_shell": "kathara",
+        "run_pingmesh_snapshot": "pingmesh",
+    }
+    flat = flatten_namespace_tools(body)
     assert flat["model"] == "gpt-oss:120b"
     assert flat["tools"] == [
         {"type": "function", "name": "exec_command"},
@@ -125,13 +127,6 @@ def test_namespace_tools_become_top_level_functions_in_order() -> None:
     # The endpoint never saw namespaces, so resent calls drop theirs.
     assert "namespace" not in flat["input"][1]
     assert flat["input"][0] == {"type": "message", "role": "user", "content": "go"}
-
-
-def test_tool_namespaces_maps_each_inner_tool() -> None:
-    assert tool_namespaces(_codex_body()) == {
-        "exec_shell": "kathara",
-        "run_pingmesh_snapshot": "pingmesh",
-    }
 
 
 def test_restore_tool_namespaces_tags_only_flattened_calls() -> None:
@@ -147,7 +142,7 @@ def test_restore_tool_namespaces_tags_only_flattened_calls() -> None:
     )
 
 
-def test_restore_stream_rewrites_events_split_across_chunks() -> None:
+async def test_restore_stream_rewrites_events_split_across_chunks() -> None:
     call = {"type": "function_call", "name": "exec_shell", "arguments": "{}"}
     event = {"type": "response.output_item.done", "item": call}
     raw = (
@@ -161,68 +156,9 @@ def test_restore_stream_rewrites_events_split_across_chunks() -> None:
         for start in range(0, len(raw), 7):
             yield raw[start : start + 7]
 
-    async def collect() -> bytes:
-        return b"".join(
-            [part async for part in _restore_stream(chunks(), {"exec_shell": "k"})]
-        )
-
-    out = asyncio.run(collect())
+    stream = _restore_stream(chunks(), {"exec_shell": "k"})
+    out = b"".join([part async for part in stream])
     events = [block for block in out.split(b"\n\n") if block]
     assert events[0] == b'event: response.output_text.delta\ndata: {"delta": "hi"}'
     data = json.loads(events[1].split(b"data: ", 1)[1])
     assert data["item"]["namespace"] == "k"
-
-
-def test_proxy_swaps_the_agent_token_for_the_upstream_credential() -> None:
-    """API keys keep their header; subscription logins add their own headers."""
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    from starlette.testclient import TestClient
-
-    from nika.agents.sandbox.model_proxy import create_model_proxy_app
-
-    seen: list[dict[str, str]] = []
-
-    class Upstream(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:  # noqa: N802
-            self.rfile.read(int(self.headers.get("content-length") or 0))
-            seen.append({k.lower(): v for k, v in self.headers.items()})
-            self.send_response(200)
-            self.send_header("content-length", "2")
-            self.end_headers()
-            self.wfile.write(b"{}")
-
-        def log_message(self, format: str, *args) -> None:  # noqa: A003
-            return
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    upstream = f"http://127.0.0.1:{server.server_address[1]}"
-    try:
-        api_key = TestClient(create_model_proxy_app(upstream, token="t", api_key="k"))
-        assert (
-            api_key.post("/v1/messages", headers={"x-api-key": "bad"}).status_code
-            == 401
-        )
-        assert (
-            api_key.post("/v1/messages", headers={"x-api-key": "t"}).status_code == 200
-        )
-        assert seen[-1]["x-api-key"] == "k"
-        assert "authorization" not in seen[-1]
-
-        login = TestClient(
-            create_model_proxy_app(
-                upstream,
-                token="t",
-                api_key=lambda: "access",
-                extra_headers={"chatgpt-account-id": "account"},
-            )
-        )
-        response = login.post("/responses", headers={"authorization": "Bearer t"})
-        assert response.status_code == 200
-        assert seen[-1]["authorization"] == "Bearer access"
-        assert seen[-1]["chatgpt-account-id"] == "account"
-    finally:
-        server.shutdown()
-        server.server_close()

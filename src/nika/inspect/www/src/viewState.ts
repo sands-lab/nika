@@ -26,19 +26,11 @@ export function parseUrlState(search: string): UrlState {
   const text = (key: string) => params.get(key)?.trim() || null;
   const tab = text("tab");
   const session = text("session");
-  // Old ``?tab=agent`` / ``?tab=nika`` links: the timeline with that filter.
-  const legacySource = asTraceSource(tab);
   return {
     root: text("root"),
     session,
-    tab: !session
-      ? null
-      : legacySource
-        ? "timeline"
-        : SESSION_TABS.includes(tab as SessionTab)
-          ? (tab as SessionTab)
-          : null,
-    source: session ? (asTraceSource(text("source")) ?? legacySource) : null,
+    tab: session && SESSION_TABS.includes(tab as SessionTab) ? (tab as SessionTab) : null,
+    source: session ? asTraceSource(text("source")) : null,
     event: session ? text("event") : null,
     find: session ? text("find") : null,
   };

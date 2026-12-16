@@ -14,8 +14,13 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+if TYPE_CHECKING:
+    from claude_agent_sdk.types import HookContext, HookInput, HookJSONOutput
+
+from agent.base import DiagnosisAgent
+from agent.cli.claude.config import claude_env, sdk_isolation_options
 from agent.protocols import DIAGNOSIS, SUBMISSION
 from agent.sdk.claude_sdk.transcript import ClaudeSdkTranscript, run_claude_sdk_query
 from agent.sdk.mcp import to_sdk_mcp_servers
@@ -24,8 +29,6 @@ from agent.utils.mcp_client import session_mcp_config
 from agent.utils.skills import CLAUDE_SETTING_SOURCES, skills_enabled
 from agent.utils.submission_context import submission_user_prompt
 from agent.utils.template import SUBMIT_PROMPT_TEMPLATE
-from agent.base import DiagnosisAgent
-from agent.cli.claude.config import claude_env, sdk_isolation_options
 
 from .prompts.sade_prompt import SADE_PROMPT
 
@@ -53,6 +56,8 @@ SADE_REMINDER = (
 
 class SadeAgent(DiagnosisAgent):
     """SADE: phase-gated Claude Code agent with the 15-skill library."""
+
+    model: str
 
     def __init__(
         self,
@@ -84,7 +89,9 @@ class SadeAgent(DiagnosisAgent):
         reminder_at = max(1, int(self.max_steps * TURN_REMINDER_FRAC))
         state = {"sent": False}
 
-        async def hook(_input: Any, _tool_use_id: str | None, _context: Any):
+        async def hook(
+            _input: HookInput, _tool_use_id: str | None, _context: HookContext
+        ) -> HookJSONOutput:
             if state["sent"] or transcript.turns < reminder_at:
                 return {}
             state["sent"] = True

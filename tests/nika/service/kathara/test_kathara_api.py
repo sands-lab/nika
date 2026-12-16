@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import pytest
+
 from nika.runtime.factory import resolve_backend
 from nika.service.containerlab import create_host_api
 from nika.service.kathara import KatharaBaseAPI
-from tests.support.prerequisites import docker_available
 from tests.support.api_smoke import assert_json_payload
 from tests.support.kathara_api_base import KatharaScenarioApiSmokeTest
 
@@ -19,7 +19,7 @@ FRR_CONF = "/etc/frr/frr.conf"
 EXPECTED_NODES = frozenset({"pc1", "pc2", "router1", "router2"})
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class KatharaApiSmokeTest(KatharaScenarioApiSmokeTest):
     SCENARIO = "simple_bgp"
 

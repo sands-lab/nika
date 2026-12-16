@@ -5,83 +5,28 @@ from pathlib import Path
 import typer
 
 from agent.runtime.contract import REASONING_EFFORT_LEVELS
+from nika.agents.config import activate_run_config, custom_provider_env
+from nika.agents.provider_env import agent_providers
 from nika.agents.registry import BUILTIN_AGENTS, AgentSpec
+from nika.cli import run_options
+from nika.cli.utils import parse_set_options
 from nika.run_config.loader import (
-    ENV_RUN_CONFIG,
     export_run_config_env,
     load_run_config,
     merge_cli,
-    persist_effective_run_config,
-    set_run_config,
 )
-from nika.utils.agent_config import apply_custom_provider_env
+from nika.run_config.providers import SUPPORTED_PROVIDERS as SUPPORTED_LLM_PROVIDERS
 
 SUPPORTED_AGENT_TYPES = tuple(
     sorted(spec.id for spec in BUILTIN_AGENTS if spec.id != "mock")
 )
-SUPPORTED_LLM_PROVIDERS = ("openai", "anthropic", "deepseek", "custom")
 
 agent_app = typer.Typer(help="Troubleshooting agents.")
 
 
-def _parse_set_options(raw_items: list[str] | None) -> dict[str, str]:
-    overrides: dict[str, str] = {}
-    for raw in raw_items or []:
-        if "=" not in raw:
-            raise typer.BadParameter(f"Invalid --set value {raw!r}. Use key=value.")
-        key, value = raw.split("=", 1)
-        key = key.strip()
-        if not key:
-            raise typer.BadParameter(
-                f"Invalid --set value {raw!r}. Key cannot be empty."
-            )
-        overrides[key] = value.strip()
-    return overrides
-
-
-def _activate_run_config(
-    *,
-    run_config: str | None,
-    agent_type: str | None,
-    llm_provider: str | None,
-    model: str | None,
-    max_steps: int | None,
-    reasoning_effort: str | None,
-    access_role: str | None,
-    base_url: str | None,
-    sandbox_backend: str | None,
-    sandbox_keep_container: bool,
-    sandbox_cpus: int | None,
-    sandbox_memory: str | None,
-    sandbox_offline_sdk_wheels: bool | None,
-    sandbox_upstream_proxy: str | None,
-) -> None:
-    cfg_path = export_run_config_env(run_config)
-    cfg = load_run_config(cfg_path)
-    cfg = merge_cli(
-        cfg,
-        agent_type=agent_type,
-        llm_provider=llm_provider,
-        model=model,
-        max_steps=max_steps,
-        reasoning_effort=reasoning_effort,
-        access_role=access_role,
-        base_url=base_url,
-        sandbox_backend=sandbox_backend,
-        sandbox_keep=sandbox_keep_container or None,
-        sandbox_cpus=sandbox_cpus,
-        sandbox_memory=sandbox_memory,
-        sandbox_offline_sdk_wheels=sandbox_offline_sdk_wheels,
-        sandbox_upstream_proxy=sandbox_upstream_proxy,
-    )
-    set_run_config(cfg)
-    persist_effective_run_config(cfg)
-    apply_custom_provider_env(cfg)
-
-
-def _agent_row(agent_id: str, spec: AgentSpec | None, problem: str = "") -> str:
+def _agent_row(agent_id: str, spec: AgentSpec | None, failure: str = "") -> str:
     if spec is None:
-        return f"  {agent_id:<20} {'user':<12} unavailable: {problem}"
+        return f"  {agent_id:<20} {'user':<12} unavailable: {failure}"
     notes = []
     if spec.template is not None:
         notes.append(f"sandbox: {spec.template}")
@@ -100,18 +45,19 @@ def agent_list() -> None:
     for spec in BUILTIN_AGENTS:
         if spec.id in SUPPORTED_AGENT_TYPES:
             typer.echo(_agent_row(spec.id, spec))
-    for agent_id, spec, problem in [*list_custom_agents(), *list_external_agents()]:
-        typer.echo(_agent_row(agent_id, spec, problem))
+    for agent_id, spec, failure in [*list_custom_agents(), *list_external_agents()]:
+        typer.echo(_agent_row(agent_id, spec, failure))
     typer.echo("llm_providers:")
     for provider in SUPPORTED_LLM_PROVIDERS:
         typer.echo(f"  {provider}")
-    typer.echo(
-        "reasoning_effort (byo.langgraph, byo.mcp_agent, byo.autogen, "
-        "cli.codex, cli.claude, cli.opencode, cli.dsh, sdk.codex_sdk, "
-        "sdk.claude_sdk; default medium):"
-    )
-    for level in REASONING_EFFORT_LEVELS:
-        typer.echo(f"  {level}")
+    effort_agents: dict[str, list[str]] = {}
+    for spec in BUILTIN_AGENTS:
+        if default := spec.default_reasoning_effort:
+            effort_agents.setdefault(default, []).append(spec.id)
+    for default, names in effort_agents.items():
+        typer.echo(f"reasoning_effort ({', '.join(names)}; default {default}):")
+        for level in REASONING_EFFORT_LEVELS:
+            typer.echo(f"  {level}")
 
 
 @agent_app.command("add")
@@ -121,47 +67,25 @@ def agent_add(
     ),
 ) -> None:
     """Register an agent developed outside NIKA so `-a <id>` can run it."""
-    from nika.agents.plugins import (
-        class_defined,
-        import_root,
-        check_import_root,
-        load_manifest,
-        project_dependencies,
-        read_registered_agents,
-        write_registered_agents,
-    )
+    from nika.agents.plugins import MANIFEST_FILENAME, project_spec, update_registration
 
     project = path.expanduser().resolve()
+    if project.is_file() and project.name == MANIFEST_FILENAME:
+        project = project.parent
     try:
-        manifest = load_manifest(project)
-        if project.is_file():
-            project = project.parent
-        root = import_root(project, manifest.class_path)
-        check_import_root(root)
-    except (FileNotFoundError, ValueError) as exc:
+        spec = project_spec(project)
+        update_registration(spec.id, project)
+    except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 
-    if not class_defined(root, manifest.class_path):
-        raise typer.BadParameter(
-            f"Cannot find {manifest.class_path!r} under {root}; check `class` in "
-            "nika-agent.yaml."
-        )
-
-    agents = read_registered_agents()
-    agents[manifest.id] = {"path": str(project)}
-    write_registered_agents(agents)
-    typer.echo(f"Added agent {manifest.id!r} ({manifest.class_path}).")
-    sandbox = manifest.sandbox
-    packages = (
-        sandbox.install
-        if sandbox is not None and sandbox.install is not None
-        else project_dependencies(root)
-    )
-    if packages:
+    typer.echo(f"Added agent {spec.id!r} ({spec.class_path}).")
+    if spec.packages:
         typer.echo(
-            "Its sandbox installs: " + ", ".join(packages) + " (from PyPI, per run)."
+            "Its sandbox installs: "
+            + ", ".join(spec.packages)
+            + " (from PyPI, per run)."
         )
-    typer.echo(f"Run it with: nika agent run -a {manifest.id} --problem <task>")
+    typer.echo(f"Run it with: nika agent run -a {spec.id} --problem <task>")
 
 
 @agent_app.command("remove")
@@ -169,12 +93,12 @@ def agent_remove(
     agent_id: str = typer.Argument(..., help="Agent id shown by `nika agent list`."),
 ) -> None:
     """Unregister an agent added with `nika agent add`; its project is untouched."""
-    from nika.agents.plugins import read_registered_agents, write_registered_agents
+    from nika.agents.plugins import update_registration
 
-    agents = read_registered_agents()
-    if agents.pop(agent_id, None) is None:
-        raise typer.BadParameter(f"No added agent named {agent_id!r}.")
-    write_registered_agents(agents)
+    try:
+        update_registration(agent_id, None)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"Removed agent {agent_id!r}.")
 
 
@@ -189,27 +113,26 @@ def agent_check(
     base_url: str | None = typer.Option(
         None, "--base-url", help="Endpoint URL for provider=custom."
     ),
-    run_config: str | None = typer.Option(
-        None,
-        "--run-config",
-        envvar=ENV_RUN_CONFIG,
-        help="Path to config/nika.yaml (default: config/nika.yaml).",
-    ),
+    run_config: run_options.RunConfigPath = None,
     as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ) -> None:
     """Check that the configured LLM endpoint is up and serves the model."""
     from dataclasses import asdict
 
+    from nika.agents.config import resolve_agent_model
     from nika.agents.endpoint_probe import probe_endpoint
 
     cfg = merge_cli(
         load_run_config(run_config),
+        provider_lookup=agent_providers,
         llm_provider=llm_provider,
         model=model,
         base_url=base_url,
     )
     result = probe_endpoint(
-        cfg.agent.provider, cfg.agent.model, base_url=cfg.agent.base_url
+        cfg.agent.provider,
+        resolve_agent_model(cfg.agent.type, config=cfg, required=False),
+        base_url=cfg.agent.base_url,
     )
     if as_json:
         import json
@@ -241,58 +164,19 @@ def agent_run(
             "module.path:ClassName (default: agent.type in run config)."
         ),
     ),
-    llm_provider: str | None = typer.Option(
-        None,
-        "-p",
-        "--provider",
-        help="LLM provider: openai, anthropic, deepseek, custom.",
-    ),
-    model: str | None = typer.Option(
-        None,
-        "-m",
-        "--model",
-        help="Model id (default: agent.model in run config).",
-    ),
-    max_steps: int | None = typer.Option(
-        None,
-        "-n",
-        "--max-steps",
-        help="Max steps per phase (default: agent.max_steps in run config).",
-    ),
-    reasoning_effort: str | None = typer.Option(
-        None,
-        "-e",
-        "--reasoning-effort",
-        help=(
-            "Reasoning effort for byo, Codex, and Claude agents: none, minimal, "
-            "low, medium, high, xhigh (default: agent.reasoning_effort, else "
-            "medium). byo.mcp_agent supports none/low/medium/high."
-        ),
-    ),
-    access_role: str | None = typer.Option(
-        None, "--role", help="Diagnosis access role (default: agent.access.role)."
-    ),
-    base_url: str | None = typer.Option(
-        None,
-        "--base-url",
-        help=(
-            "Inference endpoint URL (default: agent.base_url). "
-            "OpenAI-style API root, usually ending in /v1. "
-            "Used only with provider=custom, where it is required."
-        ),
-    ),
-    run_config: str | None = typer.Option(
-        None,
-        "--run-config",
-        envvar=ENV_RUN_CONFIG,
-        help="Path to config/nika.yaml (default: config/nika.yaml).",
-    ),
-    problem: str | None = typer.Option(
+    llm_provider: run_options.Provider = None,
+    model: run_options.Model = None,
+    max_steps: run_options.MaxSteps = None,
+    reasoning_effort: run_options.ReasoningEffort = None,
+    access_role: run_options.AccessRole = None,
+    base_url: run_options.BaseUrl = None,
+    run_config: run_options.RunConfigPath = None,
+    failure: str | None = typer.Option(
         None,
         "--problem",
         help=(
-            "Task label: {scenario}_{problem} or "
-            "{scenario}_{s|m|l}_{problem}. Deploys the lab, injects the fault, "
+            "Task label: {scenario}_{failure} or "
+            "{scenario}_{s|m|l}_{failure}. Deploys the lab, injects the fault, "
             "runs the agent, then closes the session."
         ),
     ),
@@ -345,13 +229,13 @@ def agent_run(
     ),
 ) -> None:
     """Run an end-to-end task, or run an agent on the current session."""
-    if reasoning_effort is not None and reasoning_effort not in REASONING_EFFORT_LEVELS:
-        raise typer.BadParameter(
-            f"reasoning_effort must be one of {', '.join(REASONING_EFFORT_LEVELS)}"
-        )
+    run_options.validate_reasoning_effort(reasoning_effort)
 
-    _activate_run_config(
-        run_config=run_config,
+    base_cfg = load_run_config(run_config)
+    export_run_config_env(run_config)
+    cfg = merge_cli(
+        base_cfg,
+        provider_lookup=agent_providers,
         agent_type=agent_type,
         llm_provider=llm_provider,
         model=model,
@@ -360,31 +244,27 @@ def agent_run(
         access_role=access_role,
         base_url=base_url,
         sandbox_backend=sandbox_backend,
-        sandbox_keep_container=sandbox_keep_container,
+        sandbox_keep=sandbox_keep_container or None,
         sandbox_cpus=sandbox_cpus,
         sandbox_memory=sandbox_memory,
         sandbox_offline_sdk_wheels=sandbox_offline_sdk_wheels,
         sandbox_upstream_proxy=sandbox_upstream_proxy,
     )
 
-    if problem is not None:
+    activate_run_config(cfg)
+    if failure is not None:
         if session_id is not None:
             raise typer.BadParameter(
                 "Use either --problem (task mode) or --session_id (session mode), not both."
             )
         _run_one_shot(
-            problem_label=problem,
+            failure_label=failure,
             agent_type=agent_type,
             llm_provider=llm_provider,
             model=model,
             max_steps=max_steps,
             sets=sets,
             result_dir=result_dir,
-            reasoning_effort=reasoning_effort,
-            sandbox_keep_container=sandbox_keep_container,
-            sandbox_cpus=sandbox_cpus,
-            sandbox_memory=sandbox_memory,
-            sandbox_offline_sdk_wheels=sandbox_offline_sdk_wheels,
         )
         return
 
@@ -414,28 +294,23 @@ def agent_run(
 
 def _run_one_shot(
     *,
-    problem_label: str,
+    failure_label: str,
     agent_type: str | None,
     llm_provider: str | None,
     model: str | None,
     max_steps: int | None,
     sets: list[str] | None,
     result_dir: str | None,
-    reasoning_effort: str | None,
-    sandbox_keep_container: bool,
-    sandbox_cpus: int | None,
-    sandbox_memory: str | None,
-    sandbox_offline_sdk_wheels: bool | None,
 ) -> None:
-    from nika.workflows.benchmark.run import run_single_case, validate_inject_params
+    from nika.agents.config import resolve_agent_type, resolve_llm_provider
+    from nika.agents.registry import get_agent_spec
+    from nika.agents.sandbox.model_proxy import require_agent_credentials
+    from nika.task import validate_inject_params
     from nika.workflows.benchmark.task_label import (
         parse_task_label,
         resolve_default_inject_params,
     )
-
-    from nika.agents.registry import get_agent_spec
-    from nika.agents.sandbox.model_proxy import require_agent_credentials
-    from nika.utils.agent_config import resolve_agent_type, resolve_llm_provider
+    from nika.workflows.benchmark.trial_execution import run_single_case
 
     try:
         # Fail before deploying the environment.
@@ -443,29 +318,32 @@ def _run_one_shot(
         spec = get_agent_spec(resolved_type)
         provider = resolve_llm_provider(llm_provider, agent_type=resolved_type)
         if spec.template is not None and provider:
-            require_agent_credentials(resolved_type, provider)
-        scenario, topo_size, problem_name = parse_task_label(problem_label)
-        overrides = _parse_set_options(sets)
+            with custom_provider_env():
+                require_agent_credentials(resolved_type, provider)
+        scenario, topo_size, failure_name = parse_task_label(failure_label)
+        overrides = parse_set_options(sets)
         inject_params = resolve_default_inject_params(
             scenario,
-            problem_name,
+            failure_name,
             topo_size,
             overrides=overrides or None,
         )
-        validate_inject_params(problem_name, scenario, topo_size, inject_params)
+        validate_inject_params(failure_name, scenario, inject_params)
     except (FileNotFoundError, ValueError, ImportError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 
     try:
         run_single_case(
-            problem=problem_name,
-            scenario=scenario,
-            topo_size=topo_size,
-            agent_type=agent_type,
+            row={
+                "failure": failure_name,
+                "scenario": scenario,
+                "topo_size": topo_size,
+                "inject": inject_params,
+            },
+            agent_type=resolved_type,
             llm_provider=llm_provider,
             model=model,
             max_steps=max_steps,
-            inject_params=inject_params,
             result_dir=result_dir,
         )
     except (FileNotFoundError, ValueError) as exc:

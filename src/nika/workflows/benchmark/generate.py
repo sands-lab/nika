@@ -4,88 +4,59 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import stat
 from collections import Counter, defaultdict
-from itertools import groupby
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import yaml
 
-from nika.config import BENCHMARK_DIR
+from nika.agents.oracle.plan import fault_playbook
+from nika.config import BENCHMARK_POOL_DIR
+from nika.failures.rca import UnresolvedRootCauseError
+from nika.failures.rca.inventory import (
+    load_offline_net_env,
+    snapshot_target_topology,
+)
+from nika.failures.rca.materialize import offline_failure
+from nika.failures.registry import failure_classes, get_failure_class
+from nika.failures.support.benchmark_targets import NoValidTargetError
+from nika.failures.support.router_ops import unsupported_native_targets
+from nika.incident import HEALTHY_FAILURE
+from nika.net_env.isp.identity import ISP_OPTION_KEYS
 from nika.net_env.net_env_pool import (
     list_all_net_envs,
     scenario_baseline_traffic,
     scenario_device_profile_sizes,
-    scenario_containerlab_device_profiles,
     scenario_device_profiles,
     scenario_fixed_topo_size,
-    scenario_requires_topo_size,
-    scenario_supported_backends,
 )
-from nika.problems.rca import UnresolvedRootCauseError
-from nika.problems.rca.inventory import (
-    snapshot_target_topology,
-    load_offline_net_env,
+from nika.net_env.scenario import NetEnvSpec
+from nika.release.load_config import candidate_file_parts
+from nika.runtime.base import RuntimeCapabilityError
+from nika.task_identity import (
+    benchmark_option_id,
+    task_id_matches_pair,
 )
-from nika.problems.rca.materialize import ground_truth_for_case
-from nika.problems.rca.models import FaultResource
-from nika.problems.registry import get_problem_class, list_avail_problem_instances
 from nika.traffic.profiles import traffic_field
-from nika.problems.support.router_ops import unsupported_native_targets
-from nika.workflows.benchmark.e2e_validation import containerlab_isp_supported
-from nika.workflows.benchmark.healthy import HEALTHY_PROBLEM
-from nika.problems.support.benchmark_targets import NoValidTargetError
+from nika.utils.session_artifacts import is_artifact_id
+from nika.utils.yaml_io import load_yaml, write_text_atomic
 from nika.workflows.benchmark.inject_enumerate import enumerate_inject_params
 from nika.workflows.benchmark.inject_resolve import (
+    TargetInventory,
     UnsupportedNativeTargetError,
     validate_benchmark_case,
 )
-from nika.topology.catalog import isp_topology_size
-from nika.workflows.benchmark.isp_options import (
-    is_isp_base_topology,
-    is_isp_named_special,
-    isp_config_for_problem,
-    isp_stack_for_backend,
-    isp_topo_from_scenario,
-)
-from nika.workflows.benchmark.load_config import CASE_PROFILE_FIELDS
-from nika.workflows.benchmark.resume import benchmark_option_id
 
-WORKING_DIRNAME = "working"
-POOL_DIRNAME = "pool"
+FailureCaseSpec = tuple[str, str, str, dict[str, Any] | None]
 
-
-def default_pool_dir() -> Path:
-    return BENCHMARK_DIR / WORKING_DIRNAME / POOL_DIRNAME
-
-
-_PROFILE_FIELDS = (
-    "topo_size",
-    "igp",
-    "bgp_mode",
-    "rpki",
-    "backend",
-    "device_profile",
-)
-# Deployment options a case row may carry besides ``topo_size``. ISP rows use
-# all of them; other environments with native router profiles carry only
-# ``device_profile``, and their default (FRR) rows carry none.
-_DEPLOY_OPTION_KEYS = ("igp", "bgp_mode", "rpki", "backend", "device_profile")
 # Native router profiles boot licensed vendor images, one heavy lab at a time.
 # The pool carries them only at the topology size their native runs cover
 # (Ethernet ``topo_size`` or ISP topology tier), within the sizes the
 # environment declares, so no candidate needs a large native lab.
 NATIVE_PROFILE_BENCHMARK_SIZE = "s"
-# Containerlab ISP rows run on SR Linux (the backend default) and on these.
-CONTAINERLAB_ALTERNATE_PROFILES = ("sonic",)
-
-
-def _topo_sizes_for_scenario(scenario: str) -> list[str]:
-    return ["s", "m", "l"] if scenario_requires_topo_size(scenario) else [""]
-
-
-def _fixed_or_empty_topo_size(scenario: str) -> str:
-    return scenario_fixed_topo_size(scenario) or ""
 
 
 def _profile_fields(
@@ -112,29 +83,9 @@ def _variant_sort_key(variant: dict[str, Any]) -> tuple[str, ...]:
     )
 
 
-def _problem_catalog_backends(problem_cls: type) -> tuple[str, ...]:
-    """Backends to expand in the ISP catalog.
-
-    Undeclared ``supported_backends`` means Kathara-only for ISP expansion so
-    undeclared SRL-incompatible faults are not duplicated onto Containerlab.
-    """
-    supported = getattr(problem_cls, "supported_backends", None)
-    if supported is None:
-        return ("kathara",)
-    return tuple(str(item) for item in supported)
-
-
 def native_benchmark_profiles(scenario: str, topo_size: str = "") -> list[str]:
-    """Native router profiles the pool carries for one deployment size.
-
-    ``topo_size`` is the Ethernet size; ISP base scenarios use their
-    topology tier. Named ISP specials keep FRR (their overlays have no
-    native rendering).
-    """
-    if is_isp_named_special(scenario):
-        return []
-    if is_isp_base_topology(scenario):
-        topo_size = isp_topology_size(isp_topo_from_scenario(scenario))
+    """Native router profiles the pool carries for a fixed or selectable size."""
+    topo_size = scenario_fixed_topo_size(scenario) or topo_size
     if topo_size != NATIVE_PROFILE_BENCHMARK_SIZE:
         return []
     return [
@@ -145,83 +96,31 @@ def native_benchmark_profiles(scenario: str, topo_size: str = "") -> list[str]:
     ]
 
 
-def _isp_stack_variants(
-    scenario: str, problem_cls: type | None
-) -> list[dict[str, str]]:
-    scenario_backends = set(scenario_supported_backends(scenario))
-    if is_isp_named_special(scenario):
-        if "kathara" not in scenario_backends:
-            return []
-        return [isp_stack_for_backend("kathara")]
-
-    if problem_cls is None:
-        problem_backends = {"kathara", "containerlab"}
-    else:
-        problem_backends = set(_problem_catalog_backends(problem_cls))
-    allowed = scenario_backends & problem_backends
-    variants: list[dict[str, str]] = []
-    if "kathara" in allowed:
-        variants.append(isp_stack_for_backend("kathara"))
-        variants.extend(
-            {"backend": "kathara", "device_profile": profile}
-            for profile in native_benchmark_profiles(scenario)
-        )
-    if "containerlab" in scenario_backends:
-        # A failure without declared backends still runs on Containerlab
-        # platforms whose fault-operations provider implements it. Each
-        # platform takes the graphs whose routers fit a host's memory.
-        stacks = [
-            isp_stack_for_backend("containerlab"),
-            *(
-                {"backend": "containerlab", "device_profile": profile}
-                for profile in CONTAINERLAB_ALTERNATE_PROFILES
-            ),
-        ]
-        variants.extend(
-            stack
-            for stack in stacks
-            if containerlab_isp_supported(scenario, stack["device_profile"])
-            and (
-                "containerlab" in allowed
-                or (
-                    problem_cls is not None
-                    and problem_cls.is_compatible(
-                        scenario, stack["device_profile"], backend="containerlab"
-                    )
-                )
-            )
-        )
-    if not variants and "kathara" in scenario_backends:
-        variants.append(isp_stack_for_backend("kathara"))
-    return variants
-
-
-def _profile_variants(scenario: str, topo_size: str) -> list[dict[str, str] | None]:
-    """Default deployment (``None``) plus each other router platform of a lab.
-
-    Kathara labs add their native profiles; Containerlab-only labs add the
-    platforms after their default one.
-    """
-    variants = [None] + [
-        {"device_profile": profile}
-        for profile in native_benchmark_profiles(scenario, topo_size)
-    ]
-    platforms = scenario_containerlab_device_profiles(scenario)
-    # A second backend needs explicit rows for its default platform too.
-    if "kathara" in scenario_supported_backends(scenario):
-        variants.extend(
-            {"backend": "containerlab", "device_profile": profile}
-            for profile in platforms
-        )
-    else:
-        variants.extend({"device_profile": profile} for profile in platforms[1:])
-    return variants
+def _deployments(
+    spec: NetEnvSpec, failure_cls: type | None = None
+) -> Iterable[tuple[str, dict[str, Any] | None]]:
+    """Expand one scenario for a failure or its healthy baseline."""
+    if failure_cls is not None and not failure_cls.is_compatible(spec.lab_name):
+        if not any(
+            failure_cls.is_compatible(spec.lab_name, profile)
+            for profile in spec.benchmark_platforms()
+        ):
+            return
+    sizes = (
+        spec.topo_size
+        if isinstance(spec.topo_size, list)
+        else (scenario_fixed_topo_size(spec.lab_name) or "",)
+    )
+    for size in sizes:
+        profiles = native_benchmark_profiles(spec.lab_name, size)
+        for options in spec.benchmark_variants(failure_cls, profiles):
+            yield size, options
 
 
 def _offline_kwargs(isp_options: dict[str, Any] | None) -> dict[str, Any]:
     if not isp_options:
         return {}
-    return {key: isp_options[key] for key in _DEPLOY_OPTION_KEYS if key in isp_options}
+    return {key: isp_options[key] for key in ISP_OPTION_KEYS if key in isp_options}
 
 
 def _document_sort_key(document: dict[str, Any]) -> tuple[str, ...]:
@@ -239,33 +138,14 @@ def _inject_key(params: dict[str, str]) -> str:
     return json.dumps(params, sort_keys=True, separators=(",", ":"))
 
 
-def _option_id(
-    *,
-    scenario: str,
-    topo_size: str,
-    problem: str | None,
-    inject: dict[str, str],
-    isp_options: dict[str, Any] | None,
-) -> str:
-    row: dict[str, Any] = {
-        "scenario": scenario,
-        "topo_size": topo_size,
-        "problem": problem or HEALTHY_PROBLEM,
-        "inject": inject,
-    }
-    row.update(isp_options or {})
-    return benchmark_option_id(row)
-
-
 def _catalog_root_causes(
     root_causes: list[Any], *, fault_type: str
 ) -> list[dict[str, Any]]:
     catalog: list[dict[str, Any]] = []
     for root_cause in root_causes:
-        resource = FaultResource.model_validate(root_cause.resource)
         catalog.append(
             {
-                "resource": resource.model_dump(
+                "resource": root_cause.resource.model_dump(
                     mode="json", exclude_none=True, exclude={"id"}
                 ),
                 "fault_type": fault_type,
@@ -274,76 +154,27 @@ def _catalog_root_causes(
     return catalog
 
 
-def _compatible_with_any_deployment(problem_cls: type, scenario: str) -> bool:
-    """Whether the failure runs on any declared deployment platform.
-
-    Each deployment is checked again when its rows are expanded.
-    """
-    if problem_cls.is_compatible(scenario):
-        return True
-    platforms = scenario_containerlab_device_profiles(scenario)
-    if is_isp_base_topology(scenario):
-        platforms = tuple(
-            profile
-            for profile in CONTAINERLAB_ALTERNATE_PROFILES
-            if containerlab_isp_supported(scenario, profile)
-        )
-    return any(
-        problem_cls.is_compatible(scenario, profile)
-        for profile in (*scenario_device_profiles(scenario), *platforms)
-    )
-
-
 def iter_failure_case_specs(
     *,
     include_benchmark_excluded: bool = False,
     env: str | None = None,
     failure: str | None = None,
-) -> Iterable[tuple[str, str, str, dict[str, Any] | None]]:
+    task_id: str | None = None,
+) -> Iterable[FailureCaseSpec]:
     """Yield compatible deployment contexts, optionally including non-benchmark labs."""
     net_envs = list_all_net_envs()
     if env:
         net_envs = {env: net_envs[env]} if env in net_envs else {}
-    for problem, problem_cls in sorted(list_avail_problem_instances().items()):
-        if failure and failure != problem:
+    for failure_id, failure_cls in sorted(failure_classes().items()):
+        if failure and failure != failure_id:
             continue
-        problem_tags = set(problem_cls.TAGS)
         for scenario, scenario_spec in sorted(net_envs.items()):
+            if task_id and not task_id_matches_pair(task_id, scenario, failure_id):
+                continue
             if scenario_spec.benchmark_excluded and not include_benchmark_excluded:
                 continue
-            if not _compatible_with_any_deployment(problem_cls, scenario):
-                continue
-            if is_isp_named_special(scenario):
-                for stack in _isp_stack_variants(scenario, problem_cls):
-                    yield (
-                        problem,
-                        scenario,
-                        _fixed_or_empty_topo_size(scenario),
-                        dict(stack),
-                    )
-                continue
-            if is_isp_base_topology(scenario):
-                protocol = isp_config_for_problem(problem, problem_tags)
-                # RPKI profiles deploy only on named RPKI scenarios (above).
-                if protocol["rpki"]:
-                    continue
-                for stack in _isp_stack_variants(scenario, problem_cls):
-                    if not problem_cls.is_compatible(scenario, stack["device_profile"]):
-                        continue
-                    yield (
-                        problem,
-                        scenario,
-                        _fixed_or_empty_topo_size(scenario),
-                        {**protocol, **stack},
-                    )
-                continue
-            for topo_size in _topo_sizes_for_scenario(scenario):
-                for options in _profile_variants(scenario, topo_size):
-                    profile = (options or {}).get("device_profile")
-                    if problem_cls.is_compatible(
-                        scenario, profile, backend=(options or {}).get("backend")
-                    ):
-                        yield problem, scenario, topo_size, options
+            for topo_size, options in _deployments(scenario_spec, failure_cls):
+                yield failure_id, scenario, topo_size, options
 
 
 def _root_cause_nodes(root_causes: list[dict[str, Any]]) -> list[str]:
@@ -359,235 +190,171 @@ def _root_cause_nodes(root_causes: list[dict[str, Any]]) -> list[str]:
     ]
 
 
-def _rejection(
-    *,
-    reason: str,
-    problem: str,
-    scenario: str,
-    topo_size: str,
-    inject: dict[str, str] | None,
-    error: BaseException | str,
-    isp_options: dict[str, Any] | None,
-) -> dict[str, Any]:
-    row: dict[str, Any] = {
-        "reason": reason,
-        "problem": problem,
-        "scenario": scenario,
-        "topo_size": topo_size or None,
-        "inject": inject or {},
-        "error": str(error),
-    }
-    if isp_options:
-        row.update(isp_options)
-    return row
-
-
 def _case_sort_key(case: dict[str, Any]) -> tuple[str, ...]:
     return _variant_sort_key(case) + (_inject_key(case["inject"]),)
 
 
-def _deployment_key(spec):
-    _, scenario, size, options = spec
-    return scenario, size, tuple(sorted(_offline_kwargs(options).items()))
-
-
-def iter_generated_failure_cases(specs):
-    """Reuse one offline lab for all failures with identical deployment inputs."""
-    for (scenario, size, options), group in groupby(
-        sorted(specs, key=_deployment_key), key=_deployment_key
-    ):
+def _generated_batches(
+    specs: Iterable[FailureCaseSpec], option_ids: set[str] | None = None
+):
+    """Group targets by deployment but retain declaration order for the report."""
+    groups = defaultdict(list)
+    for index, (failure, scenario, size, options) in enumerate(specs):
+        key = scenario, size, tuple(sorted(_offline_kwargs(options).items()))
+        groups[key].append((index, failure, options))
+    for (scenario, size, options), group in sorted(groups.items()):
         net_env = load_offline_net_env(scenario, size, **dict(options))
         snapshot_target_topology(net_env)
-        for problem, _, _, isp_options in group:
+        inventory = TargetInventory(net_env)
+        for index, failure, isp_options in group:
             cases, rejected = build_failure_cases(
-                problem=problem,
+                failure=failure,
                 scenario=scenario,
                 topo_size=size,
                 isp_options=isp_options,
-                net_env=net_env,
+                inventory=inventory,
+                option_ids=option_ids,
             )
-            yield problem, scenario, size, cases, rejected
+            yield index, (failure, scenario, size, cases, rejected)
+
+
+def iter_generated_failure_cases(specs: Iterable[FailureCaseSpec]):
+    """Stream completed batches for on-demand lookups without building a catalog."""
+    for _, batch in _generated_batches(specs):
+        yield batch
+
+
+def _check_option_id(
+    seen: set[str], scenario: str, failure: str, case: dict[str, Any]
+) -> None:
+    option_id = benchmark_option_id({"scenario": scenario, "failure": failure, **case})
+    if option_id in seen:
+        raise RuntimeError(f"Duplicate catalog option_id {option_id}")
+    seen.add(option_id)
 
 
 def build_failure_cases(
     *,
-    problem: str,
+    failure: str,
     scenario: str,
     topo_size: str,
     isp_options: dict[str, Any] | None,
-    net_env=None,
+    inventory: TargetInventory | None = None,
+    option_ids: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Materialize legal injection targets and report rejected candidates offline."""
     collected: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
-    if net_env is None:
-        net_env = load_offline_net_env(
-            scenario, topo_size, **_offline_kwargs(isp_options)
+
+    def reject(reason: str, error: Exception | str, inject=None) -> None:
+        rejected.append(
+            {
+                "reason": reason,
+                "failure": failure,
+                "scenario": scenario,
+                "topo_size": topo_size or None,
+                "inject": inject or {},
+                "error": str(error),
+                **(isp_options or {}),
+            }
         )
-    traffic = traffic_field(
-        get_problem_class(problem, scenario).TRAFFIC_PROFILE or net_env.BASELINE_TRAFFIC
+
+    if inventory is None:
+        inventory = TargetInventory(
+            load_offline_net_env(scenario, topo_size, **_offline_kwargs(isp_options))
+        )
+    net_env = inventory.net_env
+    failure_cls = get_failure_class(failure)
+    if failure_cls is None:
+        raise ValueError(f"Unknown failure: {failure}")
+    profile = _profile_fields(topo_size, isp_options)
+    profile.update(
+        traffic_field(failure_cls.TRAFFIC_PROFILE or net_env.BASELINE_TRAFFIC)
     )
     try:
         enumerated = enumerate_inject_params(
-            problem,
+            failure,
             scenario,
             topo_size,
             isp_options=isp_options,
             net_env=net_env,
         )
     except NoValidTargetError as exc:
-        return [], [
-            _rejection(
-                reason="case_validation_failed",
-                problem=problem,
-                scenario=scenario,
-                topo_size=topo_size,
-                inject=None,
-                error=exc,
-                isp_options=isp_options,
-            )
-        ]
+        reject("case_validation_failed", exc)
+        return collected, rejected
     except Exception as exc:
         raise RuntimeError(
-            f"Cannot enumerate targets for {problem}/{scenario}/{topo_size or '-'}"
+            f"Cannot enumerate targets for {failure}/{scenario}/{topo_size or '-'}"
         ) from exc
 
-    seen_inject: set[str] = set()
-    seen_ids: set[str] = set()
+    if option_ids is None:
+        option_ids = set()
+    seen_inject = set()
     for raw in enumerated:
         inject = _normalized_inject(raw)
-        inject_key = _inject_key(inject)
-        if inject_key in seen_inject:
-            rejected.append(
-                _rejection(
-                    reason="duplicate_normalized_target",
-                    problem=problem,
-                    scenario=scenario,
-                    topo_size=topo_size,
-                    inject=inject,
-                    error="duplicate normalized inject parameters",
-                    isp_options=isp_options,
-                )
+        key = tuple(inject.items())
+        if key in seen_inject:
+            reject(
+                "duplicate_normalized_target",
+                "duplicate normalized inject parameters",
+                inject,
             )
             continue
-        seen_inject.add(inject_key)
+        seen_inject.add(key)
         try:
             validate_benchmark_case(
                 scenario,
-                problem,
+                failure,
                 inject,
                 topo_size,
                 isp_options=isp_options,
-                net_env=net_env,
+                inventory=inventory,
             )
+        except UnsupportedNativeTargetError as exc:
+            reject("unsupported_device_profile", exc, inject)
+            continue
         except ValueError as exc:
-            rejected.append(
-                _rejection(
-                    reason=(
-                        "unsupported_device_profile"
-                        if isinstance(exc, UnsupportedNativeTargetError)
-                        else "case_validation_failed"
-                    ),
-                    problem=problem,
-                    scenario=scenario,
-                    topo_size=topo_size,
-                    inject=inject,
-                    error=exc,
-                    isp_options=isp_options,
-                )
-            )
+            reject("case_validation_failed", exc, inject)
             continue
         try:
-            truth = ground_truth_for_case(
-                problem=problem,
+            instance = offline_failure(
+                failure=failure,
                 params=inject,
                 scenario=scenario,
                 topo_size=topo_size,
                 net_env=net_env,
             )
             catalog_root_causes = _catalog_root_causes(
-                truth.root_causes, fault_type=problem
+                instance.get_ground_truth().root_causes, fault_type=failure
             )
         except UnresolvedRootCauseError as exc:
-            rejected.append(
-                _rejection(
-                    reason="ground_truth_unresolved",
-                    problem=problem,
-                    scenario=scenario,
-                    topo_size=topo_size,
-                    inject=inject,
-                    error=exc,
-                    isp_options=isp_options,
-                )
-            )
+            reject("ground_truth_unresolved", exc, inject)
             continue
         except ValueError as exc:
-            rejected.append(
-                _rejection(
-                    reason="prerequisite_not_satisfied",
-                    problem=problem,
-                    scenario=scenario,
-                    topo_size=topo_size,
-                    inject=inject,
-                    error=exc,
-                    isp_options=isp_options,
-                )
-            )
+            reject("prerequisite_not_satisfied", exc, inject)
             continue
         unsupported = unsupported_native_targets(
-            get_problem_class(problem, scenario),
-            net_env,
-            _root_cause_nodes(catalog_root_causes),
+            failure_cls, net_env, _root_cause_nodes(catalog_root_causes)
         )
         if unsupported:
-            rejected.append(
-                _rejection(
-                    reason="unsupported_device_profile",
-                    problem=problem,
-                    scenario=scenario,
-                    topo_size=topo_size,
-                    inject=inject,
-                    error=f"root cause on native routers {unsupported}",
-                    isp_options=isp_options,
-                )
+            reject(
+                "unsupported_device_profile",
+                f"root cause on native routers {unsupported}",
+                inject,
             )
             continue
-        option_id = _option_id(
-            scenario=scenario,
-            topo_size=topo_size,
-            problem=problem,
-            inject=inject,
-            isp_options=isp_options,
-        )
-        if option_id in seen_ids:
-            raise RuntimeError(
-                f"Duplicate option_id {option_id} in {problem}/{scenario}/{topo_size or '-'}"
-            )
-        seen_ids.add(option_id)
-        collected.append(
-            {
-                **_profile_fields(topo_size, isp_options),
-                **traffic,
-                "inject": inject,
-                "root_causes": catalog_root_causes,
-            }
-        )
+        try:
+            fault_playbook(instance, instance.parse_params(inject))
+        except (ValueError, RuntimeCapabilityError) as exc:
+            reject("no_reference_diagnosis", exc, inject)
+            continue
+        case = {**profile, "inject": inject, "root_causes": catalog_root_causes}
+        _check_option_id(option_ids, scenario, failure, case)
+        collected.append(case)
 
-    if not collected:
-        if not rejected:
-            rejected.append(
-                _rejection(
-                    reason="invalid_target",
-                    problem=problem,
-                    scenario=scenario,
-                    topo_size=topo_size,
-                    inject=None,
-                    error="semantic enumerator found no legal inject targets",
-                    isp_options=isp_options,
-                )
-            )
-        return [], rejected
-    collected.sort(key=_case_sort_key)
+    if not collected and not rejected:
+        reject("invalid_target", "semantic enumerator found no legal inject targets")
+    collected.sort(key=lambda case: _inject_key(case["inject"]))
     return collected, rejected
 
 
@@ -603,53 +370,25 @@ def _healthy_specs(
     ) -> tuple[str, str, dict[str, Any] | None] | None:
         opts = dict(isp_options or {})
         # Healthy cases run the environment baseline, as failure cases do.
-        opts.setdefault(
-            "traffic",
-            traffic_field(
-                scenario_baseline_traffic(scenario, opts.get("device_profile"))
-            )["traffic"],
-        )
-        isp_options = opts
-        key = (
-            scenario,
-            topo_size,
-            str(opts.get("igp") or ""),
-            str(opts.get("bgp_mode") or ""),
-            bool(opts.get("rpki", False)),
-            str(opts.get("backend") or ""),
-            str(opts.get("device_profile") or ""),
-            json.dumps(opts.get("traffic") or {}, sort_keys=True),
-        )
+        if "traffic" not in opts:
+            opts.update(
+                traffic_field(
+                    scenario_baseline_traffic(scenario, opts.get("device_profile"))
+                )
+            )
+        key = (scenario, topo_size, *_variant_sort_key(opts))
         if key in seen:
             return None
         seen.add(key)
-        return scenario, topo_size, isp_options
+        return scenario, topo_size, opts
 
     for scenario, scenario_spec in sorted(list_all_net_envs().items()):
         if scenario_spec.benchmark_excluded:
             continue
-        if is_isp_base_topology(scenario):
-            protocol = {"igp": "ospf", "bgp_mode": "ebgp", "rpki": False}
-            for stack in _isp_stack_variants(scenario, None):
-                spec = _emit(
-                    scenario,
-                    _fixed_or_empty_topo_size(scenario),
-                    {**protocol, **stack},
-                )
-                if spec is not None:
-                    yield spec
-            continue
-        if is_isp_named_special(scenario):
-            for stack in _isp_stack_variants(scenario, None):
-                spec = _emit(scenario, _fixed_or_empty_topo_size(scenario), dict(stack))
-                if spec is not None:
-                    yield spec
-            continue
-        for topo_size in _topo_sizes_for_scenario(scenario):
-            for options in _profile_variants(scenario, topo_size):
-                spec = _emit(scenario, topo_size, options)
-                if spec is not None:
-                    yield spec
+        for topo_size, options in _deployments(scenario_spec):
+            spec = _emit(scenario, topo_size, options)
+            if spec is not None:
+                yield spec
 
     for document in sorted(failure_documents, key=_document_sort_key):
         scenario = str(document["scenario"]["name"])
@@ -657,117 +396,71 @@ def _healthy_specs(
             topo_size = str(case.get("topo_size") or "")
             # A healthy variant per traffic profile the failures run with.
             isp_options = {
-                key: case[key]
-                for key in (*_DEPLOY_OPTION_KEYS, "traffic")
-                if key in case
+                key: case[key] for key in (*ISP_OPTION_KEYS, "traffic") if key in case
             } or None
             spec = _emit(scenario, topo_size, isp_options)
             if spec is not None:
                 yield spec
 
 
-def _document_option_ids(document: dict[str, Any]) -> list[str]:
-    if "failure" in document:
-        ids: list[str] = []
-        for case in document["failure"]["cases"]:
-            row = {
-                "scenario": document["scenario"]["name"],
-                "problem": document["failure"]["fault_type"],
-                "inject": case["inject"],
-                **{key: case[key] for key in CASE_PROFILE_FIELDS if key in case},
-            }
-            ids.append(benchmark_option_id(row))
-        return ids
-    ids = []
-    for variant in document["healthy"]["variants"]:
-        row = {
-            "scenario": document["scenario"]["name"],
-            "problem": HEALTHY_PROBLEM,
-            "inject": {},
-            **{key: variant[key] for key in CASE_PROFILE_FIELDS if key in variant},
-        }
-        ids.append(benchmark_option_id(row))
-    return ids
-
-
-def _document_path(document: dict[str, Any]) -> Path:
-    scenario = str(document["scenario"]["name"])
-    leaf = (
-        f"{document['failure']['fault_type']}.yaml"
-        if "failure" in document
-        else "healthy.yaml"
+def _validated_specs(specs: Iterable[FailureCaseSpec]) -> Iterable[FailureCaseSpec]:
+    from nika.failures.support.router_ops import router_platform_has_provider
+    from nika.workflows.benchmark.profile_validation import (
+        cell_environment,
+        cell_key,
+        validated_cells,
     )
-    return Path(scenario) / leaf
+
+    validated = validated_cells()
+    for spec in specs:
+        failure, scenario, _, options = spec
+        profile = (options or {}).get("device_profile")
+        if (
+            profile is None
+            or not router_platform_has_provider(profile)
+            or cell_key(cell_environment(scenario), profile, failure) in validated
+        ):
+            yield spec
 
 
 def build_candidate_catalog(
     *, validated_only: bool = False
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    failure_docs: dict[tuple[str, str], dict[str, Any]] = {}
-    rejected: list[dict[str, Any]] = []
-    all_ids: set[str] = set()
-    validated = None
+    specs = iter_failure_case_specs()
     if validated_only:
-        from nika.problems.support.router_ops import router_platform_has_provider
-        from nika.workflows.benchmark.profile_validation import validated_cells
+        specs = _validated_specs(specs)
 
-        validated = validated_cells()
+    option_ids: set[str] = set()
+    rejected: list[dict[str, Any]] = []
+    failures = defaultdict(list)
+    batches = _generated_batches(specs, option_ids)
+    for _, (failure, scenario, _, cases, invalid) in sorted(batches):
+        rejected.extend(invalid)
+        if cases:
+            failures[scenario, failure].extend(cases)
 
-    for problem, scenario, topo_size, isp_options in iter_failure_case_specs():
-        profile = (isp_options or {}).get("device_profile")
-        if (
-            validated is not None
-            and router_platform_has_provider(profile)
-            and _cell_key(scenario, profile, problem) not in validated
-        ):
-            continue
-        cases, case_rejected = build_failure_cases(
-            problem=problem,
-            scenario=scenario,
-            topo_size=topo_size,
-            isp_options=isp_options,
-        )
-        rejected.extend(case_rejected)
-        if not cases:
-            continue
-        key = (scenario, problem)
-        document = failure_docs.get(key)
-        if document is None:
-            document = {
-                "scenario": {"name": scenario},
-                "failure": {"fault_type": problem, "cases": []},
-            }
-            failure_docs[key] = document
-        document["failure"]["cases"].extend(cases)
-
-    documents: list[dict[str, Any]] = []
-    for document in failure_docs.values():
-        document["failure"]["cases"].sort(key=_case_sort_key)
-        for option_id in _document_option_ids(document):
-            if option_id in all_ids:
-                raise RuntimeError(f"Duplicate catalog option_id {option_id}")
-            all_ids.add(option_id)
-        documents.append(document)
-
-    healthy_docs: dict[str, dict[str, Any]] = {}
-    for scenario, topo_size, isp_options in _healthy_specs(failure_docs.values()):
-        variant = _profile_fields(topo_size, isp_options)
-        document = healthy_docs.get(scenario)
-        if document is None:
-            document = {
-                "scenario": {"name": scenario},
-                "healthy": {"variants": []},
-            }
-            healthy_docs[scenario] = document
-        document["healthy"]["variants"].append(variant)
-
-    for document in healthy_docs.values():
-        document["healthy"]["variants"].sort(key=_variant_sort_key)
-        for option_id in _document_option_ids(document):
-            if option_id in all_ids:
-                raise RuntimeError(f"Duplicate catalog option_id {option_id}")
-            all_ids.add(option_id)
-        documents.append(document)
+    documents = [
+        {
+            "scenario": {"name": scenario},
+            "failure": {
+                "fault_type": failure,
+                "cases": sorted(cases, key=_case_sort_key),
+            },
+        }
+        for (scenario, failure), cases in failures.items()
+    ]
+    healthy = defaultdict(list)
+    for scenario, size, options in _healthy_specs(documents):
+        variant = _profile_fields(size, options)
+        _check_option_id(option_ids, scenario, HEALTHY_FAILURE, variant)
+        healthy[scenario].append(variant)
+    documents.extend(
+        {
+            "scenario": {"name": scenario},
+            "healthy": {"variants": sorted(variants, key=_variant_sort_key)},
+        }
+        for scenario, variants in healthy.items()
+    )
 
     documents.sort(key=_document_sort_key)
     return documents, _build_report(documents, rejected)
@@ -783,10 +476,10 @@ def _build_report(
     by_scenario_scale: Counter[str] = Counter()
     for document in failure_groups:
         scenario = str(document["scenario"]["name"])
-        problem = str(document["failure"]["fault_type"])
+        failure = str(document["failure"]["fault_type"])
         cases = document["failure"]["cases"]
-        by_failure_scenarios[problem].add(scenario)
-        by_failure_options[problem] += len(cases)
+        by_failure_scenarios[failure].add(scenario)
+        by_failure_options[failure] += len(cases)
         for case in cases:
             size = str(case.get("topo_size") or "-")
             by_scenario_scale[f"{scenario}/{size}"] += 1
@@ -801,8 +494,8 @@ def _build_report(
             "validation_rejected_options": len(rejected),
         },
         "failure_scenario_counts": {
-            problem: len(scenarios)
-            for problem, scenarios in sorted(by_failure_scenarios.items())
+            failure: len(scenarios)
+            for failure, scenarios in sorted(by_failure_scenarios.items())
         },
         "failure_option_counts": dict(sorted(by_failure_options.items())),
         "scenario_scale_option_counts": dict(sorted(by_scenario_scale.items())),
@@ -818,9 +511,9 @@ def _print_report(report: dict[str, Any]) -> None:
     for key, value in report["summary"].items():
         print(f"  {key}: {value}")
     print("failure scenario/options")
-    for problem, options in report["failure_option_counts"].items():
-        scenarios = report["failure_scenario_counts"][problem]
-        print(f"  {problem}: scenarios={scenarios} options={options}")
+    for failure, options in report["failure_option_counts"].items():
+        scenarios = report["failure_scenario_counts"][failure]
+        print(f"  {failure}: scenarios={scenarios} options={options}")
     print("scenario/scale options")
     for key, count in report["scenario_scale_option_counts"].items():
         print(f"  {key}: {count}")
@@ -830,7 +523,7 @@ def _print_report(report: dict[str, Any]) -> None:
             print(f"  {reason}: {count}")
 
 
-class _PlainDumper(yaml.Dumper):
+class _NoAliases:
     """Write a value shared by several cases in full at each case.
 
     Without it, YAML anchors (``&id001``) tie a case to the first case that
@@ -841,40 +534,124 @@ class _PlainDumper(yaml.Dumper):
         return True
 
 
-def _write_yaml_atomic(path: Path, payload: dict[str, Any]) -> None:
-    tmp_path = path.with_name(f".{path.name}.tmp")
-    tmp_path.write_text(
-        yaml.dump(payload, Dumper=_PlainDumper, sort_keys=False, allow_unicode=True),
-        encoding="utf-8",
-    )
-    tmp_path.replace(path)
+if hasattr(yaml, "CSafeDumper"):
+
+    class _PlainCDumper(_NoAliases, yaml.CSafeDumper):
+        pass
+
+    _PlainDumper = _PlainCDumper
+else:
+
+    class _PlainPyDumper(_NoAliases, yaml.SafeDumper):
+        pass
+
+    _PlainDumper = _PlainPyDumper
 
 
-def _cell_key(scenario: str, profile: str, problem: str) -> str:
-    from nika.workflows.benchmark.profile_validation import cell_environment, cell_key
+def _document_path(document: dict[str, Any], source: Path) -> Path:
+    """Only generated candidate documents own a slot in the output tree."""
+    scenario, failure, _ = candidate_file_parts(document, source)
+    section = "healthy" if failure == HEALTHY_FAILURE else "failure"
+    if (
+        not is_artifact_id(scenario)
+        or not is_artifact_id(failure)
+        or set(document) != {"scenario", section}
+        or document["scenario"] != {"name": scenario}
+        or (section == "failure" and document[section]["fault_type"] != failure)
+    ):
+        raise ValueError(f"Unexpected candidate metadata: {source}")
+    return Path(scenario) / f"{failure}.yaml"
 
-    return cell_key(cell_environment(scenario), profile, problem)
+
+def _check_pool(root: Path, output: dict[Path, str]) -> dict[Path, os.stat_result]:
+    """Check every destination, drop unchanged writes, and remember owned files."""
+    for path in (*reversed(root.absolute().parents), root):
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise ValueError(f"Expected an unlinked pool directory: {path}")
+    existing = {}
+    if not root.exists():
+        return existing
+
+    def fail(error: OSError) -> None:
+        raise ValueError(f"Cannot inspect candidate pool: {error.filename}") from error
+
+    for folder, directories, files in root.walk(on_error=fail):
+        for name in (*directories, *files):
+            path = folder / name
+            if path.is_symlink():
+                raise ValueError(f"Refusing link in candidate pool: {path}")
+            if path.suffix.lower() not in {".yaml", ".yml"}:
+                continue
+            try:
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError("Expected a regular file")
+                raw = path.read_bytes()
+                if path in output and raw == output[path].encode("utf-8"):
+                    del output[path]
+                    continue
+                # A retired scenario or fault need no longer be registered.
+                document = load_yaml(raw)
+                if path != root / _document_path(document, path):
+                    raise ValueError("Mismatched candidate path")
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                OverflowError,
+                RecursionError,
+                yaml.YAMLError,
+            ) as error:
+                raise ValueError(
+                    f"Refusing to overwrite unrelated or invalid candidate: {path}"
+                ) from error
+            existing[path] = info
+    return existing
 
 
 def generate_candidate_catalog(
     *, out_path: Path | None = None, validated_only: bool = False
 ) -> tuple[Path, dict[str, Any]]:
+    catalog_dir = out_path or BENCHMARK_POOL_DIR
     documents, report = build_candidate_catalog(validated_only=validated_only)
-    catalog_dir = out_path or default_pool_dir()
-    catalog_dir.mkdir(parents=True, exist_ok=True)
-    expected_paths: set[Path] = set()
+    output = {}
     for document in documents:
-        relative_path = _document_path(document)
-        path = catalog_dir / relative_path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _write_yaml_atomic(path, document)
-        expected_paths.add(path)
-    for path in catalog_dir.rglob("*.yaml"):
-        if path not in expected_paths:
-            path.unlink()
-    for path in sorted(catalog_dir.rglob("*"), reverse=True):
-        if path.is_dir() and not any(path.iterdir()):
-            path.rmdir()
+        path = catalog_dir / _document_path(document, catalog_dir)
+        if path in output or (path.parent.exists() and not path.parent.is_dir()):
+            raise ValueError(f"Conflicting candidate path: {path}")
+        output[path] = yaml.dump(
+            document, Dumper=_PlainDumper, sort_keys=False, allow_unicode=True
+        )
+    existing = _check_pool(catalog_dir, output)
+    catalog_dir.mkdir(parents=True, exist_ok=True)
+
+    parents = (*reversed(catalog_dir.absolute().parents), catalog_dir)
+
+    def check_unchanged(path: Path) -> None:
+        if any(parent.is_symlink() for parent in (*parents, path.parent)):
+            raise ValueError(f"Refusing link in candidate path: {path}")
+        before = existing.get(path)
+        try:
+            current = path.lstat()
+        except FileNotFoundError:
+            if before is None:
+                return
+        else:
+            if (
+                before
+                and os.path.samestat(before, current)
+                and before.st_ctime_ns == current.st_ctime_ns
+            ):
+                return
+        raise ValueError(f"Candidate path changed during generation: {path}")
+
+    for path, text in output.items():
+        check_unchanged(path)
+        path.parent.mkdir(exist_ok=True)
+        write_text_atomic(path, text)
+    for path in existing.keys() - output.keys():
+        check_unchanged(path)
+        path.unlink()
     _print_report(report)
     print(f"Wrote {catalog_dir}")
     return catalog_dir, report
@@ -886,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
         "--output",
         type=Path,
         default=None,
-        help=f"Pool directory (default: {default_pool_dir()})",
+        help=f"Pool directory (default: {BENCHMARK_POOL_DIR})",
     )
     args = parser.parse_args(argv)
     generate_candidate_catalog(out_path=args.output)

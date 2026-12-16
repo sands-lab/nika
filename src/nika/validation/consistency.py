@@ -31,6 +31,14 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from nika.validation.batfish.client import (
+    QueryName,
+    policy_route,
+    query_frame,
+    query_records,
+    unaccepted_parse_warnings,
+)
+
 FACT_KINDS = (
     "interface",
     "igp_interface",
@@ -414,10 +422,13 @@ class BatfishFactCollector:
 
     def load(self, name: str, snapshot) -> dict[str, Any]:
         """Initialize and parse-check one candidate; later queries use it."""
-        self._session.init_snapshot(str(snapshot.path), name=name, overwrite=True)
+        from nika.validation.batfish.snapshot import analysis_input
+
+        with analysis_input(snapshot) as path:
+            self._session.init_snapshot(str(path), name=name, overwrite=True)
         self._aliases[name] = snapshot.metadata.get("interface_aliases", {})
         self.use(name)
-        status = self._frame(self._session.q.fileParseStatus())
+        status = self._frame("fileParseStatus")
         bad = [
             row
             for row in status
@@ -426,9 +437,7 @@ class BatfishFactCollector:
         ]
         if bad:
             raise RuntimeError(f"Batfish could not parse candidate files: {bad}")
-        from nika.validation.batfish.client import unaccepted_parse_warnings
-
-        dropped = unaccepted_parse_warnings(self._frame(self._session.q.parseWarning()))
+        dropped = unaccepted_parse_warnings(self._frame("parseWarning"))
         if dropped:
             raise RuntimeError(
                 f"Batfish ignored statements that may change routing: {dropped[:20]}"
@@ -449,66 +458,69 @@ class BatfishFactCollector:
         self, candidate: str, reference: str
     ) -> tuple[FactDifference, ...]:
         """Flows whose dispositions differ between two loaded candidates."""
-        frame = (
-            self._session.q.differentialReachability()
-            .answer(snapshot=candidate, reference_snapshot=reference)
-            .frame()
+        frame = query_frame(
+            self._session,
+            candidate,
+            "differentialReachability",
+            reference_snapshot=reference,
         )
+        if frame.empty:
+            return ()
+        columns = ["Flow", "Reference_Traces", "Snapshot_Traces"]
         return tuple(
             FactDifference(
                 kind="forwarding",
-                node=row.Flow.ingressNode,
-                key=f"{row.Flow.srcIp}->{row.Flow.dstIp} {row.Flow.ipProtocol}",
-                native=sorted({t.disposition for t in row.Reference_Traces}),
-                candidate=sorted({t.disposition for t in row.Snapshot_Traces}),
+                node=flow.ingressNode,
+                key=f"{flow.srcIp}->{flow.dstIp} {flow.ipProtocol}",
+                native=sorted({t.disposition for t in reference_traces}),
+                candidate=sorted({t.disposition for t in snapshot_traces}),
             )
-            for row in frame.itertuples()
+            for flow, reference_traces, snapshot_traces in frame[columns].itertuples(
+                index=False, name=None
+            )
         )
 
     def close(self) -> None:
         self._session.delete_network(self._network)
 
-    def _frame(self, question) -> list[dict[str, Any]]:
-        from nika.validation.batfish.client import _records
-
-        return _records(question.answer(self._snapshot).frame())
+    def _frame(self, name: QueryName, **parameters: str) -> list[dict[str, Any]]:
+        return query_records(
+            query_frame(self._session, self._snapshot, name, **parameters)
+        )
 
     def bgp_rib(self) -> list[dict[str, Any]]:
-        return self._frame(self._session.q.bgpRib())
+        return self._frame("bgpRib")
 
     def collect(self, probes) -> Facts:
-        q = self._session.q
         aliases = self._aliases[self._snapshot]
         facts: Facts = {}
         facts.update(
             interface_facts(
                 self._frame(
-                    q.interfaceProperties(properties="Active,All_Prefixes,VRF")
+                    "interfaceProperties", properties="Active,All_Prefixes,VRF"
                 ),
                 aliases,
             )
         )
         facts.update(
-            ospf_interface_facts(self._frame(q.ospfInterfaceConfiguration()), aliases)
+            ospf_interface_facts(self._frame("ospfInterfaceConfiguration"), aliases)
         )
         facts.update(
-            ospf_adjacency_facts(self._frame(q.ospfSessionCompatibility()), aliases)
+            ospf_adjacency_facts(self._frame("ospfSessionCompatibility"), aliases)
         )
         facts.update(
-            isis_adjacency_facts(self._frame(q.edges(edgeType="isis")), aliases)
+            isis_adjacency_facts(self._frame("edges", edgeType="isis"), aliases)
         )
-        configured = self._frame(q.bgpPeerConfiguration())
-        facts.update(bgp_session_facts(configured, self._frame(q.bgpSessionStatus())))
+        configured = self._frame("bgpPeerConfiguration")
+        facts.update(bgp_session_facts(configured, self._frame("bgpSessionStatus")))
         facts.update(bgp_route_facts(self.bgp_rib()))
-        routes = self._frame(q.routes())
+        routes = self._frame("routes")
         facts.update(rib_facts(routes, aliases))
         facts.update(resolve_fib(routes, aliases))
         facts.update(self._policy_facts(configured, probes))
         return facts
 
     def _policy_facts(self, configured, probes) -> Facts:
-        from pybatfish.datamodel.route import BgpRoute
-
         facts: Facts = {}
         for row in configured:
             node, remote = row["Node"], _ip(row.get("Remote_IP"))
@@ -518,7 +530,6 @@ class BatfishFactCollector:
                 remote_as = int(str(row.get("Remote_AS")))
             except ValueError:
                 remote_as = None
-            external = remote_as is not None and remote_as != local_as
             for direction, column in (
                 ("in", "Import_Policy"),
                 ("out", "Export_Policy"),
@@ -531,38 +542,36 @@ class BatfishFactCollector:
                 inputs = []
                 for probe in probes:
                     prefix, as_path, communities = probe
-                    if direction == "in" and external:
+                    if (
+                        direction == "in"
+                        and remote_as is not None
+                        and remote_as != local_as
+                    ):
                         as_path = (remote_as, *as_path)
                     inputs.append(
                         (
                             probe,
-                            BgpRoute(
-                                network=prefix,
-                                originatorIp="0.0.0.0",
-                                originType="igp",
-                                protocol="bgp",
-                                asPath=list(as_path),
-                                communities=list(communities),
-                                localPreference=100,
-                                nextHopIp=remote if direction == "in" else "0.0.0.1",
-                                sourceProtocol="bgp",
+                            policy_route(
+                                prefix,
+                                as_path=as_path,
+                                communities=communities,
+                                local_preference=100,
+                                next_hop=remote if direction == "in" else "0.0.0.1",
                             ),
                         )
                     )
                 results: dict[str, dict] = {}
                 if policies:
                     # Keep pybatfish route objects; the record helper stringifies them.
-                    answer = (
-                        self._session.q.testRoutePolicies(
-                            nodes=json.dumps(node),
-                            policies=json.dumps(policies[0]),
-                            direction=direction,
-                            inputRoutes=[route for _, route in inputs],
-                        )
-                        .answer(self._snapshot)
-                        .frame()
-                        .to_dict(orient="records")
-                    )
+                    answer = query_frame(
+                        self._session,
+                        self._snapshot,
+                        "testRoutePolicies",
+                        nodes=json.dumps(node),
+                        policies=json.dumps(policies[0]),
+                        direction=direction,
+                        inputRoutes=[route for _, route in inputs],
+                    ).to_dict(orient="records")
                     for result in answer:
                         results[_input_key(result.get("Input_Route"))] = result
                 for probe, route in inputs:

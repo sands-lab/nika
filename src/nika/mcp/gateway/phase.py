@@ -12,6 +12,10 @@ from nika.mcp.gateway.session_registry import (
 )
 from nika.mcp.gateway.session_registry import advance_phase as _advance_phase
 
+# Host-only secret (see ``phase_advance_token``). The session id alone is known
+# to the agent, so it cannot authorize a jump to the submission context.
+PHASE_TOKEN_HEADER = "NIKA-Phase-Token"
+
 _token_lock = Lock()
 # Keyed by the registered entry so a re-registered session gets a new token.
 _phase_tokens: dict[int, tuple[GatewaySession, str]] = {}

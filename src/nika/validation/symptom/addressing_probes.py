@@ -1,7 +1,7 @@
 """Host addressing symptom probes (test-path only).
 
 The baseline chooses the probe endpoints on the healthy lab and keeps them on
-the problem, so the sham, symptom, and later reads measure the same path. A
+the failure, so the sham, symptom, and later reads measure the same path. A
 misconfigured host is observed from a peer, never from the host itself.
 """
 
@@ -13,14 +13,15 @@ import re
 import shlex
 import time
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import Any
 
-from nika.net_env.verify import exec_or_empty, ping_stats
-from nika.problems.base import build_verify_result
+from nika.failures.support.routing_state import HOST_PREFIXES as _HOST_PREFIXES
+from nika.probes.exec import exec_or_empty
+from nika.probes.network import ping_stats
+from nika.probes.results import build_verify_result
 from nika.runtime.base import LabRuntime
 from nika.runtime.spec import NodeRole
 
-_HOST_PREFIXES = ("client", "pc", "web", "service", "host", "server")
 _ECHO_COUNT = 10
 # Healthy-baseline reads: a healthy path may shed an occasional echo (the
 # enterprise WAN loses about 1 in 3000 under host scheduling noise), so a
@@ -29,7 +30,6 @@ _ECHO_COUNT = 10
 # routing settles, so the reads span roughly 70 s.
 HEALTHY_READS = 6
 HEALTHY_READ_GAP_SEC = 5.0
-_T = TypeVar("_T")
 _ARP_COUNT = 4
 _FLAP_ECHOES = 50
 # While the bridge points the shared MAC at one port, echoes to both holders
@@ -84,7 +84,7 @@ def _probe_ips(runtime: LabRuntime, node: str) -> list[str]:
 
     getter = getattr(runtime, "get_data_plane_host_ip", None)
     if callable(getter):
-        add(getter(node, with_prefix=False) or "")
+        add(str(getter(node, with_prefix=False) or ""))
     output = exec_or_empty(runtime, node, "ip -j -4 addr")
     try:
         links = json.loads(output) if output.lstrip().startswith("[") else []
@@ -115,21 +115,21 @@ def lab_addresses(runtime: LabRuntime) -> dict[str, list[tuple[str, str]]]:
     return found
 
 
-def healthy_read(
-    read: Callable[[], _T], loss_percent: Callable[[_T], float]
-) -> tuple[_T, int]:
+def healthy_read[T](
+    read: Callable[[], T], loss_percent: Callable[[T], float]
+) -> tuple[T, int]:
     """Repeat a healthy-baseline read until it has no loss; return it and the read count.
 
     A path that stays lossy fails every read, so only transient loss is absorbed.
     Fault-time predicates must not use this.
     """
-    for attempt in range(HEALTHY_READS):
-        if attempt:
-            time.sleep(HEALTHY_READ_GAP_SEC)
+    attempt = 1
+    while True:
         result = read()
-        if loss_percent(result) == 0.0:
-            break
-    return result, attempt + 1
+        if loss_percent(result) == 0.0 or attempt >= HEALTHY_READS:
+            return result, attempt
+        time.sleep(HEALTHY_READ_GAP_SEC)
+        attempt += 1
 
 
 def _reachable(runtime: LabRuntime, src: str, ip: str) -> bool:
@@ -186,16 +186,16 @@ def _healthy_loss(runtime: LabRuntime, src: str, ip: str) -> float:
 
 
 def address_baseline(
-    problem: Any, host: str, intf: str = "eth0"
+    failure: Any, host: str, intf: str = "eth0"
 ) -> tuple[bool, dict[str, Any]]:
     """A peer reaches ``host`` at its assigned address, and a control host."""
-    runtime = problem.runtime
+    runtime = failure.runtime
     target_ip = (runtime.get_host_ip(host, intf, with_prefix=True) or "").split("/")[0]
     ends = _observers(runtime, target_ip, {host}) if target_ip else {}
     if not ends:
         return False, {"error": "no_peer_reaches_target", "target_host": host}
     ends = {**ends, "target_host": host}
-    problem._audit_address_ends = ends
+    failure._audit_address_ends = ends
     target_loss = _healthy_loss(runtime, ends["observer"], ends["target_ip"])
     control_loss = _healthy_loss(runtime, ends["observer"], ends["control_ip"])
     ok = target_loss == 0.0 and control_loss == 0.0
@@ -206,20 +206,20 @@ def address_baseline(
     }
 
 
-def address_unreachable(problem: Any, label: str) -> tuple[bool, dict[str, Any]]:
+def address_unreachable(failure: Any, label: str) -> tuple[bool, dict[str, Any]]:
     """Echoes from the peer to the assigned address are lost; the control's are not."""
-    ends = getattr(problem, "_audit_address_ends", None) or {}
+    ends = getattr(failure, "_audit_address_ends", None) or {}
     if not ends:
         return False, {"error": "no_baseline_observer"}
-    runtime = problem.runtime
+    runtime = failure.runtime
     target_loss = _loss(runtime, ends["observer"], ends["target_ip"])
     control_loss = _loss(runtime, ends["observer"], ends["control_ip"])
     control_ok = control_loss == 0.0
     verified = target_loss == 100.0 and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **ends,
             "target": label,
             "echoes": _ECHO_COUNT,
@@ -230,26 +230,26 @@ def address_unreachable(problem: Any, label: str) -> tuple[bool, dict[str, Any]]
     )
 
 
-def assigned_address_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def assigned_address_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     return address_baseline(
-        problem, params.host_name, getattr(params, "intf_name", "eth0")
+        failure, params.host_name, getattr(params, "intf_name", "eth0")
     )
 
 
 def assigned_address_unreachable(
-    problem: Any, params: Any
+    failure: Any, params: Any
 ) -> tuple[bool, dict[str, Any]]:
     """Peers can no longer reach the host at the address it should hold."""
-    return address_unreachable(problem, "assigned_address")
+    return address_unreachable(failure, "assigned_address")
 
 
-def _mac_conflict_ends(problem: Any, params: Any) -> dict[str, Any]:
+def _mac_conflict_ends(failure: Any, params: Any) -> dict[str, Any]:
     """Both holders of the MAC, a third host on their segment, and a control.
 
     The observer and the control are other nodes on the owner's subnet (end
     hosts first), so the echoes cross the same learning bridge as the pair.
     """
-    runtime = problem.runtime
+    runtime = failure.runtime
     claimant, owner = params.host_name, params.host_name_2
     cidr = runtime.get_host_ip(owner, "eth0", with_prefix=True) or ""
     if not cidr:
@@ -258,7 +258,7 @@ def _mac_conflict_ends(problem: Any, params: Any) -> dict[str, Any]:
     claimant_ip = _eth0_ip(runtime, claimant)
     if not claimant_ip or ipaddress.ip_address(claimant_ip) not in network:
         return {"error": "pair_not_on_one_segment", "network": str(network)}
-    roles = problem.net_env.machine_identities
+    roles = failure.net_env.machine_identities
     members = sorted(
         (
             getattr(roles.get(node), "role", None)
@@ -285,7 +285,7 @@ def _mac_conflict_ends(problem: Any, params: Any) -> dict[str, Any]:
     }
 
 
-def _mac_conflict_reading(problem: Any, ends: dict[str, Any]) -> dict[str, Any]:
+def _mac_conflict_reading(failure: Any, ends: dict[str, Any]) -> dict[str, Any]:
     """Concurrent echoes from the observer to the owner, the claimant and the control.
 
     The observer first drops its neighbour entries for the three addresses and
@@ -300,7 +300,7 @@ def _mac_conflict_reading(problem: Any, ends: dict[str, Any]) -> dict[str, Any]:
         for ip in targets.values()
     )
     output = exec_or_empty(
-        problem.runtime,
+        failure.runtime,
         ends["observer"],
         f"{flush}; {pings} wait",
         timeout=_FLAP_ECHOES * 0.2 + 20,
@@ -314,7 +314,7 @@ def _mac_conflict_reading(problem: Any, ends: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _holder_macs(problem: Any, ends: dict[str, Any]) -> dict[str, str | None]:
+def _holder_macs(failure: Any, ends: dict[str, Any]) -> dict[str, str | None]:
     """The MAC each holder's address resolves to from the observer.
 
     ARP requests are broadcast, so both holders receive and answer them
@@ -324,7 +324,7 @@ def _holder_macs(problem: Any, ends: dict[str, Any]) -> dict[str, str | None]:
     for role in ("owner", "claimant"):
         ip = ends[f"{role}_ip"]
         output = exec_or_empty(
-            problem.runtime,
+            failure.runtime,
             ends["observer"],
             f"ip neigh flush to {ip}; ping -c 1 -W 1 -q {ip} >/dev/null; "
             f"ip neigh show to {ip}",
@@ -334,22 +334,22 @@ def _holder_macs(problem: Any, ends: dict[str, Any]) -> dict[str, str | None]:
     return macs
 
 
-def mac_conflict_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def mac_conflict_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """On the healthy segment the observer reaches the pair and the control."""
-    ends = _mac_conflict_ends(problem, params)
-    problem._audit_mac_ends = ends
+    ends = _mac_conflict_ends(failure, params)
+    failure._audit_mac_ends = ends
     if not ends or "error" in ends:
         return False, ends or {"error": "owner_has_no_address"}
     reading, _reads = healthy_read(
-        lambda: _mac_conflict_reading(problem, ends),
+        lambda: _mac_conflict_reading(failure, ends),
         lambda read: max((1e9 if v is None else v) for v in read.values()),
     )
-    macs = _holder_macs(problem, ends)
+    macs = _holder_macs(failure, ends)
     ok = all(loss == 0.0 for loss in reading.values())
     return ok, {**ends, "echoes": _FLAP_ECHOES, **reading, **macs}
 
 
-def mac_conflict(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def mac_conflict(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Both addresses resolve to one MAC and traffic to the pair is lost.
 
     The bridge learns the shared MAC on whichever port sent last, so frames
@@ -359,11 +359,11 @@ def mac_conflict(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     rather than loss at each host. A wrong or stale MAC, or a host that is
     down, does not answer ARP for both addresses with one MAC.
     """
-    ends = getattr(problem, "_audit_mac_ends", None) or {}
+    ends = getattr(failure, "_audit_mac_ends", None) or {}
     if not ends or "error" in ends:
         return False, {"error": "no_baseline_observer"}
-    reading = _mac_conflict_reading(problem, ends)
-    macs = _holder_macs(problem, ends)
+    reading = _mac_conflict_reading(failure, ends)
+    macs = _holder_macs(failure, ends)
     shared_mac = (
         macs["owner_mac"] is not None and macs["owner_mac"] == macs["claimant_mac"]
     )
@@ -372,12 +372,15 @@ def mac_conflict(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     measured = None not in holders
     pair_loss = sum(holders) / 2 if measured else None
     verified = (
-        control_ok and measured and pair_loss >= _MIN_PAIR_LOSS_PERCENT and shared_mac
+        control_ok
+        and pair_loss is not None
+        and pair_loss >= _MIN_PAIR_LOSS_PERCENT
+        and shared_mac
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **ends,
             "echoes": _FLAP_ECHOES,
             **reading,
@@ -390,14 +393,14 @@ def mac_conflict(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     )
 
 
-def _netmask_ends(problem: Any, params: Any) -> dict[str, Any]:
+def _netmask_ends(failure: Any, params: Any) -> dict[str, Any]:
     """A host inside the widened prefix but outside the real subnet, and a sibling.
 
     With the wider mask, the misconfigured host treats that remote host as
     on-link, so its replies go to an address that never answers ARP. A
     sibling inside the real subnet stays on-link either way and is the control.
     """
-    runtime = problem.runtime
+    runtime = failure.runtime
     host = params.host_name
     real = ipaddress.ip_interface(
         runtime.get_host_ip(host, "eth0", with_prefix=True) or "0.0.0.0/32"
@@ -416,7 +419,7 @@ def _netmask_ends(problem: Any, params: Any) -> dict[str, Any]:
             remote.append(node)
 
     def end_hosts_first(nodes: list[str]) -> list[str]:
-        roles = problem.net_env.machine_identities
+        roles = failure.net_env.machine_identities
         return sorted(
             nodes,
             key=lambda node: (
@@ -444,14 +447,14 @@ def _netmask_ends(problem: Any, params: Any) -> dict[str, Any]:
     }
 
 
-def netmask_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    ends = _netmask_ends(problem, params)
-    problem._audit_netmask_ends = ends
+def netmask_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    ends = _netmask_ends(failure, params)
+    failure._audit_netmask_ends = ends
     if not ends["observer"]:
         return False, {**ends, "error": "no_host_in_the_widened_prefix"}
     if not ends["control_observer"]:
         return False, {**ends, "error": "no_sibling_in_the_real_subnet"}
-    runtime = problem.runtime
+    runtime = failure.runtime
     target_loss = _healthy_loss(runtime, ends["observer"], ends["target_ip"])
     control_loss = _healthy_loss(runtime, ends["control_observer"], ends["target_ip"])
     ok = target_loss == 0.0 and control_loss == 0.0
@@ -463,21 +466,21 @@ def netmask_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
 
 
 def netmask_offsubnet_unreachable(
-    problem: Any, params: Any
+    failure: Any, params: Any
 ) -> tuple[bool, dict[str, Any]]:
     """A remote host inside the wrong prefix loses the host; a sibling does not."""
-    ends = getattr(problem, "_audit_netmask_ends", None) or {}
+    ends = getattr(failure, "_audit_netmask_ends", None) or {}
     if not ends.get("observer") or not ends.get("control_observer"):
         return False, {"error": "no_baseline_observer"}
-    runtime = problem.runtime
+    runtime = failure.runtime
     target_loss = _loss(runtime, ends["observer"], ends["target_ip"])
     control_loss = _loss(runtime, ends["control_observer"], ends["target_ip"])
     control_ok = control_loss == 0.0
     verified = target_loss == 100.0 and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **ends,
             "echoes": _ECHO_COUNT,
             "target_loss_percent": target_loss,
@@ -511,13 +514,13 @@ def _arp_responders(
     return sorted({mac.lower() for mac in macs}), output[-600:]
 
 
-def _arp_ends(problem: Any, params: Any) -> dict[str, Any]:
+def _arp_ends(failure: Any, params: Any) -> dict[str, Any]:
     """A third node on the segment of the copied address, and a control address.
 
     The control is another address with one ARP responder on the segment,
     or a reachable remote endpoint when the segment has only three hosts.
     """
-    runtime = problem.runtime
+    runtime = failure.runtime
     cidr = runtime.get_host_ip(params.host_name, "eth0", with_prefix=True) or ""
     if not cidr:
         return {}
@@ -564,8 +567,8 @@ def _arp_ends(problem: Any, params: Any) -> dict[str, Any]:
     }
 
 
-def _arp_reading(problem: Any, ends: dict[str, Any]) -> dict[str, Any]:
-    runtime = problem.runtime
+def _arp_reading(failure: Any, ends: dict[str, Any]) -> dict[str, Any]:
+    runtime = failure.runtime
     macs, raw = _arp_responders(
         runtime, ends["observer"], ends["observer_intf"], ends["address"]
     )
@@ -579,23 +582,23 @@ def _arp_reading(problem: Any, ends: dict[str, Any]) -> dict[str, Any]:
     return {**reading, "control_responders": control, "control_ok": len(control) == 1}
 
 
-def ip_conflict_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def ip_conflict_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Only the owner answers ARP for its address on the healthy segment."""
-    ends = _arp_ends(problem, params)
-    problem._audit_arp_ends = ends
+    ends = _arp_ends(failure, params)
+    failure._audit_arp_ends = ends
     if not ends:
         return False, {"error": "no_third_node_on_the_segment"}
-    reading = _arp_reading(problem, ends)
+    reading = _arp_reading(failure, ends)
     ok = reading["arp_responders"] == [ends["owner_mac"]]
     return ok and reading["control_ok"], {**ends, **reading}
 
 
-def ip_conflict(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def ip_conflict(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Two hosts answer ARP for the same address, as a third node sees it."""
-    ends = getattr(problem, "_audit_arp_ends", None) or {}
+    ends = getattr(failure, "_audit_arp_ends", None) or {}
     if not ends:
         return False, {"error": "no_baseline_observer"}
-    reading = _arp_reading(problem, ends)
+    reading = _arp_reading(failure, ends)
     control_ok = reading["control_ok"]
     verified = (
         ends["owner_mac"] in reading["arp_responders"]
@@ -603,7 +606,5 @@ def ip_conflict(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         and control_ok
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**ends, **reading, "control_ok": control_ok},
+        failure, verified, {**ends, **reading, "control_ok": control_ok}
     )

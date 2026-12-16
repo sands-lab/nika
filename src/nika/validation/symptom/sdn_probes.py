@@ -29,17 +29,18 @@ import shlex
 import time
 from typing import Any
 
+from nika.failures.support.sdn import (
+    device_id_for_switch,
+    onos_post_flow,
+    switch_controller_state,
+)
 from nika.net_env.sdn_l3_clos.fabric_manager.apply import onos_flow_snapshot
 from nika.net_env.sdn_l3_clos.topology_model import ONOS_OOB_IP, ONOS_REST_PORT
-from nika.net_env.verify import ping_stats
-from nika.problems.base import build_verify_result
+from nika.probes.network import ping_stats
+from nika.probes.results import build_verify_result
 from nika.traffic.profiles import endpoint_names
 from nika.traffic.workload import paused_workload
-from nika.problems.forwarding_encapsulation_policy.flow_rules import (
-    _device_id_for_switch,
-    _onos_post_flow,
-)
-from nika.problems.management_orchestration_plane.sdn import _switch_controller_state
+from nika.validation.symptom.leftovers import HELPER
 
 _PORT = 19611
 _FLOWS = 256
@@ -61,12 +62,12 @@ def _min_loss_percent(model: Any, switch: str) -> float:
     return 50.0 * share
 
 
-def _ends(problem: Any, params: Any) -> dict[str, Any]:
+def _ends(failure: Any, params: Any) -> dict[str, Any]:
     """Source, a web server in the shadowed rack, and a control web server."""
-    model = problem.net_env.model
+    model = failure.net_env.model
     switch = params.host_name
     leaf = model.leaf_id(switch) if switch in model.leaves else None
-    shadowed = int(problem.shadowed_prefix(params).split(".")[2])
+    shadowed = int(failure.shadowed_prefix(params).split(".")[2])
     source = next(
         (
             e
@@ -89,16 +90,16 @@ def _ends(problem: Any, params: Any) -> dict[str, Any]:
     return {"source": source, "target": target, "control": control}
 
 
-def _drop_packets(problem: Any, params: Any) -> int | None:
-    for line in problem._shadow_lines(params):
+def _drop_packets(failure: Any, params: Any) -> int | None:
+    for line in failure._shadow_lines(params):
         match = re.search(r"\bn_packets=(\d+)", line)
         if match:
             return int(match.group(1))
     return None
 
 
-def _flows(problem: Any, source: Any, target: Any) -> dict[str, Any]:
-    runtime = problem.runtime
+def _flows(failure: Any, source: Any, target: Any) -> dict[str, Any]:
+    runtime = failure.runtime
     listener = (
         "import socket\n"
         "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n"
@@ -108,12 +109,12 @@ def _flows(problem: Any, source: Any, target: Any) -> dict[str, Any]:
         "  d,_=s.recvfrom(256)\n"
         "  log.write(d.decode('ascii')+'\\n')\n"
     )
-    started = problem.__dict__.setdefault("_audit_shadow_listeners", set())
+    started = failure.__dict__.setdefault("_audit_shadow_listeners", set())
     if target.name not in started:
         started.add(target.name)
         runtime.exec(
             target.name,
-            f"nohup python3 -u -c {shlex.quote(listener)} >/dev/null 2>&1 </dev/null &",
+            f"{HELPER} python3 -u -c {shlex.quote(listener)} >/dev/null 2>&1 </dev/null &",
         )
         for _ in range(20):
             bound = runtime.exec(target.name, f"ss -Hlun 'sport = :{_PORT}'")
@@ -143,26 +144,26 @@ def _flows(problem: Any, source: Any, target: Any) -> dict[str, Any]:
     }
 
 
-def _sample(problem: Any, params: Any) -> dict[str, Any] | None:
-    ends = _ends(problem, params)
+def _sample(failure: Any, params: Any) -> dict[str, Any] | None:
+    ends = _ends(failure, params)
     if not ends:
         return None
-    before = _drop_packets(problem, params)
-    path = _flows(problem, ends["source"], ends["target"])
-    after = _drop_packets(problem, params)
-    control = _flows(problem, ends["source"], ends["control"])
+    before = _drop_packets(failure, params)
+    path = _flows(failure, ends["source"], ends["target"])
+    after = _drop_packets(failure, params)
+    control = _flows(failure, ends["source"], ends["control"])
     return {
         "path": path,
         "control": control,
-        "min_loss_percent": _min_loss_percent(problem.net_env.model, params.host_name),
+        "min_loss_percent": _min_loss_percent(failure.net_env.model, params.host_name),
         "lost_packets": path["sent"] - path["received"],
         "drop_packets_before": before,
         "drop_packets_after": after,
     }
 
 
-def flow_shadow_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    sample = _sample(problem, params)
+def flow_shadow_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    sample = _sample(failure, params)
     if sample is None:
         return False, {"error": "no_cross_rack_probe_path"}
     healthy = (
@@ -172,9 +173,9 @@ def flow_shadow_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any
     return healthy, sample
 
 
-def flow_shadow(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def flow_shadow(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Flows to the shadowed prefix stop arriving; other prefixes still do."""
-    sample = _sample(problem, params)
+    sample = _sample(failure, params)
     if sample is None:
         return False, {"error": "no_cross_rack_probe_path"}
     control_ok = sample["control"]["loss_percent"] <= _HEALTHY_LOSS_PERCENT
@@ -191,14 +192,12 @@ def flow_shadow(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         and counted
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**sample, "control_ok": control_ok, "counted": counted},
+        failure, verified, {**sample, "control_ok": control_ok, "counted": counted}
     )
 
 
-def _link_packets(problem: Any, node: str, intf: str) -> int | None:
-    out = problem.runtime.exec(
+def _link_packets(failure: Any, node: str, intf: str) -> int | None:
+    out = failure.runtime.exec(
         node,
         f"cat /sys/class/net/{intf}/statistics/rx_packets "
         f"/sys/class/net/{intf}/statistics/tx_packets 2>/dev/null",
@@ -207,15 +206,15 @@ def _link_packets(problem: Any, node: str, intf: str) -> int | None:
     return sum(counts) if len(counts) == 2 else None
 
 
-def _loop_sample(problem: Any, params: Any) -> dict[str, Any] | None:
+def _loop_sample(failure: Any, params: Any) -> dict[str, Any] | None:
     """Flows into the looped leaf, the link's packet count, and a control."""
-    model = problem.net_env.model
+    model = failure.net_env.model
     pair = (params.host_name, params.host_name_2)
     leaf = next((s for s in pair if s in model.leaves), None)
     spine = next((s for s in pair if s in model.spines), None)
     if leaf is None or spine is None:
         return None
-    ports = dict(zip(pair, problem._resolve_ports(params), strict=True))
+    ports = dict(zip(pair, failure._resolve_ports(params), strict=True))
     leaf_id = model.leaf_id(leaf)
     targets = sorted(model.endpoints_on_leaf(leaf_id), key=lambda e: e.role != "web")
     others = [e for e in model.endpoints if e.leaf_id != leaf_id]
@@ -232,18 +231,18 @@ def _loop_sample(problem: Any, params: Any) -> dict[str, Any] | None:
         return None
     # Port counters count every packet, so the lab's traffic holds still.
     with paused_workload(
-        problem.runtime,
-        problem.net_env.business_workload(),
+        failure.runtime,
+        failure.net_env.business_workload(),
         _QUIET_SETTLE_SEC,
-        hosts=endpoint_names(problem.net_env),
+        hosts=endpoint_names(failure.net_env),
     ):
-        before = _link_packets(problem, spine, ports[spine])
-        path = _flows(problem, source, targets[0])
-        after = _link_packets(problem, spine, ports[spine])
+        before = _link_packets(failure, spine, ports[spine])
+        path = _flows(failure, source, targets[0])
+        after = _link_packets(failure, spine, ports[spine])
     link_packets = after - before if before is not None and after is not None else None
     return {
         "path": path,
-        "control": _flows(problem, source, control),
+        "control": _flows(failure, source, control),
         "link": f"{spine}:{ports[spine]}-{leaf}:{ports[leaf]}",
         "link_packets": link_packets,
         "link_packets_per_flow": (
@@ -253,11 +252,11 @@ def _loop_sample(problem: Any, params: Any) -> dict[str, Any] | None:
     }
 
 
-def flow_loop_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    sample = _loop_sample(problem, params)
+def flow_loop_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    sample = _loop_sample(failure, params)
     if sample is None:
         return False, {"error": "no_leaf_spine_loop_path"}
-    problem._audit_loop_baseline = sample
+    failure._audit_loop_baseline = sample
     healthy = (
         sample["path"]["loss_percent"] <= _HEALTHY_LOSS_PERCENT
         and sample["control"]["loss_percent"] <= _HEALTHY_LOSS_PERCENT
@@ -266,12 +265,12 @@ def flow_loop_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]
     return healthy, sample
 
 
-def flow_loop(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def flow_loop(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Flows hashed onto the looped link are lost and multiply on that link."""
-    sample = _loop_sample(problem, params)
+    sample = _loop_sample(failure, params)
     if sample is None:
         return False, {"error": "no_leaf_spine_loop_path"}
-    base = getattr(problem, "_audit_loop_baseline", None) or {}
+    base = getattr(failure, "_audit_loop_baseline", None) or {}
     base_rate = base.get("link_packets_per_flow")
     rate = sample["link_packets_per_flow"]
     amplified = (
@@ -286,9 +285,9 @@ def flow_loop(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         and control_ok
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **sample,
             "baseline_link_packets_per_flow": base_rate,
             "amplified": amplified,
@@ -303,7 +302,7 @@ _PROGRAM_WAIT_SEC = 20.0
 _DISCONNECT_WAIT_SEC = 90.0
 
 
-def _switch_connections(problem: Any) -> tuple[dict[str, bool], dict[str, str]]:
+def _switch_connections(failure: Any) -> tuple[dict[str, bool], dict[str, str]]:
     """Each switch's own view of its controller channel.
 
     Empty or unparsable output is a query error, not a disconnect.
@@ -311,7 +310,7 @@ def _switch_connections(problem: Any) -> tuple[dict[str, bool], dict[str, str]]:
     states: dict[str, bool] = {}
     errors: dict[str, str] = {}
     try:
-        observations = _switch_controller_state(problem.runtime, problem.net_env)
+        observations = switch_controller_state(failure.runtime, failure.net_env)
     except Exception as exc:  # noqa: BLE001 - runtime transports use different errors
         return {}, {"controller_state": str(exc)}
     for switch, item in observations.items():
@@ -323,16 +322,16 @@ def _switch_connections(problem: Any) -> tuple[dict[str, bool], dict[str, str]]:
     return states, errors
 
 
-def _program_flow(problem: Any) -> dict[str, Any]:
+def _program_flow(failure: Any) -> dict[str, Any]:
     """Request a harmless flow through the controller and look for it on a leaf.
 
     The probe rule matches only a documentation address and is removed again
     through the controller, so it never carries lab traffic.
     """
-    runtime = problem.runtime
-    switch = problem.net_env.model.leaves[0]
-    device = _device_id_for_switch(switch)
-    _onos_post_flow(
+    runtime = failure.runtime
+    switch = failure.net_env.model.leaves[0]
+    device = device_id_for_switch(switch)
+    onos_post_flow(
         runtime,
         device,
         {
@@ -373,19 +372,19 @@ def _program_flow(problem: Any) -> dict[str, Any]:
     return {"switch": switch, "installed": installed, "waited_sec": waited}
 
 
-def _forwarding(problem: Any) -> dict[str, Any]:
+def _forwarding(failure: Any) -> dict[str, Any]:
     """Cross-rack ping over the flows that are already installed."""
-    model = problem.net_env.model
+    model = failure.net_env.model
     source = model.client_endpoints()[0]
     target = next(e for e in model.web_endpoints() if e.leaf_id != source.leaf_id)
-    ping = ping_stats(problem.runtime, source.name, target.ip, count=10)
+    ping = ping_stats(failure.runtime, source.name, target.ip, count=10)
     return {"path": f"{source.name}->{target.name}", "loss_percent": ping.loss_percent}
 
 
-def controller_serving(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    states, errors = _switch_connections(problem)
-    program = _program_flow(problem)
-    forwarding = _forwarding(problem)
+def controller_serving(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    states, errors = _switch_connections(failure)
+    program = _program_flow(failure)
+    forwarding = _forwarding(failure)
     ok = bool(
         states
         and not errors
@@ -401,20 +400,20 @@ def controller_serving(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]
     }
 
 
-def controller_lost(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def controller_lost(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Switches lose their controller and new flows stop reaching them."""
     states: dict[str, bool] = {}
     deadline = time.monotonic() + _DISCONNECT_WAIT_SEC
     while True:
-        states, errors = _switch_connections(problem)
+        states, errors = _switch_connections(failure)
         if errors:
             return False, {"error": "switch_controller_query_failed", "details": errors}
         if (states and not any(states.values())) or time.monotonic() > deadline:
             break
         time.sleep(2.0)
     disconnected = sorted(name for name, up in states.items() if not up)
-    program = _program_flow(problem)
-    forwarding = _forwarding(problem)
+    program = _program_flow(failure)
+    forwarding = _forwarding(failure)
     control_ok = forwarding["loss_percent"] == 0.0
     verified = bool(
         states
@@ -423,9 +422,9 @@ def controller_lost(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         and control_ok
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             "switch_connected": states,
             "disconnected": disconnected,
             "program": program,
@@ -440,7 +439,7 @@ _CONFLICT_SAMPLE_SEC = 3.0
 
 
 def switch_controller_conflict(
-    problem: Any, params: Any
+    failure: Any, params: Any
 ) -> tuple[bool, dict[str, Any]]:
     """The target switch keeps losing its controller; the other switches stay on.
 
@@ -450,7 +449,7 @@ def switch_controller_conflict(
     target = params.host_name
     samples: list[dict[str, bool]] = []
     for _ in range(_CONFLICT_SAMPLES):
-        states, errors = _switch_connections(problem)
+        states, errors = _switch_connections(failure)
         if errors:
             return False, {"error": "switch_controller_query_failed", "details": errors}
         samples.append(states)
@@ -459,16 +458,16 @@ def switch_controller_conflict(
     others_up = all(
         up for states in samples for name, up in states.items() if name != target
     )
-    forwarding = _forwarding(problem)
+    forwarding = _forwarding(failure)
     verified = (
         down >= _CONFLICT_SAMPLES * 0.8
         and others_up
         and forwarding["loss_percent"] == 0.0
     )
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             "switch": target,
             "disconnected_samples": down,
             "samples": _CONFLICT_SAMPLES,

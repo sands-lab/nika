@@ -1,0 +1,6 @@
+{
+  "session_id": "local-check",
+  "agent_class": "preview:Preview",
+  "task_description": "Check reachability between the branch and the office.",
+  "mcp_servers": {}
+}

@@ -8,28 +8,48 @@ import time
 import pytest
 
 from nika.net_env.k8s_lab.lab import K8sFatTreeBGP
+from nika.net_env.llmd_lab.lab import LLMDInferenceCluster
 from nika.net_env.utils.k8s_workload_cache import K3S_NODE_IMAGE
+from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
 from nika.service.kathara.base_api import KatharaBaseAPI
 from tests.support.integration_base import SharedSessionTestCase
-from tests.support.net_env import instantiate_with_mocked_kathara, ready_node_count
-from tests.support.prerequisites import docker_available, privileged_lab_supported
+from tests.support.net_env import ready_node_count
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("lab", [K8sFatTreeBGP, LLMDInferenceCluster])
+def test_k3s_nodes_start_after_network_setup(lab):
+    env = lab()
+    assert "client" in env.hosts
+    assert "controller" in env.kubernetes_nodes
+    for node in env.kubernetes_nodes:
+        machine = env.lab.machines[node]
+        assert machine.is_privileged(), node
+        if node == "controller" or lab is LLMDInferenceCluster:
+            assert machine.is_bridged(), node
+        assert machine.get_image() == K3S_NODE_IMAGE
+        assert machine.meta.get("entrypoint") == "/bin/sh"
+        args = str(machine.meta.get("args") or "")
+        assert "/var/run/net-ready" in args
+        assert "exec /bin/k3s" in args
+        if node == "controller":
+            assert "server --disable" in args
+        else:
+            assert "k3s agent" in args
+
+
+@pytest.mark.unit
+def test_llmd_web_service_is_available_for_http_faults():
+    env = LLMDInferenceCluster()
+    assert "web" in (env.servers or {}).get("web", [])
+    assert env.lab.machines["web"].get_image() == nika_image("base")
 
 
 @pytest.mark.unit
 class K8sLabUnitTest:
-    """Verify k8s_lab lab structure without Docker."""
-
-    def _inst(self) -> K8sFatTreeBGP:
-        return instantiate_with_mocked_kathara(
-            "nika.net_env.k8s_lab.lab.Kathara.get_instance",
-            K8sFatTreeBGP,
-        )
-
-    def test_has_frr_routers(self) -> None:
-        """k8s_lab must expose its FRR routers through the base-class routers list."""
-        inst = self._inst()
-
-        assert len(inst.routers) > 0, "Expected at least one FRR router"
+    def test_router_inventory_and_brief_distinguish_static_routes(self) -> None:
+        inst = K8sFatTreeBGP()
+        assert not inst.lab.machines["as2r1"].is_bridged()
         expected_routers = {
             "leaf_1_1",
             "leaf_1_2",
@@ -48,78 +68,15 @@ class K8sLabUnitTest:
 
         assert set(inst.routers) == expected_routers
 
-    def test_dc_exit_is_not_listed_as_frr(self) -> None:
-        """dc_exit only carries static routes, so the brief must not call it FRRRouting."""
-        info = self._inst().get_info()
-
+        info = inst.get_info()
         frr_line = next(
             line for line in info.splitlines() if line.startswith("Routers (FRR")
         )
         assert "dc_exit" not in frr_line
         assert "Routers (Linux, static routes): dc_exit" in info
 
-    def test_has_kubernetes_nodes(self) -> None:
-        """k8s_lab must classify k3s machines into kubernetes_nodes."""
-        inst = self._inst()
-        expected_k8s = {
-            "controller",
-            "worker1",
-            "worker2",
-            "worker3",
-            "worker4",
-            "worker5",
-        }
 
-        assert set(inst.kubernetes_nodes) == expected_k8s
-
-    def test_has_client_host(self) -> None:
-        """k8s_lab must have the client node classified as a host."""
-        inst = self._inst()
-
-        assert "client" in inst.hosts
-
-    def test_as2r1_has_no_internet_bridge(self) -> None:
-        """The external AS must not forward lab traffic to the internet."""
-        inst = self._inst()
-
-        assert not inst.lab.machines["as2r1"].is_bridged()
-
-    def test_controller_is_bridged(self) -> None:
-        """controller is bridged so Docker can publish the API port to the host."""
-        inst = self._inst()
-
-        assert inst.lab.machines["controller"].is_bridged()
-
-    def test_k3s_nodes_defer_k3s_until_net_ready(self) -> None:
-        """Entrypoint waits for startup net-ready flag, then execs k3s as PID1."""
-        inst = self._inst()
-        for node_name in inst.kubernetes_nodes:
-            machine = inst.lab.machines[node_name]
-            args = str(machine.meta.get("args") or "")
-            assert machine.meta.get("entrypoint") == "/bin/sh"
-            assert "/var/run/net-ready" in args
-            assert "exec /bin/k3s" in args
-            assert machine.get_image() == K3S_NODE_IMAGE
-            if node_name == "controller":
-                assert "server --disable" in args
-            else:
-                assert args.rstrip('"').endswith("agent") or "k3s agent" in args
-
-    def test_k3s_nodes_are_privileged(self) -> None:
-        """k3s nodes must run in privileged mode."""
-        inst = self._inst()
-        for node_name in inst.kubernetes_nodes:
-            machine = inst.lab.machines[node_name]
-
-            assert machine.is_privileged(), (
-                f"Expected {node_name} to be privileged but it is not"
-            )
-
-
-@pytest.mark.skipif(
-    not (docker_available() and privileged_lab_supported()),
-    reason="Requires Docker and root (privileged k3s containers)",
-)
+@pytest.mark.usefixtures("require_privileged_lab")
 @pytest.mark.integration
 class K8sLabIntegrationTest(SharedSessionTestCase):
     """End-to-end checks for k8s_lab after deploy and controller.startup."""

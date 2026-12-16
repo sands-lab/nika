@@ -8,12 +8,10 @@ from mcp.server.fastmcp import FastMCP
 
 from nika.mcp.session_context import get_lab_name, get_session_meta
 from nika.service.kathara import KatharaSdnAPI
-from nika.utils.errors import safe_tool
 
 mcp = FastMCP("kathara_sdn_mcp_server")
 
 
-@safe_tool
 @mcp.tool()
 def sdn_onos_rest(path: str, device: str | None = None) -> str:
     """GET an ONOS REST API path (e.g. /onos/v1/devices, /onos/v1/flows).

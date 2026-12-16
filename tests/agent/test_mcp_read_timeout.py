@@ -1,6 +1,9 @@
-"""MCP read-timeout wiring for Autogen and mcp-agent clients."""
+"""MCP client startup and timeouts for Autogen and mcp-agent."""
 
 from __future__ import annotations
+
+import subprocess
+import sys
 
 import pytest
 
@@ -9,6 +12,22 @@ from agent.byo.mcp_agent.config import _to_server_settings
 from agent.utils.mcp_client import mcp_read_timeout_seconds
 
 pytestmark = pytest.mark.unit
+
+
+def test_mcp_agent_import_without_validator_deprecations():
+    # Import in a clean interpreter without changing other tests' module cache.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import warnings, pydantic
+warnings.simplefilter("error", pydantic.PydanticDeprecatedSince212)
+from agent.byo.mcp_agent import McpAgent
+""",
+        ],
+        check=True,
+    )
 
 
 def test_mcp_read_timeout_seconds_disabled(agent_task) -> None:

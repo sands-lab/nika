@@ -17,6 +17,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
@@ -28,6 +29,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from nika import engine_protocol
 from nika.benchmark_engine.engine import BenchmarkEngine
 from nika.benchmark_engine.protocol import (
     API_VERSION,
@@ -42,11 +44,11 @@ from nika.benchmark_engine.protocol import (
     TrialState,
     TrialStatus,
 )
-
+from nika.engine_protocol import ATTEMPT_FENCED_HEADER
 
 logger = logging.getLogger("nika.benchmark_engine")
 
-_Operation = Callable[[dict[str, Any]], BaseModel | None]
+_Operation = Callable[[dict[str, Any]], BaseModel | dict | None]
 
 # States from which ``start_trial`` starts a new attempt, such as a retry.
 _RESTARTABLE: frozenset[TrialState] = frozenset({"stopped", "failed"})
@@ -57,15 +59,28 @@ def _outcome(error: BaseException) -> FailureOutcome:
 
 
 class _Trial:
-    """One trial's state; its engine work runs one operation at a time."""
+    """One trial's state; its engine work runs in FIFO order, one operation at a time."""
 
     def __init__(self, session_id: str, state: TrialState) -> None:
         self.session_id = session_id
         self.state: TrialState = state
+        self.attempt: str | None = None
+        self.reused = False
         self.handle: TrialHandle | None = None
         self.task: AgentTask | None = None
         self.error: BaseException | None = None
-        self.work = threading.Lock()
+        self.queue: deque[tuple[str, Callable[[], Any], TrialState]] = deque()
+        self.running = False
+
+    def verify(self, handle: TrialHandle):
+        if self.handle is None:
+            if handle.agent_session_id:
+                raise EngineError("Trial has no matching deployed handle")
+        elif (
+            self.handle.agent_session_id != handle.agent_session_id
+            or self.handle.trial_path != handle.trial_path
+        ):
+            raise EngineError("Trial belongs to another attempt")
 
     def status(self) -> TrialStatus:
         error = self.error
@@ -92,6 +107,7 @@ class _Trials:
     def __init__(self, engine: LifecycleProtocol) -> None:
         self._engine = engine
         self._trials: dict[str, _Trial] = {}
+        self._retired: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
 
     def start(self, args: dict[str, Any]) -> TrialStatus:
@@ -107,21 +123,43 @@ class _Trials:
             raise EngineError("start_trial needs the session_id the frontend chose")
         with self._lock:
             trial = self._trials.get(session_id)
-            if trial is None or trial.state in _RESTARTABLE:
+            attempt = args.get("attempt")
+            if attempt and (session_id, attempt) in self._retired:
+                raise FileExistsError("Deployment attempt already retired")
+            if trial and attempt and trial.attempt == attempt:
+                return trial.status()
+            if trial and attempt and (trial.state not in _RESTARTABLE or trial.running):
+                raise FileExistsError("Trial belongs to another deployment")
+            if trial is None or (trial.state in _RESTARTABLE and not trial.running):
+                if trial and trial.attempt:
+                    self._retired.add((session_id, trial.attempt))
+                previous = trial
                 trial = _Trial(session_id, "deploying")
+                trial.reused = previous is not None
+                trial.attempt = attempt
                 self._trials[session_id] = trial
                 self._run(
                     trial,
                     "start_trial",
-                    lambda: self._engine.start_trial(request),
+                    lambda: self._deploy(request, attempt),
                     done="deployed",
                 )
             return trial.status()
 
+    def _deploy(self, request: TrialRequest, attempt: str | None) -> TrialHandle:
+        from nika.utils.session_store import launcher_nonce
+
+        token = launcher_nonce.set(attempt)
+        try:
+            return self._engine.start_trial(request)
+        finally:
+            launcher_nonce.reset(token)
+
     def begin(self, args: dict[str, Any]) -> TrialStatus:
         handle = TrialHandle(**args["handle"])
         with self._lock:
-            trial = self._get(handle.session_id)
+            trial = self._get(handle.session_id, args.get("attempt"))
+            trial.verify(handle)
             if trial.state == "deploying":
                 raise EngineError(f"trial {trial.session_id} is still deploying")
             if trial.state == "deployed":
@@ -139,9 +177,34 @@ class _Trials:
         status = str(args.get("status") or "finished")
         with self._lock:
             trial = self._trials.get(handle.session_id)
+            attempt = args.get("attempt")
+            if attempt:
+                if trial is None or trial.attempt != attempt:
+                    self._retired.add((handle.session_id, attempt))
+                    if trial is None or (
+                        trial.state in _RESTARTABLE and not trial.running
+                    ):
+                        return TrialStatus(
+                            session_id=handle.session_id, state="stopped"
+                        )
+                    raise EngineError("Deployment attempt changed")
+                if handle.agent_session_id:
+                    trial.verify(handle)
+            elif trial is not None:
+                # A legacy first start can be explicitly finished while pending.
+                # An abandonment or a reused slot always needs its own identity.
+                unbound = trial.handle is None and (
+                    trial.reused or status != "finished"
+                )
+                if not handle.agent_session_id and (
+                    unbound or (trial.reused and trial.attempt)
+                ):
+                    raise EngineError("Missing deployment attempt")
+                trial.verify(handle)
             if trial is None:
                 # Not started through this service, e.g. before a restart.
                 trial = _Trial(handle.session_id, "stopping")
+                trial.handle = handle
                 self._trials[handle.session_id] = trial
             elif trial.state in ("stopping", "stopped"):
                 return trial.status()
@@ -150,17 +213,52 @@ class _Trials:
             self._run(
                 trial,
                 "stop_trial",
-                lambda: self._engine.stop_trial(trial.handle or handle, status=status),
+                lambda: (
+                    self._engine.stop_trial(trial.handle, status=status)
+                    if trial.handle
+                    else None
+                ),
                 done="stopped",
             )
             return trial.status()
 
+    def active(self, args: dict) -> TrialHandle:
+        handle = TrialHandle(**args["handle"])
+        with self._lock:
+            trial = self._get(handle.session_id, args.get("attempt"))
+            trial.verify(handle)
+            if trial.state in ("stopping", "stopped", "failed"):
+                raise EngineError("Trial is closing")
+        return handle
+
     def status(self, args: dict[str, Any]) -> TrialStatus:
         with self._lock:
-            return self._get(str(args["session_id"])).status()
+            trial = self._get(str(args["session_id"]), args.get("attempt"))
+            agent = args.get("agent_session_id")
+            if (
+                agent
+                and trial.handle
+                and trial.handle.agent_session_id
+                and trial.handle.agent_session_id != agent
+            ):
+                raise EngineError("Deployment owner changed")
+            return trial.status()
 
-    def _get(self, session_id: str) -> _Trial:
+    def checked_handle(self, args: dict) -> TrialHandle:
+        handle = TrialHandle(**args["handle"])
+        if attempt := args.get("attempt"):
+            with self._lock:
+                self._get(handle.session_id, attempt).verify(handle)
+        return handle
+
+    def _get(self, session_id: str, attempt: str | None = None) -> _Trial:
         trial = self._trials.get(session_id)
+        if attempt and (
+            (session_id, attempt) in self._retired
+            or not trial
+            or trial.attempt != attempt
+        ):
+            raise EngineError("Deployment attempt changed")
         if trial is None:
             raise FileNotFoundError(f"Trial {session_id!r} not found")
         return trial
@@ -173,13 +271,41 @@ class _Trials:
         *,
         done: TrialState,
     ) -> None:
-        def target() -> None:
-            with trial.work:
+        """Reserve FIFO execution order under ``self._lock`` and ensure one worker."""
+        trial.queue.append((operation, work, done))
+        if trial.running:
+            return
+        trial.running = True
+        try:
+            threading.Thread(
+                target=self._drain,
+                args=(trial,),
+                name=f"{operation}-{trial.session_id}",
+                daemon=True,
+            ).start()
+
+        except RuntimeError:
+            trial.queue.pop()
+            trial.running = False
+            if trial.handle is None:
+                self._trials.pop(trial.session_id, None)
+            else:
+                trial.state = "deployed" if operation == "begin" else "failed"
+            raise
+
+    def _drain(self, trial: _Trial) -> None:
+        try:
+            while True:
+                with self._lock:
+                    if not trial.queue:
+                        trial.running = False
+                        return
+                    operation, work, done = trial.queue.popleft()
                 result: Any = None
                 error: BaseException | None = None
                 try:
                     result = work()
-                except BaseException as exc:  # noqa: BLE001 - reported in the status
+                except BaseException as exc:
                     logger.exception(
                         "engine operation %s failed for trial %s",
                         operation,
@@ -191,14 +317,16 @@ class _Trials:
                         trial.handle = result
                     elif isinstance(result, AgentTask):
                         trial.task = result
-                    if trial.state == "stopping" and done != "stopped":
-                        return  # A queued stop_trial decides the final state.
-                    trial.state = done if error is None else "failed"
-                    trial.error = error
-
-        threading.Thread(
-            target=target, name=f"{operation}-{trial.session_id}", daemon=True
-        ).start()
+                    if trial.state != "stopping" or done == "stopped":
+                        trial.state = done if error is None else "failed"
+                        trial.error = error
+                    if not trial.queue:
+                        trial.running = False
+                        return
+        except BaseException:
+            with self._lock:
+                trial.running = False
+            raise
 
 
 def engine_operations(engine: LifecycleProtocol) -> dict[str, _Operation]:
@@ -211,16 +339,16 @@ def engine_operations(engine: LifecycleProtocol) -> dict[str, _Operation]:
         "begin": trials.begin,
         "trial_status": trials.status,
         "agent_endpoints": lambda a: engine.agent_endpoints(
-            TrialHandle(**a["handle"]), GatewayRequest(**a["request"])
+            trials.active(a), GatewayRequest(**a["request"])
         ),
         "close_agent_endpoints": lambda a: engine.close_agent_endpoints(
-            TrialHandle(**a["handle"])
+            trials.checked_handle(a)
         ),
         "schedule_operation": lambda a: engine.schedule_operation(
-            TrialHandle(**a["handle"]), a["operation"]
+            trials.active(a), a["operation"]
         ),
         "score": lambda a: engine.score(
-            TrialHandle(**a["handle"]),
+            trials.checked_handle(a),
             infra_evidence=bool(a.get("infra_evidence")),
             release=a.get("release"),
         ),
@@ -229,7 +357,13 @@ def engine_operations(engine: LifecycleProtocol) -> dict[str, _Operation]:
 
 
 def _authorized(headers: dict[bytes, bytes], token: str) -> bool:
-    presented = headers.get(ENGINE_TOKEN_HEADER.lower().encode(), b"").decode()
+    if not token:
+        return False
+    raw = headers.get(ENGINE_TOKEN_HEADER.lower().encode(), b"")
+    try:
+        presented = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
     return hmac.compare_digest(presented, token)
 
 
@@ -251,7 +385,7 @@ def create_engine_app(engine: LifecycleProtocol, *, token: str) -> Starlette:
             result = await run_in_threadpool(handler, args)
         except (ValidationError, KeyError, TypeError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        except Exception as exc:  # noqa: BLE001 - reported to the frontend
+        except Exception as exc:
             logger.exception("engine operation %s failed", name)
             return JSONResponse(
                 {
@@ -270,12 +404,22 @@ def create_engine_app(engine: LifecycleProtocol, *, token: str) -> Starlette:
         )
 
     async def health(_request: Request) -> JSONResponse:
-        return JSONResponse({"status": "ok", "api": API_VERSION})
+        return JSONResponse(
+            {"status": "ok", "api": API_VERSION}, headers={ATTEMPT_FENCED_HEADER: "1"}
+        )
+
+    async def fenced(request: Request) -> JSONResponse:
+        response = await operation(request)
+        response.headers[ATTEMPT_FENCED_HEADER] = "1"
+        return response
 
     return Starlette(
         routes=[
             Route("/health", health),
-            Route(f"/v{API_VERSION}/{{operation}}", operation, methods=["POST"]),
+            *(
+                Route(f"/v{version}/{{operation}}", fenced, methods=["POST"])
+                for version in sorted(engine_protocol.SUPPORTED_API_VERSIONS)
+            ),
         ]
     )
 
@@ -301,10 +445,11 @@ def serve_engine(
     *, host: str, port: int, token: str, parent_pid: int | None = None
 ) -> None:
     """Serve this NIKA's benchmark engine over HTTP (blocking)."""
+    from nika.config import bootstrap_environment
     from nika.remote.server import configure_host_logging
+    from nika.utils.logger import ENV_ENGINE_SERVER
 
-    from nika.benchmark_engine import ENV_ENGINE_SERVER
-
+    bootstrap_environment()
     os.environ[ENV_ENGINE_SERVER] = "1"
     configure_host_logging()
     logging.getLogger("nika.benchmark_engine").addHandler(logging.StreamHandler())

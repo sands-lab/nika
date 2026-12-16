@@ -1,79 +1,46 @@
 """Benchmark runner: env → fault → agent → close + metrics."""
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, NoReturn
 
 import typer
 import yaml
 
-from nika.cli.utils import fmt_table
-from nika.cli.warning_capture import install_warning_capture
+from nika.agents.config import activate_run_config
+from nika.agents.provider_env import agent_providers
+from nika.cli import run_options
+from nika.cli.utils import fmt_table, parse_set_options
+from nika.config import BENCHMARK_POOL_DIR
+from nika.net_env.isp.identity import ISP_PROTOCOL_KEYS
 from nika.net_env.net_env_pool import resolve_scenario_topo_size
+from nika.release.catalog import (
+    DEFAULT_RELEASE_VERSION,
+    RELEASE_MANIFEST_FILE,
+    BenchmarkRelease,
+    ReleaseError,
+    list_releases,
+    load_release,
+    load_release_from_dir,
+    releases_dir,
+)
+from nika.release.freeze import freeze_split_release
 from nika.run_config.loader import (
-    ENV_RUN_CONFIG,
     export_run_config_env,
     load_run_config,
     merge_cli,
-    persist_effective_run_config,
-    set_run_config,
-)
-from nika.utils.agent_config import (
-    apply_custom_provider_env,
-    resolve_agent_model,
-    resolve_agent_type,
-    resolve_llm_provider,
-    resolve_max_steps,
 )
 from nika.utils.logger import set_console_events
-from nika.workflows.benchmark.isp_options import ISP_PROTOCOL_KEYS
-from nika.workflows.benchmark.release import (
-    DEFAULT_RELEASE_VERSION,
-    ReleaseError,
-    freeze_split_release,
-    is_deprecated_release,
-    list_releases,
-    load_release,
-    normalize_split,
-    parse_release_ref,
-    pinned_release_tasks,
-    preflight_release,
-    resolve_release_dir,
-)
-from nika.workflows.benchmark.load_config import read_benchmark_document
+from nika.utils.warning_capture import install_warning_capture
+from nika.workflows.benchmark.run_settings import preflight_release
 
 benchmark_app = typer.Typer(
     help="Run curated benchmark cases (env → fault → agent → close + metrics)."
 )
 
 
-def _parse_set_options(raw_items: list[str] | None) -> dict[str, str]:
-    overrides: dict[str, str] = {}
-    for raw in raw_items or []:
-        if "=" not in raw:
-            raise typer.BadParameter(f"Invalid --set value {raw!r}. Use key=value.")
-        key, value = raw.split("=", 1)
-        key = key.strip()
-        if not key:
-            raise typer.BadParameter(
-                f"Invalid --set value {raw!r}. Key cannot be empty."
-            )
-        overrides[key] = value.strip()
-    return overrides
-
-
-def _exit_release_error(exc: Exception) -> None:
+def _exit_release_error(exc: Exception) -> NoReturn:
     typer.secho(str(exc), fg=typer.colors.RED, err=True)
     raise typer.Exit(code=1) from exc
-
-
-def _default_split_for_version(version: str) -> str:
-    """Read ``default_split_for_release`` from ``RELEASE.yaml`` (fallback: test)."""
-    manifest_path = resolve_release_dir(version) / "RELEASE.yaml"
-    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
-    return normalize_split(
-        str(data.get("default_split_for_release") or "test"),
-        default="test",
-    )
 
 
 def _deploy_label(entry: dict[str, Any]) -> str:
@@ -93,52 +60,99 @@ def _deploy_label(entry: dict[str, Any]) -> str:
     return size
 
 
-def load_catalog_rows(
+def _legacy_task_id(row: dict[str, Any]) -> str:
+    """Reproduce 0.1.0's case key from its four frozen identity fields."""
+    import hashlib
+    import json
+
+    from nika.task_identity import sanitize_token
+
+    identity = {
+        "scenario": row["scenario"],
+        "problem": row["failure"],
+        "topo_size": row.get("topo_size") or "",
+        "inject": {str(k): str(v) for k, v in (row.get("inject") or {}).items()},
+    }
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(encoded).hexdigest()[:8]
+    return (
+        f"{sanitize_token(row['scenario'])}__{sanitize_token(row['failure'])}__{digest}"
+    )
+
+
+def _bundled_split(config: Path) -> tuple[str, str] | None:
+    """Only a split bundled with this checkout may select a release engine."""
+    path = config.resolve()
+    if (
+        path.parent.parent != releases_dir().resolve()
+        or not (path.parent / RELEASE_MANIFEST_FILE).is_file()
+    ):
+        return None
+    try:
+        release = load_release_from_dir(
+            path.parent, expected_version=path.parent.name, split=None, read_tasks=False
+        )
+    except ReleaseError as exc:
+        _exit_release_error(exc)
+    for split, meta in release.splits.items():
+        if path.name == meta["cases_file"]:
+            return release.version, split
+    return None
+
+
+def _load_catalog(
     *,
     config: Path | None,
     release: str | None,
     split: str | None,
     run_config: str | None,
-) -> list[tuple[str, dict[str, Any]]]:
-    """Return ``(task_id, row)`` pairs in split-file order."""
-    from nika.workflows.benchmark.trials import index_rows_by_task_id
+) -> tuple[dict[str, dict[str, Any]], BenchmarkRelease | None]:
+    from nika.benchmark_engine import is_engine_server
+    from nika.task_identity import index_rows_by_task_id, task_id_for_row
+    from nika.workflows.benchmark.run_settings import pinned_release_tasks
 
     if config is not None and release is not None:
         raise typer.BadParameter("Use either --config or --release, not both.")
-    cfg_path = export_run_config_env(run_config)
-    cfg = load_run_config(cfg_path)
+    if config is not None and split is None and (pin := _bundled_split(config)):
+        release, split = pin
+        config = None
+    cfg = load_run_config(run_config)
+    export_run_config_env(run_config)
     resolved_release = release if release is not None else cfg.benchmark.release
-    if config is None and resolved_release is None:
-        from nika.workflows.benchmark.run import default_benchmark_yaml_path
-
-        config = Path(default_benchmark_yaml_path())
-    if config is not None:
+    if config is not None or resolved_release is None:
+        if config is None:
+            config = BENCHMARK_POOL_DIR
         if split is not None:
             raise typer.BadParameter("--split applies to --release mode only.")
-        from nika.workflows.benchmark.load_config import load_benchmark_input
+        from nika.release.load_config import load_benchmark_input
 
         rows = load_benchmark_input(config)
         if not rows:
             raise typer.BadParameter(f"No benchmark cases found in {config}")
         try:
-            return list(index_rows_by_task_id(rows).items())
+            return index_rows_by_task_id(rows), None
         except ValueError as exc:
             raise typer.BadParameter(str(exc)) from exc
     try:
-        _, version = parse_release_ref(resolved_release)
-        split_override = split if split is not None else cfg.benchmark.split
-        resolved_split = (
-            normalize_split(split_override, default="test")
-            if split_override
-            else _default_split_for_version(version)
-        )
-        loaded = load_release(resolved_release, split=resolved_split, read_tasks=None)
-        if loaded.manifest.get("engine") is None:
-            return list(index_rows_by_task_id(list(loaded.cases)).items())
-        # The pinned engine owns the task ids and lists them in split-file order.
-        rows = read_benchmark_document(loaded.cases_path)["cases"]
-        listed = pinned_release_tasks(loaded).tasks
-        return [(task.task_id, row) for task, row in zip(listed, rows, strict=True)]
+        override = split if split is not None else cfg.benchmark.split
+        loaded = load_release(resolved_release, split=override or None)
+        if loaded.manifest.get("engine") and not is_engine_server():
+            ids = [task.task_id for task in pinned_release_tasks(loaded).tasks]
+            derive_id = (
+                _legacy_task_id if loaded.version == "0.1.0" else task_id_for_row
+            )
+            indexed = {}
+            for row in loaded.cases:
+                key = row["task_id"] if "task_id" in row else derive_id(row)
+                if not isinstance(key, str) or not key or key in indexed:
+                    raise ReleaseError(f"Invalid or duplicate catalog task ID {key!r}")
+                indexed[key] = row
+            if len(ids) != len(indexed) or set(ids) != indexed.keys():
+                raise ReleaseError(
+                    f"Engine task IDs for {loaded.ref} {loaded.split} do not match the local catalog."
+                )
+            return {key: indexed[key] for key in ids}, loaded
+        return index_rows_by_task_id(loaded.cases), loaded
     except (ReleaseError, ValueError) as exc:
         _exit_release_error(exc)
     raise AssertionError("unreachable")
@@ -159,19 +173,11 @@ def benchmark_releases(
         return
     failures = 0
     for version in versions:
-        if is_deprecated_release(version):
-            typer.secho(
-                f"DEPRECATED {version}: retained for provenance; not runnable. "
-                f"Use --release {DEFAULT_RELEASE_VERSION}.",
-                fg=typer.colors.YELLOW,
-            )
-            continue
         if not all_releases and version != DEFAULT_RELEASE_VERSION:
             typer.echo(f"SKIP {version}: pass --all to preflight")
             continue
         try:
-            split = _default_split_for_version(version)
-            release = load_release(version, split=split, read_tasks=None)
+            release = load_release(version, split=None, read_tasks=None)
             case_count = preflight_release(release, check_images=True)
             typer.echo(
                 f"OK {release.ref}  cases={case_count}  n_trials={release.n_trials}"
@@ -187,25 +193,19 @@ def _echo_release_summary(*, as_json: bool) -> None:
     """Print one row per frozen release from its ``RELEASE.yaml`` manifest."""
     summaries: list[dict[str, Any]] = []
     for version in list_releases():
-        manifest_path = resolve_release_dir(version) / "RELEASE.yaml"
-        data = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
-        splits = data.get("splits") or {}
-        status = []
-        if version == DEFAULT_RELEASE_VERSION:
-            status.append("default")
-        if is_deprecated_release(version):
-            status.append("deprecated")
+        release = load_release(version, split=None, read_tasks=False)
+        data = release.manifest
         summaries.append(
             {
-                "ref": f"{data.get('id') or 'nika-bench'}@{version}",
+                "ref": release.ref,
                 "version": version,
-                "default_split": _default_split_for_version(version),
+                "default_split": release.split,
                 "splits": {
                     name: (spec or {}).get("case_count")
-                    for name, spec in splits.items()
+                    for name, spec in data["splits"].items()
                 },
                 "n_trials": (data.get("defaults") or {}).get("n_trials", 1),
-                "status": status,
+                "status": ["default"] if version == DEFAULT_RELEASE_VERSION else [],
             }
         )
     if as_json:
@@ -236,15 +236,16 @@ def _echo_release_summary(*, as_json: bool) -> None:
     )
 
 
-@benchmark_app.command("list")
-def benchmark_list(
-    config: Path | None = typer.Option(
-        None,
+CatalogConfig = Annotated[
+    Path | None,
+    typer.Option(
         "--config",
-        help="Ad-hoc benchmark YAML path. Mutually exclusive with --release.",
+        help="Benchmark YAML, pool directory or bundled release split. Excludes --release.",
     ),
-    release: str | None = typer.Option(
-        None,
+]
+CatalogRelease = Annotated[
+    str | None,
+    typer.Option(
         "--release",
         "-d",
         help=(
@@ -252,17 +253,19 @@ def benchmark_list(
             "Mutually exclusive with --config."
         ),
     ),
-    split: str | None = typer.Option(
-        None,
-        "--split",
-        help="Release split: dev or test. Release mode only.",
-    ),
-    run_config: str | None = typer.Option(
-        None,
-        "--run-config",
-        envvar=ENV_RUN_CONFIG,
-        help="Path to config/nika.yaml (default: config/nika.yaml).",
-    ),
+]
+CatalogSplit = Annotated[
+    str | None,
+    typer.Option("--split", help="Release split: dev or test. Release mode only."),
+]
+
+
+@benchmark_app.command("list")
+def benchmark_list(
+    config: CatalogConfig = None,
+    release: CatalogRelease = None,
+    split: CatalogSplit = None,
+    run_config: run_options.RunConfigPath = None,
     as_json: bool = typer.Option(
         False,
         "--json",
@@ -270,19 +273,22 @@ def benchmark_list(
     ),
 ) -> None:
     """List frozen releases, or the task ids of one release split or YAML matrix."""
-    from nika.workflows.benchmark.trials import task_catalog_entry
+    from nika.task_identity import task_catalog_entry
 
     if config is None and release is None:
         if split is not None:
             raise typer.BadParameter("--split requires --release.")
-        _echo_release_summary(as_json=as_json)
+        if run_config is not None:
+            load_run_config(run_config)
+        try:
+            _echo_release_summary(as_json=as_json)
+        except ReleaseError as exc:
+            _exit_release_error(exc)
         return
-    entries = [
-        task_catalog_entry(row, task_id=task_id)
-        for task_id, row in load_catalog_rows(
-            config=config, release=release, split=split, run_config=run_config
-        )
-    ]
+    rows, _ = _load_catalog(
+        config=config, release=release, split=split, run_config=run_config
+    )
+    entries = [task_catalog_entry(row, task_id=key) for key, row in rows.items()]
     if as_json:
         import json
 
@@ -297,7 +303,7 @@ def benchmark_list(
         ]
         for entry in entries
     ]
-    typer.echo(fmt_table(["SCENARIO", "PROBLEM", "DEPLOY", "TASK_ID"], table_rows))
+    typer.echo(fmt_table(["SCENARIO", "FAILURE", "DEPLOY", "TASK_ID"], table_rows))
 
 
 @benchmark_app.command("describe")
@@ -305,31 +311,10 @@ def benchmark_describe(
     task_id: str = typer.Argument(
         ..., metavar="TASK_ID", help="Task id or trial dirname ({task_id}__tNN)."
     ),
-    config: Path | None = typer.Option(
-        None,
-        "--config",
-        help="Ad-hoc benchmark YAML path. Mutually exclusive with --release.",
-    ),
-    release: str | None = typer.Option(
-        None,
-        "--release",
-        "-d",
-        help=(
-            f"Frozen release version or ref (e.g. {DEFAULT_RELEASE_VERSION}). "
-            "Mutually exclusive with --config."
-        ),
-    ),
-    split: str | None = typer.Option(
-        None,
-        "--split",
-        help="Release split: dev or test. Release mode only.",
-    ),
-    run_config: str | None = typer.Option(
-        None,
-        "--run-config",
-        envvar=ENV_RUN_CONFIG,
-        help="Path to config/nika.yaml (default: config/nika.yaml).",
-    ),
+    config: CatalogConfig = None,
+    release: CatalogRelease = None,
+    split: CatalogSplit = None,
+    run_config: run_options.RunConfigPath = None,
     oracle: bool = typer.Option(
         False,
         "--oracle",
@@ -337,35 +322,52 @@ def benchmark_describe(
     ),
 ) -> None:
     """Print the decomposed fields for one task id."""
-    from nika.workflows.benchmark.trials import (
+    from nika.task_identity import (
         describe_task_payload,
         parse_task_selector,
     )
 
-    rows = dict(
-        load_catalog_rows(
-            config=config, release=release, split=split, run_config=run_config
-        )
+    rows, loaded = _load_catalog(
+        config=config, release=release, split=split, run_config=run_config
     )
     try:
-        selected = parse_task_selector(task_id)[0]
+        key, _ = parse_task_selector(task_id)
+        if key not in rows:
+            raise ValueError(f"Unknown task id {task_id!r}")
+        row = rows[key]
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
-    row = rows.get(selected)
-    if row is None:
-        typer.echo(f"Unknown task id {task_id!r}", err=True)
-        raise typer.Exit(code=1)
-    payload = describe_task_payload(row, task_id=selected)
+    payload = describe_task_payload(row, task_id=key)
     if oracle:
-        from nika.agents.oracle.plan import describe_plans, row_plans
+        from nika.benchmark_engine import is_engine_server
+        from nika.benchmark_engine.container import (
+            EngineContainerError,
+            describe_release_task,
+        )
 
-        ref = release
-        if ref is None and config is None:
-            ref = load_run_config(export_run_config_env(run_config)).benchmark.release
-        version = parse_release_ref(ref)[1] if ref else None
         try:
-            payload["oracle"] = describe_plans(row_plans(row, release=version))
+            if (
+                loaded
+                and not is_engine_server()
+                and (pin := loaded.manifest.get("engine"))
+            ):
+                typer.echo(
+                    describe_release_task(pin, loaded.version, loaded.split, key)
+                )
+                return
+
+            from nika.agents.oracle.plan import describe_plans, row_plans
+            from nika.telemetry import PINGMESH
+
+            payload["oracle"] = describe_plans(
+                row_plans(row), pingmesh=PINGMESH in (row.get("telemetry") or ())
+            )
+        except EngineContainerError:
+            if loaded is None:
+                raise
+            # Older pinned engines may have no offline oracle command.
+            payload["oracle"] = f"unavailable offline for release {loaded.version}"
         except Exception as exc:  # noqa: BLE001 - some plans need a running lab
             payload["oracle"] = (
                 f"unavailable offline ({type(exc).__name__}: {exc}); run "
@@ -381,11 +383,7 @@ def benchmark_run(
         metavar="SCENARIO",
         help="Scenario id for a single case (omit for --release / --config batch mode).",
     ),
-    config: Path | None = typer.Option(
-        None,
-        "--config",
-        help="Ad-hoc benchmark YAML path (batch mode). Mutually exclusive with --release.",
-    ),
+    config: CatalogConfig = None,
     release: str | None = typer.Option(
         None,
         "--release",
@@ -417,7 +415,7 @@ def benchmark_run(
         False,
         "--skip-licensed",
         help=(
-            "Batch mode: leave out rows that need licensed vendor images "
+            "Ad hoc batches only: leave out rows that need licensed vendor images "
             "(IOS XR, RouterOS device profiles; iosxr_simple_bgp, "
             "routeros_simple_bgp)."
         ),
@@ -426,15 +424,16 @@ def benchmark_run(
         None,
         "--device-profile",
         help=(
-            "Batch mode: run only rows of these router platforms (frr, "
-            "nokia_srlinux, sonic, iosxr, routeros). Repeatable; rows without a "
-            "device_profile count as frr."
+            "Ad hoc batches only: keep rows matching any listed router platform (frr, "
+            "nokia_srlinux, sonic, iosxr, routeros). Repeat for more platforms. "
+            "Rows without device_profile use the backend or environment default "
+            "(nokia_srlinux for Containerlab), falling back to frr."
         ),
     ),
-    problem: str | None = typer.Option(
+    failure: str | None = typer.Option(
         None,
         "--problem",
-        help="Problem id for a single case (required with SCENARIO).",
+        help="Failure id for a single case (required with SCENARIO).",
     ),
     size: str | None = typer.Option(
         None,
@@ -453,52 +452,13 @@ def benchmark_run(
         "--agent",
         help="Agent implementation (default: agent.type in run config).",
     ),
-    llm_provider: str | None = typer.Option(
-        None,
-        "-p",
-        "--provider",
-        help="LLM provider: openai, anthropic, deepseek, custom.",
-    ),
-    model: str | None = typer.Option(
-        None,
-        "-m",
-        "--model",
-        help="Model id (default: agent.model in run config).",
-    ),
-    max_steps: int | None = typer.Option(
-        None,
-        "-n",
-        "--max-steps",
-        help="Max steps per phase (default: agent.max_steps in run config).",
-    ),
-    reasoning_effort: str | None = typer.Option(
-        None,
-        "-e",
-        "--reasoning-effort",
-        help=(
-            "Reasoning effort for byo, Codex, and Claude agents: none, minimal, "
-            "low, medium, high, xhigh (default: agent.reasoning_effort, else "
-            "medium). byo.mcp_agent supports none/low/medium/high."
-        ),
-    ),
-    access_role: str | None = typer.Option(
-        None, "--role", help="Diagnosis access role (default: agent.access.role)."
-    ),
-    base_url: str | None = typer.Option(
-        None,
-        "--base-url",
-        help=(
-            "Inference endpoint URL (default: agent.base_url). "
-            "OpenAI-style API root, usually ending in /v1. "
-            "Used only with provider=custom, where it is required."
-        ),
-    ),
-    run_config: str | None = typer.Option(
-        None,
-        "--run-config",
-        envvar=ENV_RUN_CONFIG,
-        help="Path to config/nika.yaml (default: config/nika.yaml).",
-    ),
+    llm_provider: run_options.Provider = None,
+    model: run_options.Model = None,
+    max_steps: run_options.MaxSteps = None,
+    reasoning_effort: run_options.ReasoningEffort = None,
+    access_role: run_options.AccessRole = None,
+    base_url: run_options.BaseUrl = None,
+    run_config: run_options.RunConfigPath = None,
     batch_size: int | None = typer.Option(
         None,
         "--batch-size",
@@ -594,29 +554,29 @@ def benchmark_run(
     With no explicit mode or configured release, batch mode runs the generated
     benchmark candidate catalog.
     """
-    from agent.runtime.contract import REASONING_EFFORT_LEVELS
+    from nika.task import validate_inject_params
     from nika.workflows.benchmark.run import (
-        default_benchmark_yaml_path,
+        resolve_benchmark_options,
         run_benchmark_from_release,
-        run_benchmark_from_yaml,
-        run_single_case,
-        validate_inject_params,
+        run_benchmark_trials,
     )
+    from nika.workflows.benchmark.trial_execution import run_single_case
 
     # Capture warnings into a post-run panel (also quiet noisy loggers).
     install_warning_capture()
 
-    if reasoning_effort is not None and reasoning_effort not in REASONING_EFFORT_LEVELS:
-        raise typer.BadParameter(
-            f"reasoning_effort must be one of {', '.join(REASONING_EFFORT_LEVELS)}"
-        )
+    run_options.validate_reasoning_effort(reasoning_effort)
 
-    # Spawn trial workers inherit process env, not ContextVar; export the path
-    # so children reload the same YAML (skills, sandbox, MCP, agent defaults).
-    cfg_path = export_run_config_env(run_config)
-    cfg = load_run_config(cfg_path)
+    if config is not None and scenario is None and release is None and split is None:
+        if pin := _bundled_split(config):
+            release, split = pin
+            config = None
+
+    base_cfg = load_run_config(run_config)
+    export_run_config_env(run_config)
     cfg = merge_cli(
-        cfg,
+        base_cfg,
+        provider_lookup=agent_providers,
         agent_type=agent_type,
         llm_provider=llm_provider,
         model=model,
@@ -635,34 +595,13 @@ def benchmark_run(
         release=release,
         split=split,
     )
-    set_run_config(cfg)
-    # Snapshot effective config so spawn workers see CLI overlays (--base-url, -e).
-    persist_effective_run_config(cfg)
-    apply_custom_provider_env(cfg)
-    # Resolve before scheduling so spawn kwargs are concrete when CLI omitted them.
-    agent_type = resolve_agent_type(agent_type, config=cfg)
-    llm_provider = resolve_llm_provider(llm_provider, agent_type=agent_type, config=cfg)
-    model = resolve_agent_model(agent_type, model, config=cfg)
-    max_steps = resolve_max_steps(max_steps, config=cfg)
-    if llm_provider:
-        from nika.agents.registry import get_agent_spec
-        from nika.agents.sandbox.model_proxy import require_agent_credentials
-
-        try:
-            # Fail before any trial deploys an environment.
-            if get_agent_spec(agent_type).template is not None:
-                require_agent_credentials(agent_type, llm_provider)
-        except ValueError as exc:
-            raise typer.BadParameter(str(exc)) from exc
+    activate_run_config(cfg)
+    try:
+        options = resolve_benchmark_options(cfg, provider=llm_provider, model=model)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
     bench = cfg.benchmark
-    resolved_batch_size = bench.batch_size
-    resolved_heavy_batch_size = bench.heavy_batch_size
-    resolved_resume = bench.resume
-    resolved_continue = bench.continue_on_error
-    resolved_retry = bench.retry_passes
-    resolved_session_tag = session_tag if session_tag is not None else bench.session_tag
-    resolved_result_dir = result_dir if result_dir is not None else cfg.nika.result_dir
     # Prefer CLI --release; else YAML benchmark.release
     resolved_release = release if release is not None else bench.release
 
@@ -674,70 +613,60 @@ def benchmark_run(
     if config is not None and release is not None:
         raise typer.BadParameter("Use either --config or --release, not both.")
 
-    single_mode = scenario is not None
+    if (skip_licensed or device_profiles) and (
+        scenario is not None or (config is None and resolved_release is not None)
+    ):
+        raise typer.BadParameter(
+            "--skip-licensed and --device-profile apply only to ad hoc batches."
+        )
 
-    if single_mode:
-        if batch_size is not None and batch_size != 1:
-            raise typer.BadParameter(
-                "--batch-size applies to batch mode only; omit it for a single case."
-            )
-        if heavy_batch_size is not None and heavy_batch_size != 1:
-            raise typer.BadParameter(
-                "--heavy-batch-size applies to batch mode only; omit it for a single case."
-            )
-        if case_timeout:
-            raise typer.BadParameter(
-                "--case-timeout applies to batch mode only; omit it for a single case."
-            )
-        if continue_on_error:
-            raise typer.BadParameter(
-                "--continue-on-error applies to batch mode only; omit it for a single case."
-            )
-        if retry_passes:
-            raise typer.BadParameter(
-                "--retry-passes applies to batch mode only; omit it for a single case."
-            )
-        if task_ids:
-            raise typer.BadParameter(
-                "--task-id applies to batch mode only; omit it for a single case."
-            )
-        if skip_licensed or device_profiles:
-            raise typer.BadParameter(
-                "--skip-licensed and --device-profile apply to --config batch "
-                "mode only; omit them for a single case."
-            )
-        if not problem:
+    if scenario is not None:
+        for flag, invalid in (
+            ("--batch-size", batch_size not in (None, 1)),
+            ("--heavy-batch-size", heavy_batch_size not in (None, 1)),
+            ("--case-timeout", case_timeout),
+            ("--continue-on-error", continue_on_error),
+            ("--retry-passes", retry_passes),
+            ("--task-id", task_ids),
+        ):
+            if invalid:
+                raise typer.BadParameter(
+                    f"{flag} applies to batch mode only; omit it for a single case."
+                )
+        if not failure:
             raise typer.BadParameter("--problem is required when SCENARIO is given.")
         try:
             resolve_scenario_topo_size(scenario, size)
         except ValueError as exc:
             raise typer.BadParameter(str(exc)) from exc
         topo = size or ""
-        inject_params = _parse_set_options(sets)
+        inject_params = parse_set_options(sets)
         if not inject_params:
             raise typer.BadParameter(
                 "Single-case mode requires complete inject parameters via --set key=value. "
                 "Use --release for a frozen suite, or --config for ad-hoc YAML."
             )
         try:
-            validate_inject_params(problem, scenario, topo, inject_params)
+            validate_inject_params(failure, scenario, inject_params)
         except ValueError as exc:
             raise typer.BadParameter(str(exc)) from exc
         run_single_case(
-            problem=problem,
-            scenario=scenario,
-            topo_size=topo,
-            agent_type=agent_type,
-            llm_provider=llm_provider,
-            model=model,
-            max_steps=max_steps,
-            inject_params=inject_params,
-            result_dir=resolved_result_dir,
-            session_tag=resolved_session_tag,
+            row={
+                "failure": failure,
+                "scenario": scenario,
+                "topo_size": topo,
+                "inject": inject_params,
+            },
+            agent_type=options["agent_type"],
+            llm_provider=options["llm_provider"],
+            model=options["model"],
+            max_steps=options["max_steps"],
+            result_dir=options["result_dir"],
+            session_tag=options["session_tag"],
         )
         return
 
-    if problem is not None:
+    if failure is not None:
         raise typer.BadParameter(
             "--problem without SCENARIO is invalid; pass SCENARIO or use "
             "--release / --config batch mode."
@@ -746,29 +675,15 @@ def benchmark_run(
     # Batch trials report through the progress panel and per-trial nika.jsonl.
     set_console_events(False)
 
-    if config is None and resolved_release is None:
-        config = Path(default_benchmark_yaml_path())
-
-    if config is not None:
+    if config is not None or resolved_release is None:
+        if config is None:
+            config = BENCHMARK_POOL_DIR
         if split is not None:
             raise typer.BadParameter("--split applies to --release mode only.")
         try:
-            run_benchmark_from_yaml(
+            run_benchmark_trials(
                 benchmark_file=str(config),
-                agent_type=agent_type,
-                llm_provider=llm_provider,
-                model=model,
-                max_steps=max_steps,
-                batch_size=resolved_batch_size,
-                heavy_batch_size=resolved_heavy_batch_size,
-                result_dir=resolved_result_dir,
-                resume=resolved_resume,
-                session_tag=resolved_session_tag,
-                case_timeout=(
-                    case_timeout if case_timeout is not None else bench.case_timeout_sec
-                ),
-                continue_on_error=resolved_continue,
-                retry_passes=resolved_retry,
+                **options,
                 task_ids=task_ids,
                 yes=yes,
                 verbose=verbose,
@@ -781,32 +696,18 @@ def benchmark_run(
         return
 
     # Release path: continue past trial failures unless --abort-on-error.
-    release_continue = continue_on_error if continue_on_error is not None else True
+    options["continue_on_error"] = (
+        continue_on_error if continue_on_error is not None else True
+    )
     try:
-        split_override = bench.split
-        _, version = parse_release_ref(resolved_release)
-        resolved_split = (
-            normalize_split(split_override, default="test")
-            if split_override
-            else _default_split_for_version(version)
+        loaded = load_release(
+            resolved_release, split=bench.split or None, read_tasks=False
         )
         run_benchmark_from_release(
             release_ref=resolved_release,
-            split=resolved_split,
-            agent_type=agent_type,
-            llm_provider=llm_provider,
-            model=model,
-            max_steps=max_steps,
-            batch_size=resolved_batch_size,
-            heavy_batch_size=resolved_heavy_batch_size,
-            result_dir=resolved_result_dir,
-            resume=resolved_resume,
-            session_tag=resolved_session_tag,
-            case_timeout=(
-                case_timeout if case_timeout is not None else bench.case_timeout_sec
-            ),
-            continue_on_error=release_continue,
-            retry_passes=resolved_retry,
+            split=loaded.split,
+            release=loaded,
+            **options,
             task_ids=task_ids,
             yes=yes,
             verbose=verbose,
@@ -833,9 +734,12 @@ def benchmark_generate(
     """Generate the executable candidate pool under ``benchmark/working/pool``."""
     from nika.workflows.benchmark.generate import generate_candidate_catalog
 
-    catalog_dir, report = generate_candidate_catalog(
-        out_path=output, validated_only=validated_only
-    )
+    try:
+        catalog_dir, report = generate_candidate_catalog(
+            out_path=output, validated_only=validated_only
+        )
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        _exit_release_error(exc)
     typer.echo(
         f"Generated {report['summary']['candidate_files']} candidate files "
         f"({report['summary']['concrete_inject_options']} inject options) → {catalog_dir}"
@@ -890,7 +794,7 @@ def benchmark_validate_profiles(
         and (cell.native_target or not native_only)
     ]
     if list_only:
-        from nika.workflows.benchmark.trials import task_id_for_row
+        from nika.task_identity import task_id_for_row
 
         results = load_results()
         for cell in cells:
@@ -935,7 +839,7 @@ def benchmark_select(
             seed=seed,
             skip_audit=skip_audit,
         )
-    except ValueError as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         _exit_release_error(exc)
     summary = coverage["summary"]
     typer.echo("selected benchmark")
@@ -952,6 +856,14 @@ def benchmark_freeze(
         "--source",
         help="Validated directory containing dev.yaml and test.yaml.",
     ),
+    engine_tag: Annotated[
+        str | None,
+        typer.Option("--engine-tag", help="Pin the engine Git tag or commit."),
+    ] = None,
+    engine_image: Annotated[
+        str | None,
+        typer.Option("--engine-image", help="Pin the engine container image."),
+    ] = None,
     admission: Path | None = typer.Option(
         None,
         "--admission",
@@ -960,20 +872,26 @@ def benchmark_freeze(
 ) -> None:
     """Freeze a validated Dev/Test candidate as a benchmark release."""
     try:
+        engine = {
+            key: value
+            for key, value in (("tag", engine_tag), ("image", engine_image))
+            if value is not None
+        }
         release = freeze_split_release(
-            version=version, source_dir=source, admission_path=admission
+            version=version,
+            source_dir=source,
+            admission_path=admission,
+            engine=engine or None,
         )
         preflight_release(release, check_images=False)
-    except (ReleaseError, ValueError) as exc:
+    except (ValueError, OSError, yaml.YAMLError) as exc:
         _exit_release_error(exc)
     typer.echo(f"Frozen {release.ref} under {release.root}")
 
 
 @benchmark_app.command("migrate")
 def benchmark_migrate(
-    input_path: Path = typer.Option(
-        ..., "--input", help="Legacy or working benchmark YAML."
-    ),
+    input_path: Path = typer.Option(..., "--input", help="Benchmark YAML to read."),
     output_path: Path = typer.Option(
         ..., "--output", help="Destination YAML with materialized root_causes."
     ),
@@ -987,7 +905,6 @@ def benchmark_migrate(
     ),
 ) -> None:
     """Materialize structured root-cause ground truth for every case."""
-    from nika.problems.rca import UnresolvedRootCauseError
     from nika.workflows.benchmark.migrate import migrate_benchmark_yaml
 
     try:
@@ -997,9 +914,8 @@ def benchmark_migrate(
             report_path=report_path,
             allow_unresolved=allow_unresolved,
         )
-    except UnresolvedRootCauseError as exc:
-        typer.secho(str(exc), fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=1) from exc
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        _exit_release_error(exc)
     typer.echo(
         f"Migrated {report['resolved']}/{report['case_count']} cases to {output_path}. "
         f"Unresolved: {report['unresolved_count']} (see {report_path})."

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import shlex
 
-from nika.problems.base import build_verify_result
+from nika.probes.results import build_verify_result
 from nika.service.lab.k8s_api import K8sCommandError
 from nika.validation.symptom.k8s_probes import (
     _ingress_class_sample,
@@ -14,8 +14,8 @@ from nika.validation.symptom.k8s_probes import (
 )
 
 
-def _rate_sample(problem, *, limited=False):
-    obj, (client, url, rate) = problem.select_target()
+def _rate_sample(failure, *, limited=False):
+    obj, (client, url, rate) = failure.select_target()
     limit = max(1, int(rate / 4))
     count = 4 * (5 * limit + 1)
     # Wait for one admitted request before the burst, even if business traffic
@@ -42,22 +42,22 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
 print(json.dumps(dict(collections.Counter(codes))))
 """
     try:
-        output = problem.runtime.exec(
+        output = failure.runtime.exec(
             client, f"python3 -c {shlex.quote(script)}", timeout=150
         )
         codes = json.loads(output.strip())
-    except Exception as exc:  # noqa: BLE001 - transport or invalid probe output
+    except Exception as exc:
         raise K8sCommandError(f"Cannot read ingress request results: {exc}") from exc
     if not isinstance(codes, dict) or any(
         not isinstance(key, str) or type(value) is not int or value < 0
         for key, value in codes.items()
     ):
         raise K8sCommandError(f"Invalid ingress request results: {codes!r}")
-    health = _ingress_class_sample(problem)["backends"]
+    health = _ingress_class_sample(failure)["backends"]
     namespaces = {ref.split("/", 1)[0] for ref in health}
     pods = [
         pod
-        for pod in _running_pods(problem.runtime.lab_api, problem.control_node())
+        for pod in _running_pods(failure.runtime.lab_api, failure.control_node())
         if pod["namespace"] in namespaces
     ]
     return {
@@ -70,11 +70,11 @@ print(json.dumps(dict(collections.Counter(codes))))
     }
 
 
-def ingress_rate_baseline(problem, params):
+def ingress_rate_baseline(failure, params):
     """The same burst fully succeeds and every backend has reachable endpoints."""
 
     def check():
-        sample = _rate_sample(problem)
+        sample = _rate_sample(failure)
         ok = (
             sample["codes"] == {"200": sample["requests"]}
             and sample["pods_ready"]
@@ -88,19 +88,19 @@ def ingress_rate_baseline(problem, params):
 
     ok, sample = _wait_for(check)
     if ok:
-        problem._audit_ingress_rate = sample
+        failure._audit_ingress_rate = sample
     return ok, sample
 
 
-def ingress_rate_limited(problem, params):
+def ingress_rate_limited(failure, params):
     """A burst has successes and at least 30% HTTP 503 with healthy backends."""
-    before = getattr(problem, "_audit_ingress_rate", {})
+    before = getattr(failure, "_audit_ingress_rate", {})
 
     def check():
-        sample = _rate_sample(problem, limited=True)
+        sample = _rate_sample(failure, limited=True)
         codes = sample["codes"]
-        logs = problem.runtime.lab_api.kubectl(
-            problem.control_node(params),
+        logs = failure.runtime.lab_api.kubectl(
+            failure.control_node(params),
             "logs -n ingress-nginx -l app.kubernetes.io/component=controller --since=120s --tail=1000",
         ).stdout
         lines = [
@@ -123,6 +123,4 @@ def ingress_rate_limited(problem, params):
         return ok, {**sample, "failure_share": share, "limiting_log_lines": len(lines)}
 
     ok, details = _wait_for(check)
-    return ok, build_verify_result(
-        fault_type=problem.root_cause_name, verified=ok, details=details
-    )
+    return ok, build_verify_result(failure, ok, details)

@@ -60,7 +60,7 @@ class EndpointBackoff:
             return
         try:
             self.probe(min(10.0, remaining))
-        except Exception:
+        except Exception:  # noqa: BLE001 - probe failed; back off and retry
             self._remaining()
             self.delay = min(self.delay * 2, self.settings.endpoint_backoff_max_sec)
             self.next_probe = time.monotonic() + self.delay
@@ -84,6 +84,7 @@ class EndpointBackoff:
 def _probe_worker(agent_type, provider, model, env_file, base_url, timeout) -> None:
     import os
     from pathlib import Path
+
     from nika.agents.endpoint_probe import probe_agent_generation
 
     if provider == "custom" and base_url:
@@ -92,7 +93,7 @@ def _probe_worker(agent_type, provider, model, env_file, base_url, timeout) -> N
         probe_agent_generation(
             agent_type, provider, model, env_file=Path(env_file), timeout=timeout
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 - hide provider error details
         # Provider errors can include credentials; the scheduler only needs health.
         raise SystemExit(1) from None
 
@@ -105,9 +106,10 @@ def probe_model(
     agent_type: str | None = None,
 ) -> None:
     import multiprocessing
+
+    from nika.agents.config import resolve_agent_model
     from nika.agents.sandbox.config import project_credentials_env_file
     from nika.run_config.loader import get_run_config
-    from nika.utils.agent_config import resolve_agent_model
 
     config = get_run_config()
     agent_type = agent_type or config.agent.type

@@ -17,8 +17,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from nika.net_env.net_env_pool import get_probe_path
-from nika.net_env.verify import median_float
-from nika.problems.base import build_verify_result
+from nika.probes.network import median_float
+from nika.probes.results import build_verify_result
 
 _SAMPLES = 3
 _MAX_TIME_SEC = 25
@@ -80,9 +80,9 @@ def _sweep(
     }
 
 
-def _ends(problem: Any, params: Any) -> dict[str, Any] | None:
+def _ends(failure: Any, params: Any) -> dict[str, Any] | None:
     """Client, name URL and web server address from the scenario probe path."""
-    path = get_probe_path(problem.scenario_name or "", net_env=problem.net_env)
+    path = get_probe_path(failure.scenario_name or "", net_env=failure.net_env)
     if path is None or not path.http_name_url or not path.dst_ip:
         return None
     website = getattr(params, "target_website", None)
@@ -93,12 +93,12 @@ def _ends(problem: Any, params: Any) -> dict[str, Any] | None:
     return {"client": path.src_host, "url": path.http_name_url, "ip": path.dst_ip}
 
 
-def _measure(problem: Any, params: Any, ip: str | None = None) -> dict[str, Any]:
-    ends = _ends(problem, params)
+def _measure(failure: Any, params: Any, ip: str | None = None) -> dict[str, Any]:
+    ends = _ends(failure, params)
     if ends is None:
         return {"error": "no_name_probe_path"}
     ip = ip or ends.get("ip")
-    runtime = problem.runtime
+    runtime = failure.runtime
     return {
         "client": ends["client"],
         "by_name": _sweep(runtime, ends["client"], ends["url"]),
@@ -114,19 +114,19 @@ def _answers(runtime: Any, host: str, url: str) -> list[str]:
     )
 
 
-def dns_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def dns_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Healthy reading: the page loads by name and with the name pinned."""
     ip = None
-    ends = _ends(problem, params)
+    ends = _ends(failure, params)
     answers: list[str] | None = None
     if ends is not None and "ip" not in ends:
-        answers = _answers(problem.runtime, ends["client"], ends["url"])
+        answers = _answers(failure.runtime, ends["client"], ends["url"])
         ip = answers[0] if len(answers) == 1 else None
-    sample = _measure(problem, params, ip)
+    sample = _measure(failure, params, ip)
     if "error" in sample:
         return False, sample
     sample["answers"] = answers
-    problem._audit_dns_baseline = sample
+    failure._audit_dns_baseline = sample
     healthy = bool(
         sample["by_name"]["ok"] == _SAMPLES
         and sample["by_address"]
@@ -135,10 +135,10 @@ def dns_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     return healthy, sample
 
 
-def _observe(problem: Any, params: Any) -> tuple[dict | None, dict[str, Any]]:
-    base = getattr(problem, "_audit_dns_baseline", None)
+def _observe(failure: Any, params: Any) -> tuple[dict | None, dict[str, Any]]:
+    base = getattr(failure, "_audit_dns_baseline", None)
     ip = (base or {}).get("by_address", {}) or {}
-    sample = _measure(problem, params, ip.get("pinned_ip"))
+    sample = _measure(failure, params, ip.get("pinned_ip"))
     if "error" in sample:
         return None, sample
     if not sample["by_name"]["parsed"] or not (sample["by_address"] or {}).get(
@@ -149,22 +149,20 @@ def _observe(problem: Any, params: Any) -> tuple[dict | None, dict[str, Any]]:
     return base, {**sample, "control_ok": control_ok}
 
 
-def dns_name_unresolvable(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def dns_name_unresolvable(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Every fetch by name fails to resolve; the pinned fetch still loads."""
-    _, details = _observe(problem, params)
+    _, details = _observe(failure, params)
     if "error" in details:
         return False, details
     verified = bool(
         details["by_name"]["resolve_failed"] == _SAMPLES and details["control_ok"]
     )
-    return verified, build_verify_result(
-        fault_type=problem.root_cause_name, verified=verified, details=details
-    )
+    return verified, build_verify_result(failure, verified, details)
 
 
-def dns_lookup_slow(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def dns_lookup_slow(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Name lookups take far longer than before; the pinned fetch stays fast."""
-    base, details = _observe(problem, params)
+    base, details = _observe(failure, params)
     if "error" in details:
         return False, details
     before = ((base or {}).get("by_name") or {}).get("median_lookup_ms")
@@ -188,9 +186,9 @@ def dns_lookup_slow(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     )
     verified = slow and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **details,
             "baseline_median_lookup_ms": before,
             "baseline_pinned_total_ms": pinned_before,
@@ -200,20 +198,20 @@ def dns_lookup_slow(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     )
 
 
-def dns_wrong_record(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def dns_wrong_record(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The client resolves the name to another address and the page fails."""
-    base, details = _observe(problem, params)
+    base, details = _observe(failure, params)
     if "error" in details:
         return False, details
-    ends = _ends(problem, params) or {}
-    answers = _answers(problem.runtime, details["client"], ends.get("url", ""))
+    ends = _ends(failure, params) or {}
+    answers = _answers(failure.runtime, details["client"], ends.get("url", ""))
     before = (base or {}).get("answers")
     changed = bool(before and answers and answers != before)
     verified = bool(changed and details["by_name"]["ok"] == 0 and details["control_ok"])
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **details,
             "baseline_answers": before,
             "answers": answers,

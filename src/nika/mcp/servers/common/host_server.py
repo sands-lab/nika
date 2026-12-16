@@ -1,21 +1,18 @@
 from mcp.server.fastmcp import FastMCP
 
 from nika.mcp.session_context import get_lab_api, get_lab_runtime
-from nika.utils.errors import safe_tool
 
 mcp = FastMCP(
     name="kathara_base_mcp_server", host="127.0.0.1", port=8000, log_level="INFO"
 )
 
 
-@safe_tool
 @mcp.tool()
 def curl_web_test(host_name: str, url: str, times: int = 5) -> str:
     """Curl a URL repeatedly and return timing statistics (lookup, connect, TTFB, total)."""
     return get_lab_api().curl_web_test(host_name=host_name, url=url, times=times)
 
 
-@safe_tool
 @mcp.tool()
 def iperf_test(
     client_host_name: str,
@@ -34,7 +31,6 @@ def iperf_test(
     )
 
 
-@safe_tool
 @mcp.tool()
 def active_tcp_probe(
     source: str,
@@ -70,7 +66,6 @@ def active_tcp_probe(
     )
 
 
-@safe_tool
 @mcp.tool()
 def exec_shell(host_name: str, command: str, timeout: float = 10) -> str:
     """Execute a shell command on a lab node, with an optional timeout in seconds."""

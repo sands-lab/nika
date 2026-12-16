@@ -39,16 +39,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         write_report,
     )
 
-    if not trial_dirs(args.path):
+    data = read_package(args.path)
+    if not data.trials:
         sys.exit(f"No trial directories under {args.path}")
     kb = load_kb(args.kb)
     past = []
     if args.history:
-        release = read_package(args.path).package.get("release") or ""
+        release = data.package.get("release") or ""
         past = history_from_scores(
             args.history, release=str(release), exclude=args.path.name
         )
-    report = audit_trajectories(args.path, kb=kb, history=past, repo=args.repo)
+    report = audit_trajectories(data, kb=kb, history=past, repo=args.repo)
     if args.out:
         write_report(report, args.out)
     text = render_markdown(report)
@@ -59,7 +60,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_review(args: argparse.Namespace) -> int:
-    from nika.workflows.leaderboard.review import review_trajectories
+    from nika.audit.review_run import review_trajectories
 
     summary = review_trajectories(
         args.path,
@@ -153,7 +154,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add(name: str, func, help_text: str) -> argparse.ArgumentParser:

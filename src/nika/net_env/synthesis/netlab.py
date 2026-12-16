@@ -7,14 +7,30 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import yaml
 
+from nika.net_env.isp.bgp.policy import BgpPolicyTerm
 from nika.net_env.synthesis.configuration import RouterConfigs
 
 NETLAB_VERSION = "26.10"
+
+
+def export_rules(
+    prefixes: dict, terms: Iterable[BgpPolicyTerm], stem: str, *, start: int = 0
+) -> list[dict]:
+    """Bind each ordered export term to its own named IPv4 prefix set."""
+    rules = []
+    for index, term in enumerate(terms, start):
+        name = f"{stem}{index}"
+        prefixes[name] = [{"ipv4": term.prefix}]
+        rules.append(
+            {"action": "permit" if term.permit else "deny", "match": {"prefix": name}}
+        )
+    return rules
 
 
 class _SrlLoader(yaml.SafeLoader):

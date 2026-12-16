@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import re
 import sys
 
 import pytest
 
-from collections.abc import Callable
-from typing import TypeVar
-from unittest.mock import patch
-
-T = TypeVar("T")
+# Device-visible paths and markers in Python literals and staged files.
+NODE_TOOL_MARKER = re.compile(
+    r"(?:/tmp|/var/tmp|/var/run|/var/lib|/run|/etc|/opt|/root|/home|/usr)/\S*nika[\w.-]*"
+    r"|(?<![\w.])/nika[-_/\w]*|\[nika-|NIKA_STAGE",
+    re.IGNORECASE,
+)
 
 
 def ready_node_count(output: str) -> int:
@@ -18,14 +20,6 @@ def ready_node_count(output: str) -> int:
         if len(fields) >= 2 and fields[1] == "Ready":
             ready += 1
     return ready
-
-
-def instantiate_with_mocked_kathara(
-    patch_target: str,
-    factory: Callable[[], T],
-) -> T:
-    with patch(patch_target, return_value=object()):
-        return factory()
 
 
 def assert_verify_success(result: dict) -> None:
@@ -43,7 +37,8 @@ def assert_verify_success(result: dict) -> None:
 
 @pytest.fixture
 def stub_verify_collection(monkeypatch):
-    from nika.net_env.verify_collection import (
+    import nika.probes.collection as probe_collection
+    from nika.probes.collection import (
         CommandResult,
         VerifyCollection,
         collect_verify_commands,
@@ -72,10 +67,26 @@ def stub_verify_collection(monkeypatch):
             )
         return VerifyCollection(results, nodes, 0)
 
+    monkeypatch.setattr(probe_collection, "collect_verify_commands", collect)
     for name, module in list(sys.modules.items()):
         if (
-            name.startswith("nika.net_env.")
+            name.startswith(("nika.net_env.", "nika.probes."))
             and getattr(module, "collect_verify_commands", None)
             is collect_verify_commands
         ):
             monkeypatch.setattr(module, "collect_verify_commands", collect)
+
+
+def target_topology(links):
+    """Index fake ``(link, endpoints)`` rows the way an offline environment records them."""
+    from nika.failures.rca.inventory import _TargetTopology
+
+    by_endpoint: dict[str, list[tuple[str, ...]]] = {}
+    for _, members in links:
+        for endpoint in set(members):
+            by_endpoint.setdefault(endpoint, []).append(members)
+    return _TargetTopology(
+        pairs=(),
+        links=tuple(links),
+        by_endpoint={key: tuple(value) for key, value in by_endpoint.items()},
+    )

@@ -311,10 +311,11 @@ def test_runtime_ecmp_counts_selected_installed_active_next_hops(
     active, shadowed, expected_status
 ):
     import json
+
     from nika.net_env.contract import RouteNextHopsExpectation
-    from nika.net_env.isp.kathara.verify import verify_isp_contract
+    from nika.net_env.isp.kathara.intents import verify_isp_contract
     from nika.net_env.isp.verify_support import intent_command
-    from nika.net_env.verify_collection import VerifyCollection, CommandResult
+    from nika.probes.collection import CommandResult, VerifyCollection
 
     intent = ValidationIntent(
         id="route.ecmp",

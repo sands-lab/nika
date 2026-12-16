@@ -6,14 +6,14 @@ from typing import Any
 
 from nika.net_env.p4_dc_gateway.topology_model import (
     CLIENT_ACCESS_MTU,
-    INT_MIRROR_PORT,
     CONN_TABLE_CAPACITY,
     CONNECTION_LEARNING_DELAY_MS,
+    INT_MIRROR_PORT,
     P4RUNTIME_PORT,
     PIPELINE_NAME,
-    VIRTUAL_ROUTER_MAC,
     VIP_IP,
     VIP_PORT,
+    VIRTUAL_ROUTER_MAC,
     GatewayFabricModel,
     service_gateway,
     service_prefix,
@@ -61,7 +61,17 @@ def build_gateway_intent(model: GatewayFabricModel) -> dict[str, Any]:
         routes: list[dict[str, Any]] = []
         next_member = 1
 
-        def group(prefix: str, peers: list[str], kind: str, group_id: int) -> None:
+        def group(
+            prefix: str,
+            peers: list[str],
+            kind: str,
+            group_id: int,
+            *,
+            switch: str = switch,
+            members: list[dict[str, Any]] = members,
+            groups: list[dict[str, Any]] = groups,
+            routes: list[dict[str, Any]] = routes,
+        ) -> None:
             nonlocal next_member
             ids: list[int] = []
             for peer in peers:

@@ -13,7 +13,7 @@ from nika.topology.errors import (
     SndlibValidationError,
 )
 from nika.topology.models import CapacityModule, NetworkTopology, TopoLink, TopoNode
-from nika.topology.normalize import normalize_topology
+from nika.topology.normalize import normalize_topology, parse_number
 from nika.topology.validate import validate_topology
 
 GRAPHML_NS = "http://graphml.graphdrawing.org/xmlns"
@@ -46,17 +46,6 @@ def _data(element: ET.Element, keys: dict[str, str]) -> dict[str, str]:
         if name is not None:
             values[name] = (data_el.text or "").strip()
     return values
-
-
-def _float_or_none(raw: str | None, *, field: str, topology: str) -> float | None:
-    if raw is None or raw == "":
-        return None
-    try:
-        return float(raw)
-    except ValueError as exc:
-        raise SndlibParseError(
-            f"invalid float for {field!r}: {raw!r}", topology=topology
-        ) from exc
 
 
 def _largest_component(node_ids: list[str], edges: list[tuple[str, str]]) -> set[str]:
@@ -141,10 +130,10 @@ def parse_zoo_graphml(
         values = _data(node_el, keys)
         labels[graphml_id] = values.get("label") or None
         coords[graphml_id] = (
-            _float_or_none(
+            parse_number(
                 values.get("Longitude"), field="Longitude", topology=topology_name
             ),
-            _float_or_none(
+            parse_number(
                 values.get("Latitude"), field="Latitude", topology=topology_name
             ),
         )
@@ -160,7 +149,7 @@ def parse_zoo_graphml(
             )
         if source_id == target_id:
             continue
-        speed = _float_or_none(
+        speed = parse_number(
             _data(edge_el, keys).get("LinkSpeedRaw"),
             field="LinkSpeedRaw",
             topology=topology_name,

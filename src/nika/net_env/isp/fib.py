@@ -242,7 +242,14 @@ def verify_fib(
             memo: dict[str, tuple[bool, bool, int | None, int | None, dict]] = {}
             visiting = set()
 
-            def walk(node):
+            def walk(
+                node,
+                *,
+                target=target,
+                distances=distances,
+                memo=memo,
+                visiting=visiting,
+            ):
                 if node in memo:
                     return memo[node]
                 evidence = {"failed_at": node}

@@ -3,20 +3,24 @@ from types import SimpleNamespace
 import pytest
 
 from nika.runtime.spec import LabSpec, LinkSpec, NodeIdentity, NodeRole
-from nika.validation.symptom.flap_probes import _direct_peer_probe
+from nika.validation.symptom.path_probes import direct_peer_probe
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize(
-    ("capabilities", "next_hop", "expected"),
+    ("capabilities", "address", "next_hop", "expected"),
     [
-        (("linux",), "", ("eth1", "192.0.2.1")),
-        (("linux",), "via 192.0.2.254 ", None),
-        (("linux", "srl"), "", None),
+        (("linux",), "192.0.2.0/31", "", ("eth1", "192.0.2.1")),
+        (("linux",), "192.0.2.0/31", "via 192.0.2.254 ", None),
+        # A bridge port: the kernel still names it as the output device.
+        (("linux",), "", "", None),
+        (("linux", "srl"), "192.0.2.0/31", "", None),
     ],
 )
-def test_flap_peer_requires_a_kernel_probe_path(capabilities, next_hop, expected):
+def test_flap_peer_requires_a_kernel_probe_path(
+    capabilities, address, next_hop, expected
+):
     spec = LabSpec(
         name="test",
         links=[
@@ -34,24 +38,24 @@ def test_flap_peer_requires_a_kernel_probe_path(capabilities, next_hop, expected
     def exec_in_lab(node, command, *, timeout):
         if node == "peer" and "dev eth4 " in command:
             return "192.0.2.1/31\n"
+        if node == "edge" and "addr show" in command:
+            return address
         if node == "edge":
             return f"192.0.2.1 {next_hop}dev eth1 src 192.0.2.0\n"
         return ""
 
-    problem = SimpleNamespace(net_env=env, runtime=SimpleNamespace(exec=exec_in_lab))
-    assert _direct_peer_probe(problem, params) == expected
+    failure = SimpleNamespace(net_env=env, runtime=SimpleNamespace(exec=exec_in_lab))
+    assert direct_peer_probe(failure, params) == expected
 
 
 def test_ovs_flap_requires_bursts_on_one_flow_from_affected_rack():
-    from nika.problems.registry import get_problem_instance
+    from nika.failures.registry import create_failure
     from nika.validation.symptom.flap_probes import (
-        flap_baseline,
         evaluate_link_flap_symptom,
+        flap_baseline,
     )
 
-    problem = get_problem_instance(
-        ["link_flap"], "sdn_l3_clos", topo_size="s", offline=True
-    )
+    problem = create_failure(["link_flap"], "sdn_l3_clos", topo_size="s", offline=True)
     params = problem.resolve_params(
         dict(
             host_name="leaf_2",

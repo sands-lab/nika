@@ -90,16 +90,27 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
+      - name: Prepare dependency lock
+        if: steps.classify.outputs.needs_resolve == 'true'
+        run: |
+          if [[ -f uv.lock ]]; then
+            uv lock --check
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            # Match the engine's resolution cutoff for revisions without a lock.
+            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
+          else
+            uv lock
+          fi
       - name: Install NIKA to resolve failure cases
         if: steps.classify.outputs.needs_resolve == 'true'
-        run: uv sync --group labs --group dev
+        run: uv sync --frozen --group labs --group dev
       - name: Plan jobs
         id: plan
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           python=python3
-          [ "${{ steps.classify.outputs.needs_resolve }}" = true ] && python="uv run python"
+          [ "${{ steps.classify.outputs.needs_resolve }}" = true ] && python="uv run --frozen python"
           $python -m tests.ci.plan resolve --state "$RUNNER_TEMP/plan.json" ${BASE:+--base "$BASE"}
 
   unit-contract:
@@ -117,17 +128,93 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
-      - name: Install (dev + labs import deps)
-        run: uv sync --group labs --extra sade --extra sdk --group dev
+      - name: Prepare dependency lock
+        run: |
+          if [[ -f uv.lock ]]; then
+            uv lock --check
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            # Match the engine's resolution cutoff for revisions without a lock.
+            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
+          else
+            uv lock
+          fi
+      - name: Install offline test dependencies
+        run: uv sync --frozen --group labs --group dev --group p4 --group typecheck --extra netlab --extra sade --extra sdk --extra batfish
+      - name: Check agent-only Remote imports without Docker
+        run: |
+          .venv/bin/python - <<'PY'
+          import sys
+          sys.modules["docker"] = None
+          import nika.cli.commands.benchmark
+          import nika.cli.commands.session
+          import nika.execution.session_close
+          PY
+      - name: Check formatting and lint with Ruff
+        run: |
+          .venv/bin/ruff format --check src tests scripts sdk
+          .venv/bin/ruff check src tests scripts sdk
+      - name: Check NIKA, agent and SDK types
+        env:
+          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+        run: |
+          .venv/bin/python scripts/generate_p4_stubs.py
+          .venv/bin/pyright --pythonpath .venv/bin/python
+      - name: Verify the standalone Python SDK
+        run: |
+          uv build sdk/python --out-dir "$RUNNER_TEMP/sdk-dist"
+          uv venv "$RUNNER_TEMP/agent-sdk"
+          python="$RUNNER_TEMP/agent-sdk/bin/python"
+          uv pip install --no-index --python "$python" "$RUNNER_TEMP"/sdk-dist/*.whl
+          cp -R sdk/python/example "$RUNNER_TEMP/harness-check"
+          cd "$RUNNER_TEMP/harness-check"
+          "$python" -m agent.runtime diagnosis
+          "$python" - <<'PY'
+          import json
+          from pathlib import Path
+          task = json.loads(Path("task.json").read_text())
+          report = json.loads(Path("report.json").read_text())
+          assert report["report"] == task["task_description"]
+          events = [json.loads(line)["event"] for line in Path("messages.jsonl").read_text().splitlines()]
+          assert events == ["agent_start", "agent_done"]
+          PY
       - name: Run unit and contract tests
         env:
           COLUMNS: "120"
           NO_COLOR: "1"
           TERM: dumb
-        run: >
-          uv run pytest
-          -m "(unit or contract) and not live"
-          -q --tb=line
+          # GitHub Actions forces rich terminal output even when captured.
+          _TYPER_FORCE_DISABLE_TERMINAL: "1"
+          # P4Runtime 1.6 ships Python bindings generated with an older protoc.
+          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+        run: |
+          .venv/bin/python -c 'import netsim, p4.v1.p4runtime_pb2'
+          groups=()
+          pids=()
+          run_group() {
+            local group=$1
+            shift
+            groups+=("$group")
+            NIKA_STATE_DIR="$RUNNER_TEMP/$group" .venv/bin/python -m pytest \
+              -m "(unit or contract) and not live" -q -rs --tb=line \
+              -o cache_dir="$RUNNER_TEMP/$group/pytest-cache" "$@" > "$RUNNER_TEMP/$group.log" 2>&1 &
+            pids+=("$!")
+          }
+          # Run offline regeneration independently of the deployment inventory.
+          rendered=tests/nika/net_env/test_rendered_configs.py
+          run_group rendered "$rendered"
+          run_group environments tests/nika/net_env --ignore="$rendered"
+          run_group core tests/nika --ignore=tests/nika/net_env
+          run_group other --ignore=tests/nika
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          for group in "${groups[@]}"; do
+            echo "::group::$group"
+            cat "$RUNNER_TEMP/$group.log"
+            echo "::endgroup::"
+          done
+          exit "$status"
 
   install-benchmark-e2e:
     name: install to benchmark e2e (${{ matrix.os }})
@@ -150,6 +237,13 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y "linux-modules-extra-$(uname -r)"
           fi
+      - name: Set dependency policy for installer and setup action
+        run: |
+          if [[ -f uv.lock ]]; then
+            echo "UV_LOCKED=true" >> "$GITHUB_ENV"
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            echo "UV_EXCLUDE_NEWER=$(git show -s --format=%cI HEAD)" >> "$GITHUB_ENV"
+          fi
       - name: Run one-shot installer
         run: ./scripts/install.sh
       - name: Verify installed user environment
@@ -170,7 +264,7 @@ jobs:
       - name: Run installed benchmark E2E
         run: |
           source .venv/bin/activate
-          pytest tests/ci/test_benchmark_startup.py -q
+          pytest --require-docker tests/ci/test_benchmark_startup.py -q
 
   images:
     name: image ${{ matrix.image }} (${{ matrix.os }})
@@ -185,13 +279,20 @@ jobs:
         image: ${{ fromJSON(needs.changes.outputs.images) }}
     steps:
       - uses: actions/checkout@v5
+      - name: Set dependency policy for installer and setup action
+        run: |
+          if [[ -f uv.lock ]]; then
+            echo "UV_LOCKED=true" >> "$GITHUB_ENV"
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            echo "UV_EXCLUDE_NEWER=$(git show -s --format=%cI HEAD)" >> "$GITHUB_ENV"
+          fi
       - uses: ./.github/actions/nika-setup
         with:
           uv-version: ${{ env.UV_VERSION }}
       - name: Build and probe image
         env:
           NIKA_CI_IMAGE: ${{ matrix.image }}
-        run: uv run pytest tests/ci/test_images.py -q
+        run: uv run pytest --require-docker tests/ci/test_images.py -q
 
   scenario-startup:
     name: startup ${{ matrix.scenario }} (${{ matrix.os }})
@@ -206,13 +307,20 @@ jobs:
         scenario: ${{ fromJSON(needs.changes.outputs.startup) }}
     steps:
       - uses: actions/checkout@v5
+      - name: Set dependency policy for installer and setup action
+        run: |
+          if [[ -f uv.lock ]]; then
+            echo "UV_LOCKED=true" >> "$GITHUB_ENV"
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            echo "UV_EXCLUDE_NEWER=$(git show -s --format=%cI HEAD)" >> "$GITHUB_ENV"
+          fi
       - uses: ./.github/actions/nika-setup
         with:
           uv-version: ${{ env.UV_VERSION }}
       - name: Light scenario startup
         env:
           NIKA_CI_SCENARIO: ${{ matrix.scenario }}
-        run: uv run pytest tests/ci/test_scenario_startup.py -q
+        run: uv run pytest --require-docker tests/ci/test_scenario_startup.py -q
 
   failure:
     name: failure ${{ matrix.id }}
@@ -232,6 +340,13 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift "$RUNNER_TOOL_CACHE/CodeQL"
           df -h "$(docker info --format '{{.DockerRootDir}}')"
+      - name: Set dependency policy for installer and setup action
+        run: |
+          if [[ -f uv.lock ]]; then
+            echo "UV_LOCKED=true" >> "$GITHUB_ENV"
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            echo "UV_EXCLUDE_NEWER=$(git show -s --format=%cI HEAD)" >> "$GITHUB_ENV"
+          fi
       - uses: ./.github/actions/nika-setup
         with:
           containerlab: ${{ matrix.needs_clab }}
@@ -239,7 +354,7 @@ jobs:
       - name: Inject, verify, check symptom, recover
         env:
           NIKA_CI_FAILURE_CASE: ${{ toJSON(matrix) }}
-        run: uv run pytest tests/ci/test_failure_case.py -q -s -ra
+        run: uv run pytest --require-docker tests/ci/test_failure_case.py -q -s -ra
 
   pipeline:
     name: pipeline kathara dc_clos (${{ matrix.os }})
@@ -253,11 +368,18 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.os) }}
     steps:
       - uses: actions/checkout@v5
+      - name: Set dependency policy for installer and setup action
+        run: |
+          if [[ -f uv.lock ]]; then
+            echo "UV_LOCKED=true" >> "$GITHUB_ENV"
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            echo "UV_EXCLUDE_NEWER=$(git show -s --format=%cI HEAD)" >> "$GITHUB_ENV"
+          fi
       - uses: ./.github/actions/nika-setup
         with:
           uv-version: ${{ env.UV_VERSION }}
       - name: Mock-agent pipeline smoke
-        run: uv run pytest tests/ci/test_pipeline_smoke.py tests/nika/workflows/test_schedule_live.py -q
+        run: uv run pytest --require-docker tests/ci/test_pipeline_smoke.py tests/nika/workflows/test_schedule_live.py -q
 
   clab-pipeline:
     name: pipeline containerlab min3clos (${{ matrix.os }})
@@ -271,12 +393,19 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.os) }}
     steps:
       - uses: actions/checkout@v5
+      - name: Set dependency policy for installer and setup action
+        run: |
+          if [[ -f uv.lock ]]; then
+            echo "UV_LOCKED=true" >> "$GITHUB_ENV"
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            echo "UV_EXCLUDE_NEWER=$(git show -s --format=%cI HEAD)" >> "$GITHUB_ENV"
+          fi
       - uses: ./.github/actions/nika-setup
         with:
           containerlab: "true"
           uv-version: ${{ env.UV_VERSION }}
       - name: Containerlab mock-agent pipeline
-        run: uv run pytest tests/nika/workflows/integration/test_pipeline_clab.py -q
+        run: uv run pytest --require-docker tests/nika/workflows/integration/test_pipeline_clab.py -q
 
   engine-build:
     name: build benchmark engine (${{ matrix.os }})
@@ -298,37 +427,56 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
+      - name: Prepare dependency lock
+        run: |
+          if [[ -f uv.lock ]]; then
+            uv lock --check
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            # Match the engine's resolution cutoff for revisions without a lock.
+            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
+          else
+            uv lock
+          fi
       - name: Install (labs)
-        run: uv sync --group labs --group dev
+        run: uv sync --frozen --group labs --group dev
       - name: Build engine once for this architecture
         run: |
           commit=$(git rev-parse --short=12 HEAD)
-          uv run nika engine build "$commit"
-          docker image save "nika/benchmark-engine:$commit" -o "$RUNNER_TEMP/engine.tar"
+          uv run --frozen nika engine build "$commit"
+          bundle="$RUNNER_TEMP/benchmark-engine"
+          uv run --frozen python -m tests.ci.engine "$bundle" "$commit"
+          docker build -t "nika/benchmark-engine:ci-$commit" -f - "$bundle" <<EOF
+          FROM nika/benchmark-engine:$commit
+          COPY ci-working /opt/nika/benchmark/releases/ci-working
+          EOF
+          docker image save "nika/benchmark-engine:ci-$commit" -o "$bundle/engine.tar"
       - uses: actions/upload-artifact@v4
         with:
           name: benchmark-engine-${{ matrix.os }}
-          path: ${{ runner.temp }}/engine.tar
+          path: ${{ runner.temp }}/benchmark-engine
           compression-level: 0
           retention-days: 1
 
   engine:
-    name: pinned engine ${{ matrix.runtime }} (${{ matrix.os }})
+    name: current engine ${{ matrix.runtime }} (${{ matrix.os }})
     needs: [changes, engine-build]
     if: needs.changes.outputs.has_engine == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.changes.outputs.engine_os) }}
-        runtime: ${{ fromJSON(needs.changes.outputs.engine) }}
-        exclude:
-          # ONOS is emulated on arm64; keep its engine contract on amd64.
-          - os: ubuntu-24.04-arm
-            runtime: sdn
+      matrix: ${{ fromJSON(needs.changes.outputs.engine) }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Set dependency policy for installer and setup action
+        run: |
+          if [[ -f uv.lock ]]; then
+            echo "UV_LOCKED=true" >> "$GITHUB_ENV"
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            echo "UV_EXCLUDE_NEWER=$(git show -s --format=%cI HEAD)" >> "$GITHUB_ENV"
+          fi
       - uses: ./.github/actions/nika-setup
         with:
           uv-version: ${{ env.UV_VERSION }}
@@ -339,19 +487,15 @@ jobs:
       - name: Load this architecture's engine
         run: |
           docker image load -i "$RUNNER_TEMP/benchmark-engine/engine.tar"
-          echo "NIKA_CI_ENGINE_IMAGE=nika/benchmark-engine:$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
-      - name: Select this runtime's task
-        run: |
-          case "${{ matrix.runtime }}" in
-            kathara) split=test task=dc_clos__link_detach__m__h240c6b1dc30f ;;
-            containerlab) split=dev task=min3clos__link_capacity_bott__he7ee68fb5990 ;;
-            p4) split=test task=p4_dc_gateway__p4_tcam_entry__hfd952409a6c1 ;;
-            sdn) split=test task=sdn_l3_clos__flow_rule_shado__he6582a3b1d4e ;;
-          esac
-          echo "NIKA_CI_ENGINE_SPLIT=$split" >> "$GITHUB_ENV"
+          task=$(jq -er '.${{ matrix.runtime }}' "$RUNNER_TEMP/benchmark-engine/tasks.json")
           echo "NIKA_CI_ENGINE_TASK_ID=$task" >> "$GITHUB_ENV"
-      - name: Oracle trial through the engine
-        run: uv run pytest tests/benchmark/test_engine_container_e2e.py -q -ra
+      - name: Oracle trial through the current engine
+        env:
+          NIKA_CI_ENGINE_RELEASE: ${{ runner.temp }}/benchmark-engine/ci-working
+          NIKA_CI_ENGINE_SPLIT: dev
+        run: >-
+          uv run pytest --require-docker tests/benchmark/test_engine_container_e2e.py -q -ra
+          ${{ !matrix.topology && '--deselect=tests/benchmark/test_engine_container_e2e.py::test_published_release_preserves_device_names' || '' }}
 
   published-engines:
     name: discover published engines
@@ -373,17 +517,26 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
+      - name: Prepare dependency lock
+        run: |
+          if [[ -f uv.lock ]]; then
+            uv lock --check
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            # Match the engine's resolution cutoff for revisions without a lock.
+            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
+          else
+            uv lock
+          fi
       - name: Install (labs)
-        run: uv sync --group labs --group dev
+        run: uv sync --frozen --group labs --group dev
       - name: List the releases that pin an engine
         id: releases
         run: |
-          uv run python - <<'PYTHON'
+          uv run --frozen python - <<'PYTHON'
           import json
           import os
           import subprocess
-          from nika.workflows.benchmark.release import (
-              is_deprecated_release,
+          from nika.release import (
               list_releases,
               load_release,
           )
@@ -391,9 +544,6 @@ jobs:
           # The pinned engine owns a release's tasks; the job lists them from it.
           entries = []
           for version in list_releases():
-              # NIKA refuses to run a deprecated release.
-              if is_deprecated_release(version):
-                  continue
               release = load_release(version, split="test", read_tasks=False)
               engine = release.manifest.get("engine")
               if not engine:
@@ -432,15 +582,24 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
+      - name: Prepare dependency lock
+        run: |
+          if [[ -f uv.lock ]]; then
+            uv lock --check
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            # Match the engine's resolution cutoff for revisions without a lock.
+            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
+          else
+            uv lock
+          fi
       - name: Install (labs)
-        run: uv sync --group labs --group dev
+        run: uv sync --frozen --group labs --group dev
       - name: Current frontend on the release's actual pinned engine
         env:
           NIKA_CI_ENGINE_RELEASE: ${{ matrix.release }}
-          NIKA_CI_ENGINE_PINNED: "1"
           NIKA_CI_ENGINE_SPLIT: test
           NIKA_CI_ENGINE_TASK_ID: light
-        run: uv run pytest tests/benchmark/test_engine_container_e2e.py -q -ra
+        run: uv run --frozen pytest --require-docker tests/benchmark/test_engine_container_e2e.py -q -ra
 
   ci-ok:
     name: ci-ok

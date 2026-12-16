@@ -8,7 +8,7 @@ import tarfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from nika.net_env.p4_dc_fabric.fabric_manager.intent import (
     build_forwarding_intent,
@@ -30,11 +30,11 @@ P4INFO_PATH = f"{FABRIC_DIR}/fabric.p4info.txt"
 JSON_PATH = f"{FABRIC_DIR}/fabric.json"
 
 
-def _exec(runtime: LabRuntime, host: str, cmd: str, timeout: float = 60.0) -> str:
+def switch_exec(runtime: LabRuntime, host: str, cmd: str, timeout: float = 60.0) -> str:
     return runtime.exec(host, cmd, timeout=timeout)
 
 
-def _copy_out(runtime: LabRuntime, host: str, src_path: str) -> bytes:
+def copy_from_switch(runtime: LabRuntime, host: str, src_path: str) -> bytes:
     container = runtime.get_container(host)
     stream, _stat = container.get_archive(src_path)
     buf = io.BytesIO()
@@ -51,7 +51,9 @@ def _copy_out(runtime: LabRuntime, host: str, src_path: str) -> bytes:
         return handle.read()
 
 
-def _copy_in(runtime: LabRuntime, host: str, dest_path: str, content: bytes) -> None:
+def copy_into_switch(
+    runtime: LabRuntime, host: str, dest_path: str, content: bytes
+) -> None:
     container = runtime.get_container(host)
     parent = str(Path(dest_path).parent)
     name = Path(dest_path).name
@@ -106,9 +108,11 @@ def run_manager(
         if attempt:
             time.sleep(MANAGER_RETRY_DELAY_SEC)
         request = f"{FABRIC_DIR}/.req-{uuid.uuid4().hex[:12]}"
-        _copy_in(runtime, "fabric_mgr", request, ("\n".join(argv) + "\n").encode())
+        copy_into_switch(
+            runtime, "fabric_mgr", request, ("\n".join(argv) + "\n").encode()
+        )
         cmd = f"exec 3<{request}; rm -f {request}; python3 {MANAGER} @/dev/fd/3"
-        raw = _exec(runtime, "fabric_mgr", cmd, timeout=timeout)
+        raw = switch_exec(runtime, "fabric_mgr", cmd, timeout=timeout)
         payload = parse_json_output(raw)
         if payload is not None:
             return payload
@@ -116,7 +120,7 @@ def run_manager(
 
 
 def load_intent(runtime: LabRuntime) -> dict[str, Any]:
-    return json.loads(_copy_out(runtime, "fabric_mgr", INTENT_PATH).decode())
+    return json.loads(copy_from_switch(runtime, "fabric_mgr", INTENT_PATH).decode())
 
 
 _COMPILE_OK = "__P4C_COMPILE_OK"
@@ -145,7 +149,7 @@ def compile_pipeline_on_switch(
     json_name: str,
 ) -> None:
     compile_cmd = compile_pipeline_cmd(program, p4info_name, json_name)
-    output = _exec(runtime, switch, compile_cmd, timeout=180)
+    output = switch_exec(runtime, switch, compile_cmd, timeout=180)
     if _COMPILE_OK not in output:
         raise RuntimeError(f"p4c failed on {switch} for {program}: {output[-800:]}")
 
@@ -159,15 +163,15 @@ def compile_pipeline(
     and removed afterwards; the controller keeps the compiled artifacts.
     """
     program = f"/tmp/{stem}.p4"
-    _copy_in(runtime, switch, program, source.read_bytes())
+    copy_into_switch(runtime, switch, program, source.read_bytes())
     try:
         compile_pipeline_on_switch(
             runtime, switch, program, f"{stem}.p4info.txt", f"{stem}.json"
         )
-        p4info = _copy_out(runtime, switch, f"/tmp/{stem}.p4info.txt")
-        device_json = _copy_out(runtime, switch, f"/tmp/{stem}.json")
+        p4info = copy_from_switch(runtime, switch, f"/tmp/{stem}.p4info.txt")
+        device_json = copy_from_switch(runtime, switch, f"/tmp/{stem}.json")
     finally:
-        _exec(
+        switch_exec(
             runtime,
             switch,
             f"rm -f {program} /tmp/{stem}.p4i /tmp/{stem}.json /tmp/{stem}.p4info.txt",
@@ -176,8 +180,12 @@ def compile_pipeline(
     return p4info, device_json
 
 
-def _wait_for_grpc(
-    runtime: LabRuntime, model: ClosFabricModel, timeout_sec: float
+class _Fabric(Protocol):
+    def fabric_switches(self) -> list[str]: ...
+
+
+def wait_for_switch_grpc(
+    runtime: LabRuntime, model: _Fabric, timeout_sec: float
 ) -> None:
     deadline = time.time() + timeout_sec
     pending = list(model.fabric_switches())
@@ -186,7 +194,7 @@ def _wait_for_grpc(
             lambda name: (
                 name,
                 bool(
-                    _exec(
+                    switch_exec(
                         runtime, name, "pgrep -x simple_switch_grpc", timeout=10
                     ).strip()
                 ),
@@ -207,17 +215,17 @@ def reconcile_fabric(
     wait_grpc_sec: float = 180.0,
 ) -> dict[str, Any]:
     """Compile once, push pipeline + forwarding intent, confirm Read matches."""
-    _wait_for_grpc(runtime, model, wait_grpc_sec)
-    _exec(runtime, "fabric_mgr", f"mkdir -p {FABRIC_DIR}", timeout=10)
+    wait_for_switch_grpc(runtime, model, wait_grpc_sec)
+    switch_exec(runtime, "fabric_mgr", f"mkdir -p {FABRIC_DIR}", timeout=10)
 
     p4info, device_json = compile_pipeline(
         runtime, model.leaves[0], PIPELINE_SOURCE, "fabric"
     )
-    _copy_in(runtime, "fabric_mgr", P4INFO_PATH, p4info)
-    _copy_in(runtime, "fabric_mgr", JSON_PATH, device_json)
+    copy_into_switch(runtime, "fabric_mgr", P4INFO_PATH, p4info)
+    copy_into_switch(runtime, "fabric_mgr", JSON_PATH, device_json)
 
     intent = build_forwarding_intent(model)
-    _copy_in(
+    copy_into_switch(
         runtime,
         "fabric_mgr",
         INTENT_PATH,

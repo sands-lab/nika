@@ -1,5 +1,11 @@
 """Sandboxed execution for troubleshooting agents."""
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from nika.agents.sandbox.config import SandboxConfig, resolve_sandbox_config
+    from nika.agents.sandbox.manager import SandboxManager
+
 __all__ = [
     "SandboxConfig",
     "SandboxManager",

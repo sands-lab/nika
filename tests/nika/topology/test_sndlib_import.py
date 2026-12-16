@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from nika.net_env.isp.capacity import isp_containerlab_node_count
 from nika.topology import (
     SndlibParseError,
     SndlibUnsupportedError,
@@ -57,7 +58,7 @@ def test_each_topology_converts(name: str) -> None:
 
     assert topo.name == name
     assert topo.source_format == "sndlib-xml"
-    assert len(topo.nodes) == nodes_n
+    assert isp_containerlab_node_count(f"isp_{name}") == len(topo.nodes) == nodes_n
     assert len(topo.links) == links_n
     assert len(topo.demands) == demands_n
 
@@ -89,22 +90,17 @@ def test_each_topology_converts(name: str) -> None:
             assert all(link_id in link_set for link_id in path.link_ids)
 
 
-def test_load_is_stable() -> None:
-    first = load_topology("polska")
-    second = load_topology("polska")
-    assert first == second
-    assert [n.id for n in first.nodes] == [n.id for n in second.nodes]
-    assert [link.id for link in first.links] == [link.id for link in second.links]
-
-
-def test_load_from_path() -> None:
+def test_catalog_reads_are_isolated_and_match_the_file() -> None:
     path = (
         Path(__file__).resolve().parents[3]
         / "src/nika/net_env/isp/topologies/atlanta.xml"
     )
-    topo = load_topology(path)
-    assert topo.name == "atlanta"
-    assert len(topo.nodes) == 15
+    original = load_topology(path)
+    cached = load_topology("atlanta")
+    assert cached == original
+    assert isinstance(cached.meta, dict)
+    cached.meta["source"] = "edited"
+    assert load_topology("atlanta") == original
 
 
 def test_reject_native_ascii() -> None:
@@ -121,87 +117,35 @@ def test_reject_wrong_root() -> None:
         parse_sndlib_xml(xml, name="bad-root")
 
 
-def test_reject_duplicate_node_ids() -> None:
-    xml = """<?xml version="1.0"?>
-<network xmlns="http://sndlib.zib.de/network" version="1.0">
-  <networkStructure>
-    <nodes>
-      <node id="A"/>
-      <node id="A"/>
-    </nodes>
-    <links>
-      <link id="L1"><source>A</source><target>A</target></link>
-    </links>
-  </networkStructure>
-  <demands/>
-</network>
-"""
-    with pytest.raises(SndlibValidationError, match="duplicate node"):
-        parse_sndlib_xml(xml, name="dup-nodes")
-
-
-def test_reject_dangling_link_endpoint() -> None:
-    xml = """<?xml version="1.0"?>
-<network xmlns="http://sndlib.zib.de/network" version="1.0">
-  <networkStructure>
-    <nodes>
-      <node id="A"/>
-    </nodes>
-    <links>
-      <link id="L1"><source>A</source><target>B</target></link>
-    </links>
-  </networkStructure>
-  <demands/>
-</network>
-"""
-    with pytest.raises(SndlibValidationError, match="unknown target node"):
-        parse_sndlib_xml(xml, name="dangling-link")
-
-
-def test_reject_empty_nodes() -> None:
-    xml = """<?xml version="1.0"?>
-<network xmlns="http://sndlib.zib.de/network" version="1.0">
-  <networkStructure>
-    <nodes/>
-    <links>
-      <link id="L1"><source>A</source><target>B</target></link>
-    </links>
-  </networkStructure>
-  <demands/>
-</network>
-"""
-    with pytest.raises(SndlibValidationError, match="no nodes"):
-        parse_sndlib_xml(xml, name="empty-nodes")
-
-
-def test_reject_unknown_admissible_link() -> None:
-    xml = """<?xml version="1.0"?>
-<network xmlns="http://sndlib.zib.de/network" version="1.0">
-  <networkStructure>
-    <nodes>
-      <node id="A"/>
-      <node id="B"/>
-    </nodes>
-    <links>
-      <link id="L1"><source>A</source><target>B</target></link>
-    </links>
-  </networkStructure>
-  <demands>
-    <demand id="D1">
-      <source>A</source>
-      <target>B</target>
-      <demandValue>1.0</demandValue>
-      <admissiblePaths>
-        <admissiblePath id="P1">
-          <linkId>missing</linkId>
-        </admissiblePath>
-      </admissiblePaths>
-    </demand>
-  </demands>
-</network>
-"""
-    with pytest.raises(SndlibValidationError, match="unknown linkId"):
-        parse_sndlib_xml(xml, name="bad-path")
+@pytest.mark.parametrize(
+    ("nodes", "link", "value", "reason"),
+    [
+        ("AA", "L1", "1", "duplicate node"),
+        ("A", "L1", "1", "unknown target node"),
+        ("", "L1", "1", "no nodes"),
+        ("AB", "missing", "1", "unknown linkId"),
+        ("AB", "L1", "NaN", "demandValue must be finite"),
+        ("AB", "L1", "1e400", "demandValue must be finite"),
+    ],
+)
+def test_reject_invalid_network(nodes, link, value, reason):
+    vertices = "".join(f'<node id="{node}"/>' for node in nodes)
+    xml = f"""
+    <network xmlns="http://sndlib.zib.de/network">
+      <networkStructure>
+        <nodes>{vertices}</nodes>
+        <links><link id="L1"><source>A</source><target>B</target></link></links>
+      </networkStructure>
+      <demands><demand id="D1">
+        <source>A</source><target>B</target><demandValue>{value}</demandValue>
+        <admissiblePaths><admissiblePath id="P1">
+          <linkId>{link}</linkId>
+        </admissiblePath></admissiblePaths>
+      </demand></demands>
+    </network>
+    """
+    with pytest.raises(SndlibValidationError, match=reason):
+        parse_sndlib_xml(xml, name="invalid")
 
 
 def test_reject_invalid_xml() -> None:

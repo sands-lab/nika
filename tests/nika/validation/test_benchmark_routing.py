@@ -1,45 +1,81 @@
 """Benchmark profile preservation and routing requirement regression checks."""
 
-from pathlib import Path
+import json
+from copy import deepcopy
 
 import pytest
 import yaml
 
-from tests.support.scenario_validation import assert_scenario_acceptance
-
+from nika.config import BENCHMARK_DIR
+from nika.failures.rca.inventory import load_offline_net_env
+from nika.net_env.isp.igp.plan import active_igp_links
+from nika.net_env.isp.kathara.intents import verify_isp_contract
+from nika.net_env.net_env_pool import get_net_env_instance
+from nika.net_env.synthesis.requirements import (
+    BgpAsSelectionRequirement,
+    resolve_routing_requirements,
+)
+from nika.probes.collection import CommandResult, VerifyCollection
 from nika.workflows.validation.benchmark_routing import (
     benchmark_isp_profiles,
     build_benchmark_isp_experiment,
 )
+from tests.nika.validation.routing_profiles import BENCHMARK_PROFILES, benchmark_design
+from tests.support.scenario_validation import assert_scenario_acceptance
 
-ROOT = Path(__file__).resolve().parents[3]
+
+def _validate_routing(spec, tmp_path, netcomplete_image, batfish_verifier):
+    from nika.workflows.validation.scenario import validate_scenario_design
+
+    summary = validate_scenario_design(
+        spec,
+        tmp_path,
+        runtime=True,
+        image=netcomplete_image,
+        batfish_verifier=batfish_verifier,
+    )
+    assert_scenario_acceptance(spec, summary, tmp_path, runtime=True)
+    return summary
+
+
+@pytest.fixture(scope="module")
+def working_profiles():
+    return benchmark_isp_profiles([BENCHMARK_DIR / "working/cases.yaml"])
 
 
 @pytest.mark.contract
 def test_max_prefix_impact_includes_exits_only_when_last_as_session_is_lost():
-    profile = benchmark_isp_profiles(
-        [
-            ROOT / "benchmark/working/cases.yaml",
-            ROOT / "benchmark/releases/0.2.0/dev.yaml",
-            ROOT / "benchmark/releases/0.2.0/test.yaml",
-        ]
-    )["isp_abilene--ospf--ebgp--kathara"]
-    # Keep the redundant-session control independent of the compact task selection.
-    profile["benchmark_cases"].append(
-        {
-            "problem": "bgp_max_prefix_exceeded",
-            "inject": {
-                "flood_count": "120",
-                "neighbor_ip": "10.0.0.21",
-                "peer_name": "losang",
-                "receiver_name": "hstnng",
-            },
-        }
-    )
+    profile = deepcopy(BENCHMARK_PROFILES["isp_abilene--ospf--ebgp--kathara"])
+    # One receiver has two neighbors. Repeating a target must not hide the other.
+    for peer, address in (
+        ("losang", "10.0.0.21"),
+        ("kscyng", "10.0.0.19"),
+        ("losang", "10.0.0.21"),
+    ):
+        profile["benchmark_cases"].append(
+            {
+                "failure": "bgp_max_prefix_exceeded",
+                "inject": dict(
+                    receiver_name="hstnng",
+                    peer_name=peer,
+                    neighbor_ip=address,
+                    flood_count="120",
+                ),
+            }
+        )
     spec = build_benchmark_isp_experiment(profile)
     faults = {f.name: f for f in spec.failure_checks}
-    redundant = faults["benchmark-max-prefix-hstnng"].expected_failed_ids
-    assert len(redundant) == 2 and all(i.startswith("adj.") for i in redundant)
+    assert len(faults) == len(spec.failure_checks)
+    assert faults["benchmark-max-prefix-hstnng"].params["peer_name"] == "losang"
+    redundant = [
+        f for f in spec.failure_checks if f.params.get("receiver_name") == "hstnng"
+    ]
+    assert [f.params["peer_name"] for f in redundant] == ["losang", "kscyng"]
+    for fault in redundant:
+        ids = fault.expected_failed_ids
+        assert len(ids) == 2 and all(
+            i.startswith("adj.bgp.") and fault.params["peer_name"] in i for i in ids
+        )
     sole = faults["benchmark-max-prefix-iplsng"].expected_failed_ids
     assert set(sole) == {
         "adj.bgp.iplsng.kscyng.10-0-0-23",
@@ -55,6 +91,9 @@ def test_max_prefix_impact_includes_exits_only_when_last_as_session_is_lost():
         # The session also carries the customer route to its only partner AS.
         "customer.nycmng.kscyng",
     }
+    profile["benchmark_cases"][-1]["inject"]["neighbor_ip"] = "192.0.2.1"
+    with pytest.raises(ValueError, match=r"Unknown max-prefix session.*192\.0\.2\.1"):
+        build_benchmark_isp_experiment(profile)
 
 
 @pytest.mark.e2e
@@ -62,19 +101,7 @@ def test_max_prefix_impact_includes_exits_only_when_last_as_session_is_lost():
 def test_srl_isis_and_as_import_completion(
     scenario, tmp_path, netcomplete_image, batfish_verifier
 ):
-    from copy import deepcopy
-
-    from nika.workflows.validation.scenario import validate_scenario_design
-
-    profile = deepcopy(
-        benchmark_isp_profiles(
-            [
-                ROOT / "benchmark/working/cases.yaml",
-                ROOT / "benchmark/releases/0.2.0/dev.yaml",
-                ROOT / "benchmark/releases/0.2.0/test.yaml",
-            ]
-        )[f"{scenario}--ospf--ebgp--containerlab"]
-    )
+    profile = deepcopy(BENCHMARK_PROFILES[f"{scenario}--ospf--ebgp--containerlab"])
     # This is an explicit protocol variant, not a rewritten benchmark task.
     profile["deployment"]["igp"] = "isis"
     profile["benchmark_cases"] = []
@@ -83,14 +110,7 @@ def test_srl_isis_and_as_import_completion(
         "isis_level",
         "bgp_as_imports",
     )
-    summary = validate_scenario_design(
-        spec,
-        tmp_path,
-        runtime=True,
-        image=netcomplete_image,
-        batfish_verifier=batfish_verifier,
-    )
-    assert_scenario_acceptance(spec, summary, tmp_path, runtime=True)
+    summary = _validate_routing(spec, tmp_path, netcomplete_image, batfish_verifier)
     assert set(summary["synthesis"]["parameters"]) == {"isis_metrics", "bgp_imports"}
     assert summary["counterexamples"]["business-withdrawal"]["status"] == (
         "rejected-in-runtime"
@@ -137,18 +157,7 @@ def test_as_import_and_igp_completion_preserve_benchmark_failures(
     netcomplete_image,
     batfish_verifier,
 ):
-    import json
-
-    from nika.net_env.synthesis.requirements import BgpAsSelectionRequirement
-    from nika.workflows.validation.scenario import validate_scenario_design
-
-    profile = benchmark_isp_profiles(
-        [
-            ROOT / "benchmark/working/cases.yaml",
-            ROOT / "benchmark/releases/0.2.0/dev.yaml",
-            ROOT / "benchmark/releases/0.2.0/test.yaml",
-        ]
-    )[f"{scenario}--ospf--ebgp--{backend}"]
+    profile = BENCHMARK_PROFILES[f"{scenario}--ospf--ebgp--{backend}"]
     # Abilene and DFN-BWIN prefer a transit AS over the direct origin AS.
     # This requires synthesized policy to override ordinary AS-path length.
     selections = tuple(
@@ -173,14 +182,7 @@ def test_as_import_and_igp_completion_preserve_benchmark_failures(
     spec = build_benchmark_isp_experiment(profile, bgp_selections=selections)
     # Composition and the new behavior survive persisted experiment inputs.
     spec = type(spec).model_validate_json(spec.model_dump_json())
-    summary = validate_scenario_design(
-        spec,
-        tmp_path,
-        runtime=True,
-        image=netcomplete_image,
-        batfish_verifier=batfish_verifier,
-    )
-    assert_scenario_acceptance(spec, summary, tmp_path, runtime=True)
+    summary = _validate_routing(spec, tmp_path, netcomplete_image, batfish_verifier)
     assert summary["synthesis"]["kind"] == "composite"
     assert summary["synthesis"]["parameters"]["bgp_imports"] > 1
     assert (
@@ -196,7 +198,6 @@ def test_as_import_and_igp_completion_preserve_benchmark_failures(
     )
     solved = json.loads((tmp_path / "routing-parameters.json").read_text())
     # Every physical ingress from one neighboring AS shares the AS solution.
-    from nika.problems.rca.inventory import load_offline_net_env
 
     env = load_offline_net_env(
         scenario, **spec.deployment.model_dump(exclude_none=True)
@@ -212,12 +213,8 @@ def test_as_import_and_igp_completion_preserve_benchmark_failures(
 
 
 @pytest.mark.contract
-def test_as_import_completion_keeps_special_policy_scope_explicit():
-    from nika.net_env.synthesis.requirements import BgpAsSelectionRequirement
-
-    profile = benchmark_isp_profiles([ROOT / "benchmark/working/cases.yaml"])[
-        "isp_abilene_ebgp_rpki--ospf--ebgp--kathara"
-    ]
+def test_as_import_completion_keeps_special_policy_scope_explicit(working_profiles):
+    profile = working_profiles["isp_abilene_ebgp_rpki--ospf--ebgp--kathara"]
     selection = BgpAsSelectionRequirement(
         kind="bgp_as_selection",
         id="exit.original",
@@ -231,62 +228,55 @@ def test_as_import_completion_keeps_special_policy_scope_explicit():
 
 @pytest.mark.contract
 @pytest.mark.parametrize("inventory", ["benchmark", "catalogue"])
-def test_default_completion_covers_routing_capabilities(inventory):
+def test_default_completion_covers_routing_capabilities(inventory, subtests):
     from nika.net_env.isp.bgp.policy import fixed_policy_prefixes
-    from nika.net_env.synthesis.requirements import resolve_routing_requirements
-    from nika.problems.rca.inventory import load_offline_net_env
     from nika.workflows.validation.benchmark_routing import isp_catalog_profiles
 
-    profiles = benchmark_isp_profiles(
-        [
-            ROOT / "benchmark/working/cases.yaml",
-            ROOT / "benchmark/releases/0.2.0/dev.yaml",
-            ROOT / "benchmark/releases/0.2.0/test.yaml",
-        ]
+    profiles = (
+        isp_catalog_profiles() if inventory == "catalogue" else BENCHMARK_PROFILES
     )
-    if inventory == "catalogue":
-        profiles = isp_catalog_profiles()
-    completed_bgp = []
+    completed_bgp = False
     for key, profile in profiles.items():
-        spec = build_benchmark_isp_experiment(profile)
-        if spec.deployment.bgp_mode != "ebgp":
-            assert not isinstance(spec.completion, tuple)
-            continue
-        env = load_offline_net_env(
-            spec.scenario, **spec.deployment.model_dump(exclude_none=True)
-        )
-        selections = [r for r in spec.behavior if r.kind == "bgp_as_selection"]
-        assert selections
-        assert {r.prefix for r in selections}.isdisjoint(
-            fixed_policy_prefixes(env.bgp_plan)
-        )
-        assert isinstance(spec.completion, tuple)
-        assert set(spec.completion[1].requirements) == {r.id for r in selections}
-        resolved = resolve_routing_requirements(spec, env)
-        assert {
-            i.id
-            for i in resolved.healthy.intents
-            if i.bgp_route and i.id.startswith("exit.")
-        }
-        completed_bgp.append(key)
+        with subtests.test(profile=key):
+            spec = (
+                benchmark_design(key)
+                if inventory == "benchmark"
+                else build_benchmark_isp_experiment(profile)
+            )
+            # A partition may change connectivity between the original probe pairs.
+            probes = {i.id for i in spec.healthy.intents if i.id.startswith("reach.")}
+            for incident in spec.incidents:
+                assert {
+                    i.id
+                    for i in incident.requirements.intents
+                    if i.id.startswith("reach.")
+                } == probes, key
+            if spec.deployment.bgp_mode != "ebgp":
+                assert not isinstance(spec.completion, tuple)
+                continue
+            env = load_offline_net_env(
+                spec.scenario, **spec.deployment.model_dump(exclude_none=True)
+            )
+            selections = [r for r in spec.behavior if r.kind == "bgp_as_selection"]
+            assert selections
+            assert {r.prefix for r in selections}.isdisjoint(
+                fixed_policy_prefixes(env.bgp_plan)
+            )
+            assert isinstance(spec.completion, tuple)
+            assert set(spec.completion[1].requirements) == {r.id for r in selections}
+            resolved = resolve_routing_requirements(spec, env)
+            assert {
+                i.id
+                for i in resolved.healthy.intents
+                if i.bgp_route and i.id.startswith("exit.")
+            }
+            completed_bgp = True
     assert completed_bgp
 
 
 @pytest.mark.contract
 def test_as_selection_predicates_follow_original_order_before_synthesis():
-    from nika.net_env.synthesis.requirements import (
-        BgpAsSelectionRequirement,
-        resolve_routing_requirements,
-    )
-    from nika.problems.rca.inventory import load_offline_net_env
-
-    profile = benchmark_isp_profiles(
-        [
-            ROOT / "benchmark/working/cases.yaml",
-            ROOT / "benchmark/releases/0.2.0/dev.yaml",
-            ROOT / "benchmark/releases/0.2.0/test.yaml",
-        ]
-    )["isp_abilene--ospf--ebgp--kathara"]
+    profile = BENCHMARK_PROFILES["isp_abilene--ospf--ebgp--kathara"]
     env = load_offline_net_env(profile["scenario"], **profile["deployment"])
     for order in ((65002, 65003), (65003, 65002)):
         requirement = BgpAsSelectionRequirement(
@@ -313,11 +303,10 @@ def test_as_selection_predicates_follow_original_order_before_synthesis():
 def test_benchmark_profiles_preserve_protocol_and_backend_choices():
     profiles = benchmark_isp_profiles(
         [
-            ROOT / "benchmark/working/cases.yaml",
-            ROOT
-            / "benchmark/working/pool/isp_janos-us/ospf_area_misconfiguration.yaml",
-            ROOT / "benchmark/releases/0.2.0/dev.yaml",
-            ROOT / "benchmark/releases/0.2.0/test.yaml",
+            BENCHMARK_DIR / "working/cases.yaml",
+            BENCHMARK_DIR / "working/pool/isp_janos-us/ospf_area_misconfiguration.yaml",
+            BENCHMARK_DIR / "releases/0.2.0/dev.yaml",
+            BENCHMARK_DIR / "releases/0.2.0/test.yaml",
         ]
     )
     native = next(
@@ -328,7 +317,6 @@ def test_benchmark_profiles_preserve_protocol_and_backend_choices():
         and profile["deployment"]["igp"] == "isis"
         and profile["deployment"]["bgp_mode"] == "ibgp_rr"
     )
-    assert native["deployment"]["igp"] == "isis"
     assert native["supported"]
     assert build_benchmark_isp_experiment(native).routing_model == "srl-isp"
     fixed = profiles["isp_abilene_ebgp_rpki--ospf--ebgp--kathara"]
@@ -343,8 +331,6 @@ def test_benchmark_profiles_preserve_protocol_and_backend_choices():
     assert spec.deployment.bgp_mode == "none"
     assert spec.deployment.backend == "kathara"
     assert spec.completion.kind == "ospf_area"
-    from nika.net_env.synthesis.requirements import resolve_routing_requirements
-    from nika.problems.rca.inventory import load_offline_net_env
 
     resolved = resolve_routing_requirements(
         spec,
@@ -353,9 +339,9 @@ def test_benchmark_profiles_preserve_protocol_and_backend_choices():
         ),
     )
     assert any(
-        f.problem == "ospf_area_misconfiguration"
+        f.failure == "ospf_area_misconfiguration"
         and any(
-            case["problem"] == f.problem and case["inject"] == f.params
+            case["failure"] == f.failure and case["inject"] == f.params
             for case in profile["benchmark_cases"]
         )
         for f in spec.failure_checks
@@ -388,8 +374,6 @@ def test_ospf_runtime_distinguishes_parallel_links(address, status, router_id):
         ValidationContract,
         ValidationIntent,
     )
-    from nika.net_env.isp.kathara.verify import verify_isp_contract
-    from nika.net_env.verify_collection import CommandResult, VerifyCollection
 
     intent = ValidationIntent(
         id="adj",
@@ -425,16 +409,12 @@ def test_ospf_runtime_distinguishes_parallel_links(address, status, router_id):
 @pytest.mark.unit
 @pytest.mark.parametrize("present", [False, True])
 def test_runtime_bgp_presence_and_origin(present):
-    import json
-
     from nika.net_env.contract import (
         BgpRouteExpectation,
         ValidationContract,
         ValidationIntent,
     )
-    from nika.net_env.isp.kathara.verify import verify_isp_contract
     from nika.net_env.isp.verify_support import intent_command
-    from nika.net_env.verify_collection import CommandResult, VerifyCollection
 
     intent = ValidationIntent(
         id="origin",
@@ -470,12 +450,10 @@ def test_runtime_bgp_presence_and_origin(present):
 @pytest.mark.parametrize(
     "scenario", ["isp_abilene_ebgp_rtbh", "isp_dfn-bwin_ebgp_rtbh"]
 )
-def test_rtbh_echo_requirement_names_the_original_active_endpoint(scenario):
-    from nika.problems.rca.inventory import load_offline_net_env
-
-    profile = benchmark_isp_profiles([ROOT / "benchmark/working/cases.yaml"])[
-        f"{scenario}--ospf--ebgp--kathara"
-    ]
+def test_rtbh_echo_requirement_names_the_original_active_endpoint(
+    scenario, working_profiles
+):
+    profile = working_profiles[f"{scenario}--ospf--ebgp--kathara"]
     spec = build_benchmark_isp_experiment(profile)
     env = load_offline_net_env(scenario)
     origin = next(
@@ -493,38 +471,13 @@ def test_rtbh_echo_requirement_names_the_original_active_endpoint(scenario):
 @pytest.mark.e2e
 @pytest.mark.parametrize(
     "profile_key",
-    [
-        key
-        for key, profile in benchmark_isp_profiles(
-            [
-                ROOT / "benchmark/working/cases.yaml",
-                ROOT / "benchmark/releases/0.2.0/dev.yaml",
-                ROOT / "benchmark/releases/0.2.0/test.yaml",
-            ]
-        ).items()
-        if profile["supported"]
-    ],
+    [key for key, profile in BENCHMARK_PROFILES.items() if profile["supported"]],
 )
 def test_benchmark_isp_configuration_execution_and_recovery(
     profile_key, tmp_path, netcomplete_image, batfish_verifier
 ):
-    from nika.workflows.validation.scenario import validate_scenario_design
-
-    manifests = [
-        ROOT / "benchmark/working/cases.yaml",
-        ROOT / "benchmark/releases/0.2.0/dev.yaml",
-        ROOT / "benchmark/releases/0.2.0/test.yaml",
-    ]
-    profile = benchmark_isp_profiles(manifests)[profile_key]
-    spec = build_benchmark_isp_experiment(profile)
-    summary = validate_scenario_design(
-        spec,
-        tmp_path,
-        runtime=True,
-        image=netcomplete_image,
-        batfish_verifier=batfish_verifier,
-    )
-    assert_scenario_acceptance(spec, summary, tmp_path, runtime=True)
+    spec = build_benchmark_isp_experiment(BENCHMARK_PROFILES[profile_key])
+    summary = _validate_routing(spec, tmp_path, netcomplete_image, batfish_verifier)
     assert summary["synthesis"]["backend"] == "netcomplete"
     assert summary["synthesis"]["parameters"][
         "isis_metrics" if spec.deployment.igp == "isis" else "ospf_costs"
@@ -542,65 +495,32 @@ def test_benchmark_isp_configuration_execution_and_recovery(
 @pytest.mark.contract
 @pytest.mark.parametrize("scenario", ["isp_sun", "isp_ta1"])
 def test_parallel_ospf_paths_bind_every_physical_next_hop(scenario, tmp_path):
-    from nika.net_env.synthesis.requirements import resolve_routing_requirements
-    from nika.problems.rca.inventory import load_offline_net_env
 
-    # The healthy deployment of a graph with parallel links, independent of
-    # which cases the working selection happens to hold.
+    deployment = {
+        "scenario": scenario,
+        "igp": "ospf",
+        "bgp_mode": "none",
+        "rpki": False,
+        "backend": "kathara",
+        "device_profile": "frr",
+    }
+    env = load_offline_net_env(**deployment)
+    pairs = {}
+    for edge in env.plan.links:
+        pairs.setdefault(frozenset((edge.endpoint_a, edge.endpoint_b)), []).append(edge)
+    link = next(edges[0] for edges in pairs.values() if len(edges) > 1)
+    # Losing one physical adjacency leaves the parallel router path usable.
+    case = {
+        **deployment,
+        "failure": "link_down",
+        "inject": {"host_name": link.endpoint_a, "intf_name": link.iface_a},
+    }
     manifest = tmp_path / "cases.yaml"
-    manifest.write_text(
-        yaml.safe_dump(
-            {
-                "cases": [
-                    {
-                        "scenario": scenario,
-                        "problem": "healthy",
-                        "inject": {},
-                        "igp": "ospf",
-                        "bgp_mode": "none",
-                        "rpki": False,
-                        "backend": "kathara",
-                        "device_profile": "frr",
-                    }
-                ]
-            }
-        )
-    )
-    profiles = benchmark_isp_profiles([manifest])
-    spec = build_benchmark_isp_experiment(profiles[f"{scenario}--ospf--none--kathara"])
-    env = load_offline_net_env(
-        scenario, **spec.deployment.model_dump(exclude_none=True)
-    )
+    manifest.write_text(yaml.safe_dump({"cases": [case]}))
+    (profile,) = benchmark_isp_profiles([manifest]).values()
+    spec = build_benchmark_isp_experiment(profile)
     resolved = resolve_routing_requirements(spec, env)
-    link = next(
-        edge
-        for edge in env.plan.links
-        if sum(
-            {other.endpoint_a, other.endpoint_b} == {edge.endpoint_a, edge.endpoint_b}
-            for other in env.plan.links
-        )
-        > 1
-    )
-    siblings = [
-        edge
-        for edge in env.plan.links
-        if {edge.endpoint_a, edge.endpoint_b} == {link.endpoint_a, link.endpoint_b}
-    ]
-    assert len(siblings) > 1
-    from nika.net_env.synthesis.requirements import link_state_paths_intents
-
-    remaining = [
-        i.adjacency
-        for i in spec.healthy.intents
-        if i.adjacency
-        and {i.adjacency.local_address, i.adjacency.remote_address}
-        != {link.address_a, link.address_b}
-    ]
-    changed_intents = [
-        i
-        for requirement in spec.behavior
-        for i in link_state_paths_intents(requirement, requirement.paths, remaining)
-    ]
+    changed_intents = resolved.incidents[0].requirements.intents
     for endpoint in (link.endpoint_a, link.endpoint_b):
         lost = link.address_b if endpoint == link.endpoint_a else link.address_a
         routes = [
@@ -622,22 +542,44 @@ def test_parallel_ospf_paths_bind_every_physical_next_hop(scenario, tmp_path):
             assert set(changed.next_hops) == set(route.next_hops) - {lost}
 
 
+def _complete_metrics(spec, original):
+    """Complete only active IGP links. The physical and BGP plans stay fixed."""
+    name, value = (
+        ("isis_metrics", "metric") if original.igp == "isis" else ("ospf_costs", "cost")
+    )
+    links = active_igp_links(original.plan)
+    metrics = [
+        {"node": node, "interface": interface, value: 1}
+        for edge in links
+        for node, interface in (
+            (edge.endpoint_a, edge.iface_a),
+            (edge.endpoint_b, edge.iface_b),
+        )
+    ]
+    completed = get_net_env_instance(
+        spec.scenario,
+        **spec.deployment.model_dump(exclude_none=True),
+        routing_parameters={name: metrics},
+    )
+    assert completed.bgp_plan == original.bgp_plan
+
+    def endpoints(plan):
+        return {
+            (e.link_id, e.endpoint_a, e.endpoint_b, e.address_a, e.address_b)
+            for e in plan.links
+        }
+
+    assert endpoints(completed.plan) == endpoints(original.plan)
+    assert all(e.metric == 1 for e in active_igp_links(completed.plan))
+    expected = {e.link_id: 1 if e in links else e.metric for e in original.plan.links}
+    assert {e.link_id: e.metric for e in completed.plan.links} == expected
+    return completed
+
+
 @pytest.mark.contract
 @pytest.mark.parametrize("scenario", ["isp_abilene", "isp_geant"])
 def test_benchmark_bgp_preserves_as_boundaries_and_fault_targets(scenario):
-    from nika.net_env.synthesis.requirements import resolve_routing_requirements
-    from nika.problems.rca.inventory import load_offline_net_env
-    from nika.net_env.isp.igp.plan import active_igp_links
-    from nika.net_env.net_env_pool import get_net_env_instance
-
-    profile = benchmark_isp_profiles(
-        [
-            ROOT / "benchmark/working/cases.yaml",
-            ROOT / "benchmark/releases/0.2.0/dev.yaml",
-            ROOT / "benchmark/releases/0.2.0/test.yaml",
-        ]
-    )[f"{scenario}--ospf--ebgp--kathara"]
-    spec = build_benchmark_isp_experiment(profile)
+    spec = benchmark_design(f"{scenario}--ospf--ebgp--kathara")
     env = load_offline_net_env(
         scenario, **spec.deployment.model_dump(exclude_none=True)
     )
@@ -647,7 +589,7 @@ def test_benchmark_bgp_preserves_as_boundaries_and_fault_targets(scenario):
         i.adjacency and i.adjacency.route_reflector_client for i in spec.healthy.intents
     )
     assert len([i for i in spec.healthy.intents if i.id.startswith("business.")]) == 6
-    assert spec.failure_checks[0].problem == "bgp_max_prefix_exceeded"
+    assert spec.failure_checks[0].failure == "bgp_max_prefix_exceeded"
     # The two session ends fail; other failures follow from losing that session.
     failed = spec.failure_checks[0].expected_failed_ids
     assert len([i for i in failed if i.startswith("adj.bgp.")]) == 2
@@ -655,38 +597,7 @@ def test_benchmark_bgp_preserves_as_boundaries_and_fault_targets(scenario):
     assert spec.counterexamples[0].name == "missing-business-announcement"
     active = active_igp_links(original)
     assert all(asn_of[link.endpoint_a] == asn_of[link.endpoint_b] for link in active)
-    parameters = {
-        "ospf_costs": [
-            dict(node=node, interface=interface, cost=1)
-            for link in active
-            for node, interface in [
-                (link.endpoint_a, link.iface_a),
-                (link.endpoint_b, link.iface_b),
-            ]
-        ]
-    }
-    completed = get_net_env_instance(
-        scenario,
-        **spec.deployment.model_dump(exclude_none=True),
-        routing_parameters=parameters,
-    )
-    assert completed.bgp_plan == env.bgp_plan
-    assert {
-        (link.link_id, link.endpoint_a, link.endpoint_b, link.address_a, link.address_b)
-        for link in completed.plan.links
-    } == {
-        (link.link_id, link.endpoint_a, link.endpoint_b, link.address_a, link.address_b)
-        for link in original.links
-    }
-    assert all(link.metric == 1 for link in active_igp_links(completed.plan))
-    inactive = {
-        link.link_id: link.metric for link in original.links if link not in active
-    }
-    assert all(
-        link.metric == inactive[link.link_id]
-        for link in completed.plan.links
-        if link.link_id in inactive
-    )
+    _complete_metrics(spec, env)
     resolved = resolve_routing_requirements(spec, env)
     assert len(resolved.behavior) > 1
 
@@ -694,44 +605,14 @@ def test_benchmark_bgp_preserves_as_boundaries_and_fault_targets(scenario):
 @pytest.mark.contract
 @pytest.mark.parametrize("scenario", ["isp_abilene", "isp_dfn-bwin", "isp_ta2"])
 def test_single_level_isis_completion_preserves_original_sketch(scenario):
-    from nika.net_env.net_env_pool import get_net_env_instance
-    from nika.net_env.isp.igp.plan import active_igp_links
-    from nika.net_env.synthesis.requirements import resolve_routing_requirements
-
-    manifests = [
-        ROOT / "benchmark/working/cases.yaml",
-        ROOT / "benchmark/releases/0.2.0/dev.yaml",
-        ROOT / "benchmark/releases/0.2.0/test.yaml",
-    ]
-    profile = benchmark_isp_profiles(manifests)[f"{scenario}--isis--none--kathara"]
-    spec = build_benchmark_isp_experiment(profile)
+    key = f"{scenario}--isis--none--kathara"
+    profile = BENCHMARK_PROFILES[key]
+    spec = benchmark_design(key)
     options = spec.deployment.model_dump(exclude_none=True)
     original = get_net_env_instance(scenario, **options)
-    edges = active_igp_links(original.plan)
-    completed = get_net_env_instance(
-        scenario,
-        **options,
-        routing_parameters={
-            "isis_metrics": [
-                dict(node=n, interface=i, metric=1)
-                for edge in edges
-                for n, i in [
-                    (edge.endpoint_a, edge.iface_a),
-                    (edge.endpoint_b, edge.iface_b),
-                ]
-            ],
-        },
-    )
+    completed = _complete_metrics(spec, original)
     assert completed.igp == original.igp == "isis"
-    assert completed.bgp_plan == original.bgp_plan is None
-    assert {
-        (e.link_id, e.endpoint_a, e.endpoint_b, e.address_a, e.address_b)
-        for e in completed.plan.links
-    } == {
-        (e.link_id, e.endpoint_a, e.endpoint_b, e.address_a, e.address_b)
-        for e in original.plan.links
-    }
-    assert all(e.metric == 1 for e in active_igp_links(completed.plan))
+    assert original.bgp_plan is None
     assert all(
         "router isis CORE" in c and "router ospf" not in c
         for c in completed.deployment_configs.values()
@@ -744,11 +625,11 @@ def test_single_level_isis_completion_preserves_original_sketch(scenario):
         if i.adjacency
     )
     assert any(i.route_next_hops for i in resolved.healthy.intents)
-    if any(c["problem"] == "link_down" for c in profile["benchmark_cases"]):
+    if any(c["failure"] == "link_down" for c in profile["benchmark_cases"]):
         params = next(
             c["inject"]
             for c in profile["benchmark_cases"]
-            if c["problem"] == "link_down"
+            if c["failure"] == "link_down"
         )
         assert spec.incidents[0].host_name == params["host_name"]
         assert spec.incidents[0].intf_name == params["intf_name"]

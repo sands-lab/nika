@@ -1,7 +1,8 @@
 """Fault acceptance uses original intent bounds, independently of model predictions."""
 
-import pytest
 from pathlib import Path
+
+import pytest
 
 from nika.net_env.contract import (
     ValidationReport,
@@ -123,8 +124,11 @@ def test_modeled_withdrawal_and_native_ecmp_use_original_fault_bounds(
         / "tests/fixtures/scenario_validation/clos.json"
     )
     spec = ScenarioExperiment.model_validate_json(specimen.read_text())
-    withdrawal = spec.failure_checks[0].model_copy(
-        update={"static_edits": {"leaf_router_0_1": (" network 10.0.1.0/24\n", "")}}
+    withdrawal = next(c for c in spec.failure_checks if c.name == "origin-withdrawal")
+    node = withdrawal.params["host_name"]
+    prefix = withdrawal.params["prefix"]
+    withdrawal = withdrawal.model_copy(
+        update={"static_edits": {node: (f" network {prefix}\n", "")}}
     )
     spec = spec.model_copy(update={"failure_checks": (withdrawal,)})
     summary = validate_scenario_design(
@@ -136,7 +140,11 @@ def test_modeled_withdrawal_and_native_ecmp_use_original_fault_bounds(
     )
     assert_scenario_acceptance(spec, summary, tmp_path, runtime=True)
     model = summary["failure_models"][withdrawal.name]["impact"]
-    assert set(model["must_fail_ids"]) == {"reach.leaf0.leaf1", "reach.leaf1.leaf0"}
+    static_ids = {intent.id for intent in spec.healthy.intents}
+    modeled = static_ids.intersection(withdrawal.expected_failed_ids)
+    assert len(modeled) == 24
+    assert set(withdrawal.expected_failed_ids) - modeled == {"ecmp.leaf_1"}
+    assert set(model["must_fail_ids"]) == modeled
     observed = summary["failure_compatibility"][withdrawal.name]
     assert set(observed["failed_ids"]) == set(withdrawal.expected_failed_ids)
     assert observed["model_comparison"]["only_model_failed_ids"] == []

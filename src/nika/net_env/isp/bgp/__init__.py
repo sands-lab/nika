@@ -1,5 +1,6 @@
 """NIKA BGP presets compiled onto ISP plans."""
 
+from nika.net_env.isp.bgp.compiler import compile_bgp_plan
 from nika.net_env.isp.bgp.config import (
     DEFAULT_BGP_MODE,
     ISP_BGP_MODES,
@@ -18,7 +19,6 @@ from nika.net_env.isp.bgp.plan import (
     BgpOriginatedPrefix,
     BgpPlan,
     BgpSession,
-    compile_bgp_plan,
     scope_igp_to_bgp_as,
 )
 

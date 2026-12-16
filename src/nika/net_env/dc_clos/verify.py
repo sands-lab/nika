@@ -14,22 +14,21 @@ from nika.net_env.verify import (
     FRR_BGP_PEERS,
     BgpPeerQuery,
     build_lab_verify_result,
-    exec_or_empty,
-    host_has_ipv4,
-    nodes_deployed,
-    ping_unreachable,
 )
-from nika.runtime.base import LabRuntime
-from nika.net_env.verify_collection import (
+from nika.probes.collection import (
+    VerifyCollection,
     VerifyCommand,
     collect_verify_commands,
     mesh_ping_command,
 )
+from nika.probes.exec import exec_or_empty, host_has_ipv4, nodes_deployed
+from nika.probes.network import ping_unreachable
+from nika.runtime.base import LabRuntime
 from nika.utils.parallel import bounded_parallel_map
 
 
 def _bgp_failures(
-    runtime: LabRuntime,
+    runtime: LabRuntime | VerifyCollection,
     bgp_neighbors: Mapping[str, Sequence[str]],
     bgp_peers: BgpPeerQuery | Mapping[str, BgpPeerQuery],
 ) -> dict[str, list[str]]:
@@ -52,7 +51,7 @@ def _bgp_failures(
 
 
 def _client_ipv4_failures(
-    runtime: LabRuntime, client_addresses: Mapping[str, str]
+    runtime: LabRuntime | VerifyCollection, client_addresses: Mapping[str, str]
 ) -> list[str]:
     return [
         client
@@ -106,7 +105,7 @@ def _collect(
 
 
 def _client_service_failures(
-    runtime: LabRuntime,
+    runtime: LabRuntime | VerifyCollection,
     client_addresses: Mapping[str, str],
     dns_servers: Sequence[tuple[str, str]],
     web_urls: Sequence[str],
@@ -149,15 +148,15 @@ def verify_dc_clos_lab_startup(
     bgp_peers: BgpPeerQuery | Mapping[str, BgpPeerQuery] = FRR_BGP_PEERS,
 ) -> dict[str, Any]:
     """Readiness: all nodes deployed, all eBGP sessions up, clients addressed."""
-    runtime = _collect(runtime, bgp_neighbors, client_addresses, bgp_peers)
-    bgp_failures = _bgp_failures(runtime, bgp_neighbors, bgp_peers)
-    ipv4_failures = _client_ipv4_failures(runtime, client_addresses)
+    collected = _collect(runtime, bgp_neighbors, client_addresses, bgp_peers)
+    bgp_failures = _bgp_failures(collected, bgp_neighbors, bgp_peers)
+    ipv4_failures = _client_ipv4_failures(collected, client_addresses)
     checks = {
-        "nodes_deployed": nodes_deployed(runtime, nodes),
+        "nodes_deployed": nodes_deployed(collected, nodes),
         "bgp_sessions_established": not bgp_failures,
         "client_ipv4": not ipv4_failures,
     }
-    return runtime.finish(
+    return collected.finish(
         build_lab_verify_result(
             scenario_name=scenario_name,
             verified=all(checks.values()),
@@ -188,27 +187,27 @@ def verify_dc_clos_lab(
     bgp_peers: BgpPeerQuery | Mapping[str, BgpPeerQuery] = FRR_BGP_PEERS,
 ) -> dict[str, Any]:
     """Startup checks plus every client reaching the declared services."""
-    runtime = _collect(
+    collected = _collect(
         runtime, bgp_neighbors, client_addresses, bgp_peers, dns_servers, web_urls
     )
-    bgp_failures = _bgp_failures(runtime, bgp_neighbors, bgp_peers)
-    ipv4_failures = _client_ipv4_failures(runtime, client_addresses)
+    bgp_failures = _bgp_failures(collected, bgp_neighbors, bgp_peers)
+    ipv4_failures = _client_ipv4_failures(collected, client_addresses)
     service_failures = _client_service_failures(
-        runtime, client_addresses, dns_servers, web_urls
+        collected, client_addresses, dns_servers, web_urls
     )
 
     def clean(kind: str) -> bool:
         return not any(kind in failed for failed in service_failures.values())
 
     checks = {
-        "nodes_deployed": nodes_deployed(runtime, nodes),
+        "nodes_deployed": nodes_deployed(collected, nodes),
         "bgp_sessions_established": not bgp_failures,
         "client_ipv4": not ipv4_failures,
         "dns_servers_reachable": clean("ping"),
         "dns_servers_answer": clean("dns"),
         "web_http_by_name": clean("http"),
     }
-    return runtime.finish(
+    return collected.finish(
         build_lab_verify_result(
             scenario_name=scenario_name,
             verified=all(checks.values()),

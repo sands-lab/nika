@@ -1,7 +1,7 @@
 """Path symptom probes for link, static-route, and MTU faults (test-path only).
 
 The baseline chooses the probe endpoints on the healthy lab and keeps them on
-the problem, so the sham, symptom, and later reads measure the same path.
+the failure, so the sham, symptom, and later reads measure the same path.
 """
 
 from __future__ import annotations
@@ -10,17 +10,23 @@ import ipaddress
 import re
 import shlex
 import time
+from dataclasses import replace
 from typing import Any
 
-from nika.net_env.verify import exec_or_empty, srl_bgp_established_peers
-from nika.problems.base import build_verify_result
-from nika.problems.rca.inventory import (
+from nika.failures.rca.inventory import (
     iter_link_termination_points,
     kernel_data_interface,
+    link_peer,
     parse_endpoint,
     resolve_default_intf,
 )
+from nika.failures.support.oracle import is_ip_node
+from nika.net_env.base import ProbePath
+from nika.probes.exec import exec_or_empty
+from nika.probes.results import build_verify_result
+from nika.probes.routing import srl_bgp_established_peers
 from nika.runtime.base import LabRuntime
+from nika.runtime.shared.execution import is_timeout_output
 from nika.runtime.spec import NodeRole
 from nika.validation.symptom.addressing_probes import (
     _HOST_PREFIXES,
@@ -30,7 +36,7 @@ from nika.validation.symptom.addressing_probes import (
     iface_ipv4,
     lab_addresses,
 )
-from nika.validation.symptom.probe import _is_endpoint_host, _resolve_path
+from nika.validation.symptom.probe import _is_endpoint_host, resolve_probe_path
 
 ECHO_COUNT = 10
 LINK_READS = 3
@@ -72,6 +78,8 @@ def echo(
         "received": received,
         "loss_percent": round(100.0 * (count - received) / count, 1),
         "ttls": sorted({int(ttl) for ttl in replies.values()}),
+        # A ping that never ran or was cut off says nothing about the path.
+        "measured": bool(output.strip()) and not is_timeout_output(output),
     }
     if interface:
         result["interface"] = interface
@@ -81,74 +89,8 @@ def echo(
     return result
 
 
-# Fixed client ports for ECMP flow sweeps. Each port is its own 5-tuple, so a
-# selector hashes every flow to the same member on every read.
-HTTP_FLOW_PORTS = tuple(10007 + 211 * index for index in range(32))
-_HTTP_FLOWS = r"""
-import socket, struct, sys, threading
-host, port, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-answered = []
-def fetch(local):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    # Reset on close, so the next read can reuse the same port at once.
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    sock.settimeout(4)
-    try:
-        sock.bind(("0.0.0.0", local))
-        sock.connect((host, port))
-        sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
-        if sock.recv(64).split(b" ")[1:2] == [b"200"]:
-            answered.append(local)
-    except OSError:
-        pass
-    finally:
-        sock.close()
-workers = [threading.Thread(target=fetch, args=(int(p),)) for p in sys.argv[4].split(",")]
-for worker in workers:
-    worker.start()
-for worker in workers:
-    worker.join()
-print("answered", *sorted(answered))
-"""
-
-
-def http_flows(
-    runtime: LabRuntime, src: str, url: str, ports: tuple[int, ...] = HTTP_FLOW_PORTS
-) -> dict[str, Any]:
-    """Fetch ``url`` from ``src`` once per fixed client port.
-
-    ``http_ok`` holds when every flow answered. ``control_ok`` holds when some
-    flow answered, so the endpoints and the other ECMP paths still serve.
-    """
-    from urllib.parse import urlparse
-
-    parsed = urlparse(url)
-    output = exec_or_empty(
-        runtime,
-        src,
-        f"python3 -c {shlex.quote(_HTTP_FLOWS)} {shlex.quote(parsed.hostname or '')} "
-        f"{parsed.port or 80} {shlex.quote(parsed.path or '/')} "
-        f"{','.join(map(str, ports))}",
-        timeout=30,
-    )
-    line = next(
-        (row for row in output.splitlines() if row.startswith("answered")), None
-    )
-    if line is None:
-        return {"error": f"flow sweep did not report: {output[-300:]}"}
-    answered = {int(port) for port in line.split()[1:]}
-    return {
-        "http_ok": answered == set(ports),
-        "control_ok": bool(answered),
-        "flows": len(ports),
-        "answered": len(answered & set(ports)),
-        "failed_ports": sorted(set(ports) - answered),
-    }
-
-
-def _is_end_host(problem: Any, node: str) -> bool:
-    identity = problem.net_env.machine_identities.get(node)
+def _is_end_host(failure: Any, node: str) -> bool:
+    identity = failure.net_env.machine_identities.get(node)
     if identity is not None:
         # Infrastructure servers, such as a public web server or an RPKI
         # validator, are endpoints too: they terminate traffic, not forward it.
@@ -160,112 +102,218 @@ def _is_end_host(problem: Any, node: str) -> bool:
     return _is_endpoint_host(node)
 
 
-def _topo_size(problem: Any) -> str:
-    return getattr(problem.net_env, "topo_size", None) or "s"
+def _topo_size(failure: Any) -> str:
+    return getattr(failure.net_env, "topo_size", None) or "s"
 
 
-def link_path_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def declared_probe(params: Any) -> bool:
+    """Whether the fault names its own probe source."""
+    return bool(
+        getattr(params, "observer_device", None)
+        or getattr(params, "symptom_host", None)
+    )
+
+
+def link_end_host(failure: Any, params: Any) -> str | None:
+    """The end host on either side of the faulted link."""
+    if _is_end_host(failure, params.host_name):
+        return params.host_name
+    intf = resolve_default_intf(params.intf_name, failure.net_env, params.host_name)
+    endpoint = f"{params.host_name}:{intf}"
+    for _link, members in iter_link_termination_points(failure.net_env):
+        if len(members) == 2 and endpoint in members:
+            nodes = {parse_endpoint(str(member))[0] for member in members}
+            (peer,) = nodes - {params.host_name} or {None}
+            return peer if peer and _is_end_host(failure, peer) else None
+    return None
+
+
+def link_probe_path(failure: Any, params: Any) -> ProbePath | None:
+    """The scenario path, taken from the end host on the faulted link if it has one.
+
+    Every path of an end host crosses its one data link, whichever side of the
+    link the fault names. A probe source declared with the fault is kept.
+    """
+    path = resolve_probe_path(
+        failure.scenario_name,
+        params,
+        topo_size=_topo_size(failure),
+        net_env=failure.net_env,
+    )
+    if path is None or declared_probe(params):
+        return path
+    host = link_end_host(failure, params)
+    if host is None or host == path.dst_host:
+        return path
+    return replace(path, src_host=host)
+
+
+def direct_peer_probe(failure: Any, params: Any) -> tuple[str, str] | None:
+    """Return the outgoing interface and an on-link peer's IPv4 address."""
+    env = failure.net_env
+    host = params.host_name
+    if not is_ip_node(env, host):
+        return None
+    intf = resolve_default_intf(params.intf_name, env, host)
+    interface = kernel_data_interface(env, host, intf)
+    # A bridge port has no address: replies go to the bridge, not to the port.
+    if not iface_ipv4(failure.runtime, host, interface):
+        return None
+    endpoint = f"{host}:{intf}"
+    for _link, members in iter_link_termination_points(env):
+        if endpoint not in members:
+            continue
+        for member in members:
+            peer, port = parse_endpoint(member)
+            if peer == host or not port:
+                continue
+            addr = iface_ipv4(
+                failure.runtime, peer, kernel_data_interface(env, peer, port)
+            )
+            if addr:
+                route = exec_or_empty(
+                    failure.runtime,
+                    host,
+                    f"ip -4 route get {addr} oif {shlex.quote(interface)}",
+                )
+                if route.split()[:3] == [addr, "dev", interface]:
+                    return interface, addr
+    return None
+
+
+def link_path_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Echo replies across the link before inject.
 
     An end host's attachment is observed from a peer that pings the host's
-    address. A transit link is observed on the scenario path across it.
+    address. Any other link is observed on a path across it and, where both
+    ends hold addresses, between its two ends: a redundant link can fail
+    without changing any end-to-end path.
     """
     host = params.host_name
-    if _is_end_host(problem, host):
-        intf = resolve_default_intf(params.intf_name, problem.net_env, host)
-        problem._audit_link_path = {"mode": "end_host"}
-        ok, evidence = address_baseline(problem, host, intf)
+    if _is_end_host(failure, host):
+        intf = resolve_default_intf(params.intf_name, failure.net_env, host)
+        failure._audit_link_path = {"mode": "end_host"}
+        ok, evidence = address_baseline(failure, host, intf)
         return ok, {"mode": "end_host", **evidence}
-    path = _resolve_path(
-        problem.scenario_name,
-        params,
-        topo_size=_topo_size(problem),
-        net_env=problem.net_env,
-    )
-    if path is None or not path.dst_ip:
+    path = link_probe_path(failure, params)
+    before = None
+    if path is not None and path.echo_ip:
+        before = _clean_echo(failure.runtime, path.src_host, path.echo_ip)
+    adjacent = None
+    if (peer := direct_peer_probe(failure, params)) is not None:
+        interface, address = peer
+        adjacent = {
+            **_clean_echo(failure.runtime, host, address, interface=interface),
+            "interface": interface,
+        }
+    if before is None and adjacent is None:
         return False, {"error": "no_probe_path"}
-    before = _clean_echo(problem.runtime, path.src_host, path.dst_ip)
-    problem._audit_link_path = {"mode": "transit", "before": before}
-    return before["loss_percent"] == 0.0, {"mode": "transit", **before}
+    # Only a path that was healthy before the fault can show its loss.
+    healthy = {
+        name: read
+        for name, read in (("before", before), ("adjacent", adjacent))
+        if read and read["loss_percent"] == 0.0
+    }
+    failure._audit_link_path = {"mode": "transit", **healthy}
+    return bool(healthy), {
+        "mode": "transit",
+        **(before or {}),
+        "adjacent": adjacent,
+    }
 
 
-def link_detach_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def _path_change(runtime: LabRuntime, before: dict[str, Any]) -> dict[str, Any]:
+    """Whether the path measured by ``before`` is now cut or longer.
+
+    The routing protocol may still be converging right after inject; a partial
+    read is retried until the path settles.
+    """
+    reads = 0
+    while True:
+        after = echo(
+            runtime, before["src"], before["dst"], interface=before.get("interface")
+        )
+        reads += 1
+        # A bound echo also proves that ping sent its packets.
+        cut = (
+            after["measured"]
+            and after["received"] == 0
+            and after.get("transmitted", True)
+        )
+        rerouted = (
+            after["received"] == after["sent"]
+            and bool(before["ttls"])
+            and max(after["ttls"]) < min(before["ttls"])
+        )
+        settled = cut or rerouted or after["ttls"] == before["ttls"]
+        if settled or reads == LINK_READS:
+            return {
+                "after": after,
+                "reads": reads,
+                "path_cut": cut,
+                "rerouted": rerouted,
+            }
+        time.sleep(LINK_READ_GAP_SEC)
+
+
+def link_detach_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Echo replies across a detached link from its intact peer, bound to its data port.
 
     A surviving ECMP path can have the same hop count, so a numbered transit
     attachment is probed from the peer directly. End hosts and other links use
     :func:`link_path_baseline`.
     """
-    from nika.problems.link_interface.link import _link_peer
-    from nika.problems.support.oracle import is_ip_node
 
     host = params.host_name
-    intf = resolve_default_intf(params.intf_name, problem.net_env, host)
-    peer = _link_peer(problem.net_env, host, intf)
+    intf = resolve_default_intf(params.intf_name, failure.net_env, host)
+    peer = link_peer(failure.net_env, host, intf)
     if (
-        not _is_end_host(problem, host)
+        not _is_end_host(failure, host)
         and peer
-        and all(is_ip_node(problem.net_env, node) for node in (host, peer[0]))
-        and (dst := _link_ipv4(problem, host, intf))
-        and _link_ipv4(problem, *peer)
+        and all(is_ip_node(failure.net_env, node) for node in (host, peer[0]))
+        and (dst := _link_ipv4(failure, host, intf))
+        and _link_ipv4(failure, *peer)
     ):
-        interface = kernel_data_interface(problem.net_env, *peer)
-        before = echo(problem.runtime, peer[0], dst, interface=interface)
-        problem._audit_link_path = {"mode": "transit", "before": before}
+        interface = kernel_data_interface(failure.net_env, *peer)
+        before = echo(failure.runtime, peer[0], dst, interface=interface)
+        failure._audit_link_path = {"mode": "transit", "before": before}
         return before["transmitted"] and before["loss_percent"] == 0, {
             "mode": "transit",
             **before,
         }
-    return link_path_baseline(problem, params)
+    return link_path_baseline(failure, params)
 
 
-def link_path_lost(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def link_path_lost(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Traffic no longer crosses the link.
 
     On a transit link the path is either cut (every echo lost) or the routing
     protocol moves it to a longer detour, so every reply arrives with a lower
-    TTL than any reply on the healthy path.
+    TTL than any reply on the healthy path. When the path shows neither, the
+    two ends of the link no longer reach each other over it.
     """
-    state = getattr(problem, "_audit_link_path", None) or {}
+    state = getattr(failure, "_audit_link_path", None) or {}
     if state.get("mode") == "end_host":
-        return address_unreachable(problem, "attached_host")
-    before = state.get("before")
-    if not before:
+        return address_unreachable(failure, "attached_host")
+    before, adjacent = state.get("before"), state.get("adjacent")
+    if not before and not adjacent:
         return False, {"error": "no_baseline_path"}
-    # The routing protocol may still be converging right after inject; a
-    # partial read is retried until the path settles.
-    reads: list[dict[str, Any]] = []
-    for attempt in range(LINK_READS):
-        if attempt:
-            time.sleep(LINK_READ_GAP_SEC)
-        after = echo(
-            problem.runtime,
-            before["src"],
-            before["dst"],
-            interface=before.get("interface"),
+    details: dict[str, Any] = {"mode": "transit", "before": before}
+    verified = False
+    if before:
+        details |= _path_change(failure.runtime, before)
+        verified = details["path_cut"] or details["rerouted"]
+    if adjacent and not verified:
+        ends = echo(
+            failure.runtime,
+            adjacent["src"],
+            adjacent["dst"],
+            interface=adjacent["interface"],
         )
-        reads.append(after)
-        cut = after["received"] == 0 and after.get("transmitted", True)
-        rerouted = (
-            after["received"] == after["sent"]
-            and bool(before["ttls"])
-            and max(after["ttls"]) < min(before["ttls"])
-        )
-        if cut or rerouted or after["ttls"] == before["ttls"]:
-            break
-    verified = cut or rerouted
-    return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
-            "mode": "transit",
-            "before": before,
-            "after": after,
-            "reads": len(reads),
-            "path_cut": cut,
-            "rerouted": rerouted,
-        },
-    )
+        # A ping that could not send says nothing about the link.
+        verified = ends["measured"] and ends["transmitted"] and ends["received"] == 0
+        details |= {"adjacent": ends, "ends_cut": verified}
+    return verified, build_verify_result(failure, verified, details)
 
 
 def largest_reply_packet(runtime: LabRuntime, src: str, dst: str) -> int | None:
@@ -286,8 +334,16 @@ def largest_reply_packet(runtime: LabRuntime, src: str, dst: str) -> int | None:
     return max(lengths) if lengths else None
 
 
+class _ProbeNotMeasuredError(RuntimeError):
+    """A probe command produced no usable measurement (empty or timed out)."""
+
+
 def _df_passes(runtime: LabRuntime, src: str, dst: str, size: int) -> bool:
     reply = echo(runtime, src, dst, count=2, interval_sec=0.2, size=size, df=True)
+    if not reply["measured"]:
+        raise _ProbeNotMeasuredError(
+            f"unmeasured DF ping from {src} to {dst} (size={size})"
+        )
     return reply["received"] > 0
 
 
@@ -307,14 +363,14 @@ def largest_df_packet(runtime: LabRuntime, src: str, dst: str) -> int | None:
     return low + 28
 
 
-def _link_ipv4(problem: Any, node: str, intf: str) -> str:
+def _link_ipv4(failure: Any, node: str, intf: str) -> str:
     """Data-plane IPv4 on ``node``'s topology interface ``intf``."""
     return iface_ipv4(
-        problem.runtime, node, kernel_data_interface(problem.net_env, node, intf)
+        failure.runtime, node, kernel_data_interface(failure.net_env, node, intf)
     )
 
 
-def _mtu_ends(problem: Any, params: Any) -> dict[str, str] | None:
+def _mtu_ends(failure: Any, params: Any) -> dict[str, str] | None:
     """Endpoints whose traffic must cross the shrunk interface, and the probe.
 
     On a point-to-point link, the node sends don't-fragment echoes out of the
@@ -323,19 +379,19 @@ def _mtu_ends(problem: Any, params: Any) -> dict[str, str] | None:
     there, and the replies leave through the shrunk interface.
     """
     host = params.host_name
-    intf = resolve_default_intf(params.intf_name, problem.net_env, host)
+    intf = resolve_default_intf(params.intf_name, failure.net_env, host)
     endpoint = f"{host}:{intf}"
     members = next(
         (
             [str(ep) for ep in tps]
-            for _key, tps in iter_link_termination_points(problem.net_env)
+            for _key, tps in iter_link_termination_points(failure.net_env)
             if endpoint in map(str, tps)
         ),
         [],
     )
     if len(members) == 2:
         peer, peer_intf = parse_endpoint(next(m for m in members if m != endpoint))
-        address = _link_ipv4(problem, peer, peer_intf) if peer else ""
+        address = _link_ipv4(failure, peer, peer_intf) if peer else ""
         if not address:
             return None
         return {"src": host, "dst": address, "probe": "forward_df"}
@@ -343,11 +399,11 @@ def _mtu_ends(problem: Any, params: Any) -> dict[str, str] | None:
         (
             node
             for node, _intf in map(parse_endpoint, members)
-            if node and node != host and _is_end_host(problem, node)
+            if node and node != host and _is_end_host(failure, node)
         ),
         None,
     )
-    address = _link_ipv4(problem, host, intf)
+    address = _link_ipv4(failure, host, intf)
     if src is None or not address:
         return None
     return {"src": src, "dst": address, "probe": "reply_size"}
@@ -360,40 +416,46 @@ def _largest_packet(runtime: LabRuntime, ends: dict[str, str]) -> int | None:
     return measure(runtime, ends["src"], ends["dst"])
 
 
-def mtu_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    ends = _mtu_ends(problem, params)
+def mtu_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    ends = _mtu_ends(failure, params)
     if ends is None:
         return False, {"error": "no_probe_path"}
-    largest = _largest_packet(problem.runtime, ends)
-    problem._audit_mtu = {**ends, "before_bytes": largest}
+    try:
+        largest = _largest_packet(failure.runtime, ends)
+    except _ProbeNotMeasuredError:
+        return False, {**ends, "error": "probe_not_measured"}
+    failure._audit_mtu = {**ends, "before_bytes": largest}
     return (largest or 0) >= _LARGE_PAYLOAD + 28, {**ends, "largest_bytes": largest}
 
 
-def mtu_reduced(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def mtu_reduced(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Small packets still cross, but the largest packet that does is far smaller."""
-    state = getattr(problem, "_audit_mtu", None) or {}
+    state = getattr(failure, "_audit_mtu", None) or {}
     before = state.get("before_bytes")
     if not before:
         return False, {"error": "no_baseline_packet_size"}
-    after = _largest_packet(problem.runtime, state)
+    try:
+        after = _largest_packet(failure.runtime, state)
+    except _ProbeNotMeasuredError:
+        return False, build_verify_result(
+            failure, False, {**state, "error": "probe_not_measured"}
+        )
     verified = after is not None and after <= before // 2
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**state, "after_bytes": after},
+        failure, verified, {**state, "after_bytes": after}
     )
 
 
-def _blackhole_ends(problem: Any, params: Any) -> dict[str, Any]:
+def _blackhole_ends(failure: Any, params: Any) -> dict[str, Any]:
     """An attached host, a live address in the prefix inject drops, and a control.
 
     The control address sits outside that prefix and is reached through the
     same router, so it stays reachable when only the prefix is blackholed.
     """
-    runtime = problem.runtime
+    runtime = failure.runtime
     router = params.host_name
-    network = ipaddress.ip_network(problem.blackhole_network(params), strict=False)
-    sources = problem.attached_hosts(params)
+    network = ipaddress.ip_network(failure.blackhole_network(params), strict=False)
+    sources = failure.attached_hosts(params)
     inside: list[tuple[str, str]] = []
     outside: list[tuple[str, str]] = []
     addresses = lab_addresses(runtime)
@@ -428,7 +490,7 @@ def _blackhole_ends(problem: Any, params: Any) -> dict[str, Any]:
                 if not any(ipaddress.ip_address(ip) in net for net in local)
             ]
             control = first_reachable(src, remote)
-            if control is None and problem.lab_backend == "containerlab":
+            if control is None and failure.lab_backend == "containerlab":
                 # SR Linux data-plane addresses do not appear in Linux `ip addr`.
                 # An established BGP peer is a live router beyond the injected
                 # router and provides a control path outside the dropped prefix.
@@ -458,38 +520,52 @@ def _blackhole_ends(problem: Any, params: Any) -> dict[str, Any]:
     return {"router": router, "network": str(network), "sources": sources[:6]}
 
 
-def _clean_echo(runtime: LabRuntime, src: str, dst: str) -> dict[str, Any]:
+def _clean_echo(
+    runtime: LabRuntime, src: str, dst: str, *, interface: str | None = None
+) -> dict[str, Any]:
     """Echoes to a destination that should answer every one (see ``healthy_read``)."""
     read, reads = healthy_read(
-        lambda: echo(runtime, src, dst), lambda r: r["loss_percent"]
+        lambda: echo(runtime, src, dst, interface=interface),
+        lambda r: r["loss_percent"],
     )
     return {**read, "reads": reads}
 
 
-def blackhole_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    ends = _blackhole_ends(problem, params)
-    problem._audit_blackhole = ends
+def blackhole_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    ends = _blackhole_ends(failure, params)
+    failure._audit_blackhole = ends
     if not ends.get("dst") or not ends.get("control_dst"):
         return False, {**ends, "error": ends.get("error") or "no_live_destination"}
-    target = _clean_echo(problem.runtime, ends["src"], ends["dst"])
-    control = _clean_echo(problem.runtime, ends["src"], ends["control_dst"])
+    target = _clean_echo(failure.runtime, ends["src"], ends["dst"])
+    control = _clean_echo(failure.runtime, ends["src"], ends["control_dst"])
     ok = target["loss_percent"] == 0.0 and control["loss_percent"] == 0.0
     return ok, {**ends, "target": target, "control": control}
 
 
-def blackhole_dropped(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def blackhole_dropped(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Hosts behind the router lose the prefix; other destinations stay up."""
-    ends = getattr(problem, "_audit_blackhole", None) or {}
+    ends = getattr(failure, "_audit_blackhole", None) or {}
     if not ends.get("dst") or not ends.get("control_dst"):
         return False, {"error": "no_baseline_path"}
-    target = echo(problem.runtime, ends["src"], ends["dst"])
-    control = _clean_echo(problem.runtime, ends["src"], ends["control_dst"])
+    target = echo(failure.runtime, ends["src"], ends["dst"])
+    control = _clean_echo(failure.runtime, ends["src"], ends["control_dst"])
+    if not target["measured"] or not control["measured"]:
+        return False, build_verify_result(
+            failure,
+            False,
+            {
+                **ends,
+                "target": target,
+                "control": control,
+                "error": "probe_not_measured",
+            },
+        )
     control_ok = control["loss_percent"] == 0.0
     verified = target["received"] == 0 and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
+        failure,
+        verified,
+        {
             **ends,
             "target": target,
             "control": control,

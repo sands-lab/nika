@@ -3,27 +3,23 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from nika.problems.support.oracle import (
+from nika.failures.support.oracle import (
     OraclePlaybook,
     OracleStep,
     healthy_playbook,
     triage,
 )
-from nika.problems.support.oracle_access import native_step
-from nika.workflows.benchmark.healthy import HEALTHY_PROBLEM
+from nika.failures.support.oracle_access import native_step
+from nika.incident import HEALTHY_FAILURE
+from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+
+if TYPE_CHECKING:
+    from nika.failures.base import Failure
 
 # Benchmark row fields that select the deployment a failure instance targets.
-_DEPLOY_KEYS = (
-    "topo_size",
-    "topo",
-    "igp",
-    "bgp_mode",
-    "rpki",
-    "backend",
-    "device_profile",
-)
+_DEPLOY_KEYS = ("topo_size", *ISP_DEPLOY_KEYS)
 
 
 @dataclass
@@ -35,108 +31,98 @@ class FaultPlan:
     root_causes: list[dict[str, str]]
 
 
-def oracle_can_plan(
-    scenario: str, faults: list[str], *, release: str | None = None
-) -> bool:
-    """Whether the installed registry has *scenario* and a playbook for each fault.
+def fault_playbook(failure: Failure, params: Any) -> OraclePlaybook:
+    """The failure's playbook in the commands its target nodes run.
 
-    The tasks of a release whose environments and failures run only on its
-    engine, such as 0.1.0, fail this check.
+    Raises ``ValueError`` or ``RuntimeCapabilityError`` when the diagnosis tools
+    cannot show the fault on this target.
     """
-    from nika.net_env.net_env_pool import resolve_scenario_id
-    from nika.problems.base import ProblemBase
-    from nika.problems.registry import get_problem_class
-
-    try:
-        resolve_scenario_id(scenario)
-    except ValueError:
-        return False
-    for fault in faults:
-        if fault == HEALTHY_PROBLEM:
-            continue
-        problem = get_problem_class(fault, scenario, release=release)
-        if problem is None or problem.oracle_playbook is ProblemBase.oracle_playbook:
-            return False
-    return True
+    playbook = failure.oracle_playbook(params)
+    playbook = replace(
+        playbook, steps=[native_step(step, failure.net_env) for step in playbook.steps]
+    )
+    if playbook.anomaly and not any(step.evidence for step in playbook.steps):
+        raise ValueError(
+            f"{failure.root_cause_name} playbook has no evidence step for this target"
+        )
+    return playbook
 
 
 def fault_plan(
-    problem_name: str,
+    failure_name: str,
     scenario: str,
     scenario_params: dict[str, Any],
     inject: dict[str, Any],
     *,
-    release: str | None = None,
     offline: bool = False,
 ) -> FaultPlan:
-    """Instantiate *problem_name* on *scenario* and build its playbook."""
-    from nika.problems.registry import get_problem_instance
+    """Instantiate *failure_name* on *scenario* and build its playbook."""
+    from nika.failures.registry import create_failure
 
-    if problem_name == HEALTHY_PROBLEM:
-        return FaultPlan(HEALTHY_PROBLEM, healthy_playbook(), [])
-    problem = get_problem_instance(
-        [problem_name], scenario, release=release, offline=offline, **scenario_params
+    if failure_name == HEALTHY_FAILURE:
+        return FaultPlan(HEALTHY_FAILURE, healthy_playbook(), [])
+    failure = create_failure(
+        [failure_name], scenario, offline=offline, **scenario_params
     )
-    params = problem.resolve_params(dict(inject))
-    playbook = problem.oracle_playbook(params)
-    playbook = replace(
-        playbook, steps=[native_step(step, problem.net_env) for step in playbook.steps]
-    )
-    if playbook.anomaly and not any(step.evidence for step in playbook.steps):
-        raise ValueError(
-            f"{problem_name} playbook has no evidence step for this target"
-        )
+    params = failure.resolve_params(dict(inject))
+    playbook = fault_playbook(failure, params)
     causes = [
         {"resource_id": c.resource_id, "fault_type": c.fault_type}
-        for c in problem.get_ground_truth().root_causes
+        for c in failure.get_ground_truth().root_causes
     ]
-    return FaultPlan(problem_name, playbook, causes)
+    return FaultPlan(failure_name, playbook, causes)
 
 
-def row_plans(row: dict[str, Any], *, release: str | None = None) -> list[FaultPlan]:
+def row_plans(row: dict[str, Any]) -> list[FaultPlan]:
     """Plans for every fault of a benchmark case row, built without a lab."""
-    from nika.workflows.benchmark.multi_fault import nested_inject_map, row_problems
+    from nika.incident import nested_inject_map, row_failures
 
     scenario = str(row["scenario"])
     params = {k: row[k] for k in _DEPLOY_KEYS if row.get(k) not in (None, "")}
-    if row.get("problem") == HEALTHY_PROBLEM:
-        return [fault_plan(HEALTHY_PROBLEM, scenario, params, {})]
+    if row["failure"] == HEALTHY_FAILURE:
+        return [fault_plan(HEALTHY_FAILURE, scenario, params, {})]
     injects = nested_inject_map(row)
     return [
-        fault_plan(
-            name, scenario, params, injects.get(name, {}), release=release, offline=True
-        )
-        for name in row_problems(row)
+        fault_plan(name, scenario, params, injects.get(name, {}), offline=True)
+        for name in row_failures(row)
     ]
 
 
-def triaged_steps(playbooks: list[OraclePlaybook | None]) -> list[list[OracleStep]]:
-    """Start the first fault playbook with the declared or default triage."""
-    first_triage = next(
-        (
-            playbook.triage_step
-            for playbook in playbooks
-            if playbook is not None
-            and playbook.anomaly
-            and playbook.triage_step is not None
-        ),
-        None,
-    )
+def submission_causes(
+    fault_type: str,
+    causes: list[dict[str, str]],
+    catalog: set[str] | None = None,
+) -> list[dict[str, str]]:
+    """Choose visible resources for one occurrence, counting equivalent endpoints once."""
+    from nika.failures.registry import get_failure_class
+
+    visible = [c for c in causes if catalog is None or c["resource_id"] in catalog]
+    if len(visible) > 1:
+        cls = get_failure_class(fault_type)
+        if cls is not None and cls.root_cause_resource_match == "any":
+            return visible[:1]
+    return visible
+
+
+def triaged_steps(
+    playbooks: list[OraclePlaybook | None], *, pingmesh: bool
+) -> list[list[OracleStep]]:
+    """Steps to run per playbook; the first fault playbook starts with triage."""
     step_lists: list[list[OracleStep]] = []
-    triaged = False
+    triaged = not pingmesh
     for playbook in playbooks:
         steps = list(playbook.steps) if playbook is not None else []
         if playbook is not None and playbook.anomaly and not triaged:
-            steps.insert(0, first_triage or triage())
+            steps.insert(0, triage())
             triaged = True
         step_lists.append(steps)
     return step_lists
 
 
-def describe_plans(plans: list[FaultPlan]) -> list[dict[str, Any]]:
+def describe_plans(plans: list[FaultPlan], *, pingmesh: bool) -> list[dict[str, Any]]:
     """YAML-friendly view of *plans* for ``nika benchmark describe --oracle``."""
     views = []
-    step_lists = triaged_steps([plan.playbook for plan in plans])
+    step_lists = triaged_steps([plan.playbook for plan in plans], pingmesh=pingmesh)
     for plan, plan_steps in zip(plans, step_lists, strict=True):
         steps = []
         for index, step in enumerate(plan_steps, start=1):
@@ -153,7 +139,7 @@ def describe_plans(plans: list[FaultPlan]) -> list[dict[str, Any]]:
                 "fault_type": plan.fault_type,
                 "finding": plan.playbook.finding,
                 "steps": steps,
-                "submit": plan.root_causes,
+                "submit": submission_causes(plan.fault_type, plan.root_causes),
             }
         )
     return views

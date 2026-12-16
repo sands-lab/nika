@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import pytest
-
 from unittest.mock import Mock
+
+import pytest
 
 from nika.traffic.active_probe import run_active_tcp_probe
 

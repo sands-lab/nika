@@ -151,7 +151,7 @@ def main() -> None:
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *_args) -> None:
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
     threading.Thread(target=poll, daemon=True).start()

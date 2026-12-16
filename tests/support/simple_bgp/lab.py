@@ -1,18 +1,19 @@
 import os
+from dataclasses import replace
 
-from Kathara.manager.Kathara import Kathara
 from Kathara.model.Lab import Lab
 
 from nika.config import pkg_path
 from nika.net_env.base import NetworkEnvBase, ProbePath
-from nika.runtime.spec import NodeRole
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
+from nika.runtime.spec import NodeRole
 
 cur_path = os.path.dirname(os.path.abspath(__file__))
 
 
 class SimpleBGP(NetworkEnvBase):
     LAB_NAME = "simple_bgp"
+    PROBE_PEERS = {"pc1": "pc2", "pc2": "pc1"}
     TOPO_LEVEL = "easy"
     TOPO_SIZE = None
     TAGS = ["arp", "link", "mac", "bgp", "icmp", "frr", "pc"]
@@ -30,11 +31,18 @@ class SimpleBGP(NetworkEnvBase):
             peer_host="pc2",
         )
 
+    @classmethod
+    def host_probe_path(cls, host, path, *, peer_host):
+        path = super().host_probe_path(host, path, peer_host=peer_host)
+        remote = {"pc1": "200.1.1.2", "pc2": "195.11.14.2"}
+        if host in remote:
+            return replace(path, src_host=host, dst_ip=remote[host])
+        return path
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.lab = Lab(self.LAB_NAME)
         self.name = self.LAB_NAME
-        self.instance = Kathara.get_instance()
         self.desc = "A simple BGP network with two routers and two pcs."
 
         router1 = self.lab.new_machine(
@@ -86,7 +94,7 @@ class SimpleBGP(NetworkEnvBase):
                 os.path.join(cur_path, f"router{i}.startup"), f"router{i}.startup"
             )
 
-        for i, host in enumerate([pc1, pc2], start=1):
+        for i, _host in enumerate([pc1, pc2], start=1):
             self.lab.create_file_from_path(
                 os.path.join(cur_path, f"pc{i}.startup"), f"pc{i}.startup"
             )
@@ -97,4 +105,4 @@ class SimpleBGP(NetworkEnvBase):
     def verify_lab(self) -> dict:
         from tests.support.simple_bgp.verify import verify_simple_bgp_lab
 
-        return verify_simple_bgp_lab(self._build_runtime(), scenario_name=self.LAB_NAME)
+        return verify_simple_bgp_lab(self.get_runtime(), scenario_name=self.LAB_NAME)

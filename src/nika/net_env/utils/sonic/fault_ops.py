@@ -9,19 +9,20 @@ container interfaces (``eth{k}``); SONiC ports are ``Ethernet{4(k-1)}``.
 
 from __future__ import annotations
 
-from collections import Counter
 import base64
 import ipaddress
 import json
 import re
 import shlex
+from collections import Counter
 
+from nika.failures.support.frr import FRR_SAVE_COMMAND
+from nika.failures.support.ospf import router_lsa_origins
+from nika.failures.support.recovery import checked_exec
+from nika.failures.support.router_ops import OspfNeighbor, RouterFaultOps
 from nika.net_env.utils.sonic.common import container_iface, sonic_port
 from nika.net_env.verify import frr_bgp_established_peers
-from nika.problems.support.frr import FRR_SAVE_COMMAND
-from nika.problems.support.ospf import router_lsa_origins
-from nika.problems.support.recovery import checked_exec
-from nika.problems.support.router_ops import RouterFaultOps, OspfNeighbor
+from nika.runtime.shared.execution import is_timeout_output
 
 _FRR_CONF = "/etc/frr/frr.conf"
 # SONiC name of the loopback that holds BGP-only prefixes (Kathara ``lo1``).
@@ -40,6 +41,22 @@ _OSPF_DROP = "-p ospf -j DROP"
 _OSPF_NETWORK = re.compile(r"^\s+network (\S+) area (\S+)$", re.M)
 
 
+def parse_frr_isis_hello_authentication(config: str) -> dict[str, str]:
+    """Read hello authentication on FRR circuits that send IS-IS hellos."""
+    circuits: dict[str, str] = {}
+    for match in re.finditer(
+        r"^interface (\S+)[^\n]*\n(.*?)(?=^\S|\Z)", config, re.M | re.S
+    ):
+        interface, block = match.groups()
+        if not re.search(r"^ ip router isis \S+", block, re.M):
+            continue
+        if re.search(r"^ isis passive\s*$", block, re.M):
+            continue
+        auth = re.search(r"^ isis password (\S+)", block, re.M)
+        circuits[interface] = auth[1] if auth else "none"
+    return circuits
+
+
 class SonicFaultOps(RouterFaultOps):
     profile = "sonic"
 
@@ -54,7 +71,12 @@ class SonicFaultOps(RouterFaultOps):
         return self._vtysh("configure terminal", *lines)
 
     def _running(self) -> str:
-        return self._vtysh("show running-config")
+        output = self._vtysh("show running-config")
+        # An unread configuration must not look like one without the statement
+        # a verify step expects to be gone.
+        if not output.strip() or is_timeout_output(output):
+            raise RuntimeError(f"Cannot read the FRR configuration on {self.node!r}")
+        return output
 
     def _port(self, interface: str) -> str:
         return interface if interface.startswith("Ethernet") else sonic_port(interface)
@@ -83,7 +105,11 @@ class SonicFaultOps(RouterFaultOps):
         self._exec(f"vtysh -f {_FRR_CONF}", timeout=60)
 
     def bgp_networks(self) -> list[str]:
-        return sorted(set(re.findall(r"^\s+network (\S+)", self._bgp_block(), re.M)))
+        block = self._bgp_block()
+        if not block:
+            # With bgpd down, vtysh prints no BGP section. Nothing was withdrawn.
+            raise RuntimeError(f"No BGP configuration on {self.node!r}")
+        return sorted(set(re.findall(r"^\s+network (\S+)", block, re.M)))
 
     def _bgp_block(self) -> str:
         match = re.search(
@@ -442,13 +468,13 @@ class SonicFaultOps(RouterFaultOps):
             }
         )
 
-    def restore_config(self, config: str) -> None:
+    def restore_config(self, saved: str) -> None:
         """Restore routing, packet filters, and changed port MTUs from a snapshot."""
-        from nika.problems.support.polling import wait_until
+        from nika.failures.support.polling import wait_until
 
-        saved = json.loads(config)
+        snapshot = json.loads(saved)
         current = self._running()
-        if current != saved["frr"]:
+        if current != snapshot["frr"]:
             # Remove changed protocol/policy instances before loading their saved
             # definitions; applying a file alone cannot undo deleted bindings or
             # remove an injected route, instance, or prefix-list entry.
@@ -457,7 +483,7 @@ class SonicFaultOps(RouterFaultOps):
             )
             before = {
                 match[1]: match[0]
-                for match in re.finditer(pattern, saved["frr"], re.M | re.S)
+                for match in re.finditer(pattern, snapshot["frr"], re.M | re.S)
             }
             after = {
                 match[1]: match[0]
@@ -475,12 +501,12 @@ class SonicFaultOps(RouterFaultOps):
                 f"no {line}"
                 for line in (
                     Counter(re.findall(statements, current, re.M))
-                    - Counter(re.findall(statements, saved["frr"], re.M))
+                    - Counter(re.findall(statements, snapshot["frr"], re.M))
                 ).elements()
             ]
             if remove:
                 self._configure(*remove)
-            encoded = base64.b64encode(saved["frr"].encode()).decode()
+            encoded = base64.b64encode(snapshot["frr"].encode()).decode()
             self._exec(f"printf %s {shlex.quote(encoded)} | base64 -d > {_FRR_CONF}")
             self._exec(f"vtysh -f {_FRR_CONF}", timeout=60)
             self._exec(FRR_SAVE_COMMAND)
@@ -490,24 +516,42 @@ class SonicFaultOps(RouterFaultOps):
             if self._rule_present(chain, rule):
                 self._exec(f"iptables -D {chain} {rule}")
         for interface in self.__dict__.pop("_changed_mtu", set()):
-            mtu = saved["mtu"][interface]
+            mtu = snapshot["mtu"][interface]
             if self.interface_mtu(interface) != mtu:
                 self._exec(
                     f"redis-cli -n 4 hset 'PORT|{self._port(interface)}' mtu {int(mtu)}"
                 )
                 if not wait_until(
-                    lambda: self.interface_mtu(interface) == mtu, 30, interval_s=1
+                    lambda intf=interface, target=mtu: (
+                        self.interface_mtu(intf) == target
+                    ),
+                    30,
+                    interval_s=1,
                 ):
                     raise RuntimeError(
                         f"SONiC MTU recovery failed on {self.node}:{interface}"
                     )
-        for prefix, previous in self.__dict__.pop("_origin_routes", {}).items():
+        origin_routes = self.__dict__.get("_origin_routes", {})
+        for prefix, previous in origin_routes.items():
             if previous:
                 self._exec(f"ip route replace table local {previous}")
             else:
                 self._exec(f"ip route del local {prefix} table local")
-        for key in reversed(self.__dict__.pop("_origin_keys", [])):
+        for key in reversed(self.__dict__.get("_origin_keys", [])):
             self._exec(f"redis-cli -n 4 del {shlex.quote(key)}")
+        for prefix, previous in origin_routes.items():
+            # intfmgrd removes the address, and its local route, asynchronously.
+            if not wait_until(
+                lambda net=prefix, old=previous: (
+                    self._exec(f"ip -4 route show table local exact {net}").strip()
+                    == old
+                ),
+                30,
+            ):
+                raise RuntimeError(f"{self.node} still terminates traffic for {prefix}")
+        # Forget them only now, so a failed recovery can be repeated.
+        self.__dict__.pop("_origin_routes", None)
+        self.__dict__.pop("_origin_keys", None)
 
     # IS-IS
 
@@ -536,17 +580,12 @@ class SonicFaultOps(RouterFaultOps):
         self._exec(FRR_SAVE_COMMAND)
 
     def isis_hello_authentication(self) -> dict[str, str]:
-        circuits = {}
-        for interface, block in re.findall(
-            r"^interface (\S+)[^\n]*\n(.*?)(?=^\S|\Z)", self._running(), re.M | re.S
-        ):
-            if not re.search(r"^ ip router isis \S+", block, re.M):
-                continue
-            if re.search(r"^ isis passive\s*$", block, re.M):
-                continue
-            auth = re.search(r"^ isis password (\S+)", block, re.M)
-            circuits[container_iface(interface)] = auth[1] if auth else "none"
-        return circuits
+        return {
+            container_iface(interface): mode
+            for interface, mode in parse_frr_isis_hello_authentication(
+                self._running()
+            ).items()
+        }
 
     def set_isis_hello_password(self, password: str | None) -> None:
         lines = []
@@ -622,7 +661,7 @@ class SonicFaultOps(RouterFaultOps):
         for key in keys:
             values = self._exec(f"redis-cli -n 4 --raw hgetall {shlex.quote(key)}")
             fields = values.splitlines()
-            rows[key] = dict(zip(fields[::2], fields[1::2]))
+            rows[key] = dict(zip(fields[::2], fields[1::2], strict=False))
         return rows
 
     def _wait_port(self, port: str, *, present: bool) -> None:

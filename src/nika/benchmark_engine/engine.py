@@ -9,16 +9,15 @@ everything the agent observes comes from the release.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
+import threading
+from collections import defaultdict
 from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict
 
-from nika.config import BENCHMARK_VERSION
-from nika.firecracker.trial import active_trial_lab
-from nika.mcp.gateway.lifecycle import SANDBOX_GATEWAY_AGENT_HOST, GatewayLeases
-from nika.net_env.net_env_pool import scenario_requires_topo_size
-from nika.benchmark_engine.host import engine_host_info
+from nika import engine_protocol
 from nika.benchmark_engine.protocol import (
-    API_VERSIONS,
     AgentEndpoints,
     AgentTask,
     EngineDescription,
@@ -31,26 +30,46 @@ from nika.benchmark_engine.protocol import (
     TrialHandle,
     TrialRequest,
 )
-from nika.utils.logger import bind_session_dir
-from nika.utils.session import Session, frontend_trial_record
-from nika.validation.presence import (
+from nika.config import BENCHMARK_VERSION
+from nika.execution.env_start import start_net_env
+from nika.execution.grading import grade_trial
+from nika.execution.presence import (
     PresenceWatch,
     anomaly_expected,
-    bound_injected_problem,
+    bound_injected_failure,
     log_presence_check,
     presence_record,
     recheck_bound_artifact,
     remote_lab,
 )
-from nika.workflows.env.start import start_net_env
-from nika.workflows.eval.session import grade_trial
-from nika.workflows.session.close import close_session, load_session_meta_for_close
+from nika.execution.session_close import close_session
+from nika.execution.trial_lab import active_trial_lab
+from nika.mcp.gateway.lifecycle import (
+    SANDBOX_GATEWAY_AGENT_HOST,
+    GatewayLeases,
+    session_mcp_servers,
+)
+from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+from nika.net_env.net_env_pool import scenario_requires_topo_size
+from nika.remote.host_info import engine_host_info
+from nika.utils.logger import bind_session_dir
+from nika.utils.session import Session, frontend_trial_record
+from nika.utils.session_resolve import load_session_meta_for_close
+from nika.utils.session_store import SessionStore
+
+if TYPE_CHECKING:
+    from nika.benchmark_engine.tasks import ResolvedTask
+    from nika.execution.schedule import SessionScheduler
+    from nika.remote.schedule import RemoteSessionScheduler
+
+
+class _TrafficOptions(TypedDict, total=False):
+    defer_background_traffic: bool
+    defer_business_traffic: bool
+
 
 # Commit an engine image was built from (see ``docker/Dockerfile``).
 ENV_ENGINE_COMMIT = "NIKA_ENGINE_COMMIT"
-
-# Task-row keys forwarded to ``start_net_env`` as deployment parameters.
-_DEPLOY_KEYS = ("topo", "igp", "bgp_mode", "rpki", "backend", "device_profile")
 
 # Session-document keys that describe the network as built; ``start_trial``
 # reports them in ``TrialHandle.environment``. ``validation_<verifier>`` file
@@ -92,48 +111,61 @@ class BenchmarkEngine:
     """Runs this NIKA's environments, failures, MCP gateway, and scoring."""
 
     def __init__(self) -> None:
+        self._guards: dict[str, threading.RLock] = defaultdict(threading.RLock)
+        self._owners: dict[str, str | None] = {}
+        self._closing: set[str] = set()
         self._gateways = GatewayLeases()
-        self._schedulers: dict[str, object] = {}
+        self._pending_recovery: dict[
+            tuple[str, str | None], SessionScheduler | RemoteSessionScheduler
+        ] = {}
+        self._schedulers: dict[str, SessionScheduler | RemoteSessionScheduler] = {}
         # Fault-presence reads after the agent starts, by trial.
         self._presence: dict[str, PresenceWatch] = {}
-        # Started trials: the request ``begin`` prepares, and whether the
+        # Started trials: the task ``begin`` prepares, and whether the
         # environment came up with its failure already injected.
-        self._started: dict[str, tuple[TrialRequest, bool]] = {}
-        # Each started trial's release, kept after stop so scoring picks its scorer.
-        self._releases: dict[str, str | None] = {}
+        self._started: dict[str, tuple[ResolvedTask, bool]] = {}
 
     def describe(self, release: str | None = None) -> EngineDescription:
         """Describe *release*; this engine serves every release NIKA ships."""
-        from nika.workflows.benchmark.release import load_release, read_git_commit
+        from nika.release.catalog import load_engine_release, read_git_commit
 
-        release = load_release(release or BENCHMARK_VERSION)
+        loaded = load_engine_release(
+            release or BENCHMARK_VERSION, split=None, read_tasks=None
+        )
         commit, dirty = read_git_commit()
         if commit is None:
             # An engine image: built from a clean commit, without ``.git``.
             commit = os.environ.get(ENV_ENGINE_COMMIT) or None
         return EngineDescription(
-            api_versions=sorted(API_VERSIONS),
-            release_id=release.id,
-            release_version=release.version,
+            api_versions=sorted(engine_protocol.SUPPORTED_API_VERSIONS),
+            release_id=loaded.id,
+            release_version=loaded.version,
             engine_commit=commit,
             engine_dirty=dirty,
             task_file_sha256={
-                str(meta["cases_file"]): _sha256(release.root / meta["cases_file"])
-                for meta in release.splits.values()
+                str(meta["cases_file"]): _sha256(loaded.root / meta["cases_file"])
+                for meta in loaded.splits.values()
             },
             host=engine_host_info(),
             presence_checks=True,
+            capabilities={
+                "tool_call_limits": True,
+                "opaque_agent_id": True,
+                "presence_checks": True,
+                "native_oracle": True,
+                "scheduled_trials": True,
+            },
         )
 
     def list_tasks(self, release: str, split: str) -> TaskList:
         """List *release*'s tasks in *split* once this NIKA can serve them all."""
         from nika.benchmark_engine.tasks import task_info
-        from nika.workflows.benchmark.release import (
-            load_release,
+        from nika.release.catalog import (
+            load_engine_release,
             verify_local_release_tasks,
         )
 
-        loaded = load_release(release, split=split)
+        loaded = load_engine_release(release, split=split)
         verify_local_release_tasks(loaded)
         return TaskList(
             release=loaded.version,
@@ -144,11 +176,10 @@ class BenchmarkEngine:
 
     def start_trial(self, request: TrialRequest) -> TrialHandle:
         from nika.benchmark_engine.tasks import resolve_trial
-        from nika.workflows.benchmark.resume import benchmark_row_fingerprint
+        from nika.task_identity import benchmark_row_fingerprint
 
-        request = resolve_trial(request)
-        task = request.task
-        assert task is not None
+        resolved = resolve_trial(request)
+        task = resolved.task
         scenario = task["scenario"]
         size = (
             task.get("topo_size") or None
@@ -157,30 +188,62 @@ class BenchmarkEngine:
         )
         from nika.schedule import schedule_for_task
 
-        plan = schedule_for_task(task, request.release)
+        plan = schedule_for_task(task)
         image_lab = active_trial_lab()
-        with frontend_trial_record():
-            session_id = self._deploy(request, task, scenario, size, plan, image_lab)
+        from nika.utils.session_store import capture_registration
+
+        acquired = {}
+        session_id: str | None = None
         trial_dir = request.trial_dir
         try:
+            with frontend_trial_record(), capture_registration() as acquired:
+                session_id = self._deploy(
+                    request, task, scenario, size, plan, image_lab
+                )
             session = Session().load_running_session(session_id=session_id)
-            if request.release:
-                # Injection resolves the release's failure variants from it.
-                session.update_session("benchmark_version", request.release)
+            if acquired and session.resolve_agent_session_id() != acquired.get(
+                "agent_session_id"
+            ):
+                raise FileExistsError("Deployment replaced")
             fingerprint = benchmark_row_fingerprint(task)
-            session.update_session("benchmark_fingerprint", fingerprint)
+            if request.release:
+                session.update_session(
+                    benchmark_fingerprint=fingerprint, benchmark_version=request.release
+                )
+            else:
+                session.update_session(benchmark_fingerprint=fingerprint)
             if trial_dir is None:
                 trial_dir = str(load_session_meta_for_close(session_id)["session_dir"])
             agent_session_id = session.resolve_agent_session_id()
-            environment = deployed_environment(
-                {k: v for k, v in session.__dict__.items() if k != "store"}
-            )
-        except BaseException:
-            close_session(session_id=session_id, undeploy=True, status="error")
+            environment = deployed_environment(vars(session))
+        except BaseException as exc:
+            cleanup_id = acquired.get("session_id") or session_id
+            if cleanup_id is not None and acquired.get("agent_session_id"):
+                try:
+                    close_session(
+                        session_id=cleanup_id,
+                        expected_agent_session_id=acquired.get("agent_session_id"),
+                        undeploy=True,
+                        expected_session_dir=acquired.get("session_dir") or trial_dir,
+                        status="error",
+                    )
+                except Exception as cleanup_error:  # noqa: BLE001 - preserve original error
+                    exc.add_note(
+                        f"Failed to clean up partial session {cleanup_id}: {cleanup_error}"
+                    )
             raise
         preinjected = image_lab is not None and image_lab.case is not None
-        self._started[session_id] = (request, preinjected)
-        self._releases[session_id] = request.release
+        with self._guards[session_id]:
+            self._closing.discard(session_id)
+            self._owners[session_id] = agent_session_id
+            for key in self._pending_recovery.copy():
+                if key[0] == session_id and key[1] != agent_session_id:
+                    self._pending_recovery.pop(key)
+                    logging.getLogger(__name__).warning(
+                        "Retiring scheduler recovery for replaced session %s (agent %s)",
+                        *key,
+                    )
+            self._started[session_id] = (resolved, preinjected)
         return TrialHandle(
             session_id=session_id,
             trial_dir=trial_dir,
@@ -199,6 +262,11 @@ class BenchmarkEngine:
                 result_dir=request.result_dir,
                 session_dir=request.trial_dir,
             )
+        traffic: _TrafficOptions = {}
+        if plan.activates("background"):
+            traffic["defer_background_traffic"] = True
+        if plan.activates("business"):
+            traffic["defer_business_traffic"] = True
         return start_net_env(
             scenario,
             size,
@@ -207,19 +275,32 @@ class BenchmarkEngine:
             session_tag=request.session_tag,
             session_id=request.session_id,
             session_dir=request.trial_dir,
-            release=request.release,
             telemetry=task.get("telemetry"),
             traffic=task.get("traffic"),
-            **{key: task.get(key) for key in _DEPLOY_KEYS},
-            **(
-                {"defer_background_traffic": True}
-                if plan.activates("background")
-                else {}
-            ),
-            **({"defer_business_traffic": True} if plan.activates("business") else {}),
+            **{key: task.get(key) for key in ISP_DEPLOY_KEYS},
+            **traffic,
         )
 
+    def _verify(self, handle: TrialHandle, *, stop: bool = False) -> None:
+        sid = handle.session_id
+        if not stop and sid in self._closing:
+            raise EngineError(f"Trial {sid} is closing")
+        if sid in self._owners and self._owners[sid] != handle.agent_session_id:
+            raise EngineError(f"Trial {sid} belongs to another agent")
+        if handle.agent_session_id or stop:
+            try:
+                row = SessionStore().get_session(sid)
+            except FileNotFoundError:
+                return
+            if row.get("agent_session_id") != handle.agent_session_id:
+                raise EngineError(f"Trial {sid} was replaced")
+
     def begin(self, handle: TrialHandle) -> AgentTask:
+        with self._guards[handle.session_id]:
+            self._verify(handle)
+            return self._begin(handle)
+
+    def _begin(self, handle: TrialHandle) -> AgentTask:
         """Prepare the task's timeline and its initial agent description.
 
         The frontend opens the gateway before releasing the timeline through
@@ -227,26 +308,25 @@ class BenchmarkEngine:
         """
         session_id = handle.session_id
         try:
-            request, preinjected = self._started[session_id]
+            resolved, preinjected = self._started[session_id]
         except KeyError:
             raise EngineError(
                 f"trial {session_id} was not started by this engine"
             ) from None
+        from nika.execution.schedule import SessionScheduler
         from nika.remote.config import is_remote_enabled
         from nika.remote.schedule import RemoteSessionScheduler
         from nika.schedule import schedule_for_task
-        from nika.workflows.schedule import SessionScheduler
 
         scheduler_type = (
             RemoteSessionScheduler if is_remote_enabled() else SessionScheduler
         )
-        task = request.task
-        assert task is not None
+        task = resolved.task
         scheduler = scheduler_type(
             session_id,
-            schedule_for_task(task, request.release),
+            schedule_for_task(task),
             traffic=task.get("traffic"),
-            expected_root_causes=request.expected_root_causes,
+            expected_root_causes=resolved.expected_root_causes,
             restored=preinjected,
         )
         self._schedulers[session_id] = scheduler
@@ -263,20 +343,29 @@ class BenchmarkEngine:
         Once the agent may start, the engine reads the fault's presence after
         a short delay; ``stop_trial`` reads it again before recovery.
         """
-        scheduler = self._schedulers[handle.session_id]
+        with self._guards[handle.session_id]:
+            self._verify(handle)
+            scheduler = self._schedulers[handle.session_id]
         if operation == "start":
-            scheduler.start()
+            with self._guards[handle.session_id]:
+                self._verify(handle)
+                scheduler.start()
         elif operation == "agent-ready":
             scheduler.wait_agent_start()
-            if (
-                scheduler.plan.static
-                and bound_injected_problem(handle.session_id) is None
-            ):
-                bind_session_dir(handle.trial_path)
-                log_presence_check(
-                    presence_record(self._fault_check(handle), "post_inject")
-                )
-            self._watch_presence(handle)
+            with self._guards[handle.session_id]:
+                self._verify(handle)
+                if self._schedulers.get(handle.session_id) is not scheduler:
+                    raise EngineError("Schedule replaced")
+                if (
+                    scheduler.plan is not None
+                    and scheduler.plan.static
+                    and bound_injected_failure(handle.session_id) is None
+                ):
+                    bind_session_dir(handle.trial_path)
+                    log_presence_check(
+                        presence_record(self._fault_check(handle), "post_inject")
+                    )
+                self._watch_presence(handle)
         elif operation != "status":
             raise ValueError(f"Unknown schedule operation: {operation}")
         return scheduler.status()
@@ -289,67 +378,69 @@ class BenchmarkEngine:
         With NIKA Remote, the lab host runs the gateway next to the lab.
         """
         from nika.mcp.gateway.phase import phase_advance_token
-        from nika.mcp.registry import SUBMISSION_SERVER, select_diagnosis_servers
         from nika.mcp.gateway.session_registry import get_session
         from nika.runtime.factory import resolve_backend
-        from nika.runtime.meta import device_profile_for
-        from nika.telemetry import telemetry_for_session
         from nika.utils.agent_session_id import resolve_agent_session_id
         from nika.utils.session_store import SessionStore
 
         session_id = handle.session_id
+        self._verify(handle)
         row = SessionStore().get_session(session_id)
         resolve_agent_session_id(row)
         scenario = str(row.get("scenario_name") or "")
         backend = resolve_backend(row)
-        servers = select_diagnosis_servers(
-            scenario,
-            backend=backend,
-            telemetry=telemetry_for_session(row),
-            device_profile=device_profile_for(row),
-            benchmark_version=row.get("benchmark_version"),
-        )
-        if SUBMISSION_SERVER not in servers:
-            servers.append(SUBMISSION_SERVER)
-        if remote_lab():
-            from nika.remote.client import RemoteClient
+        servers = session_mcp_servers(row, scenario_name=scenario, backend=backend)
+        with self._guards[handle.session_id]:
+            self._verify(handle)
+            if remote_lab():
+                from nika.remote.client import RemoteClient
 
-            attach = RemoteClient().mcp_attach(
+                attach = RemoteClient().mcp_attach(
+                    session_id,
+                    access=request.access,
+                    tool_call_limits=request.tool_call_limits,
+                )
+                return AgentEndpoints(
+                    gateway_url=attach.gateway_base_url,
+                    agent_url=attach.gateway_base_url,
+                    session_token=attach.session_token,
+                    phase_token=attach.phase_token,
+                    servers=servers,
+                )
+            manager = self._gateways.open(
                 session_id,
+                scenario_name=scenario,
+                host=request.bind_host,
+                sandbox=request.sandbox,
+                sandbox_agent_host=request.agent_host or SANDBOX_GATEWAY_AGENT_HOST,
+                backend=backend,
                 access=request.access,
                 tool_call_limits=request.tool_call_limits,
             )
+            try:
+                self._verify(handle)
+            except BaseException:
+                self._gateways.close(session_id)
+                raise
+            gateway_session = get_session(session_id)
+            if gateway_session is None:
+                raise EngineError(f"Gateway session {session_id} is unavailable")
             return AgentEndpoints(
-                gateway_url=attach.gateway_base_url,
-                agent_url=attach.gateway_base_url,
-                session_token=attach.session_token,
-                phase_token=attach.phase_token,
+                gateway_url=manager.base_url,
+                agent_url=manager.agent_url or manager.base_url,
+                session_token=gateway_session.access_token,
+                phase_token=phase_advance_token(session_id),
                 servers=servers,
             )
-        manager = self._gateways.open(
-            session_id,
-            scenario_name=scenario,
-            host=request.bind_host,
-            sandbox=request.sandbox,
-            sandbox_agent_host=request.agent_host or SANDBOX_GATEWAY_AGENT_HOST,
-            backend=backend,
-            access=request.access,
-            tool_call_limits=request.tool_call_limits,
-        )
-        return AgentEndpoints(
-            gateway_url=manager.base_url,
-            agent_url=manager.agent_url or manager.base_url,
-            session_token=get_session(session_id).access_token,
-            phase_token=phase_advance_token(session_id),
-            servers=servers,
-        )
 
     def close_agent_endpoints(self, handle: TrialHandle) -> None:
-        if self._gateways.close(handle.session_id) or not remote_lab():
-            return
-        from nika.remote.client import RemoteClient
+        with self._guards[handle.session_id]:
+            self._verify(handle)
+            if self._gateways.close(handle.session_id) or not remote_lab():
+                return
+            from nika.remote.client import RemoteClient
 
-        RemoteClient().mcp_detach(handle.session_id)
+            RemoteClient().mcp_detach(handle.session_id)
 
     def _watch_presence(self, handle: TrialHandle) -> None:
         watch = PresenceWatch(
@@ -358,7 +449,14 @@ class BenchmarkEngine:
             check=lambda: self._fault_check(handle),
         )
         if self._presence.setdefault(handle.session_id, watch) is watch:
-            watch.start()
+            try:
+                watch.start()
+                self._verify(handle)
+            except BaseException:
+                if self._presence.get(handle.session_id) is watch:
+                    self._presence.pop(handle.session_id)
+                watch.cancel()
+                raise
 
     def _finish_presence(self, handle: TrialHandle, *, read: bool) -> None:
         """Log the remaining reads before recovery, or skip them."""
@@ -373,7 +471,7 @@ class BenchmarkEngine:
     def _fault_check(self, handle: TrialHandle) -> FaultCheck:
         session_id = handle.session_id
         anomaly = anomaly_expected(handle.trial_path)
-        bound = bound_injected_problem(session_id)
+        bound = bound_injected_failure(session_id)
         if bound is None and not anomaly:
             return FaultCheck(
                 result="not_applicable",
@@ -413,10 +511,15 @@ class BenchmarkEngine:
         release: str | None = None,
     ) -> Scores:
         """Grade the trial's submission; the frontend writes the results file."""
+        if handle.agent_session_id:
+            from nika.utils.session_artifacts import RUN_FILENAME, read_json_record
+
+            record = read_json_record(handle.trial_path / RUN_FILENAME)
+            if record and record.get("agent_session_id") != handle.agent_session_id:
+                raise EngineError("Trial replaced before grading")
         return grade_trial(
             handle.trial_path,
             infra_evidence=infra_evidence,
-            release=self._releases.get(handle.session_id) or release,
         )
 
     def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None:
@@ -425,22 +528,42 @@ class BenchmarkEngine:
         An aborted trial (interrupt or worker timeout) skips the reads, so
         cleanup finishes within the worker's grace period.
         """
-        scheduler = self._schedulers.pop(handle.session_id, None)
+        with SessionStore().generation_guard(handle.session_id):
+            with self._guards[handle.session_id]:
+                self._verify(handle, stop=True)
+                self._closing.add(handle.session_id)
+            from nika.execution.session_close import selected_owner
+
+            with selected_owner({"agent_session_id": handle.agent_session_id}):
+                self._drain(handle, status)
+
+    def _drain(self, handle: TrialHandle, status: str):
+        key = (handle.session_id, handle.agent_session_id)
+        scheduler = self._schedulers.pop(
+            handle.session_id, None
+        ) or self._pending_recovery.pop(key, None)
         try:
             try:
                 self._finish_presence(handle, read=status != "aborted")
             finally:
                 if scheduler is not None:
-                    scheduler.close()
+                    try:
+                        scheduler.close()
+                    except BaseException:
+                        if getattr(scheduler, "recovery_complete", False) is not True:
+                            self._pending_recovery[key] = scheduler
+                        raise
         finally:
             self._stop_trial(handle, status=status)
 
     def _stop_trial(self, handle: TrialHandle, *, status: str) -> None:
         self._started.pop(handle.session_id, None)
-        self._gateways.close(handle.session_id)
-        close_session(
-            session_id=handle.session_id,
-            undeploy=True,
-            session_dir=handle.trial_path,
-            status=status,  # type: ignore[arg-type]
-        )
+        try:
+            self._gateways.close(handle.session_id)
+        finally:
+            close_session(
+                session_id=handle.session_id,
+                undeploy=True,
+                session_dir=handle.trial_path,
+                status=status,  # type: ignore[arg-type]
+            )

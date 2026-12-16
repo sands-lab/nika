@@ -8,7 +8,7 @@ import yaml
 
 from nika.net_env.isp.igp.frr import isis_net_from_router_id
 from nika.net_env.isp.igp.ifaces import srl_ethernet_name, srl_subinterface
-from nika.net_env.isp.igp.plan import PlannedInterface, PlannedNode
+from nika.net_env.isp.igp.models import PlannedInterface, PlannedNode
 
 
 def render_srl_node_config(

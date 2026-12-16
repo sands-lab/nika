@@ -4,21 +4,28 @@ from __future__ import annotations
 
 import re
 import shlex
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
 from time import perf_counter
 
 from nika.net_env.contract import (
+    AdjacencyExpectation,
+    BgpRouteExpectation,
+    RouteNextHopsExpectation,
     ValidationContract,
+    ValidationIntent,
     ValidationReport,
     ValidationResult,
 )
-from nika.net_env.routeros_simple_bgp.verify import CLI_COMMAND
 from nika.net_env.utils.routeros.parse import routeros_properties as _ros_properties
-from nika.net_env.verify_collection import (
+from nika.probes.collection import (
+    CommandResult,
+    VerifyCollection,
     VerifyCommand,
     collect_verify_commands,
 )
+from nika.service.lab.routeros_api import CLI_COMMAND
 from nika.service.pingmesh.parser import parse_ping_output
 
 IOSXR_BGP_COMMAND = "/pkg/bin/xr_cli 'show bgp summary'"
@@ -37,7 +44,7 @@ class _BgpPeer:
     rr_client: bool | None = None
 
 
-def _parse_iosxr_bgp_summary(output: str) -> tuple[int | None, dict[str, _BgpPeer]]:
+def parse_iosxr_bgp_summary(output: str) -> tuple[int | None, dict[str, _BgpPeer]]:
     if not output.strip() or re.search(
         r"syntax error|unknown command|invalid command|invalid input|bad command",
         output,
@@ -92,7 +99,7 @@ def _parse_iosxr_bgp_summary(output: str) -> tuple[int | None, dict[str, _BgpPee
 def iosxr_bgp_established_peers(output: str) -> set[str]:
     """Established neighbors from ``show bgp summary``; none if unparseable."""
     try:
-        _, peers = _parse_iosxr_bgp_summary(output)
+        _, peers = parse_iosxr_bgp_summary(output)
     except ValueError:
         return set()
     return {address for address, peer in peers.items() if peer.established}
@@ -594,15 +601,163 @@ def _supported_request(intent, platform: str, plan=None) -> VerifyCommand | None
     return None
 
 
+def evaluate_observations(
+    contract: ValidationContract,
+    verifier: str,
+    requests: Mapping[str, VerifyCommand | str],
+    collected: VerifyCollection,
+    check: Callable[
+        [ValidationIntent, VerifyCommand, CommandResult, dict[str, object]], bool
+    ],
+) -> ValidationReport:
+    """Evaluate one row per intent. A string in the request plan explains an unsupported intent."""
+    rows = []
+    for intent in contract.intents:
+        started = perf_counter()
+        evidence: dict[str, object] = {}
+        try:
+            request = requests[intent.id]
+            if isinstance(request, str):
+                raise NotImplementedError(request)
+            result = collected.results[request.node, request.command]
+            evidence.update(
+                node=request.node,
+                command=request.command,
+                output=result.output,
+                returncode=result.returncode,
+            )
+            passed = check(intent, request, result, evidence)
+            status = "passed" if passed else "failed"
+            reason = (
+                None
+                if passed
+                else "Observed behavior differs from the original requirement"
+            )
+        except NotImplementedError as exc:
+            status, reason = "unsupported", str(exc)
+        except Exception as exc:  # noqa: BLE001 - record per-intent verification error
+            status, reason = "error", str(exc)
+        rows.append(
+            ValidationResult(
+                intent=intent.id,
+                verifier=verifier,
+                status=status,
+                supported=status != "unsupported",
+                evidence=evidence,
+                reason=reason,
+                duration_ms=(perf_counter() - started) * 1000,
+            )
+        )
+    return ValidationReport.from_results(contract, verifier, rows)
+
+
+def check_selected_paths(
+    expected: BgpRouteExpectation,
+    paths: list[tuple[int, ...]],
+    evidence: dict[str, object],
+) -> bool:
+    if not expected.selected:
+        raise ValueError("Native checks read selected BGP paths only")
+    passed = expected.satisfied_by(paths)
+    evidence.update(selected_as_paths=paths, expected=expected.model_dump())
+    return passed
+
+
+def check_next_hops(
+    expected: RouteNextHopsExpectation, actual: set[str], evidence: dict[str, object]
+) -> bool:
+    evidence.update(
+        observed_next_hops=sorted(actual), expected_next_hops=list(expected.next_hops)
+    )
+    return bool(actual) and actual == set(expected.next_hops)
+
+
+def _isis_established(
+    adjacency: AdjacencyExpectation,
+    output: str,
+    platform: str,
+    plan,
+    evidence: dict[str, object],
+) -> bool:
+    interface = adjacency.local_interface
+    if interface is None:
+        raise NotImplementedError("IS-IS requires a local interface")
+    if platform == "routeros":
+        observed = _routeros_isis_adjacencies(output)
+        expected = (
+            _routeros_isis_system_id(plan, adjacency.remote_node),
+            _routeros_port(plan, adjacency.local_node, interface),
+        )
+    else:
+        from nika.net_env.isp.iosxr import parse_iosxr_isis_adjacencies
+        from nika.net_env.utils.iosxr.common import iosxr_interface
+
+        observed = parse_iosxr_isis_adjacencies(output)
+        expected = (adjacency.remote_node, iosxr_interface(interface))
+    evidence.update(
+        expected_adjacency=list(expected),
+        observed_adjacencies=sorted(map(list, observed)),
+    )
+    return expected in observed
+
+
+def _bgp_established(
+    adjacency: AdjacencyExpectation, peer: _BgpPeer | None, plan
+) -> bool:
+    if peer is None:
+        return False
+    passed = (
+        peer.established
+        and peer.remote_asn == adjacency.remote_asn
+        and (peer.local_asn is None or peer.local_asn == adjacency.local_asn)
+    )
+    if adjacency.session_type is not None and peer.local_asn is not None:
+        passed = passed and (peer.local_asn == peer.remote_asn) == (
+            adjacency.session_type == "ibgp"
+        )
+    if plan is None:
+        return passed
+    # Missing identity is a provider error even if the session is down.
+    if peer.local_asn is None or peer.local_address is None:
+        raise ValueError("Native BGP session omitted its local identity")
+    passed = passed and peer.local_address == adjacency.local_address
+    if adjacency.route_reflector_client is not None:
+        if peer.rr_client is None:
+            raise ValueError("Native BGP session omitted its reflector role")
+        passed = passed and peer.rr_client == adjacency.route_reflector_client
+    if adjacency.update_source is not None:
+        node = next(n for n in plan.nodes if n.device_name == adjacency.local_node)
+        source = (
+            node.loopback
+            if adjacency.update_source == "lo"
+            else next(
+                i.address for i in node.interfaces if i.name == adjacency.update_source
+            )
+        )
+        passed = passed and peer.local_address == source
+    return passed
+
+
+def _bgp_peers(output: str, platform: str, plan) -> dict[str, _BgpPeer]:
+    if platform != "iosxr":
+        return _parse_routeros_bgp_sessions(output)
+    if plan is not None:
+        return dict([_iosxr_neighbor(output)])
+    return parse_iosxr_bgp_summary(output)[1]
+
+
 def _verify_contract(
     runtime, contract: ValidationContract, platform: str, plan=None
 ) -> ValidationReport:
     verifier = f"{platform}-runtime"
     requests = {
         intent.id: _supported_request(intent, platform, plan)
+        or "Predicate is unsupported by the native runtime verifier"
         for intent in contract.intents
     }
-    observations = [request for request in requests.values() if request is not None]
+    observations = [
+        request for request in requests.values() if isinstance(request, VerifyCommand)
+    ]
     ospf_identity = {}
     if platform == "routeros" and plan is not None:
         for intent in contract.intents:
@@ -621,197 +776,72 @@ def _verify_contract(
         observations.extend(ospf_identity.values())
     collected = collect_verify_commands(runtime, observations)
     parsed_bgp: dict[tuple[str, str], dict[str, _BgpPeer]] = {}
-    rows = []
-    for intent in contract.intents:
-        started = perf_counter()
-        request = requests[intent.id]
-        evidence = {}
-        try:
-            if request is None:
-                raise NotImplementedError(
-                    "Predicate is unsupported by the native runtime verifier"
-                )
-            result = collected.results[request.node, request.command]
-            evidence = {
-                "node": request.node,
-                "command": request.command,
-                "output": result.output,
-                "returncode": result.returncode,
-            }
-            if result.error:
-                evidence["provider_error"] = result.error
-                raise RuntimeError(result.error)
-            if intent.adjacency or intent.route_next_hops or intent.bgp_route:
-                if result.returncode != 0:
-                    raise RuntimeError(f"state query exited {result.returncode}")
-            if intent.route_next_hops:
-                expected = intent.route_next_hops
-                actual = _route_next_hops(result.output, platform, expected.prefix)
-                passed = bool(actual) and actual == set(expected.next_hops)
-                evidence.update(
-                    observed_next_hops=sorted(actual),
-                    expected_next_hops=list(expected.next_hops),
-                )
-            elif intent.bgp_route:
-                expected = intent.bgp_route
-                paths = _selected_as_paths(result.output, platform, expected.prefix)
-                if not expected.selected:
-                    raise ValueError("Native checks read selected BGP paths only")
-                passed = expected.satisfied_by(paths)
-                evidence.update(selected_as_paths=paths, expected=expected.model_dump())
-            elif (
-                intent.adjacency
-                and intent.adjacency.protocol == "isis"
-                and platform == "routeros"
-            ):
-                adjacency = intent.adjacency
-                observed = _routeros_isis_adjacencies(result.output)
-                expected = (
-                    _routeros_isis_system_id(plan, adjacency.remote_node),
-                    _routeros_port(
-                        plan, adjacency.local_node, adjacency.local_interface
-                    ),
-                )
-                passed = expected in observed
-                evidence.update(
-                    expected_adjacency=list(expected),
-                    observed_adjacencies=sorted(map(list, observed)),
-                )
-            elif intent.adjacency and intent.adjacency.protocol == "isis":
-                from nika.net_env.isp.iosxr import parse_iosxr_isis_adjacencies
-                from nika.net_env.utils.iosxr.common import iosxr_interface
+    routers = {node.device_name for node in plan.nodes} if plan is not None else set()
 
-                adjacency = intent.adjacency
-                observed = parse_iosxr_isis_adjacencies(result.output)
-                expected = (
-                    adjacency.remote_node,
-                    iosxr_interface(adjacency.local_interface),
-                )
-                passed = expected in observed
-                evidence.update(
-                    expected_adjacency=list(expected),
-                    observed_adjacencies=sorted(map(list, observed)),
-                )
-            elif intent.adjacency and intent.adjacency.protocol == "ospf":
-                identity = {}
-                if platform == "routeros":
-                    for table, key in (("instance", "instances"), ("area", "areas")):
-                        extra = ospf_identity[intent.adjacency.local_node, table]
-                        observed = collected.results[extra.node, extra.command]
-                        if observed.error or observed.returncode != 0:
-                            raise RuntimeError(
-                                observed.error or f"OSPF {table} query failed"
-                            )
-                        identity[key] = observed.output
-                    evidence.update(identity)
-                passed = _ospf_established(
-                    result.output, platform, intent.adjacency, plan, **identity
-                )
-            elif intent.property == "adjacency":
-                if result.returncode != 0:
-                    evidence["provider_error"] = (
-                        f"state query exited {result.returncode}"
-                    )
-                    raise RuntimeError(evidence["provider_error"])
-                cache_key = (request.node, request.command)
-                if cache_key not in parsed_bgp:
-                    try:
-                        _, peers = (
-                            (None, dict([_iosxr_neighbor(result.output)]))
-                            if platform == "iosxr" and plan is not None
-                            else _parse_iosxr_bgp_summary(result.output)
-                            if platform == "iosxr"
-                            else (None, _parse_routeros_bgp_sessions(result.output))
-                        )
-                    except ValueError as exc:
-                        evidence["provider_error"] = str(exc)
-                        raise RuntimeError(str(exc)) from exc
-                    parsed_bgp[cache_key] = peers
-                adjacency = intent.adjacency
-                peer = parsed_bgp[cache_key].get(adjacency.remote_address)
-                passed = bool(
-                    peer
-                    and peer.established
-                    and peer.remote_asn == adjacency.remote_asn
-                    and (
-                        peer.local_asn is None or peer.local_asn == adjacency.local_asn
-                    )
-                )
-                if adjacency.session_type is not None and peer is not None:
-                    if peer.local_asn is not None:
-                        passed = passed and (
-                            (peer.local_asn == peer.remote_asn)
-                            == (adjacency.session_type == "ibgp")
-                        )
-                if plan is not None and peer is not None:
-                    if peer.local_asn is None or peer.local_address is None:
-                        raise ValueError(
-                            "Native BGP session omitted its local identity"
-                        )
-                    passed = passed and peer.local_address == adjacency.local_address
-                    if adjacency.route_reflector_client is not None:
-                        if peer.rr_client is None:
-                            raise ValueError(
-                                "Native BGP session omitted its reflector role"
-                            )
-                        passed = (
-                            passed
-                            and peer.rr_client == adjacency.route_reflector_client
-                        )
-                    if adjacency.update_source is not None:
-                        node = next(
-                            n
-                            for n in plan.nodes
-                            if n.device_name == adjacency.local_node
-                        )
-                        source = (
-                            node.loopback
-                            if adjacency.update_source == "lo"
-                            else next(
-                                i.address
-                                for i in node.interfaces
-                                if i.name == adjacency.update_source
-                            )
-                        )
-                        passed = passed and peer.local_address == source
-            elif plan is not None and intent.source.name in {
-                node.device_name for node in plan.nodes
-            }:
-                passed = _native_ping_status(result.output, platform) == (
-                    intent.property == "reachability"
-                )
+    def check(
+        intent: ValidationIntent,
+        request: VerifyCommand,
+        result: CommandResult,
+        evidence: dict[str, object],
+    ) -> bool:
+        if result.error:
+            evidence["provider_error"] = result.error
+            raise RuntimeError(result.error)
+        adjacency = intent.adjacency
+        if (
+            adjacency or intent.route_next_hops or intent.bgp_route
+        ) and result.returncode != 0:
+            raise RuntimeError(f"state query exited {result.returncode}")
+        if hops := intent.route_next_hops:
+            return check_next_hops(
+                hops, _route_next_hops(result.output, platform, hops.prefix), evidence
+            )
+        if route := intent.bgp_route:
+            return check_selected_paths(
+                route,
+                _selected_as_paths(result.output, platform, route.prefix),
+                evidence,
+            )
+        if adjacency is None:
+            if request.node in routers:
+                reachable = _native_ping_status(result.output, platform)
             else:
-                stats = parse_ping_output(result.output)
-                if stats["status"] == "unknown":
-                    evidence["provider_error"] = (
-                        "unable to determine reachability from probe output"
-                    )
-                    raise RuntimeError(evidence["provider_error"])
-                passed = (stats["status"] == "ok") == (
-                    intent.property == "reachability"
-                )
-            status = "passed" if passed else "failed"
-            reason = (
-                None
-                if passed
-                else "Observed behavior differs from the original requirement"
+                status = parse_ping_output(result.output).get("status")
+                if status is None or status == "unknown":
+                    reason = "unable to determine reachability from probe output"
+                    evidence["provider_error"] = reason
+                    raise RuntimeError(reason)
+                reachable = status == "ok"
+            return reachable == (intent.property == "reachability")
+        if adjacency.protocol == "isis":
+            return _isis_established(adjacency, result.output, platform, plan, evidence)
+        if adjacency.protocol == "ospf":
+            identity = {}
+            if platform == "routeros":
+                for table, key in (("instance", "instances"), ("area", "areas")):
+                    extra = ospf_identity[adjacency.local_node, table]
+                    observed = collected.results[extra.node, extra.command]
+                    if observed.error or observed.returncode != 0:
+                        raise RuntimeError(
+                            observed.error or f"OSPF {table} query failed"
+                        )
+                    identity[key] = observed.output
+                evidence.update(identity)
+            return _ospf_established(
+                result.output, platform, adjacency, plan, **identity
             )
-        except NotImplementedError as exc:
-            status, reason = "unsupported", str(exc)
-        except Exception as exc:
-            status, reason = "error", str(exc)
-        rows.append(
-            ValidationResult(
-                intent=intent.id,
-                verifier=verifier,
-                status=status,
-                supported=status != "unsupported",
-                evidence=evidence,
-                reason=reason,
-                duration_ms=(perf_counter() - started) * 1000,
-            )
+        cache_key = (request.node, request.command)
+        if cache_key not in parsed_bgp:
+            try:
+                parsed_bgp[cache_key] = _bgp_peers(result.output, platform, plan)
+            except ValueError as exc:
+                evidence["provider_error"] = str(exc)
+                raise RuntimeError(str(exc)) from exc
+        return _bgp_established(
+            adjacency, parsed_bgp[cache_key].get(adjacency.remote_address), plan
         )
-    return ValidationReport.from_results(contract, verifier, rows)
+
+    return evaluate_observations(contract, verifier, requests, collected, check)
 
 
 def verify_iosxr_contract(

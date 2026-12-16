@@ -70,8 +70,11 @@ def recorded_mesh(
     for source, target in sorted(paths):
         path = (source, target)
         baseline = baselines.get(path)
-        declared = intent is not None and intent.max_expected_rtt_ms is not None
-        threshold = intent.latency_threshold_ms(0) / 1000 if declared else None
+        threshold = (
+            intent.latency_threshold_ms(0) / 1000
+            if intent is not None and intent.max_expected_rtt_ms is not None
+            else None
+        )
         basis = "declared design limit"
         if baseline is not None:
             relative = max(0.05, baseline * 2.5, baseline + 0.075)

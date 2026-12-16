@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from nika.utils.session_artifacts import FAILURE_NAMES_KEY
 
 EventSource = Literal["agent", "nika"]
 EventKind = Literal[
@@ -96,7 +98,10 @@ class SessionSummary(BaseModel):
     agent_type: str | None = None
     model: str | None = None
     llm_provider: str | None = None
-    problem_names: list[str] = Field(default_factory=list)
+    model_config = ConfigDict(serialize_by_alias=True, allow_inf_nan=False)
+    failure_names: list[str] = Field(
+        default_factory=list, serialization_alias=FAILURE_NAMES_KEY
+    )
     failure_domain: str | None = None
     # Inject / localization params from the trial fingerprint (host_name, intf, …).
     inject_params: dict[str, str] = Field(default_factory=dict)
@@ -225,7 +230,8 @@ class SessionFacets(BaseModel):
     scenarios: list[str] = Field(default_factory=list)
     agents: list[str] = Field(default_factory=list)
     models: list[str] = Field(default_factory=list)
-    problems: list[str] = Field(default_factory=list)
+    model_config = ConfigDict(serialize_by_alias=True)
+    failures: list[str] = Field(default_factory=list, serialization_alias="problems")
     failure_domains: list[str] = Field(default_factory=list)
     topo_sizes: list[str] = Field(default_factory=list)
     trial_indices: list[int] = Field(default_factory=list)

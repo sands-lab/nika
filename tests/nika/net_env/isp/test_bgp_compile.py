@@ -25,40 +25,25 @@ from nika.net_env.isp.traffic import (
 )
 from nika.net_env.utils.kathara.frr_origin import BGP_ORIGIN_IFACE
 from nika.topology.catalog import SNDLIB_TOPOLOGY_NAMES
-from nika.topology.models import NetworkTopology, TopoLink, TopoNode
 
 pytestmark = pytest.mark.unit
 
 
-def _isp_plan(name: str = "tiny"):
-    return compile_isp_plan(
-        IspConfig(topology="polska"),
-        topology=NetworkTopology(
-            name=name,
-            source_format="sndlib-xml",
-            meta={},
-            nodes=(
-                TopoNode(id="C"),
-                TopoNode(id="A"),
-                TopoNode(id="B"),
-                TopoNode(id="D"),
-            ),
-            links=(
-                TopoLink(id="L1", source="A", target="B"),
-                TopoLink(id="L2", source="B", target="C"),
-                TopoLink(id="L3", source="C", target="D"),
-            ),
-            demands=(),
-        ),
+@pytest.fixture(scope="module")
+def tiny_isp_plan(synthetic_isp_plan):
+    return synthetic_isp_plan(
+        nodes=("C", "A", "B", "D"),
+        links=(("A", "B"), ("B", "C"), ("C", "D")),
+        name="tiny",
     )
 
 
-def test_none_mode_returns_none() -> None:
-    assert compile_bgp_plan(_isp_plan(), "none") is None
+def test_none_mode_returns_none(tiny_isp_plan) -> None:
+    assert compile_bgp_plan(tiny_isp_plan, "none") is None
 
 
-def test_ibgp_rr_stable_and_roles() -> None:
-    u = _isp_plan()
+def test_ibgp_rr_stable_and_roles(tiny_isp_plan) -> None:
+    u = tiny_isp_plan
     plan = compile_bgp_plan(u, "ibgp_rr")
     assert plan is not None
     devices = sorted(n.device_name for n in u.nodes)
@@ -77,8 +62,8 @@ def test_ibgp_rr_stable_and_roles() -> None:
     assert plan.inventory == plan2.inventory
 
 
-def test_ebgp_partition_and_session_structure() -> None:
-    u = _isp_plan()
+def test_ebgp_partition_and_session_structure(tiny_isp_plan) -> None:
+    u = tiny_isp_plan
     plan = compile_bgp_plan(u, "ebgp")
     assert plan is not None
     asns = {n.asn for n in plan.nodes}
@@ -105,8 +90,8 @@ def test_ebgp_partition_and_session_structure() -> None:
     assert "router bgp" in frag
 
 
-def test_frr_merge_only_when_bgp() -> None:
-    u = _isp_plan()
+def test_frr_merge_only_when_bgp(tiny_isp_plan) -> None:
+    u = tiny_isp_plan
     igp = u.nodes[0].frr_conf
     assert "router bgp" not in igp
     plan = compile_bgp_plan(u, "ibgp_rr")
@@ -118,8 +103,8 @@ def test_frr_merge_only_when_bgp() -> None:
     assert "route-reflector-client" in merged or "neighbor" in merged
 
 
-def test_abilene_ebgp_rpki_profile() -> None:
-    isp_plan = compile_isp_plan(IspConfig(topology="abilene"))
+def test_abilene_ebgp_rpki_profile(abilene_isis_plan) -> None:
+    isp_plan = abilene_isis_plan
     plan = compile_bgp_plan(isp_plan, "ebgp", rpki=True)
     assert plan is not None
     assert plan.mode == "ebgp"
@@ -165,8 +150,8 @@ def test_geant_ebgp_rpki_profile() -> None:
     assert asn_of[inv["non_rov_observer"]] == 65001
 
 
-def test_abilene_ebgp_rtbh_profile() -> None:
-    isp_plan = compile_isp_plan(IspConfig(topology="abilene", igp="ospf"))
+def test_abilene_ebgp_rtbh_profile(abilene_ospf_plan) -> None:
+    isp_plan = abilene_ospf_plan
     plan = compile_bgp_plan(isp_plan, "ebgp", rtbh=True)
     assert plan is not None
     inv = plan.inventory
@@ -205,8 +190,8 @@ def test_dfn_bwin_ebgp_rtbh_profile() -> None:
     assert inv.get("leaker_to_rtbh_neighbor_ip")
 
 
-def test_rpki_flag_enables_profile() -> None:
-    isp_plan = compile_isp_plan(IspConfig(topology="abilene"))
+def test_rpki_flag_enables_profile(abilene_isis_plan) -> None:
+    isp_plan = abilene_isis_plan
     with_rpki = compile_bgp_plan(isp_plan, "ebgp", rpki=True)
     without = compile_bgp_plan(isp_plan, "ebgp", rpki=False)
     assert with_rpki is not None and without is not None
@@ -216,13 +201,13 @@ def test_rpki_flag_enables_profile() -> None:
     assert with_rpki.inventory["rov_observer"]
 
 
-def test_rpki_requires_ebgp_mode() -> None:
+def test_rpki_requires_ebgp_mode(tiny_isp_plan) -> None:
     with pytest.raises(BgpConfigError, match="requires bgp_mode 'ebgp'"):
-        compile_bgp_plan(_isp_plan(), "ibgp_rr", rpki=True)
+        compile_bgp_plan(tiny_isp_plan, "ibgp_rr", rpki=True)
 
 
-def test_non_abilene_ebgp_unchanged() -> None:
-    u = _isp_plan()
+def test_non_abilene_ebgp_unchanged(tiny_isp_plan) -> None:
+    u = tiny_isp_plan
     plan = compile_bgp_plan(u, "ebgp")
     assert plan is not None
     assert not plan.inventory.get("rpki")
@@ -230,8 +215,10 @@ def test_non_abilene_ebgp_unchanged() -> None:
     assert any(s.session_type == "ibgp" for s in plan.sessions)
 
 
-def test_ebgp_as_regions_are_connected_and_boundaries_are_igp_passive() -> None:
-    isp_plan = compile_isp_plan(IspConfig(topology="abilene", igp="ospf"))
+def test_ebgp_as_regions_are_connected_and_boundaries_are_igp_passive(
+    abilene_ospf_plan,
+) -> None:
+    isp_plan = abilene_ospf_plan
     bgp = compile_bgp_plan(isp_plan, "ebgp")
     assert bgp is not None
     assert compile_bgp_plan(isp_plan, "ebgp").inventory == bgp.inventory
@@ -272,9 +259,9 @@ def test_ebgp_as_regions_are_connected_and_boundaries_are_igp_passive() -> None:
     assert attachment.plan.inventory["igp_passive_boundary_links"]
 
 
-def test_isis_ebgp_boundaries_render_isis_passive() -> None:
+def test_isis_ebgp_boundaries_render_isis_passive(abilene_isis_plan) -> None:
     """isisd drops ``passive-interface``; boundaries need ``isis passive``."""
-    isp_plan = compile_isp_plan(IspConfig(topology="abilene", igp="isis"))
+    isp_plan = abilene_isis_plan
     scoped = scope_igp_to_bgp_as(isp_plan, compile_bgp_plan(isp_plan, "ebgp"))
     boundary = [
         (node, iface)
@@ -291,9 +278,11 @@ def test_isis_ebgp_boundaries_render_isis_passive() -> None:
 
 @pytest.mark.parametrize("igp", ["isis", "ospf"])
 @pytest.mark.parametrize("mode", ["ibgp_rr", "ebgp"])
-def test_business_prefixes_stay_out_of_the_igp(igp: str, mode: str) -> None:
+def test_business_prefixes_stay_out_of_the_igp(
+    abilene_isis_plan, abilene_ospf_plan, igp: str, mode: str
+) -> None:
     """Only BGP carries originated prefixes, whatever the IGP."""
-    isp_plan = compile_isp_plan(IspConfig(topology="abilene", igp=igp))
+    isp_plan = abilene_isis_plan if igp == "isis" else abilene_ospf_plan
     bgp = compile_bgp_plan(isp_plan, mode)
     nodes = {node.device_name: node for node in isp_plan.nodes}
     for bgp_node in bgp.nodes:
@@ -369,9 +358,15 @@ def test_catalog_ebgp_has_connected_as_scoped_igp_and_linear_sessions(
 
 
 @pytest.mark.parametrize("topology", ["abilene", "geant"])
-def test_ebgp_customer_route_rides_one_session(topology: str) -> None:
+def test_ebgp_customer_route_rides_one_session(
+    abilene_ospf_plan, topology: str
+) -> None:
     """Only the provider exports the customer route, and only to the partner."""
-    isp_plan = compile_isp_plan(IspConfig(topology=topology, igp="ospf"))
+    isp_plan = (
+        abilene_ospf_plan
+        if topology == "abilene"
+        else compile_isp_plan(IspConfig(topology=topology, igp="ospf"))
+    )
     plan = compile_bgp_plan(isp_plan, "ebgp")
     site = plan.customer_site
     assert site is not None

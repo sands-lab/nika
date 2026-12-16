@@ -182,3 +182,79 @@ def test_findings_fail_only_on_harness_flags_over_threshold() -> None:
     errors, warnings = validity_findings({"infra_error": 5}, 100)
     assert not errors and warnings  # at the 5% limit, not above it
     assert DEFAULT_MAX_HARNESS_RATE == 0.05
+
+
+@pytest.mark.parametrize(
+    ("claude_event", "expect_truncated"),
+    [
+        ({"stop_reason": "max_tokens"}, True),
+        ("{'stop_reason': 'max_tokens'}", True),
+        ('{"stop_reason": "length", "is_error": false}', True),
+        ("{not valid python or json", False),
+        ("[1, 2, 3]", False),
+    ],
+)
+def test_claude_result_stop_reason_handles_dict_repr_and_malformed(
+    tmp_path: Path, claude_event: object, expect_truncated: bool
+) -> None:
+    trial = _trial(
+        tmp_path / "t",
+        turns=[{"phase": "diagnosis", "event": "result", "claude_event": claude_event}],
+    )
+    result = detect_trial_validity(trial)
+    assert ("truncated_final_turn" in result.flags) is expect_truncated
+    if expect_truncated:
+        assert result.details["truncated_phases"] == ["diagnosis"]
+    else:
+        assert "truncated_phases" not in result.details
+
+
+@pytest.mark.parametrize(
+    ("claude_event", "expect_activity"),
+    [
+        (
+            {"message": "{'content': [{'type': 'text', 'text': 'Checking routes'}]}"},
+            True,
+        ),
+        (
+            "{'message': {'content': [{'type': 'text', 'text': 'Checking routes'}]}}",
+            True,
+        ),
+        ({"message": {"content": "Checking routes"}}, True),
+        ("{'message': {'content': 'Checking routes'}}", True),
+        ({"message": {"content": "   "}}, False),
+        ({"message": {"content": []}}, False),
+        ("{malformed", False),
+    ],
+)
+def test_claude_assistant_activity_handles_repr_string_content_and_malformed(
+    tmp_path: Path, claude_event: object, expect_activity: bool
+) -> None:
+    trial = _trial(tmp_path / "t")
+    _jsonl(
+        trial / "messages.jsonl",
+        [{"event": "assistant", "claude_event": claude_event}],
+    )
+    flags = detect_trial_validity(trial).flags
+    assert ("empty_trace" not in flags) is expect_activity
+
+
+def test_validity_preserves_unicode_line_separators_inside_json_strings(
+    tmp_path: Path,
+) -> None:
+    trial = _trial(tmp_path / "t")
+    report_with_separators = f"{LONG_REPORT}\u2028line two\u2029line three"
+    rows = [
+        _llm_end("diagnosis", reason="stop", text=report_with_separators),
+        {
+            "phase": "diagnosis",
+            "event": "diagnosis_frozen",
+            "report": report_with_separators,
+        },
+    ]
+    (trial / "messages.jsonl").write_bytes(
+        b"".join(
+            (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8") for row in rows
+        )
+    )
+    assert detect_trial_validity(trial).flags == []

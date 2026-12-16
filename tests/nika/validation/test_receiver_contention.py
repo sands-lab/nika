@@ -50,12 +50,14 @@ def test_receiver_contention(
         snapshot(5000, stalls[0], 100),
         snapshot(5000 + current if current is not None else None, sum(stalls), 200),
     ]
-    problem = SimpleNamespace(
-        scenario_name="test",
+    failure = SimpleNamespace(
         root_cause_name="receiver_resource_contention",
         runtime=runtime,
         _resolve_peer_hosts=lambda params: [],
-        net_env=SimpleNamespace(target_roles=lambda: {"web": ["receiver", "sender"]}),
+        net_env=SimpleNamespace(
+            RECEIVER_PROBE="tcp_stream",
+            target_roles=lambda: {"web": ["receiver", "sender"]},
+        ),
     )
     params = SimpleNamespace(host_name="receiver")
     ping = SimpleNamespace(loss_percent=0, rtt_avg_ms=1)
@@ -63,13 +65,13 @@ def test_receiver_contention(
     monkeypatch.setattr(perf_probes, "_start_sink", lambda *args, **kwargs: None)
     monkeypatch.setattr(perf_probes, "_stream", lambda *args: stream.copy())
     monkeypatch.setattr(perf_probes, "ping_stats", lambda *args, **kwargs: ping)
-    healthy, sample = perf_probes.receiver_baseline(problem, params)
+    healthy, sample = perf_probes.receiver_baseline(failure, params)
     assert healthy
     assert sample["delayed_acks"]["delta"] == baseline
 
     stream["rwnd_limited_share"] = rwnd
     ping.loss_percent = loss
-    verified, result = perf_probes.receiver_contention(problem, params)
+    verified, result = perf_probes.receiver_contention(failure, params)
     assert verified is expected
     assert result["details"]["delayed_acks"]["delta"] == (
         None if current == -1 else current

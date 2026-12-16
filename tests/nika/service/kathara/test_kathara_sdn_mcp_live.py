@@ -9,18 +9,17 @@ import subprocess
 from uuid import uuid4
 
 import pytest
-from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_core.tools import ToolException
+from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from nika.agents.mcp_config import MCPServerConfig
+from nika.execution.fault_inject import prepare_failure
 from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
 from nika.net_env.sdn_l3_clos.topology_model import ONOS_OOB_IP, ONOS_REST_PORT
 from nika.runtime.factory import runtime_for_session
 from nika.utils.session import Session
-from nika.workflows.failure.inject import prepare_failure
 from tests.support.integration_base import IntegrationTestCase
 from tests.support.integration_pipeline import tool_text_list
-from tests.support.prerequisites import docker_available
 
 pytestmark = pytest.mark.integration
 
@@ -45,7 +44,7 @@ def _assert_tool_ok(
         assert needle.lower() in lowered, f"{name} missing {needle!r} in:\n{text[:800]}"
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class TestSDNMCPToolsLive(IntegrationTestCase):
     """Call SDN tools through the real MCP gateway on a live Clos lab."""
 

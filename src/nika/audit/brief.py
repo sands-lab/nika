@@ -2,25 +2,38 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from dataclasses import replace
 from pathlib import Path
+from typing import TypeGuard
 
 import httpx
 import yaml
 
-from nika.audit.adjudicate import _verdict, system_prompt
-from nika.audit.contracts import _object, read_evidence
-from nika.audit.detectors import in_scope
-from nika.audit.kb import Issue, SourceRead, load_kb
+from nika.audit.adjudicate import source_judgment, system_prompt, valid_source_judgment
+from nika.audit.kb import (
+    Issue,
+    KnowledgeBase,
+    SourceRead,
+    hashed_issue_id,
+    load_kb,
+    merge_fingerprint,
+    write_issue_yaml,
+)
+from nika.audit.responses import DictCache, sha256_json
 from nika.audit.scan import ScanConfig, chat
 from nika.audit.source import (
     SourceUnavailable,
+    acquire_source,
+    find_covering_source_issue,
+    parse_json_reply,
+    planning_config,
+    provider_hashes,
+    read_evidence,
+    read_observation_paths,
     request_source,
+    run_source_audit,
     source_hash,
-    verified_provider,
 )
 from nika.audit.trace import Trial, deployment_profile
 
@@ -139,11 +152,7 @@ def _check_facts(claim: dict, facts: dict, observations: list[dict]) -> None:
         != set(facts["connected_nodes"]) - observed
     ):
         raise ValueError("verifier's missing-node set is inconsistent")
-    read = {
-        o["source_result"].get("path")
-        for o in observations
-        if o["source_request"].get("action") == "read"
-    }
+    read = read_observation_paths(observations)
     if not facts["source_paths"] or not set(facts["source_paths"]) <= read:
         raise ValueError("source providers must have been read")
     if type(facts.get("deployment_identified")) is not bool:
@@ -151,7 +160,7 @@ def _check_facts(claim: dict, facts: dict, observations: list[dict]) -> None:
 
 
 def _source_facts(claim: dict, reply: dict, observations: list[dict]) -> dict:
-    facts = _object(reply)
+    facts = parse_json_reply(reply)
     connected = facts.get("connected_nodes")
     if not isinstance(connected, list) or not all(
         isinstance(v, str) for v in connected
@@ -185,18 +194,14 @@ def inspect_brief(
 ) -> dict:
     """Acquire evidence, check facts, then judge the observed description."""
     record = {"claim": claim, "observations": [], "calls": []}
-    planning = replace(cfg, thinking=False, temperature=0, max_tokens=3072)
+    planning = planning_config(cfg)
     try:
         observations, calls = record["observations"], record["calls"]
         source_inputs = [READER, cfg.model, cfg.command, cfg.base_url, claim]
         if source_reads:
             source_inputs.append(source_reads)
-        source_key = hashlib.sha256(json.dumps(source_inputs).encode()).hexdigest()
-        acquired = (
-            json.loads(acquisition_path.read_text())
-            if acquisition_path and acquisition_path.is_file()
-            else {}
-        )
+        source_key = sha256_json(source_inputs)
+        acquired = DictCache(acquisition_path)
         seeded = []
         if source_reads and source_key not in acquired:
             try:
@@ -215,8 +220,9 @@ def inspect_brief(
                 record["source_plan_fallback"] = True
         with httpx.Client() as client:
             if source_key in acquired:
-                observations.extend(acquired[source_key]["observations"])
-                record["reader"] = acquired[source_key]["reader"]
+                saved = acquired.get(source_key)
+                observations.extend(saved["observations"])
+                record["reader"] = saved["reader"]
                 record["acquisition_cached"] = True
             elif seeded:
                 observations.extend(seeded)
@@ -226,33 +232,39 @@ def inspect_brief(
                     "method": "learned_source_reads",
                 }
             else:
-
-                def acquire(request: dict) -> dict:
-                    result = request_source(repo, claim["commit"], request)
-                    observations.append(
-                        {"source_request": request, "source_result": result}
-                    )
-                    return result
-
                 environment_path = f"src/nika/net_env/{claim['scenario']}"
                 for source_path, query, preceding in (
                     ("src/nika/net_env", "Topology:", 100),
                     (environment_path, "def __init__", 10),
                 ):
-                    anchors = acquire(
-                        {"action": "search", "path": source_path, "query": query}
+                    anchors = acquire_source(
+                        repo,
+                        claim["commit"],
+                        {"action": "search", "path": source_path, "query": query},
+                        observations,
+                        request_fn=request_source,
                     )
                     for match in anchors.get("matches", [])[:1]:
                         start = max(1, match["line"] - preceding)
-                        acquire(
+                        acquire_source(
+                            repo,
+                            claim["commit"],
                             {
                                 "action": "read",
                                 "path": match["path"],
                                 "start": start,
                                 "end": start + 179,
-                            }
+                            },
+                            observations,
+                            request_fn=request_source,
                         )
-                acquire({"action": "list", "path": environment_path})
+                acquire_source(
+                    repo,
+                    claim["commit"],
+                    {"action": "list", "path": environment_path},
+                    observations,
+                    request_fn=request_source,
+                )
                 record["reader"] = read_evidence(
                     client,
                     {"claim": {k: v for k, v in claim.items() if k != "ref"}},
@@ -262,6 +274,8 @@ def inspect_brief(
                     READER,
                     observations=observations,
                     calls=calls,
+                    chat_fn=chat,
+                    request_fn=request_source,
                 )
                 if (
                     acquisition_path
@@ -270,14 +284,14 @@ def inspect_brief(
                     )
                     and all(not o["source_result"].get("error") for o in observations)
                 ):
-                    acquired[source_key] = {
-                        "observations": observations,
-                        "reader": record["reader"],
-                        "calls": list(calls),
-                    }
-                    temporary = acquisition_path.with_suffix(".tmp")
-                    temporary.write_text(json.dumps(acquired, indent=1) + "\n")
-                    temporary.replace(acquisition_path)
+                    acquired.set(
+                        source_key,
+                        {
+                            "observations": observations,
+                            "reader": record["reader"],
+                            "calls": list(calls),
+                        },
+                    )
             packet = {
                 "observed_prompt": claim["prompt"],
                 "deployment": claim.get("deployment"),
@@ -308,6 +322,8 @@ def inspect_brief(
                     READER,
                     observations=observations,
                     calls=calls,
+                    chat_fn=chat,
+                    request_fn=request_source,
                 )
                 packet["source_observations"] = observations
                 reply = chat(client, planning, FACTS, json.dumps(packet))
@@ -326,14 +342,10 @@ def inspect_brief(
             )
             reply = chat(client, cfg, system_prompt(load_kb()), json.dumps(packet))
             calls.append(reply)
-            verdict = _verdict(reply.get("content") or "")
-            if (
-                reply.get("error")
-                or reply.get("finish") != "stop"
-                or verdict.get("parse_error")
-            ):
-                raise ValueError(reply.get("error") or "invalid brief judgment")
-            record["judgment"] = verdict
+            verdict = source_judgment(reply, "brief")
+            if verdict.get("error"):
+                raise ValueError(verdict["error"])
+            record["judgment"] = verdict["judgment"]
         return record
     except (SourceUnavailable, TypeError, ValueError) as exc:
         return {**record, "error": str(exc)}
@@ -354,33 +366,19 @@ def record_brief(
         ):
             raise ValueError("no established missing connected nodes")
         # Bind the complete source packet, including the summary provider.
-        providers = {
-            observation["source_result"]["path"]
-            for observation in record["observations"]
-            if observation["source_request"].get("action") == "read"
-            and observation["source_result"].get("lines")
-        }
-        version = {
-            p: source_hash(str(repo.resolve()), claim["commit"], p)
-            for p in sorted(providers)
-        }
-        identity = (
-            hashlib.sha256(
-                json.dumps(
-                    [claim["scenario"], claim["literal"], sorted(facts["source_paths"])]
-                ).encode()
-            )
-            .hexdigest()[:12]
-            .upper()
+        providers = read_observation_paths(record["observations"], require_lines=True)
+        version = provider_hashes(
+            repo, claim["commit"], sorted(providers), hash_fn=source_hash
         )
-        issue_id = "HARNESS-BRIEF-" + identity
+        issue_id = hashed_issue_id(
+            "HARNESS-BRIEF",
+            [claim["scenario"], claim["literal"], sorted(facts["source_paths"])],
+        )
         path = kb_dir / "issues" / f"{issue_id}.yaml"
         if path.exists():
-            data = yaml.safe_load(path.read_text())
-            versions = data["detect"][0]["source_fingerprints"]
-            if version in versions:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            if not merge_fingerprint(data["detect"][0]["source_fingerprints"], version):
                 return {"written": None, "recorded_by": issue_id}
-            versions.append(version)
         else:
             data = {
                 "id": issue_id,
@@ -426,13 +424,34 @@ def record_brief(
         if 0 < len(reads) <= 6:
             data["source_reads"] = reads
         issue = Issue(**data)
-        if not claim["scenario"] or not issue.detect[0].regex.search(claim["prompt"]):
+        if not claim["scenario"] or not issue.detect[0].matches_text(claim["prompt"]):
             raise ValueError("brief detector needs an explicit scope and source match")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(yaml.safe_dump(data, sort_keys=False, width=100))
+        write_issue_yaml(kb_dir, issue_id, data)
         return {"written": issue_id}
     except (KeyError, TypeError, ValueError) as exc:
         return {"written": None, "error": str(exc)}
+
+
+def _valid_brief(record: dict | None, claim: dict) -> TypeGuard[dict]:
+    if (
+        not isinstance(record, dict)
+        or record.get("error")
+        or record.get("claim") != claim
+    ):
+        return False
+    try:
+        calls = record["calls"]
+        judgment = record.get("judgment")
+        facts = _source_facts(
+            claim, calls[-2 if judgment else -1], record["observations"]
+        )
+        if facts != record["facts"] or not facts["deployment_identified"]:
+            return False
+        if not facts["missing_connected_nodes"]:
+            return not judgment
+        return valid_source_judgment({"response": calls[-1], "judgment": judgment})
+    except (KeyError, ValueError, IndexError, TypeError, AttributeError):
+        return False
 
 
 def audit_briefs(
@@ -448,111 +467,79 @@ def audit_briefs(
 ) -> dict:
     """Reuse reviewed providers; inspect only unsettled initial-brief leads."""
     claims = brief_claims(trials)
-    cached = json.loads(work.read_text()) if work.is_file() else {}
-    charged, results, written = [], [], []
-    recorded = 0
     by_id = {t.trial_id: t for t in trials}
-    for claim in claims:
-        covered = False
-        source_reads = []
-        for issue in load_kb(kb_dir).issues:
-            if not in_scope(issue, by_id[claim["ref"].rpartition(":")[0]]):
-                continue
-            for sig in issue.detect:
-                if sig.kind != "source_text" or not sig.regex.search(claim["literal"]):
-                    continue
-                if not source_reads and issue.source_reads:
-                    source_reads = [row.model_dump() for row in issue.source_reads]
-                try:
-                    covered = verified_provider(
-                        str(repo.resolve()),
-                        claim["commit"],
-                        tuple(
-                            tuple(sorted(v.items())) for v in sig.source_fingerprints
-                        ),
-                    )
-                except SourceUnavailable:
-                    pass
-            if covered:
-                break
-        if covered:
-            recorded += 1
-            continue
-        if precomputed is not None:
-            result = next((r for r in precomputed if r["claim"] == claim), None)
-            if result is None:
-                results.append(
-                    {"claim": claim, "error": "missing precomputed brief review"}
-                )
-                continue
-        elif cfg is not None:
-            settings = [
-                READER,
-                FACTS,
-                system_prompt(load_kb()),
-                cfg.model,
-                cfg.command,
-                cfg.base_url,
-                cfg.thinking,
-                cfg.temperature,
-                cfg.max_tokens,
-            ]
-            if source_reads:
-                settings.append(source_reads)
-            key = hashlib.sha256(json.dumps([settings, claim]).encode()).hexdigest()
-            result = cached.get(key)
-            if result:
-                facts = result.get("facts", {})
-                if facts.get("deployment_identified") is not True or set(
-                    claim["inventory_without_topology_endpoint"]
-                ) - set(facts.get("connected_nodes", [])):
-                    result = None
-            if result is None:
-                result = inspect_brief(
-                    claim,
-                    repo,
-                    cfg,
-                    acquisition_path=work.with_name(work.stem + "-source.json"),
-                    source_reads=source_reads,
-                )
-                charged.extend(result["calls"])
-                if (
-                    not result.get("error")
-                    and result.get("facts", {}).get("deployment_identified") is True
-                ):
-                    cached[key] = result
-                work.write_text(json.dumps(cached, indent=1) + "\n")
-        else:
-            continue
-        result["curation"] = record_brief(
-            result, repo, kb_dir, source=source, date=date
+
+    def check_covered(kb: KnowledgeBase, claim: dict) -> tuple[bool, list[dict]]:
+        issue, source_reads = find_covering_source_issue(
+            kb,
+            by_id[claim["ref"].rpartition(":")[0]],
+            claim["commit"],
+            repo,
+            kind="source_text",
+            text=claim["literal"],
         )
-        if result["curation"].get("written"):
-            written.append(result["curation"]["written"])
-        results.append(result)
-    receipt = {
-        "claims": len(claims),
-        "recorded": recorded,
-        "reviewed": len(results),
-        "errors": sum(
-            bool(r.get("error") or r.get("curation", {}).get("error")) for r in results
+        return issue is not None, source_reads
+
+    def cache_key(
+        _kb: KnowledgeBase, claim: dict, source_reads: list[dict], scan_cfg: ScanConfig
+    ) -> str:
+        settings = [
+            READER,
+            FACTS,
+            system_prompt(load_kb()),
+            scan_cfg.model,
+            scan_cfg.command,
+            scan_cfg.base_url,
+            scan_cfg.thinking,
+            scan_cfg.temperature,
+            scan_cfg.max_tokens,
+        ]
+        if source_reads:
+            settings.append(source_reads)
+        return sha256_json([settings, claim])
+
+    def inspect_one(
+        _kb: KnowledgeBase, claim: dict, source_reads: list[dict], scan_cfg: ScanConfig
+    ) -> tuple[dict, list[dict], bool]:
+        result = inspect_brief(
+            claim,
+            repo,
+            scan_cfg,
+            acquisition_path=work.with_name(work.stem + "-source.json"),
+            source_reads=source_reads,
+        )
+        cacheable = (
+            not result.get("error")
+            and result.get("facts", {}).get("deployment_identified") is True
+        )
+        return result, list(result["calls"]), cacheable
+
+    return run_source_audit(
+        claims,
+        kb_dir,
+        work,
+        work.with_name("briefs.json"),
+        cfg,
+        item_key="claim",
+        check_covered=check_covered,
+        cache_key=cache_key,
+        is_valid_cached=_valid_brief,
+        inspect_item=inspect_one,
+        curate_item=lambda _kb, _claim, result: record_brief(
+            result, repo, kb_dir, source=source, date=date
         ),
-        "written": sorted(set(written)),
-        "model_calls": len(charged),
-        "tokens": [
-            sum(c.get(k) or 0 for c in charged)
-            for k in ("prompt_tokens", "completion_tokens")
-        ],
-        "results": results,
-        "unsupported": [
-            {
-                "ref": result["claim"]["ref"],
-                "reason": result["facts"].get("reason")
-                or "deployment not established from source",
-            }
-            for result in results
-            if result.get("facts", {}).get("deployment_identified") is False
-        ],
-    }
-    work.with_name("briefs.json").write_text(json.dumps(receipt, indent=1) + "\n")
-    return {k: v for k, v in receipt.items() if k != "results"}
+        precomputed=precomputed,
+        missing_precomputed_error="missing precomputed brief review",
+        extra_summary=lambda results: {
+            "claims": len(claims),
+            "unsupported": [
+                {
+                    "ref": result["claim"]["ref"],
+                    "reason": result["facts"].get("reason")
+                    or "deployment not established from source",
+                }
+                for result in results
+                if result.get("facts", {}).get("deployment_identified") is False
+            ],
+        },
+    )

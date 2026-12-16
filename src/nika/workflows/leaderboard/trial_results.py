@@ -12,19 +12,21 @@ import json
 from pathlib import Path
 from typing import Any
 
-from nika.utils.session_artifacts import RUN_FILENAME, trial_environment
+from nika.engine_protocol import extract_trial_metrics
 from nika.evaluator.score_status import (
     SCORE_STATUSES,
     ScoreStatus,
     infer_score_status_from_artifacts,
 )
-from nika.evaluator.validity import detect_trial_validity
-from nika.workflows.leaderboard.aggregate import extract_trial_metrics
+from nika.evaluator.validity import detect_trial_validity, read_optional_artifact
+from nika.utils.session_artifacts import (
+    EVAL_METRICS_FILENAME,
+    GROUND_TRUTH_FILENAME,
+    RUN_FILENAME,
+    SUBMISSION_FILENAME,
+    trial_environment,
+)
 from nika.workflows.leaderboard.schema import TrialResult
-
-GROUND_TRUTH_FILENAME = "ground_truth.json"
-SUBMISSION_FILENAME = "submission.json"
-EVAL_METRICS_FILENAME = "eval_metrics.json"
 
 VALID_OUTCOMES = frozenset({"success", "agent_failed"})
 
@@ -33,20 +35,15 @@ class TrialResultError(ValueError):
     """A trial directory cannot be read as a scored trial result."""
 
 
+class ScoringMismatch(TrialResultError):
+    """A recorded score belongs to another rubric."""
+
+
 def read_json_object(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise TrialResultError(f"Expected JSON object at {path}")
     return data
-
-
-def _read_json_object_or_none(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        return read_json_object(path)
-    except (TrialResultError, json.JSONDecodeError, OSError):
-        return None
 
 
 def fault_types_from_root_causes(raw: Any) -> list[str] | None:
@@ -63,64 +60,44 @@ def fault_types_from_root_causes(raw: Any) -> list[str] | None:
     return names or None
 
 
-def gt_fault_types(session_dir: Path, *, problem: str) -> list[str]:
-    gt = _read_json_object_or_none(session_dir / GROUND_TRUTH_FILENAME)
-    if gt is not None:
-        names = fault_types_from_root_causes(gt.get("root_causes"))
-        if names:
-            return names
-    return [problem]
+def gt_fault_types(session_dir: Path, *, failure: str) -> list[str]:
+    gt = read_optional_artifact(session_dir / GROUND_TRUTH_FILENAME)
+    return fault_types_from_root_causes(gt.get("root_causes")) or [failure]
 
 
 def predicted_fault_types(session_dir: Path) -> list[str] | None:
-    submission = _read_json_object_or_none(session_dir / SUBMISSION_FILENAME)
-    if submission is None:
-        return None
+    submission = read_optional_artifact(session_dir / SUBMISSION_FILENAME)
     return fault_types_from_root_causes(submission.get("root_causes"))
 
 
 def resolve_trial_score_status(
-    session_dir: Path, *, run_meta: dict[str, Any]
+    session_dir: Path, *, run_meta: dict[str, Any], scoring_id: str | None
 ) -> ScoreStatus:
-    """Read persisted ``score_status`` or infer via the submission-first rule."""
-    raw = run_meta.get("score_status")
-    if isinstance(raw, str) and raw in SCORE_STATUSES:
-        return raw  # type: ignore[return-value]
-
-    has_submission = (session_dir / SUBMISSION_FILENAME).is_file()
-    metrics = _read_json_object_or_none(session_dir / EVAL_METRICS_FILENAME) or {}
-    # Legacy -1 sentinels with a submission → grading_error when all scores negative.
-    grading_failed = False
-    if has_submission and metrics:
-        score_vals = [
-            metrics.get(k)
-            for k in (
-                "rca_f1",
-                "detection_score",
-                "localization_f1",
+    """Check the rubric of a grade, including when a trial ended mid-write."""
+    status = run_meta.get("score_status")
+    if status is None:
+        has_ground_truth = (session_dir / GROUND_TRUTH_FILENAME).is_file()
+        status = infer_score_status_from_artifacts(
+            has_submission=(session_dir / SUBMISSION_FILENAME).is_file(),
+            run_meta=run_meta,
+            grading_failed=not has_ground_truth,
+            has_ground_truth=has_ground_truth,
+        )
+    if status not in SCORE_STATUSES:
+        raise TrialResultError(f"Invalid score_status {status!r} under {session_dir}")
+    recorded = run_meta.get("scoring_id")
+    if scoring_id is not None and (status == "scored" or "scoring_id" in run_meta):
+        if recorded != scoring_id:
+            raise ScoringMismatch(
+                f"Trial {session_dir.name} scoring_id {recorded!r} does not match the release {scoring_id!r}"
             )
-            if k in metrics
-        ]
-        if score_vals and all(
-            isinstance(v, (int, float)) and float(v) < 0 for v in score_vals
-        ):
-            grading_failed = True
-        elif score_vals and all(v is None for v in score_vals):
-            grading_failed = True
-
-    return infer_score_status_from_artifacts(
-        has_submission=has_submission,
-        run_meta=run_meta,
-        grading_failed=grading_failed,
-        has_ground_truth=(session_dir / GROUND_TRUTH_FILENAME).is_file(),
-    )
+    return status
 
 
 def _topology_counts(run_meta: dict[str, Any]) -> dict[str, int | None]:
+    """Use recorded counts or count deployed machines outside the telemetry network."""
     metadata = trial_environment(run_meta).get("metadata") or {}
     counts = dict(metadata.get("topology_counts") or {})
-    # Older pinned engines can predate explicit counts while retaining their deployed
-    # machine inventory. Keep isolated nodes; omit attached telemetry management.
     inventory = metadata.get("machine_identities")
     if counts.get("node_count") is None and isinstance(inventory, dict) and inventory:
         telemetry = metadata.get("telemetry") or {}
@@ -139,8 +116,9 @@ def trial_result_from_dir(
     case_key: str,
     trial_index: int,
     scenario: str,
-    problem: str,
+    failure: str,
     session_dir: Path,
+    scoring_id: str | None = None,
 ) -> TrialResult:
     """Read one trial directory into a ``TrialResult``.
 
@@ -158,24 +136,28 @@ def trial_result_from_dir(
         if metrics_path.is_file()
         else {}
     )
-    score_status = resolve_trial_score_status(session_dir, run_meta=run_meta)
+    score_status = resolve_trial_score_status(
+        session_dir, run_meta=run_meta, scoring_id=scoring_id
+    )
     validity = detect_trial_validity(
         session_dir, run_meta=run_meta, score_status=score_status
     )
 
     counts = _topology_counts(run_meta)
-    return TrialResult(
-        trial_id=trial_id,
-        case_key=case_key,
-        trial_index=trial_index,
-        scenario=scenario,
-        problem=problem,
-        node_count=counts.get("node_count"),
-        link_count=counts.get("link_count"),
-        outcome=outcome,  # type: ignore[arg-type]
-        score_status=score_status,
-        metrics=metrics,
-        gt_fault_types=gt_fault_types(session_dir, problem=problem),
-        predicted_fault_types=predicted_fault_types(session_dir),
-        validity_flags=validity.flags,
+    return TrialResult.model_validate(
+        dict(
+            trial_id=trial_id,
+            case_key=case_key,
+            trial_index=trial_index,
+            scenario=scenario,
+            failure=failure,
+            node_count=counts.get("node_count"),
+            link_count=counts.get("link_count"),
+            outcome=outcome,
+            score_status=score_status,
+            metrics=metrics,
+            gt_fault_types=gt_fault_types(session_dir, failure=failure),
+            predicted_fault_types=predicted_fault_types(session_dir),
+            validity_flags=validity.flags,
+        )
     )

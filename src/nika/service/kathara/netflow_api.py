@@ -4,8 +4,9 @@ import shlex
 import time
 from datetime import UTC, datetime
 
-from nika.service.kathara.base_api import KatharaBaseAPI, _SupportsBase
 from nika.service.kathara.telemetry_api import time_bound_seconds
+from nika.service.lab.adapters import BoundCommands
+from nika.service.lab.protocols import CommandExecutor
 from nika.telemetry.flow_metrics import INVENTORY
 from nika.telemetry.management import TELEMETRY_COLLECTOR
 from nika.telemetry.netflow import FLOW_DIR, FLOW_EXPORTERS_FILE
@@ -95,10 +96,10 @@ def _nfdump_time(value: str) -> str:
     return datetime.fromtimestamp(seconds, UTC).strftime("%Y/%m/%d.%H:%M:%S")
 
 
-class NetflowAPIMixin:
+class NetflowAPIMixin(CommandExecutor):
     """Query IPFIX flow records stored by the lab telemetry collector."""
 
-    def _flow_exporters(self: _SupportsBase) -> dict[str, str]:
+    def _flow_exporters(self) -> dict[str, str]:
         raw = self.exec_cmd(TELEMETRY_COLLECTOR, f"cat {FLOW_EXPORTERS_FILE}")
         exporters: dict[str, str] = {}
         for line in raw.splitlines():
@@ -108,7 +109,7 @@ class NetflowAPIMixin:
         return exporters
 
     def _flow_query(
-        self: _SupportsBase,
+        self,
         start_time: str,
         end_time: str | None = None,
         exporter: str | None = None,
@@ -217,6 +218,7 @@ class NetflowAPIMixin:
                     try:
                         value = float(value)
                     except ValueError:
+                        # Keep nfdump's text for statistics it could not compute.
                         pass
                 row[name] = value
             iface = (
@@ -384,25 +386,13 @@ class NetflowAPIMixin:
         }
 
 
-class _ExecNetflow(NetflowAPIMixin):
-    """Bind ``NetflowAPIMixin`` to any lab API that implements ``exec_cmd``."""
-
-    def __init__(self, api) -> None:
-        self._api = api
-
-    def exec_cmd(self, host_name: str, command: str, timeout: float = 10) -> str:
-        return self._api.exec_cmd(host_name, command, timeout=timeout)
+class _ExecNetflow(BoundCommands, NetflowAPIMixin):
+    pass
 
 
-def flow_api_for(api) -> NetflowAPIMixin:
+def flow_api_for(api: CommandExecutor) -> NetflowAPIMixin:
     """Bind flow tools to either runtime's execution API."""
     return _ExecNetflow(api)
-
-
-class KatharaNetflowAPI(KatharaBaseAPI, NetflowAPIMixin):
-    """Kathara API for IPFIX flow records."""
-
-    pass
 
 
 def bounded_command(argv: list[str]) -> str:

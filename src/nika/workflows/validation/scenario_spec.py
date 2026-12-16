@@ -54,7 +54,7 @@ class RoutingFailureCheck(ContractModel):
     """A registered configuration failure exercised against original requirements."""
 
     name: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,40}$")
-    problem: str
+    failure: str
     params: dict[str, str]
     restore_nodes: tuple[str, ...] = Field(min_length=1)
     requirements: ValidationContract | None = None
@@ -86,21 +86,24 @@ ENV_ROUTING_MODELS = frozenset(
 )
 
 
+RoutingModel = Literal[
+    "frr",
+    "linux-static",
+    "srl-bgp",
+    "iosxr-bgp",
+    "routeros-bgp",
+    "frr-isis",
+    "srl-isp",
+    "iosxr-isp",
+    "routeros-isp",
+    "sonic",
+    "netkat",
+]
+
+
 class ScenarioExperiment(ContractModel):
     scenario: str
-    routing_model: Literal[
-        "frr",
-        "linux-static",
-        "srl-bgp",
-        "iosxr-bgp",
-        "routeros-bgp",
-        "frr-isis",
-        "srl-isp",
-        "iosxr-isp",
-        "routeros-isp",
-        "sonic",
-        "netkat",
-    ] = "frr"
+    routing_model: RoutingModel = "frr"
     topo_size: Literal["s", "m", "l"] | None = None
     deployment: ScenarioDeployment = Field(default_factory=ScenarioDeployment)
     healthy: ValidationContract

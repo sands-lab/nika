@@ -10,10 +10,10 @@ from __future__ import annotations
 import shlex
 from typing import Any
 
-from nika.net_env.verify import ping_stats
-from nika.problems.base import build_verify_result
-from nika.problems.rca.inventory import kernel_data_interface
-from nika.problems.support.benchmark_targets import attached_end_hosts
+from nika.failures.rca.inventory import kernel_data_interface
+from nika.failures.support.benchmark_targets import attached_end_hosts
+from nika.probes.network import ping_stats
+from nika.probes.results import build_verify_result
 from nika.runtime.base import LabRuntime
 from nika.validation.symptom.addressing_probes import _HOST_PREFIXES, iface_ipv4
 
@@ -42,22 +42,22 @@ for _ in range(count):
 """
 
 
-def _data_ipv4(problem: Any, node: str) -> str:
+def _data_ipv4(failure: Any, node: str) -> str:
     """IPv4 on ``node``'s first topology data interface (never management)."""
     return iface_ipv4(
-        problem.runtime, node, kernel_data_interface(problem.net_env, node)
+        failure.runtime, node, kernel_data_interface(failure.net_env, node)
     )
 
 
-def _endpoints(problem: Any, node: str) -> dict[str, str]:
+def _endpoints(failure: Any, node: str) -> dict[str, str]:
     """Pick a host attached to ``node`` and a remote host that reaches it."""
-    runtime = problem.runtime
+    runtime = failure.runtime
     neighbors = runtime.get_connected_devices(node)
-    receiver = next(iter(attached_end_hosts(problem.net_env, node)), None)
+    receiver = next(iter(attached_end_hosts(failure.net_env, node)), None)
     if receiver is None:
         raise RuntimeError(f"no end host is attached to {node}")
-    receiver_ip = _data_ipv4(problem, receiver)
-    capture_iface = kernel_data_interface(problem.net_env, receiver)
+    receiver_ip = _data_ipv4(failure, receiver)
+    capture_iface = kernel_data_interface(failure.net_env, receiver)
     if not receiver_ip:
         raise RuntimeError(f"no data-plane address on {receiver}:{capture_iface}")
     for sender in sorted(runtime.list_nodes()):
@@ -69,7 +69,7 @@ def _endpoints(problem: Any, node: str) -> dict[str, str]:
             continue
         stats = ping_stats(runtime, sender, receiver_ip, count=2, interval_sec=0.2)
         if stats.loss_percent == 0.0:
-            sender_ip = _data_ipv4(problem, sender)
+            sender_ip = _data_ipv4(failure, sender)
             if not sender_ip:
                 continue
             return {
@@ -111,24 +111,24 @@ def _delivered(runtime: LabRuntime, ends: dict[str, str]) -> dict[str, int]:
     return counts
 
 
-def frag_needed_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    ends = _endpoints(problem, params.host_name)
-    problem._audit_icmp_ends = ends
-    counts = _delivered(problem.runtime, ends)
+def frag_needed_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    ends = _endpoints(failure, params.host_name)
+    failure._audit_icmp_ends = ends
+    counts = _delivered(failure.runtime, ends)
     ok = counts["code4"] >= _COUNT and counts["code3"] >= _COUNT
     return ok, {**ends, "sent_per_code": _COUNT, **counts}
 
 
-def frag_needed_filtered(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+def frag_needed_filtered(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Fragmentation Needed no longer crosses the node; other ICMP still does."""
-    ends = getattr(problem, "_audit_icmp_ends", None)
+    ends = getattr(failure, "_audit_icmp_ends", None)
     if not ends or "capture_iface" not in ends:
-        ends = _endpoints(problem, params.host_name)
-    counts = _delivered(problem.runtime, ends)
+        ends = _endpoints(failure, params.host_name)
+    counts = _delivered(failure.runtime, ends)
     control_ok = counts["code3"] >= _COUNT
     verified = counts["code4"] == 0 and control_ok
     return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={**ends, "sent_per_code": _COUNT, **counts, "control_ok": control_ok},
+        failure,
+        verified,
+        {**ends, "sent_per_code": _COUNT, **counts, "control_ok": control_ok},
     )

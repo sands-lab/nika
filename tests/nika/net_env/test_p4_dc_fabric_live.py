@@ -7,10 +7,9 @@ from pathlib import Path
 import pytest
 
 from nika.net_env.p4_dc_fabric.topology_model import build_clos_fabric_model
-from nika.net_env.verify import http_ok, ping_ok
+from nika.probes.network import http_ok, ping_ok
 from nika.runtime.factory import runtime_for_session
 from tests.support.integration_base import IntegrationTestCase
-from tests.support.prerequisites import docker_available
 from tests.support.scenario_failure_compat import write_probe_report
 
 pytestmark = pytest.mark.integration
@@ -18,7 +17,7 @@ pytestmark = pytest.mark.integration
 REPORT_PATH = Path("results/test/p4_dc_fabric_acceptance.json")
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class P4DcFabricLiveTest(IntegrationTestCase):
     def test_deploy_verify_redeploy_s(self) -> None:
         row = {
@@ -64,7 +63,7 @@ class P4DcFabricLiveTest(IntegrationTestCase):
         assert all(row[k] for k in row if k != "size")
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class P4DcFabricScaleLiveTest(IntegrationTestCase):
     @pytest.mark.parametrize("topo_size", ["m", "l"])
     def test_deploy_and_verify_scale(self, topo_size: str) -> None:

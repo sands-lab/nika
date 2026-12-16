@@ -7,10 +7,6 @@ on:
         description: Benchmark release to verify; empty selects the latest release
         type: string
         default: ""
-      build_current:
-        description: Build HEAD instead of using the release engine
-        type: boolean
-        default: false
   workflow_dispatch:
     inputs:
       release:
@@ -25,13 +21,11 @@ concurrency:
 
 env:
   UV_VERSION: "0.8.22"
-  GNMIC_VERSION: "0.48.0"
 
 jobs:
   engine-build:
     name: prepare benchmark engine (amd64)
     outputs:
-      image: ${{ steps.engine.outputs.image }}
       release: ${{ steps.engine.outputs.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -60,40 +54,42 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
+      - name: Prepare dependency lock
+        run: |
+          if [[ -f uv.lock ]]; then
+            uv lock --check
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            # Match the engine's resolution cutoff for revisions without a lock.
+            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
+          else
+            uv lock
+          fi
       - name: Install (labs)
-        run: uv sync --group labs --group dev
+        run: uv sync --frozen --group labs --group dev
       - name: Prepare the selected engine once
         id: engine
         env:
-          BUILD_CURRENT: ${{ inputs.build_current }}
           NIKA_CI_ENGINE_RELEASE: ${{ inputs.release }}
         run: |
-          uv run python - <<'PYTHON'
+          uv run --frozen python - <<'PYTHON'
           import json
           import os
           import subprocess
           from pathlib import Path
           from nika.benchmark_engine.container import resolve_engine_image
           from packaging.version import Version
-          from nika.workflows.benchmark.release import list_releases, load_release
+          from nika.release import list_releases, load_release
 
           release = load_release(
               os.environ["NIKA_CI_ENGINE_RELEASE"] or max(list_releases(), key=Version),
               read_tasks=False,
           )
-          engine = (
-              release.manifest.get("engine")
-              if os.environ["BUILD_CURRENT"] != "true"
-              else {"tag": subprocess.check_output(
-                  ["git", "rev-parse", "--short=12", "HEAD"], text=True
-              ).strip(), "api": {"version": 1}}
-          )
+          engine = release.manifest.get("engine")
           if not engine:
               raise ValueError("Release manifest has no pinned engine")
           image = resolve_engine_image(engine)
           canonical = f"nika/benchmark-engine:{engine['tag']}"
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write(f"image={canonical}\n")
               output.write(f"release={release.version}\n")
           subprocess.run(["docker", "image", "tag", image, canonical], check=True)
           metadata = json.loads(subprocess.check_output(
@@ -122,13 +118,12 @@ jobs:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
       NIKA_CI_ENGINE_RELEASE: ${{ needs.engine-build.outputs.release }}
-      NIKA_CI_ENGINE_PINNED: ${{ inputs.build_current && '0' || '1' }}
-      NIKA_CI_ENGINE_IMAGE: ${{ inputs.build_current && needs.engine-build.outputs.image || '' }}
       # Do not inherit the artifact-only depth used by the startup suites.
       NIKA_CI_VERIFY_DEPTH: full
       NIKA_CI_ENGINE_TASK_ID: all
       NIKA_CI_ENGINE_SPLIT: dev,test
-      NIKA_CI_ENGINE_COMPARE: "1"
+      # The 0.1.0 native runner can only run a complete split.
+      NIKA_CI_ENGINE_COMPARE: ${{ needs.engine-build.outputs.release != '0.1.0' && '1' || '0' }}
       NIKA_CI_ENGINE_SHARD_INDEX: ${{ matrix.shard }}
       NIKA_CI_ENGINE_SHARD_COUNT: "8"
     steps:
@@ -165,22 +160,18 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
-      - name: Install containerlab for in-process comparison
+      - name: Prepare dependency lock
         run: |
-          for attempt in 1 2 3; do
-            if bash -c "$(curl -fsSL https://get.containerlab.dev)"; then
-              clab version
-              exit 0
-            fi
-            sleep $((attempt * 5))
-          done
-          exit 1
-      - name: Install gnmic for in-process comparison
-        run: |
-          curl -fsSL https://get-gnmic.openconfig.net | bash -s -- --version "${GNMIC_VERSION}"
-          gnmic version
+          if [[ -f uv.lock ]]; then
+            uv lock --check
+          elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+            # Match the engine's resolution cutoff for revisions without a lock.
+            uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
+          else
+            uv lock
+          fi
       - name: Install (labs)
-        run: uv sync --group labs --group dev
+        run: uv sync --frozen --group labs --group dev
       - uses: actions/download-artifact@v4
         with:
           name: release-engine-image
@@ -189,14 +180,17 @@ jobs:
         run: |
           docker image load -i "$RUNNER_TEMP/release-engine/release-engine.tar"
           rm "$RUNNER_TEMP/release-engine/release-engine.tar"
-      - name: Prepare this release's required images before disk admission
+      - name: Prepare lab images with the pinned engine before checking free space
         run: |
-          uv run python - <<'PYTHON'
+          uv run --frozen python - <<'PYTHON'
           import os
-          from nika.workflows.benchmark.release import ensure_release_images, load_release
+          from pathlib import Path
+          from tests.benchmark.test_engine_container_e2e import prepare_lab_images
 
-          release = load_release(os.environ["NIKA_CI_ENGINE_RELEASE"], read_tasks=False)
-          ensure_release_images(release)
+          prepare_lab_images(
+              os.environ["NIKA_CI_ENGINE_RELEASE"],
+              Path(os.environ["RUNNER_TEMP"]) / "image-preparation",
+          )
           PYTHON
       - name: Require disk headroom before trial deployment
         run: |
@@ -207,16 +201,16 @@ jobs:
             echo "::error::NIKA heavy labs require at least 30 GiB free on the Docker filesystem to avoid Kubernetes DiskPressure and pod eviction. Use a runner with more disk space."
             exit 1
           fi
-      - name: Verify every task through the engine and compare in process
+      - name: Verify pinned trials and compare native replays where supported
         # Each runner executes one trial at a time, including heavy labs.
         run: >-
-          uv run pytest tests/benchmark/test_engine_container_e2e.py
+          uv run --frozen pytest --require-docker tests/benchmark/test_engine_container_e2e.py
           -v -ra --basetemp "$RUNNER_TEMP/release-engine-trials"
           --junitxml "$RUNNER_TEMP/release-engine-results.xml"
       - name: Require a passing result for every assigned task
         if: ${{ !cancelled() }}
         run: |
-          uv run python - <<'PYTHON'
+          uv run --frozen python - <<'PYTHON'
           import os
           from collections import Counter
           from pathlib import Path
@@ -240,7 +234,7 @@ jobs:
               case.attrib["name"] for case in cases
               if any(case.find(status) is not None for status in ("skipped", "failure", "error"))
           ]
-          assert not rejected, f"Tasks without a passing engine/oracle comparison: {rejected}"
+          assert not rejected, f"Tasks without a passing engine run: {rejected}"
           summary = (
               f"Shard {os.environ['NIKA_CI_ENGINE_SHARD_INDEX']}: "
               f"{len(cases)}/{len(assigned)} tasks passed; no skips.\n"

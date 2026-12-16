@@ -34,7 +34,7 @@ from nika.net_env.enterprise_branch.topology import (
     overlay_qos_within,
     routeros_rate,
 )
-from nika.net_env.isp.routeros import _filter_rule
+from nika.net_env.isp.routeros import filter_rule
 from nika.net_env.utils.routeros.common import INTERFACE_RATE_KBPS, bridged_interface
 
 OVERLAY_VRF = "overlay"
@@ -211,13 +211,13 @@ def _render_bgp(edge: RouterOsEdge) -> list[str]:
         return []
     lines = []
     if edge.is_hub:
-        lines.append(_filter_rule("POLICY-OUT", f"if ({_ENTERPRISE}) {{ accept; }}"))
+        lines.append(filter_rule("POLICY-OUT", f"if ({_ENTERPRISE}) {{ accept; }}"))
     else:
         lines.extend(
-            _filter_rule("POLICY-OUT", f"if (dst == {prefix}) {{ accept; }}")
+            filter_rule("POLICY-OUT", f"if (dst == {prefix}) {{ accept; }}")
             for prefix in edge.advertised
         )
-    lines.append(_filter_rule("POLICY-OUT", "reject;"))
+    lines.append(filter_rule("POLICY-OUT", "reject;"))
     for tunnel in edge.tunnels:
         chain = f"POLICY-IN-{tunnel.iface}"
         for match, accept, preference in tunnel.imports or (
@@ -230,8 +230,8 @@ def _render_bgp(edge: RouterOsEdge) -> list[str]:
                     if preference is None
                     else f"set bgp-local-pref {preference}; accept;"
                 )
-            lines.append(_filter_rule(chain, f"if ({match}) {{ {action} }}"))
-        lines.append(_filter_rule(chain, "reject;"))
+            lines.append(filter_rule(chain, f"if ({match}) {{ {action} }}"))
+        lines.append(filter_rule(chain, "reject;"))
     lines.append(
         f"/routing bgp instance add name=CORE as={edge.asn} "
         f"router-id={edge.router_id} vrf={OVERLAY_VRF}"
@@ -553,7 +553,7 @@ class RouterOsEdgeView(FrrEdgeView):
         return _cli(f"/ping {target} count=1")
 
     def ping_ok(self, runtime, edge: str, target: str) -> bool:
-        from nika.net_env.verify import exec_or_empty
+        from nika.probes.exec import exec_or_empty
 
         output = exec_or_empty(runtime, edge, self.ping(target), timeout=15)
         return "received=1" in output

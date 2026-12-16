@@ -19,14 +19,14 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from nika.net_env.verify import exec_for_discovery, exec_or_empty, process_running
-from nika.telemetry import CONFIG_DIR, DEVICE_EXEC_WORKERS
+from nika.probes.exec import exec_for_discovery, exec_or_empty, process_running
+from nika.telemetry import CONFIG_DIR, DEVICE_EXEC_WORKERS, IPFIX_PORT
+from nika.telemetry.exporter import is_ovs, ovs_version
 from nika.utils.parallel import bounded_parallel_map
 
 if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
 
-IPFIX_PORT = 9995
 FLOW_DIR = "/var/lib/flows"
 FLOW_EXPORTERS_FILE = "/var/lib/flow_exporters"
 # nfcapd rotation period; nfdump reads closed files, so this bounds query lag.
@@ -41,9 +41,6 @@ PLUGIN_PIPE_SIZE = 262144
 NETFLOW_SCRIPT = f"{CONFIG_DIR}/netflow.sh"
 # ``pmacctd -V`` prints e.g. "Promiscuous Mode Accounting Daemon, pmacctd 1.7.7-git".
 _PMACCTD_VERSION = re.compile(r"\bpmacctd (\d[\w.\-]*)")
-# ``ovs-vsctl --version`` prints e.g. "ovs-vsctl (Open vSwitch) 3.1.0".
-_OVS_VERSION = re.compile(r"ovs-vsctl \(Open vSwitch\) (\d[\w.]*)")
-OVS_VERSION_PREFIX = "ovs-"
 
 
 def pmacct_conf_path(iface: str) -> str:
@@ -77,11 +74,6 @@ def pmacct_conf(collector: str, iface: str, engine: int) -> str:
             "",
         ]
     )
-
-
-def is_ovs(version: str) -> bool:
-    """Whether ``version`` is an OVS NetFlow exporter rather than pmacct."""
-    return version.startswith(OVS_VERSION_PREFIX)
 
 
 def ovs_netflow_script(collector: str, address: str) -> str:
@@ -118,9 +110,8 @@ def probe(runtime: LabRuntime, name: str) -> str | None:
     match = _PMACCTD_VERSION.search(out)
     if match:
         return match.group(1)
-    match = _OVS_VERSION.search(out)
-    if match:
-        return f"{OVS_VERSION_PREFIX}{match.group(1)}"
+    if ovs := ovs_version(out):
+        return ovs
     from nika.telemetry import routeros, srl
 
     return srl.probe(runtime, name) or routeros.probe(runtime, name)
@@ -268,7 +259,7 @@ def interface_map(runtime, name: str, version: str) -> dict[str, str]:
             pass
         return maps
     if routeros.is_ros(version):
-        from nika.service.lab.routeros_api import CLI_COMMAND
+        from nika.runtime.spec import ROUTEROS_CLI_COMMAND as CLI_COMMAND
 
         names = exec_or_empty(
             runtime,
@@ -343,7 +334,6 @@ def snapshot_inventory(
 
 def add_metrics(files: dict[str, str], lines: list[str], inventory: str) -> None:
     """Add one flow exporter and its scrape job to the collector configuration."""
-    import json
     from pathlib import Path
 
     from nika.telemetry import flow_metrics, prometheus
@@ -351,27 +341,26 @@ def add_metrics(files: dict[str, str], lines: list[str], inventory: str) -> None
     files[str(flow_metrics.INVENTORY)] = inventory
     script = f"{CONFIG_DIR}/flow_metrics.py"
     files[script] = Path(flow_metrics.__file__).read_text()
-    config = json.loads(
-        files.get(
-            prometheus.PROMETHEUS_CONFIG,
-            '{"global":{"scrape_interval":"15s"},"scrape_configs":[]}',
-        )
-    )
-    config["scrape_configs"].append(
+    prometheus.add_scrape_jobs(
+        files,
         {
             "job_name": "netflow",
             "scrape_interval": f"{FLOW_ROTATE_SEC}s",
             "static_configs": [{"targets": [f"127.0.0.1:{flow_metrics.PORT}"]}],
-        }
+        },
     )
-    files[prometheus.PROMETHEUS_CONFIG] = json.dumps(config)
     lines.append(f"(while true; do python3 {script}; sleep 1; done) &")
 
 
 def metrics_running(runtime, collector: str) -> bool:
     """The flow metric importer answers and Prometheus runs."""
-    return process_running(runtime, collector, "prometheus") and bool(
-        exec_or_empty(
-            runtime, collector, "curl -fsS --max-time 3 http://127.0.0.1:9102/coverage"
-        )
+    # Lab commands merge curl's error text into the output, so test its status.
+    answer = exec_or_empty(
+        runtime,
+        collector,
+        "curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:9102/coverage "
+        "&& echo ready",
+    )
+    return (
+        process_running(runtime, collector, "prometheus") and answer.strip() == "ready"
     )

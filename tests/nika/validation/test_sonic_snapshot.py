@@ -11,9 +11,9 @@ from nika.net_env.isp.containerlab.lab import Isp
 from nika.net_env.min3clos.lab import ContainerlabMin3Clos
 from nika.net_env.utils.sonic.render import node_files
 from nika.validation.base import ValidationSnapshot
+from nika.validation.batfish.snapshot import analysis_input
 from nika.validation.batfish.sonic import build_sonic_snapshot, design_frr
 from nika.validation.batfish.verifier import BatfishVerifier
-from nika.workflows.validation.static import _batfish_snapshot_builder
 
 pytestmark = pytest.mark.contract
 
@@ -48,6 +48,25 @@ def test_native_snapshot_holds_deployed_files_ports_and_outages(tmp_path):
     # min3clos runs IS-IS next to OSPF; Batfish's FRR model has no IS-IS.
     assert snapshot.metadata["unmodeled_protocols"] == ["isis"]
     assert snapshot.metadata["interface_aliases"]["leaf1"]["Ethernet0"] == "eth1"
+
+
+def test_mixed_igp_analysis_keeps_the_original_and_rejects_redistribution(tmp_path):
+    env = ContainerlabMin3Clos(device_profile="sonic")
+    snapshot = build_sonic_snapshot(env, env.get_validation_contract(), tmp_path)
+    router = "sonic_configs/leaf1/frr.conf"
+    original = (snapshot.path / router).read_text()
+    assert "router isis default" in original
+    with analysis_input(snapshot) as root:
+        projected = (root / router).read_text()
+        assert "router isis default" not in projected
+        assert "router ospf" in projected and "router bgp 65001" in projected
+    assert (snapshot.path / router).read_text() == original
+    (snapshot.path / router).write_text(
+        original.replace("router ospf\n", "router ospf\n redistribute isis\n")
+    )
+    with pytest.raises(ValueError, match="Unsupported IS-IS dependency"):
+        with analysis_input(snapshot):
+            pytest.fail("Unexpected independent OSPF analysis")
 
 
 def test_isis_only_design_uses_the_ios_xr_projection_of_the_same_design(tmp_path):
@@ -124,9 +143,12 @@ def test_sonic_experiments_reject_unbound_capabilities(tmp_path):
     from nika.workflows.validation.scenario_spec import ScenarioExperiment
 
     sonic = _isp("ospf", "none")
-    assert _batfish_snapshot_builder(sonic, sonic.get_validation_contract())
+    assert sonic.batfish_snapshot(sonic.get_validation_contract(), tmp_path / "sonic")
     srl_isp = Isp(topo="abilene", igp="ospf", bgp_mode="none")
-    assert _batfish_snapshot_builder(srl_isp, srl_isp.get_validation_contract()) is None
+    assert (
+        srl_isp.batfish_snapshot(srl_isp.get_validation_contract(), tmp_path / "srl")
+        is None
+    )
 
     env = ContainerlabMin3Clos(device_profile="sonic")
     spec = ScenarioExperiment(
@@ -177,8 +199,8 @@ def test_sonic_isis_controls_edit_the_deployed_frr_before_projection(mode):
 
 
 def test_sonic_clos_uses_the_declared_uplink_and_fabric_requirements():
-    from nika.workflows.validation.clos import build_routing_clos_experiment
     from nika.net_env.net_env_pool import get_net_env_instance
+    from nika.workflows.validation.clos import build_routing_clos_experiment
 
     spec = build_routing_clos_experiment(device_profile="sonic")
     assert spec.routing_model == "sonic"

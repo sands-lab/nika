@@ -25,7 +25,7 @@ from scripts.release_admission.agent_view import (
     token_pattern,
     zone_names,
 )
-from scripts.release_admission.environment import CaseResult, CaseIdentity, StageResult
+from scripts.release_admission.environment import CaseIdentity, CaseResult, StageResult
 
 pytestmark = pytest.mark.unit
 
@@ -415,7 +415,7 @@ def test_cached_result_requires_current_clean_source(tmp_path, monkeypatch):
 
     row = {
         "scenario": "simple_bgp",
-        "problem": "link_down",
+        "failure": "link_down",
         "inject": {"host_name": "pc1", "intf_name": "eth0"},
     }
     monkeypatch.setattr(
@@ -917,7 +917,7 @@ def test_router_requires_cli_completion(capability, monkeypatch):
     )
     scan.capture_before()
     assert _leak_stage(scan.capture_after_and_diff).status == "pass"
-    for rc in (1, None):
+    for rc in (1, None):  # noqa: B007 - execute() reads rc from this scope
         result = _leak_stage(scan.capture_after_and_diff)
         assert result.status == "no_evidence"
         assert result.evidence["unreadable_nodes"] == ["r"]

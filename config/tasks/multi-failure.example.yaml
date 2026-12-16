@@ -8,7 +8,7 @@ schedule:
   events:
     - traffic: background
       at: 0s
-    - problem: link_down
+    - failure: link_down
       inject:
         host_name: client_1_1
         intf_name: eth0
@@ -17,7 +17,7 @@ schedule:
       repeat:
         every: 30s
         count: 2
-    - problem: dns_record_error
+    - failure: dns_record_error
       inject:
         host_name: web_1
         target_domain: fabric

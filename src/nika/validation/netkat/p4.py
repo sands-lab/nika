@@ -7,7 +7,7 @@ from uuid import uuid4
 import docker
 
 from nika.net_env.p4_dc_fabric.topology_model import SWITCH_IMAGE
-from nika.utils.docker_files import upload_paths, read_file
+from nika.utils.docker_files import read_file, upload_paths
 
 
 def compile_forwarding_slice(program: Path, output: Path):

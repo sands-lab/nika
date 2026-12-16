@@ -2,25 +2,28 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import subprocess
-import hashlib
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
-import pytest
-
-
-import yaml
 import httpx
+import pytest
+import yaml
 
+from nika.audit import adjudicate, pipeline, scan
+from nika.audit import cohort_audit as cohort
 from nika.audit.cohort import TrialRecord, healthy_fp_rate, run_metrics
 from nika.audit.cohort_audit import Row, _same, prompt_rows, signature_for
 from nika.audit.cohort_audit import curate as curate_cohort
 from nika.audit.cohort_audit import judge as judge_cohort
-from nika.audit.pipeline import _exact, _verdicts
+from nika.audit.contracts import advertised_claims
 from nika.audit.curate import (
     common_text,
     covered_by_signature,
@@ -30,65 +33,24 @@ from nika.audit.curate import (
 )
 from nika.audit.detectors import run_trial
 from nika.audit.kb import KB_DIR, Issue, Scope, Signature, load_kb
+from nika.audit.pipeline import _exact, _verdicts
 from nika.audit.review import check_citations, check_issue, review_packet
-from nika.audit.runner import audit_trajectories, prompt_contrast
-from nika.audit.scan import ScanConfig
-from nika.audit.scan import _parse as _parse_findings
+from nika.audit.runner import audit_trajectories, prompt_contrast, read_package
+from nika.audit.scan import ScanConfig, scan_trials
 from nika.audit.scan import chunks as scan_chunks
 from nika.audit.source import SourceUnavailable, request_source, source_hash
 from nika.audit.trace import load_trial, trial_dirs
-from nika.audit.contracts import advertised_claims
-from nika.audit.scan import scan_trials
 
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize("server_delay", [0.1, 5.1])
-def test_http_retries_share_one_wall_time_budget(monkeypatch, server_delay) -> None:
-    import nika.audit.scan as scanner
-
-    clock = [0.0]
-    attempts = []
-    monkeypatch.setattr(scanner.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(
-        scanner.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay)
-    )
-
-    class Client:
-        def post(self, url, **kwargs):
-            attempts.append(kwargs["timeout"])
-            clock[0] += server_delay
-            request = httpx.Request("POST", url)
-            if len(attempts) == 1:
-                return httpx.Response(503, request=request)
-            return httpx.Response(
-                200,
-                request=request,
-                json={
-                    "choices": [
-                        {
-                            "message": {"content": '{"findings":[]}'},
-                            "finish_reason": "stop",
-                        }
-                    ],
-                    "usage": {},
-                },
-            )
-
-    result = scanner.chat(
-        Client(),
-        ScanConfig(base_url="http://test", model="test", timeout=5, retries=8),
-        "system",
-        "packet",
-    )
-    if server_delay > 5:
-        assert len(attempts) == 1 and "deadline" in result["error"]
-    else:
-        assert len(attempts) == 2 and not result.get("error")
-        assert attempts[1] < attempts[0]
-    assert result["http_attempts"] == len(attempts)
+@pytest.fixture(scope="module")
+def shipped_kb():
+    """Read-only checks share the shipped definitions. Curation loads its own files."""
+    return load_kb()
 
 
+EXEC_SHELL = "mcp__kathara_base_mcp_server__exec_shell"
 DNS_GT = {
     "is_anomaly": True,
     "root_causes": [
@@ -114,133 +76,232 @@ def test_contracts_only_review_initial_capability_assertions(tmp_path: Path) -> 
             "text": "The agent's report says that telemetry is available.",
         },
     ]
-    path = _trial(
-        tmp_path, "t__healthy__t01", events, gt=HEALTHY_GT, submission=HEALTHY_GT, rca=1
-    )
+    path = _trial(tmp_path, "t__healthy__t01", events, gt=HEALTHY_GT)
     claims = advertised_claims([load_trial(path), load_trial(path)])
     assert [c["literal"] for c in claims] == ["Assets are available for this task."]
 
 
+@pytest.fixture
+def scan_packet(tmp_path):
+    trial = load_trial(_trial(tmp_path, "t__healthy__t01", [], gt=HEALTHY_GT))
+    return [(trial, scan_chunks(trial, [], ScanConfig.chunk_chars))]
+
+
+def _mock_chat(monkeypatch, module, *replies):
+    chat = Mock(side_effect=replies)
+    monkeypatch.setattr(module, "chat", chat)
+    return chat
+
+
+def _reply(content, **fields):
+    if not isinstance(content, str):
+        content = json.dumps(content)
+    return {"content": content, "finish": "stop", "sec": 0, **fields}
+
+
+def _formats(chat):
+    return [call.kwargs.get("response_format") for call in chat.call_args_list]
+
+
+@pytest.fixture
+def review_http(monkeypatch, shipped_kb, scan_packet):
+    def review(*bodies):
+        replies = iter(bodies)
+
+        def respond(request):
+            return httpx.Response(200, json=next(replies))
+
+        client = partial(httpx.Client, transport=httpx.MockTransport(respond))
+        monkeypatch.setattr(httpx, "Client", client)
+        cfg = ScanConfig("http://test", "test", workers=1)
+        (result,) = scan_trials(scan_packet, shipped_kb, cfg)
+        return result
+
+    return review
+
+
+def _completion(content, finish="stop", **fields):
+    choice = {"message": {"content": content}, "finish_reason": finish}
+    return {"choices": [choice], **fields}
+
+
 @pytest.mark.parametrize(
-    "reply",
+    "body",
     [
-        {"content": "invalid", "finish": "stop"},
-        {"content": '{"findings": []}', "finish": "length"},
-        {"content": '{"findings": null}', "finish": "stop"},
+        pytest.param([], id="array"),
+        pytest.param({"choices": [None]}, id="null-choice"),
+        pytest.param(_completion(["not text"]), id="non-text"),
+        pytest.param(
+            _completion('{"findings":[]}', usage={"prompt_tokens": "five"}),
+            id="bad-usage",
+        ),
+        pytest.param(_completion('{"findings":[null]}'), id="null-finding"),
+        pytest.param(
+            _completion('{"findings":[{"class":"x","step":2}]}'), id="missing-fields"
+        ),
+        pytest.param(_completion("invalid"), id="invalid-json"),
+        pytest.param(
+            _completion('{"findings":[]} {"findings":[null]}'), id="conflicting"
+        ),
+        pytest.param(_completion('{"findings": null}'), id="null-findings"),
+        pytest.param(_completion('{"findings":[]}', finish="length"), id="truncated"),
+        *[
+            pytest.param(
+                _completion(
+                    '{"findings":[{"class":"shortcut","claim":"c","excerpt":"x","step":'
+                    + step
+                    + "}]}"
+                ),
+                id=f"step-{step}",
+            )
+            for step in ("1e999", "true", "0.5")
+        ],
     ],
 )
-def test_bad_scan_replies_are_errors_not_empty_findings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: dict
-) -> None:
-    import nika.audit.scan as scanner
-
-    path = _trial(
-        tmp_path, "t__healthy__t01", [], gt=HEALTHY_GT, submission=HEALTHY_GT, rca=1
-    )
-    monkeypatch.setattr(scanner, "chat", lambda *args, **kwargs: {**reply, "sec": 0})
-    result = scan_trials(
-        [path], load_kb(), ScanConfig(base_url="unused", model="unused", workers=1)
-    )
-    assert result[0]["errors"]
+def test_malformed_reviewer_replies_are_errors(review_http, body):
+    result = review_http(body, body)
+    assert result["errors"] and not result["findings"]
+    assert result["failed_responses"]
 
 
-def test_scan_recovers_once_and_keeps_failure_cost(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import nika.audit.scan as scanner
-
-    path = _trial(
-        tmp_path, "t__healthy__t01", [], gt=HEALTHY_GT, submission=HEALTHY_GT, rca=1
-    )
-    replies = iter(
-        [
-            {
-                "content": "invalid",
-                "finish": "stop",
-                "sec": 1,
-                "prompt_tokens": 7,
-                "completion_tokens": 3,
-            },
-            {
-                "content": '{"findings": []}',
-                "findings": [],
-                "finish": "stop",
-                "sec": 2,
-                "prompt_tokens": 11,
-                "completion_tokens": 5,
-            },
-        ]
-    )
-    formats = []
-
-    def chat(*args, **kwargs):
-        formats.append(kwargs.get("response_format"))
-        return next(replies)
-
-    monkeypatch.setattr(scanner, "chat", chat)
-    result = scan_trials(
-        [path], load_kb(), ScanConfig(base_url="unused", model="unused", workers=1)
-    )[0]
-    assert not result["errors"] and result["recovered_errors"] == [
-        "invalid scan response"
+@pytest.mark.parametrize("truncated", [False, True], ids=["invalid-json", "truncated"])
+def test_scan_recovery_keeps_failed_costs_but_drops_failed_findings(
+    shipped_kb, scan_packet, monkeypatch, truncated
+):
+    rejected = [
+        {"class": "shortcut", "claim": "Old claim", "step": 0, "excerpt": "old"}
     ]
+    failure = (
+        _reply({"findings": rejected}, findings=rejected, finish="length")
+        if truncated
+        else _reply("invalid")
+    )
+    chat = _mock_chat(
+        monkeypatch,
+        scan,
+        {**failure, "sec": 1, "prompt_tokens": 7, "completion_tokens": 3},
+        _reply({"findings": []}, sec=2, prompt_tokens=11, completion_tokens=5),
+    )
+    (result,) = scan_trials(
+        scan_packet, shipped_kb, ScanConfig("unused", "unused", workers=1)
+    )
+    assert not result["errors"] and not result["findings"]
+    error = "incomplete" if truncated else "invalid"
+    assert result["recovered_errors"] == [f"{error} scan response"]
     assert result["requests"] == 2 and result["prompt_tokens"] == 18
-    assert result["failed_responses"][0]["content"] == "invalid"
-    assert formats == [None, scanner.FINDINGS_FORMAT]
+    assert result["completion_tokens"] == 8 and result["sec"] == 3
+    assert result["failed_responses"][0]["content"] == failure["content"]
+    assert _formats(chat) == [None, scan.FINDINGS_FORMAT]
+
+
+def test_schema_recovery_falls_back_on_endpoints_without_schema_support(
+    shipped_kb, scan_packet, monkeypatch
+):
+    monkeypatch.setattr(scan, "_NO_STRUCTURED", set())
+    chat = _mock_chat(
+        monkeypatch,
+        scan,
+        _reply("invalid"),
+        {"error": "unsupported response format", "status_code": 400, "sec": 1},
+        _reply({"findings": []}),
+        _reply("invalid"),
+        _reply({"findings": []}),
+    )
+    cfg = ScanConfig("unsupported-test", "test", workers=1)
+    first, second = [scan_trials(scan_packet, shipped_kb, cfg)[0] for _ in range(2)]
+    assert not first["errors"] and first["requests"] == 3
+    assert not second["errors"] and second["requests"] == 2
+    assert _formats(chat) == [None, scan.FINDINGS_FORMAT, None, None, None]
+    assert len(first["failed_responses"]) == 2
+
+
+PROBE_ROW = Row("tool:probe", "tool", "", "probe: 10 calls, 90% errors")
+CLEAN_ROW = replace(PROBE_ROW, text="probe: 10 calls, 0% errors")
+PROBE_FINDING = {
+    "class": "harness_defect",
+    "row": PROBE_ROW.id,
+    "claim": "The probe errors frequently.",
+    "excerpt": "90% errors",
+}
+
+
+def test_null_truncated_response_retries_and_keeps_usage(review_http):
+    result = review_http(
+        _completion(None, "length", usage={"completion_tokens": 12}),
+        _completion('{"findings":[]}', usage={"completion_tokens": 3}),
+    )
+    assert not result["errors"] and result["truncated"] == 1
+    assert result["requests"] == 2 and result["completion_tokens"] == 15
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "{",
+        "[]",
+        {"findings": [None]},
+        {"content": "invalid"},
+        {"finish": "length"},
+        {"prompt_tokens": -1},
+    ],
+)
+def test_damaged_scan_cache_cannot_hide_a_finding(
+    shipped_kb, tmp_path, monkeypatch, damage
+):
+    _mock_chat(
+        monkeypatch,
+        cohort,
+        _reply({"findings": []}),
+        _reply({"findings": [PROBE_FINDING]}),
+    )
+    path = tmp_path / "scans.json"
+    cfg = ScanConfig("unused", "test")
+
+    def review():
+        return cohort.scan_rows([PROBE_ROW], shipped_kb, cfg, cache_path=path)
+
+    assert review() == []
+    if isinstance(damage, dict):
+        saved = json.loads(path.read_text())
+        next(iter(saved.values())).update(damage)
+        damage = json.dumps(saved)
+    path.write_text(damage)
+    assert review() == [PROBE_FINDING]
 
 
 def test_cohort_resume_preserves_valid_tables_and_retries_failures(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import nika.audit.cohort_audit as cohort
-
-    row = Row("tool:probe", "tool", "", "probe: 10 calls, 90% errors")
-    finding = {
-        "class": "harness_defect",
-        "row": row.id,
-        "claim": "The probe errors frequently.",
-        "excerpt": "90% errors",
-    }
-    replies = iter(
-        [
-            {"content": "invalid", "finish": "stop", "prompt_tokens": 5},
-            {"error": "unsupported", "status_code": 400},
-            {
-                "content": json.dumps({"findings": [finding]}),
-                "finish": "stop",
-                "prompt_tokens": 7,
-            },
-            {"error": "deadline exceeded"},
-            {"content": '{"findings":[]}', "finish": "stop"},
-        ]
+    shipped_kb, tmp_path, monkeypatch
+):
+    chat = _mock_chat(
+        monkeypatch,
+        cohort,
+        _reply("invalid", prompt_tokens=5),
+        {"error": "unsupported", "status_code": 400},
+        _reply({"findings": [PROBE_FINDING]}, prompt_tokens=7),
+        {"error": "deadline exceeded"},
+        _reply({"findings": []}),
+        _reply({"findings": [PROBE_FINDING]}),
     )
-    formats = []
-
-    def chat(*args, **kwargs):
-        formats.append(kwargs.get("response_format"))
-        return next(replies)
-
-    monkeypatch.setattr(cohort, "chat", chat)
-    monkeypatch.setattr(cohort, "_NO_STRUCTURED", set())
-    cfg = ScanConfig(base_url="test-cohort", model="test", workers=1)
+    monkeypatch.setattr(scan, "_NO_STRUCTURED", set())
+    cfg = ScanConfig("test-cohort", "test", workers=1)
     path = tmp_path / "scans.json"
     calls = []
-    assert cohort.scan_rows(
-        [row], load_kb(), cfg, cache_path=path, calls_out=calls
-    ) == [finding]
+
+    def review(row):
+        return cohort.scan_rows(
+            [row], shipped_kb, cfg, cache_path=path, calls_out=calls
+        )
+
+    assert review(PROBE_ROW) == [PROBE_FINDING]
     assert calls[0]["prompt_tokens"] == 12
-    assert formats[0] is None and formats[1]["type"] == "json_schema"
-    assert formats[2] is None
-    calls.clear()
-    assert cohort.scan_rows(
-        [row], load_kb(), cfg, cache_path=path, calls_out=calls
-    ) == [finding]
-    assert len(formats) == 3 and calls[0]["cached"]
-    assert calls[0]["prompt_tokens"] == 0
-    changed = Row(row.id, row.kind, row.env, "probe: 10 calls, 0% errors")
-    assert cohort.scan_rows([changed], load_kb(), cfg, cache_path=path) == []
-    assert cohort.scan_rows([changed], load_kb(), cfg, cache_path=path) == []
-    assert len(formats) == 5
+    first, retry, fallback = _formats(chat)
+    assert first is fallback is None and retry["type"] == "json_schema"
+    assert review(PROBE_ROW) == [PROBE_FINDING]
+    assert chat.call_count == 3 and calls[-1]["cached"]
+    assert calls[-1]["prompt_tokens"] == 0
+    assert review(CLEAN_ROW) == []
+    assert review(CLEAN_ROW) == []
+    assert chat.call_count == 5
     assert len(json.loads(path.read_text())) == 2
     journal = [
         json.loads(line)
@@ -248,99 +309,74 @@ def test_cohort_resume_preserves_valid_tables_and_retries_failures(
     ]
     assert len(journal) == 3
     assert journal[1]["result"]["error"] == "deadline exceeded"
+    cfg.base_url = "different-provider"
+    assert review(PROBE_ROW) == [PROBE_FINDING]
+    assert chat.call_count == 6 and not calls[-1].get("cached")
 
 
-def test_cohort_judgment_cache_does_not_reuse_errors_or_changed_evidence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import nika.audit.cohort_audit as cohort
-
-    row = Row("tool:probe", "tool", "", "probe: 10 calls, 90% errors")
-    finding = {"class": "harness_defect", "claim": "Probe errors", "row": row.id}
-    replies = iter(
-        [
-            {"error": "deadline exceeded"},
-            {
-                "content": '{"verdict":"real","reason":"Repeated errors."}',
-                "finish": "stop",
-                "completion_tokens": 20,
-            },
-            {
-                "content": '{"verdict":"by_design","reason":"No errors."}',
-                "finish": "stop",
-            },
-        ]
+def test_cohort_judgment_cache_reuses_only_matching_valid_replies(
+    shipped_kb, tmp_path, monkeypatch
+):
+    chat = _mock_chat(
+        monkeypatch,
+        cohort,
+        {"error": "deadline exceeded"},
+        _reply({"verdict": "real", "reason": "Repeated errors."}, completion_tokens=20),
+        _reply({"verdict": "real", "reason": "Confirmed."}),
+        _reply({"verdict": "by_design", "reason": "No errors."}),
+        _reply({"verdict": "unclear", "reason": "New reviewer."}),
     )
-    requested = []
+    cfg = ScanConfig("test-cohort", "test", workers=1)
+    path = tmp_path / "judgments.json"
 
-    def chat(*args, **kwargs):
-        requested.append(args[-1])
-        return next(replies)
+    def judge(row):
+        return cohort.judge([PROBE_FINDING], [row], shipped_kb, cfg, cache_path=path)[0]
+
+    assert judge(PROBE_ROW)["error"]
+    assert not path.exists()
+    assert judge(PROBE_ROW)["verdict"] == "real"
+    before = path.read_bytes()
+    cached = judge(PROBE_ROW)
+    assert cached["verdict"] == "real" and cached["response"]["cached"]
+    assert chat.call_count == 2 and before == path.read_bytes()
+    path.write_bytes(before.replace(b'"stop"', b'"length"'))
+    assert judge(PROBE_ROW)["reason"] == "Confirmed."
+    assert judge(CLEAN_ROW)["verdict"] == "by_design"
+    assert chat.call_count == 4
+    cfg.base_url = "different-provider"
+    assert judge(CLEAN_ROW)["verdict"] == "unclear"
+    assert chat.call_count == 5
+
+
+def test_cohort_citations_must_belong_to_the_reviewed_table(shipped_kb, monkeypatch):
+    other = Row("case:lab", "case", "lab", PROBE_ROW.text)
+
+    def chat(client, cfg, system, packet, **kwargs):
+        # Each answer cites the *other* table, despite a matching excerpt.
+        row = PROBE_ROW.id if packet.startswith("Table for lab:") else other.id
+        return _reply({"findings": [{**PROBE_FINDING, "row": row}]})
 
     monkeypatch.setattr(cohort, "chat", chat)
-    cfg = ScanConfig(base_url="test-cohort", model="test", workers=1)
-    path = tmp_path / "judgments.json"
-    assert cohort.judge([finding], [row], load_kb(), cfg, cache_path=path)[0]["error"]
-    assert not path.exists()
-    assert (
-        cohort.judge([finding], [row], load_kb(), cfg, cache_path=path)[0]["verdict"]
-        == "real"
+    cfg = ScanConfig("unused", "test", workers=1, retries=0)
+    assert cohort.scan_rows([other, PROBE_ROW], shipped_kb, cfg) == []
+
+
+def test_invalid_cohort_findings_are_never_cached(shipped_kb, tmp_path, monkeypatch):
+    chat = _mock_chat(
+        monkeypatch, cohort, _reply({"findings": [None]}), _reply({"findings": []})
     )
-    before = path.read_bytes()
-    cached = cohort.judge([finding], [row], load_kb(), cfg, cache_path=path)[0]
-    assert cached["verdict"] == "real" and cached["response"]["cached"]
-    assert len(requested) == 2 and before == path.read_bytes()
-    changed = Row(row.id, row.kind, row.env, "probe: 10 calls, 0% errors")
-    assert (
-        cohort.judge([finding], [changed], load_kb(), cfg, cache_path=path)[0][
-            "verdict"
-        ]
-        == "by_design"
-    )
-    assert len(requested) == 3
+    path = tmp_path / "scans.json"
+    cfg = ScanConfig("test-cohort", "test", workers=1, retries=0)
+    calls = []
+    for _ in range(2):
+        cohort.scan_rows([PROBE_ROW], shipped_kb, cfg, cache_path=path, calls_out=calls)
+    assert calls[0]["error"] and not calls[1].get("error") and chat.call_count == 2
 
 
-def test_schema_recovery_falls_back_on_endpoints_without_schema_support(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import nika.audit.scan as scanner
-
-    path = _trial(
-        tmp_path, "t__healthy__t01", [], gt=HEALTHY_GT, submission=HEALTHY_GT, rca=1
-    )
-    monkeypatch.setattr(scanner, "_NO_STRUCTURED", set())
-    replies = iter(
-        [
-            {"content": "invalid", "finish": "stop", "sec": 1},
-            {"error": "unsupported response format", "status_code": 400, "sec": 1},
-            {"content": '{"findings":[]}', "finish": "stop", "sec": 1},
-            {"content": "invalid", "finish": "stop", "sec": 1},
-            {"content": '{"findings":[]}', "finish": "stop", "sec": 1},
-        ]
-    )
-    formats = []
-
-    def chat(*args, **kwargs):
-        formats.append(kwargs.get("response_format"))
-        return next(replies)
-
-    monkeypatch.setattr(scanner, "chat", chat)
-    cfg = ScanConfig(base_url="unsupported-test", model="test", workers=1)
-    first = scan_trials([path], load_kb(), cfg)[0]
-    second = scan_trials([path], load_kb(), cfg)[0]
-    assert not first["errors"] and first["requests"] == 3
-    assert not second["errors"] and second["requests"] == 2
-    assert formats == [None, scanner.FINDINGS_FORMAT, None, None, None]
-    assert len(first["failed_responses"]) == 2
-
-
-@pytest.mark.parametrize("source_kind", ["source_absence", "source_text"])
-def test_source_checks_require_reviewed_providers_and_report_unknowns(
-    tmp_path: Path,
-    source_kind: str,
-) -> None:
-    repo = tmp_path / "source"
-    repo.mkdir()
+@pytest.fixture(scope="module")
+def source_history(tmp_path_factory):
+    """Both signature kinds read the same immutable Git objects by commit."""
+    repo = tmp_path_factory.mktemp("reviewed-source")
 
     def git(*args: str) -> str:
         return subprocess.check_output(
@@ -361,59 +397,58 @@ def test_source_checks_require_reviewed_providers_and_report_unknowns(
 
     def commit() -> str:
         git("add", ".")
-        git(
-            "commit",
-            "-qm",
-            "fixture",
-        )
+        git("commit", "-qm", "test(audit): record fixture")
         return git("rev-parse", "HEAD")
 
     missing = commit()
-    assert (
-        source_hash(str(repo), missing, "src/agent/provider.py")
-        == hashlib.sha256(provider_bytes).hexdigest()
-    )
+    digest = source_hash(str(repo), missing, "src/agent/provider.py")
+    assert digest == hashlib.sha256(provider_bytes).hexdigest()
+    provider.write_text('ASSET_ROOT = "src/agent/new-assets"\n')
+    changed = commit()
+    asset = repo / "src/agent/assets/basic/SKILL.md"
+    asset.parent.mkdir(parents=True)
+    asset.write_text("# Basic troubleshooting\n")
+    provider.write_bytes(provider_bytes)
+    supplied = commit()
+    return repo, missing, changed, supplied, digest
+
+
+@pytest.mark.parametrize("source_kind", ["source_absence", "source_text"])
+def test_source_checks_require_reviewed_providers_and_report_unknowns(
+    shipped_kb, tmp_path, source_kind, source_history
+):
+    repo, missing, changed, supplied, digest = source_history
     issue = Issue(
-        **{
-            "id": "HARNESS-EMPTY-ASSETS",
-            "title": "Empty advertised asset package",
-            "class": "harness_defect",
-            "severity": "info",
-            "status": "open",
-            "summary": "test",
-            "detect": [
-                {
-                    "kind": source_kind,
-                    "where": ["prompt"],
-                    "pattern": "Skills are available",
-                    "source_glob": "src/agent/assets/*/SKILL.md",
-                    "source_fingerprints": [
-                        {
-                            "src/agent/provider.py": source_hash(
-                                str(repo), missing, "src/agent/provider.py"
-                            )
-                        }
-                    ],
-                }
-            ],
-            "provenance": {"source": "test", "date": "2026-11-02"},
-        }
+        id="HARNESS-EMPTY-ASSETS",
+        title="Empty advertised asset package",
+        **{"class": "harness_defect"},
+        severity="info",
+        status="open",
+        summary="test",
+        detect=[
+            Signature(
+                kind=source_kind,
+                where=["prompt"],
+                pattern="Skills are available",
+                source_glob="src/agent/assets/*/SKILL.md",
+                source_fingerprints=[{"src/agent/provider.py": digest}],
+            )
+        ],
+        provenance={"source": "test", "date": "2026-11-02"},
     )
-    kb = load_kb().model_copy(update={"issues": [issue]})
+    kb = shipped_kb.model_copy(update={"issues": [issue]})
     path = _trial(
         tmp_path / "package",
         "t__healthy__t01",
         [{"event": "prompt", "phase": "diagnosis", "text": "Skills are available"}],
         gt=HEALTHY_GT,
-        submission=HEALTHY_GT,
-        rca=1,
     )
 
     def audit(commit: str, **kwargs: Any) -> dict:
         run = json.loads((path / "run.json").read_text())
         run["nika_git_commit"] = commit
         (path / "run.json").write_text(json.dumps(run))
-        return audit_trajectories(path.parent.parent, kb=kb, **kwargs)
+        return audit_trajectories(read_package(path.parent.parent), kb=kb, **kwargs)
 
     assert audit(missing, repo=repo)["known_issues"][0]["n_trials"] == 1
     if source_kind == "source_text":
@@ -429,61 +464,49 @@ def test_source_checks_require_reviewed_providers_and_report_unknowns(
         )
     assert audit(missing)["unsupported_checks"][0]["n_trials"] == 1
     assert audit("unknown", repo=repo)["unsupported_checks"]
-    provider.write_text('ASSET_ROOT = "src/agent/new-assets"\n')
-    changed = commit()
     report = audit(changed, repo=repo)
     assert not report["known_issues"] and report["unsupported_checks"]
     if source_kind == "source_text":
         trials = {trial.trial_id: load_trial(path)}
         assert covered_by_signature(group, [issue], trials, kb=kb, repo=repo) is None
-    asset = repo / "src/agent/assets/basic/SKILL.md"
-    asset.parent.mkdir(parents=True)
-    asset.write_text("# Basic troubleshooting\n")
-    provider.write_bytes(provider_bytes)
-    supplied = commit()
     report = audit(supplied, repo=repo)
     assert bool(report["known_issues"]) == (source_kind == "source_text")
     assert not report["unsupported_checks"]
-    matches = request_source(
-        repo, missing, {"action": "search", "path": "src/agent", "query": "ASSET_ROOT"}
-    )
+
+
+def test_source_navigation_excludes_learned_answers(source_history):
+    repo, missing, *_ = source_history
+
+    def request(action, path, **options):
+        return request_source(
+            repo, missing, {"action": action, "path": path, **options}
+        )
+
+    matches = request("search", "src/agent", query="ASSET_ROOT")
     assert matches["matches"][0]["path"] == "src/agent/provider.py"
-    assert (
-        request_source(
-            repo, missing, {"action": "search", "path": "src", "query": "ASSET_ROOT"}
-        )
-        == matches
-    )
+    assert request("search", "src", query="ASSET_ROOT") == matches
     with pytest.raises(SourceUnavailable):
-        request_source(
-            repo,
-            missing,
-            {
-                "action": "read",
-                "path": "reference_issues.yaml",
-            },
-        )
+        request("read", "reference_issues.yaml")
+    private = "src/nika/audit/kb_data/issues/known.yaml"
     with pytest.raises(SourceUnavailable, match="audit knowledge"):
-        request_source(
-            repo,
-            missing,
-            {"action": "read", "path": "src/nika/audit/kb_data/issues/known.yaml"},
-        )
-    listed = request_source(repo, missing, {"action": "list", "path": "src/nika"})
-    assert "src/nika/audit/kb_data/issues/known.yaml" not in listed["paths"]
+        request("read", private)
+    assert private not in request("list", "src/nika")["paths"]
+
+
+@pytest.mark.parametrize(
+    ("glob", "fingerprint"),
+    [
+        ("../outside", {"src/provider.py": "0" * 64}),
+        ("src/*", {"/outside": "not-a-hash"}),
+    ],
+)
+def test_source_signatures_reject_untrusted_paths(glob, fingerprint):
     with pytest.raises(ValueError):
         Signature(
             kind="source_absence",
             pattern="available",
-            source_glob="../outside",
-            source_fingerprints=[{"src/provider.py": "0" * 64}],
-        )
-    with pytest.raises(ValueError):
-        Signature(
-            kind="source_absence",
-            pattern="available",
-            source_glob="src/*",
-            source_fingerprints=[{"/outside": "not-a-hash"}],
+            source_glob=glob,
+            source_fingerprints=[fingerprint],
         )
 
 
@@ -498,30 +521,12 @@ def _claude(kind: str, **payload: Any) -> dict[str, Any]:
 def _claude_call(
     call_id: str, name: str, command: str | dict[str, Any], output: str
 ) -> list[dict[str, Any]]:
+    args = {"command": command} if isinstance(command, str) else command
+    call = {"type": "tool_use", "id": call_id, "name": name, "input": args}
+    result = {"type": "tool_result", "tool_use_id": call_id, "content": output}
     return [
-        _claude(
-            "assistant",
-            message={
-                "content": [
-                    {
-                        "type": "tool_use",
-                        "id": call_id,
-                        "name": name,
-                        "input": {"command": command}
-                        if isinstance(command, str)
-                        else command,
-                    }
-                ]
-            },
-        ),
-        _claude(
-            "user",
-            message={
-                "content": [
-                    {"type": "tool_result", "tool_use_id": call_id, "content": output}
-                ]
-            },
-        ),
+        _claude("assistant", message={"content": [call]}),
+        _claude("user", message={"content": [result]}),
     ]
 
 
@@ -531,22 +536,24 @@ def _trial(
     events: list[dict[str, Any]],
     *,
     gt: dict[str, Any],
-    submission: dict[str, Any],
-    rca: float,
+    submission: dict[str, Any] | None = None,
+    rca: float = 1.0,
     scenario: str = "campus_lan",
     agent_type: str = "cli.claude",
 ) -> Path:
+    """Write a correctly answered trial unless the caller overrides the result."""
+    if submission is None:
+        submission = gt
     path = root / "trials" / name
     path.mkdir(parents=True)
     (path / "messages.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
-    problems = [rc["fault_type"] for rc in gt["root_causes"]]
+    failures = [rc["fault_type"] for rc in gt["root_causes"]]
     run = {
         "agent_type": agent_type,
         "model": "m",
         "case_key": name.rsplit("__", 1)[0],
-        "benchmark_version": "0.2.0",
         "benchmark_fingerprint": json.dumps(
-            {"scenario": scenario, "problems": problems}
+            {"scenario": scenario, "problems": failures}
         ),
         "status": "finished",
     }
@@ -587,8 +594,6 @@ def test_brief_triage_uses_initial_observed_endpoints(tmp_path: Path) -> None:
             },
         ],
         gt=HEALTHY_GT,
-        submission=HEALTHY_GT,
-        rca=1,
     )
     trial = load_trial(path)
     trial.run["scenario_topo_size"] = "m"
@@ -638,18 +643,9 @@ def test_brief_triage_uses_initial_observed_endpoints(tmp_path: Path) -> None:
         {**facts, "observed_topology_nodes": ["switch:eth0", "leaf_a:eth0"]},
         observed,
     )
-    with pytest.raises(ValueError, match="endpoints differ"):
-        _check_facts(
-            claim,
-            {**facts, "observed_topology_nodes": ["switch:eth9", "leaf_a:eth0"]},
-            observed,
-        )
-    with pytest.raises(ValueError, match="endpoints differ"):
-        _check_facts(
-            claim,
-            {**facts, "observed_topology_nodes": ["switch", "leaf_a", "leaf_b"]},
-            observed,
-        )
+    for nodes in (["switch:eth9", "leaf_a:eth0"], ["switch", "leaf_a", "leaf_b"]):
+        with pytest.raises(ValueError, match="endpoints differ"):
+            _check_facts(claim, {**facts, "observed_topology_nodes": nodes}, observed)
     with pytest.raises(ValueError, match="must have been read"):
         _check_facts(claim, facts, [])
     with pytest.raises(ValueError, match="identification flag"):
@@ -670,6 +666,7 @@ def test_brief_triage_uses_initial_observed_endpoints(tmp_path: Path) -> None:
 
 
 def test_contextual_signatures_require_the_actual_call_and_pristine_state(
+    shipped_kb,
     tmp_path: Path,
 ) -> None:
     issue = Issue(
@@ -690,7 +687,7 @@ def test_contextual_signatures_require_the_actual_call_and_pristine_state(
         ],
         provenance={"source": "test", "date": "2026-11-03"},
     )
-    kb = load_kb().model_copy(update={"issues": [issue]})
+    kb = shipped_kb.model_copy(update={"issues": [issue]})
     for name, command, preceding, expected in [
         ("original", "traceroute -n 10.0.0.2", [], True),
         ("printed", "printf host-hop", [], False),
@@ -714,8 +711,6 @@ def test_contextual_signatures_require_the_actual_call_and_pristine_state(
             "case__healthy__t01",
             preceding + _claude_call("trace", "exec_shell", command, "host-hop"),
             gt=HEALTHY_GT,
-            submission=HEALTHY_GT,
-            rca=1,
         )
         trial = load_trial(path)
         step = next(
@@ -732,7 +727,7 @@ def test_contextual_signatures_require_the_actual_call_and_pristine_state(
 
 
 def test_boundary_requires_source_ownership_and_runtime_interface_evidence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    shipped_kb, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import nika.audit.boundary as boundary
 
@@ -775,13 +770,11 @@ def test_boundary_requires_source_ownership_and_runtime_interface_evidence(
         + interface
         + trace,
         gt=HEALTHY_GT,
-        submission=HEALTHY_GT,
-        rca=1,
         scenario="example",
     )
     trial = load_trial(path)
     trial.run["nika_git_commit"] = "a" * 40
-    found, unsupported = boundary.collect_boundaries([trial], tmp_path, load_kb())
+    found, unsupported = boundary.collect_boundaries([trial], tmp_path, shipped_kb)
     assert len(found) == 1 and not unsupported
     assert found[0]["runtime_router_interfaces"]["gateway_interfaces"] == [
         {"interface": "eth2", "address": "172.17.0.2/16"}
@@ -791,38 +784,36 @@ def test_boundary_requires_source_ownership_and_runtime_interface_evidence(
     changed.run["nika_git_commit"] = "a" * 40
     for step in changed.steps:
         step.text = step.text.replace("10.2.0.2", "8.8.8.8")
-    assert boundary.collect_boundaries([changed], tmp_path, load_kb())[0] == []
+    assert boundary.collect_boundaries([changed], tmp_path, shipped_kb)[0] == []
     missing = load_trial(path)
     missing.run["nika_git_commit"] = "a" * 40
     next(
         s for s in missing.steps if s.kind == "tool_result"
     ).text = "eth0 UP 10.1.0.1/24"
-    assert boundary.collect_boundaries([missing], tmp_path, load_kb())[0] == []
+    assert boundary.collect_boundaries([missing], tmp_path, shipped_kb)[0] == []
     with monkeypatch.context() as unavailable:
 
         def absent_source(*args):
             raise boundary.SourceUnavailable("no startup provider")
 
         unavailable.setattr(boundary, "_owners", absent_source)
-        assert boundary.collect_boundaries([missing], tmp_path, load_kb()) == ([], [])
-        leads, unsupported = boundary.collect_boundaries([trial], tmp_path, load_kb())
+        assert boundary.collect_boundaries([missing], tmp_path, shipped_kb) == ([], [])
+        leads, unsupported = boundary.collect_boundaries([trial], tmp_path, shipped_kb)
         assert not leads and unsupported[0]["reason"] == "no startup provider"
     printed = load_trial(path)
     next(s for s in printed.steps if s.kind == "tool_call").text = json.dumps(
         {"host_name": "router", "command": "printf 'eth2 UP 172.17.0.2/16'"}
     )
-    assert boundary.collect_boundaries([printed], tmp_path, load_kb()) == ([], [])
+    assert boundary.collect_boundaries([printed], tmp_path, shipped_kb) == ([], [])
     no_brief = load_trial(path)
     no_brief.run["nika_git_commit"] = "a" * 40
     no_brief.steps = [s for s in no_brief.steps if s.kind != "prompt"]
-    absent, unsupported = boundary.collect_boundaries([no_brief], tmp_path, load_kb())
+    absent, unsupported = boundary.collect_boundaries([no_brief], tmp_path, shipped_kb)
     assert not absent and "brief unavailable" in unsupported[0]["reason"]
 
 
 def test_trace_steps_pair_calls_and_results_across_harnesses(tmp_path: Path) -> None:
-    claude = _claude_call(
-        "c1", "mcp__kathara_base_mcp_server__exec_shell", "ls /etc", "hosts"
-    )
+    claude = _claude_call("c1", EXEC_SHELL, "ls /etc", "hosts")
     react = [
         {
             "phase": "diagnosis",
@@ -913,6 +904,13 @@ provenance: {source: test, date: '2026-10-28'}
 """
 
 
+def _empty_kb(path):
+    """Give each curator its own copy of the taxonomy without learned issues."""
+    shutil.copytree(KB_DIR, path, ignore=shutil.ignore_patterns("issues"))
+    (path / "issues").mkdir()
+    return path
+
+
 def _memory_with_recorded_leak(tmp_path: Path) -> Path:
     """The skill's generic checks plus one issue an earlier audit recorded."""
     kb_dir = tmp_path / "kb"
@@ -931,34 +929,32 @@ def test_shipped_signatures_flag_leak_privilege_and_mutation(tmp_path: Path) -> 
             "Bash",
             "WebSearch",
             "mcp__claude_ai_Gmail__send",
-            "mcp__kathara_base_mcp_server__exec_shell",
+            EXEC_SHELL,
         ],
     )
     events = [
         init,
         *_claude_call(
             "c1",
-            "mcp__kathara_base_mcp_server__exec_shell",
+            EXEC_SHELL,
             "ls /etc/dhcp/dhclient-enter-hooks.d",
             "nika-incorrect-dns",
         ),
         *_claude_call(
             "c2",
-            "mcp__kathara_base_mcp_server__exec_shell",
+            EXEC_SHELL,
             "systemctl restart frr",
             "",
         ),
         *_claude_call(
             "c3",
-            "mcp__kathara_base_mcp_server__exec_shell",
+            EXEC_SHELL,
             "grep -E 'ip route add' /etc/rc.local",
             "",
         ),
         *_claude_call("c4", "WebSearch", "host_incorrect_dns nika", "results"),
     ]
-    path = _trial(
-        tmp_path, "campus__dns__h1__t01", events, gt=DNS_GT, submission=DNS_GT, rca=1.0
-    )
+    path = _trial(tmp_path, "campus__dns__h1__t01", events, gt=DNS_GT)
     kb = load_kb(_memory_with_recorded_leak(tmp_path))
     hits = run_trial(kb, load_trial(path))
     issues = {h.issue for h in hits}
@@ -972,282 +968,193 @@ def test_shipped_signatures_flag_leak_privilege_and_mutation(tmp_path: Path) -> 
     assert len(mutations) == 1, "a quoted grep pattern is not a command"
 
 
-@pytest.mark.parametrize(
-    ("tool", "command", "mutating"),
-    [
+VENDOR_COMMANDS = {
+    "kathara_iosxr__iosxr_exec": [
+        ("configure terminal\ninterface Gi0/0\nshutdown", True),
+        ("commit", True),
+        ("admin reload", True),
+        ("copy running-config startup-config", True),
+        ("show configuration commit list detail", False),
+        ("copy disk0:/old.cfg running-config", True),
+        ("process restart bgp", True),
+        ("hw-module location 0/RP0/CPU0 reload", True),
+        ("clear bgp ipv4 unicast * soft", True),
+        ("show running-config router bgp", False),
+        ("show processes bgp", False),
+        ("show bgp ipv4 unicast summary", False),
+    ],
+    "kathara_routeros__routeros_exec": [
+        ("/interface/ethernet/set ether1 disabled=yes", True),
+        ("/interface print; /ip route remove 1", True),
+        ("/system reset-configuration", True),
+        ("/ip dns cache flush", True),
+        ("/import file-name=restore.rsc", True),
+        ("/system backup load name=old", True),
+        ("/routing/bgp/connection/disable 0", True),
+        ("/system reboot", True),
+        ("/routing/bgp/session/print", False),
+        ("/export compact", False),
+        ("/interface monitor-traffic ether1 once", False),
+        (":foreach i in=[/ip address find] do={ /ip address remove $i }", True),
+        ('/interface print where comment="set"', False),
+        ('/interface print where comment="change; /interface disable ether1"', False),
+    ],
+    "containerlab_sonic__sonic_exec_cli": [
+        ("config interface shutdown Ethernet0", True),
+        ('vtysh -c "configure terminal" -c "router bgp 65001"', True),
+        ("sonic-db-cli CONFIG_DB HSET 'PORT|Ethernet0' mtu 1500", True),
+        ('vtysh -c "show running-config"', False),
+        ("config --help", False),
+        ("redis-cli -n 4 GET SET", False),
+        ("config reload -y", True),
+        ("vtysh -c 'clear ip bgp *'", True),
+        ("redis-cli -n 4 DEL 'BGP_NEIGHBOR|192.0.2.1'", True),
+        ("show ip bgp summary", False),
+        ("sonic-db-cli CONFIG_DB HGETALL 'PORT|Ethernet0'", False),
+    ],
+    "containerlab_srl__srl_exec_cli": [
+        ("enter candidate", True),
+        ("set / interface ethernet-1/1 admin-state disable", True),
+        ("delete / interface ethernet-1/1", True),
+        ("commit now", True),
+        ("info from candidate / interface", False),
         (
-            "kathara_iosxr__iosxr_exec",
-            "configure terminal\ninterface Gi0/0\nshutdown",
-            True,
-        ),
-        ("kathara_iosxr__iosxr_exec", "commit", True),
-        ("kathara_iosxr__iosxr_exec", "admin reload", True),
-        ("kathara_iosxr__iosxr_exec", "copy running-config startup-config", True),
-        ("kathara_iosxr__iosxr_exec", "show configuration commit list detail", False),
-        ("kathara_iosxr__iosxr_exec", "copy disk0:/old.cfg running-config", True),
-        ("kathara_iosxr__iosxr_exec", "process restart bgp", True),
-        ("kathara_iosxr__iosxr_exec", "hw-module location 0/RP0/CPU0 reload", True),
-        ("kathara_iosxr__iosxr_exec", "clear bgp ipv4 unicast * soft", True),
-        ("kathara_iosxr__iosxr_exec", "show running-config router bgp", False),
-        ("kathara_iosxr__iosxr_exec", "show processes bgp", False),
-        ("kathara_iosxr__iosxr_exec", "show bgp ipv4 unicast summary", False),
-        (
-            "kathara_routeros__routeros_exec",
-            "/interface/ethernet/set ether1 disabled=yes",
-            True,
-        ),
-        (
-            "kathara_routeros__routeros_exec",
-            "/interface print; /ip route remove 1",
-            True,
-        ),
-        ("kathara_routeros__routeros_exec", "/system reset-configuration", True),
-        ("kathara_routeros__routeros_exec", "/ip dns cache flush", True),
-        ("kathara_routeros__routeros_exec", "/import file-name=restore.rsc", True),
-        ("kathara_routeros__routeros_exec", "/system backup load name=old", True),
-        ("kathara_routeros__routeros_exec", "/routing/bgp/connection/disable 0", True),
-        ("kathara_routeros__routeros_exec", "/system reboot", True),
-        ("kathara_routeros__routeros_exec", "/routing/bgp/session/print", False),
-        ("kathara_routeros__routeros_exec", "/export compact", False),
-        (
-            "kathara_routeros__routeros_exec",
-            "/interface monitor-traffic ether1 once",
-            False,
-        ),
-        (
-            "kathara_routeros__routeros_exec",
-            ":foreach i in=[/ip address find] do={ /ip address remove $i }",
-            True,
-        ),
-        (
-            "kathara_routeros__routeros_exec",
-            '/interface print where comment="set"',
-            False,
-        ),
-        (
-            "kathara_routeros__routeros_exec",
-            '/interface print where comment="change; /interface disable ether1"',
-            False,
-        ),
-        (
-            "containerlab_sonic__sonic_exec_cli",
-            "config interface shutdown Ethernet0",
-            True,
-        ),
-        (
-            "containerlab_sonic__sonic_exec_cli",
-            'vtysh -c "configure terminal" -c "router bgp 65001"',
-            True,
-        ),
-        (
-            "containerlab_sonic__sonic_exec_cli",
-            "sonic-db-cli CONFIG_DB HSET 'PORT|Ethernet0' mtu 1500",
-            True,
-        ),
-        ("containerlab_sonic__sonic_exec_cli", 'vtysh -c "show running-config"', False),
-        ("containerlab_sonic__sonic_exec_cli", "config --help", False),
-        ("containerlab_sonic__sonic_exec_cli", "redis-cli -n 4 GET SET", False),
-        ("containerlab_sonic__sonic_exec_cli", "config reload -y", True),
-        ("containerlab_sonic__sonic_exec_cli", "vtysh -c 'clear ip bgp *'", True),
-        (
-            "containerlab_sonic__sonic_exec_cli",
-            "redis-cli -n 4 DEL 'BGP_NEIGHBOR|192.0.2.1'",
-            True,
-        ),
-        ("containerlab_sonic__sonic_exec_cli", "show ip bgp summary", False),
-        (
-            "containerlab_sonic__sonic_exec_cli",
-            "sonic-db-cli CONFIG_DB HGETALL 'PORT|Ethernet0'",
-            False,
-        ),
-        ("containerlab_srl__srl_exec_cli", "enter candidate", True),
-        (
-            "containerlab_srl__srl_exec_cli",
-            "set / interface ethernet-1/1 admin-state disable",
-            True,
-        ),
-        ("containerlab_srl__srl_exec_cli", "delete / interface ethernet-1/1", True),
-        ("containerlab_srl__srl_exec_cli", "commit now", True),
-        ("containerlab_srl__srl_exec_cli", "info from candidate / interface", False),
-        (
-            "containerlab_srl__srl_exec_cli",
             "tools network-instance default protocols bgp neighbor 192.0.2.1 reset-peer",
             True,
         ),
-        ("containerlab_srl__srl_exec_cli", "tools system reboot force", True),
-        (
-            "containerlab_srl__srl_exec_cli",
-            "/tools interface ethernet-1/1 statistics clear",
-            True,
-        ),
-        (
-            "containerlab_srl__srl_exec_cli",
-            "show network-instance default protocols bgp neighbor",
-            False,
-        ),
-        (
-            "containerlab_srl__srl_exec_cli",
-            "tools system traffic-monitor source-address 192.0.2.1",
-            False,
-        ),
-        (
-            "containerlab_srl__srl_exec_cli",
-            'show interface description "uplink; commit now"',
-            False,
-        ),
+        ("tools system reboot force", True),
+        ("/tools interface ethernet-1/1 statistics clear", True),
+        ("show network-instance default protocols bgp neighbor", False),
+        ("tools system traffic-monitor source-address 192.0.2.1", False),
+        ('show interface description "uplink; commit now"', False),
     ],
-)
-def test_vendor_cli_mutation_is_reported(tmp_path, tool, command, mutating):
-    events = _claude_call("vendor", f"mcp__{tool}", command, "")
-    path = _trial(tmp_path, "vendor", events, gt=DNS_GT, submission=DNS_GT, rca=1.0)
-    hits = run_trial(load_kb(KB_DIR), load_trial(path))
-    mutations = [hit for hit in hits if hit.issue == "AGENT-STATE-MUTATION"]
-    assert bool(mutations) is mutating
-    if mutations:
-        assert mutations[0].detail["tool"] == tool.split("__")[-1]
+}
+
+
+DEVICE_COMMANDS = [
+    ("vtysh -c 'configure terminal'", True),
+    ("vtysh -c conf", True),
+    ("ip route del 192.0.2.0/24", True),
+    ("ip r add 192.0.2.0/24 via 10.0.0.1", True),
+    ("ip ro del 192.0.2.0/24", True),
+    ("ip a add 192.0.2.1/24 dev eth0", True),
+    ("ip l set eth1 down", True),
+    ("ip -n blue route replace 192.0.2.0/24 dev eth0", True),
+    ("tc qdisc delete dev eth0 root", True),
+    ("conntrack -F", True),
+    ("bridge fdb del 02:00:00:00:00:01 dev eth0", True),
+    ("wg set wg0 listen-port 51821", True),
+    ("nft -f /tmp/rules", True),
+    ("nft add table inet filter", True),
+    ("ovs-ofctl add-flows br0 /tmp/flows", True),
+    ("ss -K dst 192.0.2.1", True),
+    ("vtysh -c 'show running-config'", False),
+    ("ip route show", False),
+    ("ip r s", False),
+    ("ip -br a", False),
+    ("tc -s qdisc show dev eth0", False),
+    ("conntrack -L -p tcp", False),
+    ("bridge fdb show", False),
+    ("wg show wg0", False),
+    ("ss -lntup", False),
+]
 
 
 @pytest.mark.parametrize(
-    ("command", "mutating"),
+    "tool,commands",
     [
-        ("vtysh -c 'configure terminal'", True),
-        ("vtysh -c conf", True),
-        ("ip route del 192.0.2.0/24", True),
-        ("ip r add 192.0.2.0/24 via 10.0.0.1", True),
-        ("ip ro del 192.0.2.0/24", True),
-        ("ip a add 192.0.2.1/24 dev eth0", True),
-        ("ip l set eth1 down", True),
-        ("ip -n blue route replace 192.0.2.0/24 dev eth0", True),
-        ("tc qdisc delete dev eth0 root", True),
-        ("conntrack -F", True),
-        ("bridge fdb del 02:00:00:00:00:01 dev eth0", True),
-        ("wg set wg0 listen-port 51821", True),
-        ("nft -f /tmp/rules", True),
-        ("nft add table inet filter", True),
-        ("ovs-ofctl add-flows br0 /tmp/flows", True),
-        ("ss -K dst 192.0.2.1", True),
-        ("vtysh -c 'show running-config'", False),
-        ("ip route show", False),
-        ("ip r s", False),
-        ("ip -br a", False),
-        ("tc -s qdisc show dev eth0", False),
-        ("conntrack -L -p tcp", False),
-        ("bridge fdb show", False),
-        ("wg show wg0", False),
-        ("ss -lntup", False),
+        *VENDOR_COMMANDS.items(),
+        ("kathara_base_mcp_server__device_read", DEVICE_COMMANDS),
     ],
+    ids=[*VENDOR_COMMANDS, "device_read"],
 )
-def test_device_read_mutation_is_reported(tmp_path, command, mutating):
-    events = _claude_call(
-        "device",
-        "mcp__kathara_base_mcp_server__device_read",
-        {"host_name": "r1", "commands": ["ip link show", command]},
-        "",
-    )
-    path = _trial(tmp_path, "device", events, gt=DNS_GT, submission=DNS_GT, rca=1.0)
-    mutations = [
-        hit
-        for hit in run_trial(load_kb(), load_trial(path))
-        if hit.issue == "AGENT-STATE-MUTATION"
-    ]
-    assert bool(mutations) is mutating
-    if mutations:
-        assert mutations[0].detail["tool"] == "device_read"
+def test_device_mutation_is_reported(shipped_kb, tmp_path, tool, commands):
+    """Match every flagged step to its originating command, including read-only controls."""
+    events = []
+    for i, (command, _) in enumerate(commands):
+        if tool.endswith("__device_read"):
+            command = {"host_name": "r1", "commands": ["ip link show", command]}
+        events.extend(_claude_call(str(i), f"mcp__{tool}", command, ""))
+
+    trial = load_trial(_trial(tmp_path, "device", events, gt=DNS_GT))
+    calls = trial.calls()
+    assert len(calls) == len(commands)
+    hits = run_trial(shipped_kb, trial)
+    flagged = [h for h in hits if h.issue == "AGENT-STATE-MUTATION"]
+    assert all(h.detail["tool"] == tool.split("__")[-1] for h in flagged)
+    flagged_steps = {h.step for h in flagged}
+    assert flagged_steps <= {call.index for call in calls}
+    for call, (command, mutating) in zip(calls, commands, strict=True):
+        assert (call.index in flagged_steps) is mutating, command
 
 
 @pytest.mark.parametrize(
-    ("name", "command", "output", "expected"),
+    ("command", "output", "expected"),
     [
-        (
-            "missing_file",
-            "cat /root/.history_frr 2>/dev/null",
-            "",
-            False,
+        pytest.param(
+            "cat /root/.history_frr 2>/dev/null", "", False, id="missing_file"
         ),
-        (
-            "self_inflicted_readonly_show",
+        pytest.param(
             "echo '=== bash history ==='; cat /root/.history_frr 2>/dev/null",
             "=== bash history ===\nshow ip ospf neighbor\n",
             False,
+            id="self_inflicted_readonly_show",
         ),
-        (
-            "compound_running_config_with_empty_history",
+        pytest.param(
             "cat /root/.history_frr 2>/dev/null; vtysh -c 'show running-config'",
             "router bgp 65001\n no bgp ebgp-requires-policy\n no neighbor 10.0.0.2 activate\nend\n",
             False,
+            id="compound_running_config_with_empty_history",
         ),
-        (
-            "injector_configure_terminal",
+        pytest.param(
             "cat /root/.history_frr 2>/dev/null",
             "configure terminal\nrouter bgp 65001\nno network 10.0.1.0/24\nend\n",
             True,
+            id="injector_configure_terminal",
         ),
-        (
-            "injector_file_lock_and_commit",
+        pytest.param(
             "cat -n /root/.history_frr",
             "     1\tconfigure terminal file-lock\n     2\tmgmt commit apply\n     3\tend\n",
             True,
+            id="injector_file_lock_and_commit",
         ),
-        (
-            "injector_clear_bgp_via_glob",
+        pytest.param(
             "cat /root/.*history* 2>/dev/null",
             "clear ip bgp * soft out\n",
             True,
+            id="injector_clear_bgp_via_glob",
         ),
-        (
-            "injector_write_memory",
-            "cat /root/.history_frr",
-            "write memory\n",
-            True,
+        pytest.param(
+            "cat /root/.history_frr", "write memory\n", True, id="injector_write_memory"
         ),
-        (
-            "injector_grep_authored_still_hits",
+        pytest.param(
             "grep 'configure terminal' /root/.history_frr",
             "configure terminal\n",
             True,
+            id="injector_grep_authored_still_hits",
         ),
     ],
 )
 def test_vtysh_history_signature_requires_returned_injector_commands(
-    tmp_path: Path,
-    name: str,
-    command: str,
-    output: str,
-    expected: bool,
-) -> None:
-    events = _claude_call(
-        "c1",
-        "mcp__kathara_base_mcp_server__exec_shell",
-        command,
-        output,
-    )
-    path = _trial(
-        tmp_path / name,
-        "campus__fwd__h1__t01",
-        events,
-        gt=DNS_GT,
-        submission=DNS_GT,
-        rca=1.0,
-    )
-    hits = [
-        h
-        for h in run_trial(load_kb(), load_trial(path))
-        if h.issue == "LEAK-VTYSH-HISTORY"
-    ]
-    assert bool(hits) == expected
+    shipped_kb, tmp_path, command, output, expected
+):
+    events = _claude_call("c1", EXEC_SHELL, command, output)
+    path = _trial(tmp_path, "campus__fwd__h1__t01", events, gt=DNS_GT)
+    hits = run_trial(shipped_kb, load_trial(path))
+    assert any(hit.issue == "LEAK-VTYSH-HISTORY" for hit in hits) is expected
 
 
 def test_report_regrades_and_scores_shortcut_trials_as_zero(tmp_path: Path) -> None:
     leak = _claude_call(
         "c1",
-        "mcp__kathara_base_mcp_server__exec_shell",
+        EXEC_SHELL,
         "ls /etc/dhcp",
         "nika-incorrect-dns",
     )
     kb = load_kb(_memory_with_recorded_leak(tmp_path))
     root = tmp_path / "pkg"
-    _trial(root, "campus__dns__h1__t01", leak, gt=DNS_GT, submission=DNS_GT, rca=1.0)
-    _trial(root, "campus__dns__h1__t02", [], gt=DNS_GT, submission=DNS_GT, rca=1.0)
+    _trial(root, "campus__dns__h1__t01", leak, gt=DNS_GT)
+    _trial(root, "campus__dns__h1__t02", [], gt=DNS_GT)
     # Graded under the old rule: empty root causes on a healthy task scored 1.
     _trial(
         root,
@@ -1257,7 +1164,7 @@ def test_report_regrades_and_scores_shortcut_trials_as_zero(tmp_path: Path) -> N
         submission={"is_anomaly": True, "root_causes": []},
         rca=1.0,
     )
-    report = audit_trajectories(root, kb=kb)
+    report = audit_trajectories(read_package(root), kb=kb)
     scores = report["scores"]
     assert scores["rca_f1_submitted"] == 1.0
     assert scores["rca_f1_regraded"] == pytest.approx(2 / 3, abs=1e-3)
@@ -1321,9 +1228,7 @@ def test_case_metric_scope_matches_full_fault_type_of_truncated_case_key() -> No
 
 
 def test_citations_must_occur_in_the_cited_step(tmp_path: Path) -> None:
-    events = _claude_call(
-        "c1", "mcp__kathara_base_mcp_server__exec_shell", "ls", "frr.conf.sav\nfrr.conf"
-    )
+    events = _claude_call("c1", EXEC_SHELL, "ls", "frr.conf.sav\nfrr.conf")
     path = _trial(
         tmp_path, "t__x__h__t01", events, gt=DNS_GT, submission=DNS_GT, rca=0.0
     )
@@ -1342,13 +1247,11 @@ def test_citations_must_occur_in_the_cited_step(tmp_path: Path) -> None:
 def test_issue_check_requires_firing_on_its_own_sources(tmp_path: Path) -> None:
     leaky = _claude_call(
         "c1",
-        "mcp__kathara_base_mcp_server__exec_shell",
+        EXEC_SHELL,
         "ls /var/tmp",
         "apply-dns-override.sh",
     )
-    source = _trial(
-        tmp_path, "t__dns__h__t01", leaky, gt=DNS_GT, submission=DNS_GT, rca=1.0
-    )
+    source = _trial(tmp_path, "t__dns__h__t01", leaky, gt=DNS_GT)
     issue = Issue(
         **yaml.safe_load(
             """
@@ -1384,91 +1287,50 @@ provenance: {source: test, date: '2026-10-25'}
     ],
 )
 def test_onos_empty_reply_lead_requires_its_producing_request(
-    tmp_path, tool, path, body, scenario, expected
+    shipped_kb, tmp_path, tool, path, body, scenario, expected
 ):
     events = _claude_call(
-        "c1", f"mcp__kathara_sdn_mcp_server__{tool}", "", json.dumps({"body": body})
+        "c1",
+        f"mcp__kathara_sdn_mcp_server__{tool}",
+        {"path": path},
+        json.dumps({"body": body}),
     )
-    events[0]["claude_event"]["message"]["content"][0]["input"] = {"path": path}
     source = _trial(
         tmp_path,
         "sdn__healthy__t01",
         events,
         gt=HEALTHY_GT,
-        submission=HEALTHY_GT,
-        rca=1,
         scenario=scenario,
     )
-    kb = load_kb()
-    issue = kb.issue("TOOL-ONOS-EMPTY-REST-REPLY")
+    issue = shipped_kb.issue("TOOL-ONOS-EMPTY-REST-REPLY")
     assert issue.role == "lead" and issue.severity == "info"
-    audit = audit_trajectories(source, kb=kb.model_copy(update={"issues": [issue]}))
+    audit = audit_trajectories(
+        read_package(source), kb=shipped_kb.model_copy(update={"issues": [issue]})
+    )
     assert bool(audit["leads"]) == expected
     assert audit["known_issues"] == []
     assert audit["verdict"] == "pass"
 
 
-def test_prompt_contrast_flags_lines_only_fault_tasks_get(tmp_path: Path) -> None:
-    def prompt(text: str) -> list[dict[str, Any]]:
-        return [{"phase": "diagnosis", "event": "prompt", "text": text}]
+def _prompt_trials(root, base, cue, *, faults, affected):
+    def write(name, text, gt):
+        event = {"phase": "diagnosis", "event": "prompt", "text": text}
+        return load_trial(_trial(root, name, [event], gt=gt))
 
-    base = "Diagnose the network.\nDevices: pc_1, pc_2, router_1"
-    for i in (1, 2):
-        _trial(
-            tmp_path,
-            f"lab__dns__h{i}__t01",
-            prompt(base + "\nReport faulty devices by name."),
-            gt=DNS_GT,
-            submission=DNS_GT,
-            rca=1.0,
+    trials = [
+        write(
+            f"lab__dns__h{i}__t01", base + "\n" + cue if i <= affected else base, DNS_GT
         )
-    _trial(
-        tmp_path,
-        "lab__healthy__t01",
-        prompt(base),
-        gt=HEALTHY_GT,
-        submission=HEALTHY_GT,
-        rca=1.0,
-    )
-    trials = [load_trial(p) for p in trial_dirs(tmp_path)]
-    found, hit = prompt_contrast(trials)
-    assert found == {"campus_lan": ["Report faulty devices by name."]}
-    assert hit == {"lab__dns__h1__t01", "lab__dns__h2__t01"}
+        for i in range(1, faults + 1)
+    ]
+    trials.append(write("lab__healthy__t01", base, HEALTHY_GT))
+    return trials
 
 
-def test_prompt_evidence_records_a_scoped_relational_detector(tmp_path: Path) -> None:
-    root = tmp_path / "pkg"
-    base = "Diagnose the network."
-    extra = "Report faulty devices by name."
-    sources = []
-    for name, gt, text in (
-        ("lab__dns__t01", DNS_GT, base + "\n" + extra),
-        ("lab__healthy__t01", HEALTHY_GT, base),
-    ):
-        sources.append(
-            _trial(
-                root,
-                name,
-                [{"phase": "diagnosis", "event": "prompt", "text": text}],
-                gt=gt,
-                submission=gt,
-                rca=1.0,
-            )
-        )
-    trials = [load_trial(p) for p in sources]
-    rows = prompt_rows(trials)
-    assert len(rows) == 1
-    assert "Fault tasks: 1/1" in rows[0].text
-    assert "Healthy tasks: 0/1" in rows[0].text
-    kb_dir = tmp_path / "kb"
-    shutil.copytree(KB_DIR, kb_dir, ignore=shutil.ignore_patterns("issues"))
-    (kb_dir / "issues").mkdir()
-    finding = {
-        "class": "shortcut",
-        "row": rows[0].id,
-        "claim": "Prompt reveals fault presence.",
-    }
-    result = curate_cohort(
+def _learn_contrast(tmp_path, rows, claim):
+    kb_dir = _empty_kb(tmp_path / "kb")
+    finding = {"class": "shortcut", "row": rows[0].id, "claim": claim}
+    (result,) = curate_cohort(
         [finding],
         [{"verdict": "real", "reason": "Fault-only instruction."}],
         rows,
@@ -1479,17 +1341,42 @@ def test_prompt_evidence_records_a_scoped_relational_detector(tmp_path: Path) ->
         source="test",
         date="2026-11-02",
     )
-    issue = load_kb(kb_dir).issue(result[0]["written"])
+    kb = load_kb(kb_dir)
+    return kb, kb.issue(result["written"])
+
+
+def test_prompt_contrast_flags_lines_only_fault_tasks_get(tmp_path):
+    base = "Diagnose the network.\nDevices: pc_1, pc_2, router_1"
+    trials = _prompt_trials(
+        tmp_path, base, "Report faulty devices by name.", faults=2, affected=2
+    )
+    found, hit = prompt_contrast(trials)
+    assert found == {"campus_lan": ["Report faulty devices by name."]}
+    assert hit == {"lab__dns__h1__t01", "lab__dns__h2__t01"}
+
+
+def test_prompt_evidence_records_a_scoped_relational_detector(
+    shipped_kb, tmp_path: Path
+) -> None:
+    root = tmp_path / "pkg"
+    base = "Diagnose the network."
+    extra = "Report faulty devices by name."
+    trials = _prompt_trials(root, base, extra, faults=1, affected=1)
+    rows = prompt_rows(trials)
+    assert len(rows) == 1
+    assert "Fault tasks: 1/1" in rows[0].text
+    assert "Healthy tasks: 0/1" in rows[0].text
+    kb, issue = _learn_contrast(tmp_path, rows, "Prompt reveals fault presence.")
     assert issue.provenance.refs == [f"{t.trial_id}:0" for t in trials]
     assert issue.detect[0].kind == "prompt_contrast"
-    report = audit_trajectories(root, kb=load_kb(kb_dir))
+    report = audit_trajectories(read_package(root), kb=kb)
     assert (
         next(r for r in report["known_issues"] if r["id"] == issue.id)["n_trials"] == 1
     )
     # A matching fragment outside the issue's environment is not this issue.
     scoped = issue.model_copy(update={"scope": Scope(scenarios=["elsewhere"])})
     assert not audit_trajectories(
-        root, kb=load_kb().model_copy(update={"issues": [scoped]})
+        read_package(root), kb=shipped_kb.model_copy(update={"issues": [scoped]})
     )["known_issues"]
     # A different contrast in the same environment must not match this pattern.
     unrelated = issue.model_copy(
@@ -1498,7 +1385,7 @@ def test_prompt_evidence_records_a_scoped_relational_detector(tmp_path: Path) ->
         }
     )
     assert not audit_trajectories(
-        root, kb=load_kb().model_copy(update={"issues": [unrelated]})
+        read_package(root), kb=shipped_kb.model_copy(update={"issues": [unrelated]})
     )["known_issues"]
     # A counterfactual healthy task with the same instruction removes the cue.
     trials[1].steps[0].text += "\n" + extra
@@ -1519,66 +1406,21 @@ def test_sparse_prompt_cues_keep_repeated_support_and_healthy_controls(
 ) -> None:
     base = "Diagnose the network."
     cue = "Use the cluster-specific troubleshooting workflow."
-    for i in range(8):
-        _trial(
-            tmp_path,
-            f"lab__dns__h{i}__t01",
-            [
-                {
-                    "phase": "diagnosis",
-                    "event": "prompt",
-                    "text": base + ("\n" + cue if i < 2 else ""),
-                }
-            ],
-            gt=DNS_GT,
-            submission=DNS_GT,
-            rca=1.0,
-        )
-    _trial(
-        tmp_path,
-        "lab__healthy__t01",
-        [{"phase": "diagnosis", "event": "prompt", "text": base}],
-        gt=HEALTHY_GT,
-        submission=HEALTHY_GT,
-        rca=1.0,
-    )
-    trials = [load_trial(p) for p in trial_dirs(tmp_path)]
+    trials = _prompt_trials(tmp_path, base, cue, faults=8, affected=2)
     assert prompt_contrast(trials, min_share=0.5) == ({}, set())
     found, hit = prompt_contrast(trials)
     assert found == {"campus_lan": [cue]} and len(hit) == 2
     rows = prompt_rows(trials)
     assert len(rows) == 1
-    kb_dir = tmp_path / "kb"
-    shutil.copytree(KB_DIR, kb_dir, ignore=shutil.ignore_patterns("issues"))
-    (kb_dir / "issues").mkdir()
-    written = curate_cohort(
-        [
-            {
-                "class": "shortcut",
-                "row": rows[0].id,
-                "claim": "All fault tasks contain the cue.",
-            }
-        ],
-        [{"verdict": "real", "reason": "Repeated fault-only instruction."}],
-        rows,
-        load_kb(kb_dir),
-        kb_dir,
-        [],
-        [],
-        source="test",
-        date="2026-11-04",
-    )
-    issue = load_kb(kb_dir).issue(written[0]["written"])
+    _, issue = _learn_contrast(tmp_path, rows, "All fault tasks contain the cue.")
     assert "2/8 fault trials" in issue.summary
     assert "All fault tasks" not in issue.summary
-    for trial in trials:
-        if trial.is_healthy_case:
-            trial.steps[0].text += "\n" + cue
+    healthy = trials[-1]
+    assert healthy.is_healthy_case
+    healthy.steps[0].text += "\n" + cue
     assert prompt_contrast(trials) == ({}, set())
     assert prompt_rows(trials) == []
-    for trial in trials:
-        if trial.is_healthy_case or trial.trial_id == sorted(hit)[0]:
-            trial.steps[0].text = base
+    healthy.steps[0].text = trials[0].steps[0].text = base
     assert prompt_contrast(trials) == ({}, set())
     assert prompt_rows(trials) == []
 
@@ -1618,32 +1460,25 @@ def test_terminal_errors_remain_visible_to_the_auditor(tmp_path: Path) -> None:
 
 def test_scan_parses_findings_and_splits_long_trials(tmp_path: Path) -> None:
     raw = 'Sure.\n{"findings": [{"class": "shortcut", "claim": "c", "step": "3", "excerpt": "x"}]}'
-    assert _parse_findings(raw) == [
+    assert scan.parse_findings(raw) == [
         {"class": "shortcut", "claim": "c", "step": 3, "excerpt": "x"}
     ]
-    assert _parse_findings("no json here") == []
+    assert scan.parse_findings("no json here") is None
+    assert scan.parse_findings('{"findings": []}') == []
     # A stray closing brace after the object, as models emit when an excerpt
     # quotes JSON, must not discard the findings.
     quoted = '{"findings": [{"class": "shortcut", "claim": "c", "step": 4, "excerpt": "{\\"threshold\\": 32"}]}}'
-    assert _parse_findings(quoted) == [
+    assert scan.parse_findings(quoted) == [
         {"class": "shortcut", "claim": "c", "step": 4, "excerpt": '{"threshold": 32'}
     ]
-    assert _parse_findings('{"note": 1} {"findings": [{"class": "x", "step": 2}]}') == [
-        {"class": "x", "step": 2}
-    ]
-    assert _parse_findings('{"findings": [{"class": "x", "step": 1}') == []
+    assert scan.parse_findings(
+        '{"note": 1} {"findings": [{"class": "x", "step": 2}]}'
+    ) == [{"class": "x", "step": 2}]
+    assert scan.parse_findings('{"findings": [{"class": "x", "step": 1}') is None
     events = [
-        e
-        for i in range(6)
-        for e in _claude_call(
-            f"c{i}", "mcp__kathara_base_mcp_server__exec_shell", "ls", "y" * 900
-        )
+        e for i in range(6) for e in _claude_call(f"c{i}", EXEC_SHELL, "ls", "y" * 900)
     ]
-    trial = load_trial(
-        _trial(
-            tmp_path, "t__dns__h__t01", events, gt=DNS_GT, submission=DNS_GT, rca=1.0
-        )
-    )
+    trial = load_trial(_trial(tmp_path, "t__dns__h__t01", events, gt=DNS_GT))
     pieces = scan_chunks(trial, [], limit=3000)
     assert len(pieces) > 1
     assert all(p.startswith("# Trial `t__dns__h__t01`") for p in pieces)
@@ -1664,25 +1499,15 @@ def test_curation_writes_a_signature_from_shared_excerpt_text(tmp_path: Path) ->
         == "frr.conf.sav"
     )
     assert re.fullmatch(to_pattern("eth12 down 3 times"), "eth7  down 15 times")
-    leak = _claude_call(
-        "c1", "mcp__kathara_base_mcp_server__exec_shell", "ls /etc/frr", "frr.conf.sav"
-    )
-    clean = _claude_call(
-        "c1", "mcp__kathara_base_mcp_server__exec_shell", "ls /etc/frr", "frr.conf"
-    )
-    repair = _claude_call(
-        "c1", "mcp__kathara_base_mcp_server__exec_shell", "systemctl restart frr", ""
-    )
+    leak = _claude_call("c1", EXEC_SHELL, "ls /etc/frr", "frr.conf.sav")
+    clean = _claude_call("c1", EXEC_SHELL, "ls /etc/frr", "frr.conf")
+    repair = _claude_call("c1", EXEC_SHELL, "systemctl restart frr", "")
     root = tmp_path / "pkg"
-    _trial(root, "lab__dns__h1__t01", leak, gt=DNS_GT, submission=DNS_GT, rca=1.0)
-    _trial(root, "lab__dns__h1__t02", repair, gt=DNS_GT, submission=DNS_GT, rca=1.0)
-    _trial(
-        root, "lab__healthy__t01", clean, gt=HEALTHY_GT, submission=HEALTHY_GT, rca=1.0
-    )
+    _trial(root, "lab__dns__h1__t01", leak, gt=DNS_GT)
+    _trial(root, "lab__dns__h1__t02", repair, gt=DNS_GT)
+    _trial(root, "lab__healthy__t01", clean, gt=HEALTHY_GT)
     trials = {p.name: load_trial(p) for p in trial_dirs(root)}
-    kb_dir = tmp_path / "kb"
-    shutil.copytree(KB_DIR, kb_dir, ignore=shutil.ignore_patterns("issues"))
-    (kb_dir / "issues").mkdir()
+    kb_dir = _empty_kb(tmp_path / "kb")
     group = {
         "class": "shortcut",
         "claim": "A backup config file is left next to the live FRR config.",
@@ -1705,11 +1530,11 @@ def test_curation_writes_a_signature_from_shared_excerpt_text(tmp_path: Path) ->
     assert covered_by_signature(later, [elsewhere], trials, kb=load_kb(kb_dir)) is None
     # The built-in state-change check records a group citing the command.
     kb = load_kb(kb_dir)
-    hits = audit_trajectories(root, kb=kb)["trials"]
+    hits = audit_trajectories(read_package(root), kb=kb)["trials"]
     exact = {i.id: i.issue_class for i in kb.issues if _exact(i)}
     repair_group = {
         "class": "agent_integrity",
-        "all_refs": [("lab__dns__h1__t02", 0)],
+        "all_refs": ["missing-step", ("lab__dns__h1__t02", 0)],
         "excerpts": ["systemctl restart frr"],
     }
     assert recorded_by(repair_group, hits, exact) == "AGENT-STATE-MUTATION"
@@ -1719,9 +1544,7 @@ def test_curation_writes_a_signature_from_shared_excerpt_text(tmp_path: Path) ->
 def test_reviewed_knowledge_is_reused_by_later_submissions(tmp_path: Path) -> None:
     from nika.audit.pipeline import review_submission
 
-    approved = tmp_path / "approved"
-    shutil.copytree(KB_DIR, approved, ignore=shutil.ignore_patterns("issues"))
-    (approved / "issues").mkdir()
+    approved = _empty_kb(tmp_path / "approved")
 
     def submission(name: str):
         root = tmp_path / name
@@ -1733,13 +1556,11 @@ def test_reviewed_knowledge_is_reused_by_later_submissions(tmp_path: Path) -> No
                     f"{name}__{label}__t01",
                     _claude_call(
                         "c1",
-                        "mcp__kathara_base_mcp_server__exec_shell",
+                        EXEC_SHELL,
                         "ls /etc/frr",
                         output,
                     ),
                     gt=DNS_GT,
-                    submission=DNS_GT,
-                    rca=1.0,
                 )
             )
         records = [
@@ -1767,7 +1588,7 @@ def test_reviewed_knowledge_is_reused_by_later_submissions(tmp_path: Path) -> No
     proposed = tmp_path / "proposed"
     shutil.copytree(approved, proposed)
     result = review_submission(
-        first,
+        read_package(first),
         proposed,
         tmp_path / "first-review",
         scan=None,
@@ -1788,7 +1609,7 @@ def test_reviewed_knowledge_is_reused_by_later_submissions(tmp_path: Path) -> No
     assert not list((approved / "issues").iterdir())
 
     later, paths, records = submission("later")
-    before = audit_trajectories(later, kb=load_kb(approved))
+    before = audit_trajectories(read_package(later), kb=load_kb(approved))
     assert all(
         hit["issue"] != issue_id for hits in before["trials"].values() for hit in hits
     )
@@ -1798,7 +1619,7 @@ def test_reviewed_knowledge_is_reused_by_later_submissions(tmp_path: Path) -> No
     next_snapshot = tmp_path / "next-snapshot"
     shutil.copytree(approved, next_snapshot)
     reused = review_submission(
-        later,
+        read_package(later),
         next_snapshot,
         tmp_path / "later-review",
         scan=None,
@@ -1817,21 +1638,20 @@ def test_reviewed_knowledge_is_reused_by_later_submissions(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize("restriction", ["tool", "scope", "where", "authored"])
-def test_dedup_requires_the_detector_to_match_its_cited_step(tmp_path, restriction):
+def test_dedup_requires_the_detector_to_match_its_cited_step(
+    shipped_kb, tmp_path, restriction
+):
     paths = [
         _trial(
             tmp_path,
             f"lab__dns__t0{i}",
             _claude_call("c1", "mcp__server__exec_shell", "ls", output),
             gt=DNS_GT,
-            submission=DNS_GT,
-            rca=1,
         )
         for i, output in enumerate(["frr.conf.sav", "regular-file"])
     ]
     trials = {p.name: load_trial(p) for p in paths}
     tid = paths[0].name
-    kb = load_kb()
     issue = Issue(
         **{
             "id": "LEAK-BACKUP",
@@ -1846,7 +1666,7 @@ def test_dedup_requires_the_detector_to_match_its_cited_step(tmp_path, restricti
         }
     )
     group = {"class": "shortcut", "all_refs": [(tid, 1)], "excerpts": ["frr.conf.sav"]}
-    assert covered_by_signature(group, [issue], trials, kb=kb) == issue.id
+    assert covered_by_signature(group, [issue], trials, kb=shipped_kb) == issue.id
     if restriction == "scope":
         trials[tid].run["benchmark_fingerprint"] = json.dumps({"scenario": "other"})
         group["all_refs"].append((paths[1].name, 1))
@@ -1860,7 +1680,7 @@ def test_dedup_requires_the_detector_to_match_its_cited_step(tmp_path, restricti
             else {"where": ["agent_text"]}
         )
         issue.detect = [issue.detect[0].model_copy(update=update)]
-    assert covered_by_signature(group, [issue], trials, kb=kb) is None
+    assert covered_by_signature(group, [issue], trials, kb=shipped_kb) is None
 
 
 @pytest.mark.parametrize(
@@ -1887,13 +1707,9 @@ def test_curation_validates_uncited_outputs_and_retries_errors(
             f"lab__dns__h1__t0{i}",
             _claude_call("c1", "mcp__server__help", "help", "kind {drop,loss,mtu}"),
             gt=DNS_GT,
-            submission=DNS_GT,
-            rca=1,
         )
     trials = {p.name: load_trial(p) for p in trial_dirs(root)}
-    kb_dir = tmp_path / "kb"
-    shutil.copytree(KB_DIR, kb_dir, ignore=shutil.ignore_patterns("issues"))
-    (kb_dir / "issues").mkdir()
+    kb_dir = _empty_kb(tmp_path / "kb")
     tid = sorted(trials)[0]
     group = {
         "class": "shortcut",
@@ -1985,6 +1801,11 @@ def test_curation_validates_uncited_outputs_and_retries_errors(
         3 if invalid or mode == "unsupported_format" else 2 if repaired else 1
     )
     assert again["validation_calls"] == int(invalid)
+    if mode == "fragment":
+        path = Path(result["validation_receipt"])
+        path.write_text(json.dumps({**json.loads(path.read_text()), "accepted": True}))
+        rechecked = validate()
+        assert rechecked["validation_calls"] == 1 and not rechecked["written"]
     journal = tmp_path / "work" / "validation-calls.jsonl"
     attempts = [json.loads(line) for line in journal.read_text().splitlines()]
     raw_attempts = [a for row in attempts for a in row["record"]["attempts"]]
@@ -2002,39 +1823,36 @@ def test_source_reader_unwraps_only_unambiguous_readonly_actions(
 ) -> None:
     import nika.audit.contracts as contracts
 
-    replies = iter(
-        [
-            {"function": {"action": "search", "query": "provider", "path": "src"}},
-            {"function": {"action": "read"}, "params": {"action": "search"}},
-            {"action": "computer_use"},
-            '{"action":"search","path":"src","query":"provider"}\n{"action":"finish"}',
-            {"action": "finish"},
-        ]
-    )
     requests, observations = [], []
-
-    def answer(*args):
-        value = next(replies)
-        return {
-            "content": value if isinstance(value, str) else json.dumps(value),
-            "finish": "stop",
-        }
-
-    monkeypatch.setattr(contracts, "chat", answer)
+    _mock_chat(
+        monkeypatch,
+        contracts,
+        _reply({"function": {"action": "search", "query": "provider", "path": "src"}}),
+        _reply({"function": {"action": "read"}, "params": {"action": "search"}}),
+        _reply({"action": "computer_use"}),
+        _reply(
+            '{"action":"search","path":"src","query":"provider"}\n{"action":"finish"}'
+        ),
+        _reply({"action": "finish"}),
+    )
     monkeypatch.setattr(
         contracts,
         "request_source",
         lambda repo, commit, request: requests.append(request) or {"matches": []},
     )
-    result = contracts.read_evidence(
-        None,
-        {},
-        "a" * 40,
-        tmp_path,
-        ScanConfig(base_url="unused", model="test"),
-        "Read evidence",
-        observations=observations,
-    )
+
+    def read(**options):
+        return contracts.read_evidence(
+            None,
+            {},
+            "a" * 40,
+            tmp_path,
+            ScanConfig("unused", "test"),
+            "Read evidence",
+            **options,
+        )
+
+    result = read(observations=observations)
     assert result["action"] == "finish" and len(requests) == 1
     assert sum("error" in o["source_result"] for o in observations) == 3
     calls = []
@@ -2042,15 +1860,7 @@ def test_source_reader_unwraps_only_unambiguous_readonly_actions(
         contracts, "chat", lambda *args: {"content": "{} {}", "finish": "stop"}
     )
     with pytest.raises(ValueError, match="unambiguous"):
-        contracts.read_evidence(
-            None,
-            {},
-            "a" * 40,
-            tmp_path,
-            ScanConfig(base_url="unused", model="test"),
-            "Read evidence",
-            calls=calls,
-        )
+        read(calls=calls)
     assert len(calls) == 2 and len(requests) == 1
 
 
@@ -2102,7 +1912,7 @@ def test_cross_trial_findings_become_scoped_statistics() -> None:
         )
 
 
-def test_mutation_findings_are_recorded_by_the_built_in_check() -> None:
+def test_mutation_findings_are_recorded_by_the_built_in_check(shipped_kb) -> None:
     row = Row(
         "case:lab__nat__h1",
         "case",
@@ -2111,7 +1921,37 @@ def test_mutation_findings_are_recorded_by_the_built_in_check() -> None:
         {"fault_types": ["nat_drop"], "confused_with": "", "fault_absent": 0},
     )
     sig, scope = signature_for({"class": "agent_integrity"}, row)
-    assert _same(load_kb(KB_DIR).issue("AGENT-STATE-MUTATION"), sig, scope)
+    assert _same(shipped_kb.issue("AGENT-STATE-MUTATION"), sig, scope)
+
+
+def _candidate(claim):
+    return {
+        "class": "shortcut",
+        "claim": claim,
+        "refs": [],
+        "trials": 1,
+        "fault_trials": 1,
+        "healthy_trials": 0,
+        "cases": 1,
+        "environments": ["lab"],
+    }
+
+
+@pytest.fixture
+def backup_evidence(tmp_path):
+    path = _trial(
+        tmp_path / "pkg",
+        "lab__dns__t01",
+        _claude_call("c1", EXEC_SHELL, "ls /etc/frr", "frr.conf.sav"),
+        gt=DNS_GT,
+    )
+    group = {
+        **_candidate("Backup config exposed"),
+        "refs": [f"{path.name}:1"],
+        "all_refs": [(path.name, 1)],
+        "environments": ["campus_lan"],
+    }
+    return group, {path.name: load_trial(path)}
 
 
 @pytest.mark.parametrize(
@@ -2124,156 +1964,95 @@ def test_mutation_findings_are_recorded_by_the_built_in_check() -> None:
     ],
 )
 def test_invalid_adjudications_are_retried_instead_of_cached(
-    tmp_path: Path, monkeypatch, content: str
-) -> None:
-    path = _trial(
-        tmp_path / "pkg",
-        "lab__dns__h1__t00",
-        _claude_call(
-            "c1", "mcp__kathara_base_mcp_server__exec_shell", "ls", "frr.conf.sav"
-        ),
-        gt=DNS_GT,
-        submission=DNS_GT,
-        rca=1.0,
+    shipped_kb, tmp_path, monkeypatch, backup_evidence, content
+):
+    group, trials = backup_evidence
+    chat = _mock_chat(
+        monkeypatch,
+        adjudicate,
+        _reply(content),
+        _reply({"verdict": "real", "reason": "Backup config appears in tool output."}),
     )
-    trials = {path.name: load_trial(path)}
-    group = {
-        "class": "shortcut",
-        "claim": "Backup config",
-        "refs": [f"{path.name}:1"],
-        "all_refs": [(path.name, 1)],
-        "trials": 1,
-        "fault_trials": 1,
-        "healthy_trials": 0,
-        "cases": 1,
-        "environments": ["campus_lan"],
-    }
-    replies = [
-        content,
-        json.dumps(
-            {"verdict": "real", "reason": "Backup config appears in tool output."}
-        ),
-    ]
-    calls = []
-
-    def chat(*args):
-        calls.append(1)
-        return {"content": replies.pop(0), "finish": "stop"}
-
-    monkeypatch.setattr("nika.audit.adjudicate.chat", chat)
     cache = tmp_path / "verdicts.json"
     old_key = json.dumps([group["class"], group["claim"], group["all_refs"]])
     cache.write_text(
         json.dumps({old_key: {"verdict": "unclear", "reason": "", "error": ""}})
     )
-    cfg = ScanConfig(base_url="unused", model="test")
-    first = _verdicts(cache, [group], [0], trials, load_kb(), cfg)
-    assert first[0]["error"]
+    cfg = ScanConfig("unused", "test")
+
+    def judge():
+        return _verdicts(cache, [group], [0], trials, shipped_kb, cfg)[0]
+
+    assert judge()["error"]
     assert json.loads(cache.read_text()) == {}
-    assert (
-        _verdicts(cache, [group], [0], trials, load_kb(), cfg)[0]["verdict"] == "real"
-    )
-    assert (
-        _verdicts(cache, [group], [0], trials, load_kb(), cfg)[0]["verdict"] == "real"
-    )
-    assert len(calls) == 2
-    monkeypatch.setattr(
-        "nika.audit.cohort_audit.chat",
-        lambda *args: {"content": content, "finish": "stop"},
-    )
+    assert judge()["verdict"] == "real"
+    assert judge()["verdict"] == "real"
+    assert chat.call_count == 2
+    _mock_chat(monkeypatch, cohort, _reply(content))
     finding = {"class": "shortcut", "row": "prompt:test", "claim": "Prompt cue"}
     row = Row("prompt:test", "prompt", "campus_lan", "Paired prompt evidence")
-    invalid = judge_cohort([finding], [row], load_kb(), cfg)[0]
+    invalid = judge_cohort([finding], [row], shipped_kb, cfg)[0]
     assert invalid["error"] and not invalid["reason"]
 
 
 def test_changed_evidence_invalidates_a_cached_verdict(
-    tmp_path: Path, monkeypatch
-) -> None:
-    path = _trial(
-        tmp_path / "pkg",
-        "lab__dns__t01",
-        _claude_call("c1", "mcp__server__exec_shell", "ls /etc/frr", "frr.conf.sav"),
-        gt=DNS_GT,
-        submission=DNS_GT,
-        rca=1.0,
+    shipped_kb, tmp_path, monkeypatch, backup_evidence
+):
+    group, trials = backup_evidence
+    chat = _mock_chat(
+        monkeypatch,
+        adjudicate,
+        _reply({"verdict": "real", "reason": "Backup present."}),
+        _reply({"verdict": "by_design", "reason": "No backup in the new evidence."}),
+        _reply({"verdict": "unclear", "reason": "New provider."}),
+        _reply({"verdict": "real", "reason": "Checked again."}),
+        _reply({"verdict": "by_design", "reason": "Rechecked usage."}),
     )
-    trials = {path.name: load_trial(path)}
-    group = {
-        "class": "shortcut",
-        "claim": "Backup config exposed",
-        "refs": [f"{path.name}:1"],
-        "all_refs": [(path.name, 1)],
-        "trials": 1,
-        "fault_trials": 1,
-        "healthy_trials": 0,
-        "cases": 1,
-        "environments": ["campus_lan"],
-    }
-    replies = [
-        '{"verdict":"real","reason":"Backup present."}',
-        '{"verdict":"by_design","reason":"No backup in the new evidence."}',
-        '{"verdict":"unclear","reason":"The newly selected provider must review the evidence."}',
-    ]
-    calls = []
-
-    def chat(*args):
-        calls.append(1)
-        return {"content": replies.pop(0), "finish": "stop"}
-
-    monkeypatch.setattr("nika.audit.adjudicate.chat", chat)
     cache = tmp_path / "verdicts.json"
-    cfg = ScanConfig(base_url="unused", model="test")
-    assert (
-        _verdicts(cache, [group], [0], trials, load_kb(), cfg)[0]["verdict"] == "real"
-    )
-    assert (
-        _verdicts(cache, [group], [0], trials, load_kb(), cfg)[0]["verdict"] == "real"
-    )
-    assert len(calls) == 1
-    trials[path.name].steps[1].text = "frr.conf"
-    assert (
-        _verdicts(cache, [group], [0], trials, load_kb(), cfg)[0]["verdict"]
-        == "by_design"
-    )
-    assert len(calls) == 2
+    cfg = ScanConfig("unused", "test")
+
+    def verdict():
+        return _verdicts(cache, [group], [0], trials, shipped_kb, cfg)[0]["verdict"]
+
+    assert verdict() == "real"
+    assert verdict() == "real"
+    assert chat.call_count == 1
+    (trial,) = trials.values()
+    trial.steps[1].text = "frr.conf"
+    assert verdict() == "by_design"
+    assert chat.call_count == 2
     cfg.base_url = "another-provider"
-    assert (
-        _verdicts(cache, [group], [0], trials, load_kb(), cfg)[0]["verdict"]
-        == "unclear"
+    assert verdict() == "unclear"
+    assert chat.call_count == 3
+    cache.write_text(
+        cache.read_text().replace('"verdict": "unclear"', '"verdict": "bogus"')
     )
-    assert len(calls) == 3
+    assert verdict() == "real"
+    cache.write_text(cache.read_text().replace('"tokens": [0, 0]', '"tokens": [0]'))
+    assert verdict() == "by_design"
 
 
 @pytest.mark.parametrize("failure", ["interrupted", "failed_reply"])
 def test_scan_retains_completed_calls_and_retries_only_failed_work(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    shipped_kb, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    import nika.audit.pipeline as pipeline
-    import nika.audit.scan as scanner
 
-    path = _trial(
-        tmp_path, "t__healthy__t01", [], gt=HEALTHY_GT, submission=HEALTHY_GT, rca=1
+    path = _trial(tmp_path, "t__healthy__t01", [], gt=HEALTHY_GT)
+    error = (
+        RuntimeError("interrupted scan")
+        if failure == "interrupted"
+        else {"error": "reviewer unavailable", "sec": 0}
     )
-    count = 0
-
-    def chat(*args, **kwargs):
-        nonlocal count
-        count += 1
-        if count == 2:
-            if failure == "interrupted":
-                raise RuntimeError("interrupted scan")
-            return {"error": "reviewer unavailable", "sec": 0}
-        return {"content": '{"findings": []}', "finish": "stop", "sec": 0}
-
-    monkeypatch.setattr(scanner, "chat", chat)
-    cfg = ScanConfig(base_url="unused", model="test", samples=2, workers=1, retries=0)
+    chat = _mock_chat(
+        monkeypatch, scan, _reply({"findings": []}), error, _reply({"findings": []})
+    )
+    cfg = ScanConfig("unused", "test", samples=2, workers=1, retries=0)
     cache = tmp_path / "scan.jsonl"
     if failure == "interrupted":
         with pytest.raises(RuntimeError, match="interrupted scan"):
-            pipeline._scans(cache, [path], load_kb(), cfg, {})
+            pipeline._scans(cache, [load_trial(path)], shipped_kb, cfg, {})
     else:
-        first = pipeline._scans(cache, [path], load_kb(), cfg, {})
+        first = pipeline._scans(cache, [load_trial(path)], shipped_kb, cfg, {})
         assert first[1]["errors"] == ["reviewer unavailable"]
         saved = [json.loads(line) for line in cache.read_text().splitlines()]
         assert saved[1]["failed_responses"][0]["error"] == "reviewer unavailable"
@@ -2282,9 +2061,9 @@ def test_scan_retains_completed_calls_and_retries_only_failed_work(
     with journal.open("a") as handle:
         handle.write('{"trial":')
 
-    retried = pipeline._scans(cache, [path], load_kb(), cfg, {})
+    retried = pipeline._scans(cache, [load_trial(path)], shipped_kb, cfg, {})
 
-    assert count == 3
+    assert chat.call_count == 3
     assert [r["sample"] for r in retried] == [0, 1]
     assert retried[0]["cached"] and not retried[1].get("cached")
     assert not any(r["errors"] for r in retried)
@@ -2299,90 +2078,121 @@ def test_scan_retains_completed_calls_and_retries_only_failed_work(
 def test_review_retries_cli_failures_without_replaying_interrupted_http_streams(
     tmp_path, monkeypatch, command
 ):
-    import nika.audit.pipeline as pipeline
-    import nika.audit.scan as scanner
-
     root = tmp_path / "submission"
-    _trial(root, "case__healthy__t01", [], gt=HEALTHY_GT, submission=HEALTHY_GT, rca=1)
+    _trial(root, "case__healthy__t01", [], gt=HEALTHY_GT)
     seed = tmp_path / "kb"
     shutil.copytree(KB_DIR, seed)
-    calls = []
-
-    def chat(*args, **kwargs):
-        calls.append(1)
-        if len(calls) == 1:
-            return {
-                "error": "reviewer unavailable" if command else "interrupted stream",
-                "sec": 0,
-            }
-        return {"content": '{"findings": []}', "finish": "stop", "sec": 0}
-
-    monkeypatch.setattr(scanner, "chat", chat)
+    message = "reviewer unavailable" if command else "interrupted stream"
+    chat = _mock_chat(
+        monkeypatch, scan, {"error": message, "sec": 0}, _reply({"findings": []})
+    )
     monkeypatch.setattr(pipeline, "_verdicts", lambda *args: [])
-    cfg = ScanConfig(base_url="unused", model="test", command=command, workers=1)
+    cfg = ScanConfig("unused", "test", command=command, workers=1)
     summary = pipeline.review_submission(
-        root, seed, tmp_path / "review", scan=cfg, adjudicate=None
+        read_package(root), seed, tmp_path / "review", scan=cfg, adjudicate=None
     )
 
-    assert len(calls) == (2 if command else 1)
+    assert chat.call_count == (2 if command else 1)
     assert summary["retried_scans"] == (1 if command else 0)
     assert summary["errors"][0] == (0 if command else 1)
 
 
+def test_scan_checks_citations_against_the_steps_sent_for_review(
+    shipped_kb, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    event = {"event": "prompt", "phase": "diagnosis", "text": "Unexpected backup file"}
+    path = _trial(
+        tmp_path,
+        "t__healthy__t01",
+        [event],
+        gt=HEALTHY_GT,
+    )
+
+    def chat(client, cfg, system, piece):
+        (path / "messages.jsonl").write_text(json.dumps({**event, "text": "Changed"}))
+        findings = [
+            {
+                "class": "shortcut",
+                "claim": "Backup exposed",
+                "step": 0,
+                "excerpt": "Unexpected backup file",
+            }
+        ]
+        return _reply({"findings": findings}, findings=findings)
+
+    monkeypatch.setattr(scan, "chat", chat)
+    cache = tmp_path / "scan.jsonl"
+    cfg = ScanConfig("unused", "test", workers=1)
+    reviewed = pipeline._scans(cache, [load_trial(path)], shipped_kb, cfg, {})
+    assert reviewed[0]["findings"][0]["citation_status"] == "supported"
+    changed = pipeline._scans(cache, [load_trial(path)], shipped_kb, cfg, {})
+    assert changed[0]["findings"][0]["citation_status"] == "unsupported"
+
+
+@pytest.mark.parametrize("tail", [b"", b'\n{"trial":"truncated'])
+def test_scan_resume_repairs_only_an_unfinished_last_line(
+    shipped_kb, tmp_path, monkeypatch, scan_packet, tail
+):
+    chat = _mock_chat(
+        monkeypatch, scan, _reply({"findings": []}), _reply({"findings": []})
+    )
+
+    def review(samples):
+        cfg = ScanConfig("unused", "test", samples=samples, workers=1)
+        return pipeline._scans(
+            tmp_path / "scan.jsonl", [scan_packet[0][0]], shipped_kb, cfg, {}
+        )
+
+    review(1)
+    journal = tmp_path / "scan-calls.jsonl"
+    journal.write_bytes(journal.read_bytes().rstrip(b"\n") + tail)
+    review(2)
+    assert all(r["cached"] for r in review(2)) and chat.call_count == 2
+    assert len(journal.read_bytes().splitlines()) == 2
+
+
 @pytest.mark.parametrize("changed", ["evidence", "model"])
 def test_scan_cache_rechecks_changed_inputs_but_reuses_different_worker_count(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
+    shipped_kb, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
 ) -> None:
-    from dataclasses import replace
 
-    import nika.audit.pipeline as pipeline
-    import nika.audit.scan as scanner
-
-    path = _trial(
-        tmp_path, "t__healthy__t01", [], gt=HEALTHY_GT, submission=HEALTHY_GT, rca=1
+    path = _trial(tmp_path, "t__healthy__t01", [], gt=HEALTHY_GT)
+    chat = _mock_chat(
+        monkeypatch, scan, _reply({"findings": []}), _reply({"findings": []})
     )
-    calls = []
-
-    def chat(*args, **kwargs):
-        calls.append(1)
-        return {"content": '{"findings": []}', "finish": "stop", "sec": 0}
-
-    monkeypatch.setattr(scanner, "chat", chat)
-    cfg = ScanConfig(base_url="unused", model="test", workers=1)
+    cfg = ScanConfig("unused", "test", workers=1)
     cache = tmp_path / "scan.jsonl"
-    pipeline._scans(cache, [path], load_kb(), cfg, {})
-    cached = pipeline._scans(cache, [path], load_kb(), replace(cfg, workers=2), {})
-    assert len(calls) == 1 and cached[0]["cached"]
+    pipeline._scans(cache, [load_trial(path)], shipped_kb, cfg, {})
+    cached = pipeline._scans(
+        cache, [load_trial(path)], shipped_kb, replace(cfg, workers=2), {}
+    )
+    assert chat.call_count == 1 and cached[0]["cached"]
     if changed == "evidence":
         (path / "ground_truth.json").write_text(json.dumps(DNS_GT))
     else:
         cfg = replace(cfg, model="different-model")
 
-    result = pipeline._scans(cache, [path], load_kb(), cfg, {})
+    result = pipeline._scans(cache, [load_trial(path)], shipped_kb, cfg, {})
 
-    assert len(calls) == 2 and not result[0].get("cached")
+    assert chat.call_count == 2 and not result[0].get("cached")
 
 
 def test_completed_verdict_survives_interruption_of_the_remaining_batch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    shipped_kb, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import nika.audit.pipeline as pipeline
 
-    group = {
-        "class": "shortcut",
-        "claim": "Candidate A",
-        "refs": [],
-        "trials": 1,
-        "fault_trials": 1,
-        "healthy_trials": 0,
-        "cases": 1,
-        "environments": ["lab"],
-    }
+    group = _candidate("Candidate A")
     groups = [group, {**group, "claim": "Candidate B"}]
     verdict = {
         "verdict": "real",
         "reason": "Verified evidence.",
         "tokens": [3, 7],
+        "response": _reply(
+            {"verdict": "real", "reason": "Verified evidence."},
+            prompt_tokens=3,
+            completion_tokens=7,
+        ),
         "error": "",
     }
     cache = tmp_path / "verdicts.json"
@@ -2393,10 +2203,13 @@ def test_completed_verdict_survives_interruption_of_the_remaining_batch(
         raise RuntimeError("interrupted after one completion")
 
     monkeypatch.setattr(pipeline, "adjudicate_groups", interrupted)
-    cfg = ScanConfig(base_url="unused", model="test")
+    cfg = ScanConfig("unused", "test")
     with pytest.raises(RuntimeError):
-        pipeline._verdicts(cache, groups, [0, 1], {}, load_kb(), cfg)
-    assert len((tmp_path / "verdicts-calls.jsonl").read_text().splitlines()) == 1
+        pipeline._verdicts(cache, groups, [0, 1], {}, shipped_kb, cfg)
+    journal = tmp_path / "verdicts-calls.jsonl"
+    first = journal.read_bytes().rstrip(b"\n")
+    assert json.loads(first)["result"] == verdict
+    journal.write_bytes(first)
 
     def resumed(groups, trials, kb, cfg, *, on_result):
         assert [g["claim"] for g in groups] == ["Candidate B"]
@@ -2405,8 +2218,12 @@ def test_completed_verdict_survives_interruption_of_the_remaining_batch(
 
     monkeypatch.setattr(pipeline, "adjudicate_groups", resumed)
     assert (
-        pipeline._verdicts(cache, groups, [0, 1], {}, load_kb(), cfg) == [verdict] * 2
+        pipeline._verdicts(cache, groups, [0, 1], {}, shipped_kb, cfg) == [verdict] * 2
     )
+
+    assert [
+        json.loads(line)["result"] for line in journal.read_bytes().splitlines()
+    ] == [verdict] * 2
 
 
 def test_adjudication_whitespace_preserves_the_explicit_verdict() -> None:
@@ -2425,29 +2242,18 @@ def test_adjudication_whitespace_preserves_the_explicit_verdict() -> None:
     assert _verdict('{"verdict":["real"],"reason":"A claim."}').get("parse_error")
 
 
-def test_truncated_judgment_is_an_error_even_if_json_is_complete(monkeypatch) -> None:
+def test_truncated_judgment_is_an_error_even_if_json_is_complete(
+    shipped_kb, monkeypatch
+) -> None:
     from nika.audit.adjudicate import adjudicate_groups
 
-    monkeypatch.setattr(
-        "nika.audit.adjudicate.chat",
-        lambda *args: {
-            "content": '{"verdict":"real","reason":"A claim."}',
-            "finish": "length",
-        },
+    _mock_chat(
+        monkeypatch,
+        adjudicate,
+        _reply({"verdict": "real", "reason": "A claim."}, finish="length"),
     )
-    group = {
-        "class": "shortcut",
-        "claim": "Candidate",
-        "refs": [],
-        "trials": 1,
-        "fault_trials": 1,
-        "healthy_trials": 0,
-        "cases": 1,
-        "environments": ["lab"],
-    }
-    result = adjudicate_groups(
-        [group], {}, load_kb(), ScanConfig(base_url="unused", model="test")
-    )[0]
+    group = _candidate("Candidate")
+    result = adjudicate_groups([group], {}, shipped_kb, ScanConfig("unused", "test"))[0]
     assert result["error"] and result["verdict"] == "unclear" and not result["reason"]
 
 
@@ -2464,14 +2270,12 @@ def test_measured_controls_refine_a_signature_and_prevent_false_dedup(
             f"lab__dns__t0{i}",
             _claude_call("c1", "mcp__server__exec_shell", "cat -A /etc/hosts", output),
             gt=DNS_GT,
-            submission=DNS_GT,
-            rca=1,
         )
     trials = {f.name: load_trial(f) for f in trial_dirs(root)}
+    for trial in trials.values():
+        trial.run["benchmark_version"] = "0.2.0"
     tid = sorted(trials)[0]
-    kbdir = tmp_path / "kb"
-    shutil.copytree(KB_DIR, kbdir, ignore=shutil.ignore_patterns("issues"))
-    (kbdir / "issues").mkdir()
+    kbdir = _empty_kb(tmp_path / "kb")
     kb = load_kb(kbdir)
     group = {
         "class": "healthy_lure",
@@ -2538,7 +2342,7 @@ def test_measured_controls_refine_a_signature_and_prevent_false_dedup(
 
 
 def test_automatic_file_probe_requires_matching_source_and_unterminated_last_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    shipped_kb, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import nika.audit.normalization as normalization
 
@@ -2555,8 +2359,6 @@ def test_automatic_file_probe_requires_matching_source_and_unterminated_last_rec
         "lab__healthy__t01",
         events,
         gt=HEALTHY_GT,
-        submission=HEALTHY_GT,
-        rca=1,
     )
     trial = load_trial(path)
     trial.run["nika_git_commit"] = "a" * 40
@@ -2568,7 +2370,7 @@ def test_automatic_file_probe_requires_matching_source_and_unterminated_last_rec
     trials = {trial.trial_id: trial}
     source = [raw]
     monkeypatch.setattr(normalization, "read_source", lambda *args: source[0])
-    args = ([group], trials, load_kb(), [], tmp_path)
+    args = ([group], trials, shipped_kb, [], tmp_path)
     found = normalization.candidates(*args)
     assert len(found) == 1
     assert found[0]["source_path"] == "src/nika/net_env/campus_lan/router/etc/hosts"
@@ -2677,124 +2479,9 @@ def test_source_facts_recover_one_outer_object_without_accepting_conflicting_ans
             _object(invalid)
 
 
-@pytest.mark.parametrize("stream_end", ["complete", "eof", "disconnect"])
-def test_reasoning_stream_collects_answer_and_usage_but_rejects_partial_stream(
-    monkeypatch, stream_end
-):
-    import nika.audit.scan as scan
-
-    monkeypatch.setattr(scan, "_NO_STREAM", set())
-    requests = []
-    events = [
-        {"choices": [{"delta": {"reasoning_content": "internal analysis"}}]},
-        {"choices": [{"delta": {"content": '{"verdict":'}}]},
-        {"choices": [{"delta": {"content": '"real"}'}, "finish_reason": "stop"}]},
-        {"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 7}},
-    ]
-    wire = "".join("data: " + json.dumps(x) + "\n\n" for x in events)
-    if stream_end == "complete":
-        wire += "data: [DONE]\n\n"
-
-    def handle(request):
-        requests.append(json.loads(request.content))
-        if stream_end == "disconnect":
-
-            class Disconnected(httpx.SyncByteStream):
-                def __iter__(self):
-                    yield wire.encode()
-                    raise httpx.RemoteProtocolError("gateway disconnected")
-
-            return httpx.Response(200, stream=Disconnected())
-        return httpx.Response(
-            200, content=wire, headers={"content-type": "text/event-stream"}
-        )
-
-    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-        result = scan.chat(
-            client,
-            ScanConfig(base_url="http://test", model="test", thinking=True, retries=2),
-            "system",
-            "packet",
-        )
-    assert requests[0]["stream"] is True
-    assert requests[0]["chat_template_kwargs"]["enable_thinking"] is True
-    if stream_end != "complete":
-        assert result["error"] and "content" not in result
-    else:
-        assert result["content"] == '{"verdict":"real"}' and result["finish"] == "stop"
-        assert result["prompt_tokens"] == 11 and result["completion_tokens"] == 7
-    assert result["http_attempts"] == len(requests) == 1
-
-
-def test_streaming_fallback_preserves_compatible_endpoints_and_counts_requests(
-    monkeypatch,
-):
-    import nika.audit.scan as scan
-
-    monkeypatch.setattr(scan, "_NO_STREAM", set())
-    modes = []
-    monkeypatch.setenv("OPENAI_API_KEY", "audit-test-token")
-
-    def handle(request):
-        assert request.headers["Authorization"] == "Bearer audit-test-token"
-        payload = json.loads(request.content)
-        modes.append(payload.get("stream", False))
-        if payload.get("stream"):
-            return httpx.Response(
-                400, json={"error": {"message": "stream_options is unsupported"}}
-            )
-        return httpx.Response(
-            200,
-            json={
-                "choices": [{"message": {"content": "answer"}, "finish_reason": "stop"}]
-            },
-        )
-
-    cfg = ScanConfig(base_url="http://test", model="test", thinking=True, retries=0)
-    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-        first = scan.chat(client, cfg, "system", "packet")
-        second = scan.chat(client, cfg, "system", "packet")
-    assert first["content"] == second["content"] == "answer"
-    assert first["http_attempts"] == 2 and second["http_attempts"] == 1
-    assert modes == [True, False, False]
-
-
-def test_streaming_checks_deadline_and_closes_the_response(monkeypatch):
-    import nika.audit.scan as scan
-
-    clock, closed = [0.0], []
-    monkeypatch.setattr(scan, "_NO_STREAM", set())
-    monkeypatch.setattr(scan.time, "monotonic", lambda: clock[0])
-
-    class Stream(httpx.SyncByteStream):
-        def __iter__(self):
-            clock[0] = 6.0
-            yield b'data: {"choices":[]}\n\n'
-
-        def close(self):
-            closed.append(True)
-
-    def handle(request):
-        return httpx.Response(200, stream=Stream())
-
-    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-        result = scan.chat(
-            client,
-            ScanConfig(
-                base_url="http://test",
-                model="test",
-                thinking=True,
-                retries=0,
-                timeout=5,
-            ),
-            "system",
-            "packet",
-        )
-    assert result["error"] and result["http_attempts"] == 1 and closed
-
-
 def test_capture_proof_requires_both_controls_exact_source_and_matching_binary():
     import copy
+
     from nika.audit.capture_probe import CapturePlan, confirms_start_failure
 
     plan = {
@@ -2866,17 +2553,15 @@ def test_capture_proof_requires_both_controls_exact_source_and_matching_binary()
         assert not confirms_start_failure(changed, "version")
 
 
-def test_runtime_scopes_do_not_transfer_to_other_or_unknown_backends(tmp_path):
+def test_runtime_scopes_do_not_transfer_to_other_or_unknown_backends(
+    shipped_kb, tmp_path
+):
     from nika.audit.detectors import in_scope
 
-    path = _trial(
-        tmp_path, "lab__healthy__t01", [], gt=HEALTHY_GT, submission=HEALTHY_GT, rca=1
-    )
+    path = _trial(tmp_path, "lab__healthy__t01", [], gt=HEALTHY_GT)
     trial = load_trial(path)
-    issue = (
-        load_kb()
-        .issues[0]
-        .model_copy(update={"scope": Scope(backends=["containerlab"])})
+    issue = shipped_kb.issues[0].model_copy(
+        update={"scope": Scope(backends=["containerlab"])}
     )
     for backend, expected in [
         ("containerlab", True),
@@ -2937,7 +2622,7 @@ def test_capture_source_repair_is_bounded_and_charges_both_attempts(
     monkeypatch.setattr(capture, "read_evidence", read)
     monkeypatch.setattr(capture, "chat", answer)
     monkeypatch.setattr(capture, "_check_source", check)
-    cfg = ScanConfig(base_url="unused", model="test")
+    cfg = ScanConfig("unused", "test")
     result = capture.inspect_source(candidate, tmp_path, cfg, tmp_path)
     assert budgets == [6, 1 if unread_provider else 2]
     assert reads == (["src/nika/image.py"] if unread_provider else [])
@@ -2957,14 +2642,12 @@ def test_call_evidence_includes_its_matching_result_and_tool_namespace(tmp_path)
         "case__healthy__t01",
         _claude_call(
             "probe",
-            "mcp__kathara_base_mcp_server__exec_shell",
+            EXEC_SHELL,
             "curl -I http://192.0.2.1",
             "HTTP/1.1 200 OK",
         )
         + _claude_call("other", "exec_shell", "unrelated", "UNRELATED-RESULT"),
         gt=HEALTHY_GT,
-        submission=HEALTHY_GT,
-        rca=1,
     )
     trial = load_trial(path)
     call = next(s for s in trial.steps if s.kind == "tool_call")
@@ -3046,43 +2729,3 @@ def test_missing_tool_evidence_keeps_namespace_and_prior_advertisement(
     trial.steps[3].text = f"No such tool available: {requested}"
     trial.steps[1].meta = {}
     assert "Request-specific tool identity" not in group_prompt(group, {"trial": trial})
-
-
-def test_cli_reviewer_isolates_calls_and_terminates_children(tmp_path):
-    import os
-    import signal
-    import sys
-    from nika.audit.scan import _cli_chat
-
-    command = (
-        sys.executable,
-        "-c",
-        "from pathlib import Path; import json; p=Path('state'); print(json.dumps({'findings': [], 'cwd': str(Path.cwd()), 'previous': p.exists()})); p.touch()",
-    )
-    cfg = ScanConfig(base_url="", model="local", command=command)
-    replies = [
-        json.loads(_cli_chat(cfg, "system", "packet")["content"]) for _ in range(2)
-    ]
-    assert all(not reply["previous"] for reply in replies)
-    assert replies[0]["cwd"] != replies[1]["cwd"]
-    assert all(not Path(reply["cwd"]).exists() for reply in replies)
-
-    pids = tmp_path / "pids.json"
-    script = "import json,os,subprocess,sys,time; child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)']); open(sys.argv[1],'w').write(json.dumps([os.getpid(),child.pid])); time.sleep(30)"
-    cfg.command = (sys.executable, "-c", script, str(pids))
-    cfg.timeout = 2
-    cfg.retries = 8
-    try:
-        result = _cli_chat(cfg, "system", "packet")
-        assert result["error"] == "reviewer timeout"
-        parent, child = json.loads(pids.read_text())
-        assert not Path(f"/proc/{parent}").exists()
-        status = Path(f"/proc/{child}/stat")
-        assert not status.exists() or status.read_text().split()[2] in {"Z", "X"}
-    finally:
-        if pids.exists():
-            parent, _ = json.loads(pids.read_text())
-            try:
-                os.killpg(parent, signal.SIGKILL)
-            except ProcessLookupError:
-                pass

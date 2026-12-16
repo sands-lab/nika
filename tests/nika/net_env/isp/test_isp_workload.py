@@ -6,13 +6,15 @@ import pytest
 
 from nika.config import pkg_path
 from nika.traffic.workload import BULK_TRANSIT
-from nika.workflows.benchmark.inject_resolve import _get_net_env_for_benchmark
+from nika.workflows.benchmark.inject_resolve import TargetInventory
 
 pytestmark = pytest.mark.unit
 
 
 def _env(scenario: str, size: str = "", **options: str):
-    return _get_net_env_for_benchmark(scenario, size, isp_options=options or None)
+    return TargetInventory.from_deployment(
+        scenario, size, isp_options=options or None
+    ).net_env
 
 
 @pytest.mark.parametrize(

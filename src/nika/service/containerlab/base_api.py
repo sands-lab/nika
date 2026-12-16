@@ -133,9 +133,3 @@ class ContainerlabBaseAPI(PingReachabilityMixin):
         )
         self.exec_cmd(server_host_name, stop)
         return result
-
-    def intf_on_off(
-        self, host_name: str, interface: str, state: Literal["up", "down"]
-    ) -> str:
-        command = f"ip link set {interface} {state}"
-        return self.exec_cmd(host_name, command)

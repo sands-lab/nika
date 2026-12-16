@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
-
 from pathlib import Path
+
+import pytest
 
 from nika.net_env.isp.igp import IspConfig, compile_isp_plan
 from nika.net_env.isp.traffic import (

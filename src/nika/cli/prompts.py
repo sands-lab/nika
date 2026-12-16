@@ -1,19 +1,16 @@
 """Searchable terminal choices with keyboard navigation and a back action."""
 
-from typing import TypeVar
-
 from prompt_toolkit import Application
 from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import HSplit, Layout, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.styles import Style
 
-T = TypeVar("T")
 
-
-def choose(
+def choose[T](
     title: str, choices: list[tuple[T, str]], *, default: T | None = None
 ) -> T | None:
     """Return a choice, None on Escape, or raise KeyboardInterrupt on Ctrl+C."""
@@ -37,12 +34,12 @@ def choose(
 
     search.on_text_changed += reset_selection
 
-    def render() -> list[tuple[str, str]]:
+    def render() -> FormattedText:
         items = matches()
         if not items:
-            return [("", "  No matches. Change your search.\n")]
+            return FormattedText([("", "  No matches. Change your search.\n")])
         start = max(0, selected - 7)
-        lines = []
+        lines = FormattedText()
         for i in range(start, min(len(items), start + 10)):
             active = i == selected
             lines.append(

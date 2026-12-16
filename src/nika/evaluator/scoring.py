@@ -3,7 +3,7 @@
 RCA scores the pair ``(resource.id, fault_type)`` as a set (precision, recall,
 F1). Localization and fault-type identification are independent set metrics.
 A predicted interface inside a ground-truth node or link localizes it.
-``*_accuracy`` keys are aliases of recall for backward compatibility.
+``*_accuracy`` keys report recall.
 
 Invalid agent payloads score as ``0.0`` under ``scored``. GT/scorer failures
 are signaled by raising so callers can stamp ``grading_error`` with nulls.
@@ -15,12 +15,10 @@ from collections import Counter
 
 from pydantic import ValidationError
 
-from nika.evaluator.submissions import DetectionSubmission, RootCauseSubmission
-from nika.problems.compat import is_published_legacy_release
-from nika.problems.compat.scoring import published_endpoint_fold
-from nika.problems.rca import RootCause
-from nika.problems.rca.models import FaultResource, ResourceKind
 from nika.evaluator.score_status import zero_scores
+from nika.evaluator.submissions import DetectionSubmission, RootCauseSubmission
+from nika.failures.rca import RootCause
+from nika.failures.rca.models import FaultResource, ResourceKind
 
 # The ``scoring.id`` of release manifests this scorer implements.
 SCORING_ID = "rule-based"
@@ -30,7 +28,7 @@ class GradingError(Exception):
     """Ground truth or scorer failed; trial should be ``grading_error``."""
 
 
-def _parse_is_anomaly(value: object) -> bool | None:
+def parse_is_anomaly(value: object) -> bool | None:
     if value in ("True", "true", "1", 1, True, "yes", "Yes"):
         return True
     if value in ("False", "false", "0", 0, False, "no", "No"):
@@ -38,15 +36,25 @@ def _parse_is_anomaly(value: object) -> bool | None:
     return None
 
 
+def _require_gt_is_anomaly(gt: dict) -> bool:
+    gt_is_anomaly = gt.get("is_anomaly")
+    if not isinstance(gt_is_anomaly, bool):
+        raise GradingError("ground truth is_anomaly must be a boolean")
+    return gt_is_anomaly
+
+
 def score_detection(submission: dict, gt: dict) -> float:
     """Score binary anomaly detection. Unparseable ``is_anomaly`` → 0.0."""
     try:
-        is_anomaly = _parse_is_anomaly(submission.get("is_anomaly"))
+        gt_is_anomaly = _require_gt_is_anomaly(gt)
+        is_anomaly = parse_is_anomaly(submission.get("is_anomaly"))
         if is_anomaly is None:
             return 0.0
         parsed = DetectionSubmission(is_anomaly=is_anomaly)
-        return 1.0 if gt["is_anomaly"] == parsed.is_anomaly else 0.0
-    except Exception as exc:  # noqa: BLE001 - surface as grading failure
+        return 1.0 if gt_is_anomaly == parsed.is_anomaly else 0.0
+    except GradingError:
+        raise
+    except Exception as exc:
         raise GradingError(f"detection scoring failed: {exc}") from exc
 
 
@@ -124,38 +132,23 @@ def parse_root_causes(payload: dict) -> list[RootCause] | None:
     return list(parsed.root_causes)
 
 
-def score_rca_v2(submission: dict, gt: dict) -> dict[str, float]:
-    return _score_rca(submission, gt, distinct_pairs=False)
-
-
-def score_rca(submission: dict, gt: dict) -> dict[str, float]:
-    return _score_rca(submission, gt, distinct_pairs=True)
-
-
-def score_rca_for_release(
-    submission: dict, gt: dict, *, release: str | None
-) -> dict[str, float]:
-    scorer = score_rca_v2 if is_published_legacy_release(release) else score_rca
-    return scorer(submission, gt)
-
-
 def _truth_groups(causes: list[RootCause], entries: list) -> list[list[RootCause]]:
     """Collect equivalent ground-truth endpoints for each occurrence.
 
     A ground-truth entry can carry a string ``group_id``, scoped to its fault
     type. Flat entries for an ``any`` fault use emission order: each occurrence
-    emits its two endpoints together, with a singleton allowed for old labels.
+    groups consecutive endpoints in pairs.
     Use group IDs for reordered entries or occurrences with shared endpoints.
     """
-    from nika.problems.registry import get_problem_class
+    from nika.failures.registry import get_failure_class
 
     groups: dict[tuple[str, str, str | int], list[RootCause]] = {}
     flat_counts: Counter[str] = Counter()
     for cause, entry in zip(causes, entries, strict=True):
         fault_type = cause.fault_type
-        cls = get_problem_class(fault_type)
+        cls = get_failure_class(fault_type)
         if cls is None or cls.root_cause_resource_match != "any":
-            key = (fault_type, "resource", cause.resource.id)
+            key = (fault_type, "resource", cause.pair_key()[0])
         else:
             group_id = entry.get("group_id") if isinstance(entry, dict) else None
             if group_id is None:
@@ -169,7 +162,7 @@ def _truth_groups(causes: list[RootCause], entries: list) -> list[list[RootCause
     return list(groups.values())
 
 
-def _score_rca(submission: dict, gt: dict, *, distinct_pairs: bool) -> dict[str, float]:
+def score_rca(submission: dict, gt: dict) -> dict[str, float]:
     """Joint (resource, fault_type) metrics plus localization and type submetrics.
 
     A predicted resource matches a ground-truth resource when it is the same
@@ -182,6 +175,7 @@ def _score_rca(submission: dict, gt: dict, *, distinct_pairs: bool) -> dict[str,
     Unparseable GT → ``GradingError``.
     """
     zeros = {k: 0.0 for k in zero_scores()}
+    _require_gt_is_anomaly(gt)
     pred_list = parse_root_causes(submission)
     gt_list = parse_root_causes(gt)
     if gt_list is None:
@@ -201,28 +195,16 @@ def _score_rca(submission: dict, gt: dict, *, distinct_pairs: bool) -> dict[str,
             "fault_type_f1": zeros["fault_type_f1"],
         }
 
-    healthy_verdict = _parse_is_anomaly(submission.get("is_anomaly")) is False
-    # Published releases fold some faults' endpoints; current scoring does not.
-    fold_resource, fold_cause = published_endpoint_fold(
-        [] if distinct_pairs else gt_list, resource_within
-    )
-    pred_list = [fold_cause(item) for item in pred_list]
-    gt_list = [fold_cause(item) for item in gt_list]
-
+    healthy_verdict = parse_is_anomaly(submission.get("is_anomaly")) is False
     pred_pairs = list({item.pair_key(): item for item in pred_list}.values())
-    gt_groups = (
-        _truth_groups(gt_list, gt["root_causes"])
-        if distinct_pairs
-        else [[item] for item in {item.pair_key(): item for item in gt_list}.values()]
-    )
-    pred_locations = [fold_resource(item.resource) for item in pred_pairs]
-    pred_res = list({resource.id: resource for resource in pred_locations}.values())
-    locations = [
-        [fold_resource(item.resource) for item in group] for group in gt_groups
-    ]
+    gt_groups = _truth_groups(gt_list, gt["root_causes"])
+    pred_res = list({item.pair_key()[0]: item.resource for item in pred_pairs}.values())
     gt_res = list(
         {
-            frozenset(resource.id for resource in group): group for group in locations
+            frozenset(item.pair_key()[0] for item in group): [
+                item.resource for item in group
+            ]
+            for group in gt_groups
         }.values()
     )
 
@@ -243,19 +225,14 @@ def _score_rca(submission: dict, gt: dict, *, distinct_pairs: bool) -> dict[str,
     loc_acc, loc_prec, loc_rec, loc_f1 = _prf(
         len(pred_res), len(gt_res), res_tp, empty_credit=healthy_verdict
     )
-    if distinct_pairs:
-        pred_types = Counter(item.fault_type for item in pred_pairs)
-        gt_types = Counter(group[0].fault_type for group in gt_groups)
-        counts = (
-            len(pred_pairs),
-            len(gt_groups),
-            sum((pred_types & gt_types).values()),
-        )
-    else:
-        pred_types = {item.fault_type for item in pred_list}
-        gt_types = {item.fault_type for item in gt_list}
-        counts = len(pred_types), len(gt_types), len(pred_types & gt_types)
-    _t_acc, t_prec, t_rec, t_f1 = _prf(*counts, empty_credit=healthy_verdict)
+    pred_types = Counter(item.fault_type for item in pred_pairs)
+    gt_types = Counter(group[0].fault_type for group in gt_groups)
+    _, t_prec, t_rec, t_f1 = _prf(
+        len(pred_pairs),
+        len(gt_groups),
+        sum((pred_types & gt_types).values()),
+        empty_credit=healthy_verdict,
+    )
     return {
         "rca_accuracy": acc,
         "rca_precision": prec,

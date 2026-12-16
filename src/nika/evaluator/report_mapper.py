@@ -1,36 +1,14 @@
-"""Unstructured submission: NIKA maps the frozen report to the scored answer.
+"""Map a frozen diagnosis report to a single submission.
 
-``agent.submission.mode`` selects who answers:
-
-* ``structured`` (default): the agent's own model, in the agent's sandbox
-  (agent package, not this module).
-* ``unstructured``: a :class:`ReportMapper` with one or more configured
-  models, for every agent type. This step is part of scoring, so its prompt,
-  context formatting, model client, and traces live here.
-
-Each model makes ``samples`` independent calls that return a JSON answer,
-checked against the frozen catalogs (one corrective retry per sample), and
-settles on its majority answer (:func:`vote`). With several models, each
-model's answer is one vote; the answer with the most models wins, ties go to
-the highest-weight supporter and then to configuration order, and the winner
-needs ``min_agreement`` models (:func:`agree`). NIKA submits the chosen answer
-once through the task MCP ``submit`` tool, which validates and records it as
-usual.
-
-Each attempt is traced as ``submission_sample`` (raw text, parsed answer or
-error), each model's vote as ``submission_vote`` (per-sample answers, counts,
-chosen answer), and with several models the vote across them as
-``submission_agreement``.
-
-Neither mode reaches the network: submission sees only the frozen report, the
-fault ontology, and the resource catalog.
+Each independent model votes once for its most frequent valid answer.
+Only the task MCP tool records the winning answer. See specs/agent-integration.md
+for the submission boundary, trace events and voting contract.
 """
 
 from __future__ import annotations
 
 import json
 import sys
-from collections import Counter
 from dataclasses import dataclass
 from textwrap import dedent
 from typing import TYPE_CHECKING, Any
@@ -89,7 +67,19 @@ def parse_answer(
     """Return ``(answer, "")`` for a valid JSON answer, else ``(None, error)``."""
     from nika.mcp.servers.common.task_server import validate_root_cause_choices
 
-    raw = _last_answer_object(text)
+    # A reply may contain prose, fenced examples and a final revised answer.
+    decoder = json.JSONDecoder()
+    raw, offset = None, 0
+    while (start := text.find("{", offset)) != -1:
+        try:
+            value, offset = decoder.raw_decode(text, start)
+        except ValueError:
+            offset = start + 1
+            continue
+        except RecursionError:
+            return None, "JSON nesting is too deep."
+        if "is_anomaly" in value:
+            raw = value
     if raw is None:
         return None, "no JSON object with is_anomaly found."
     if type(raw.get("is_anomaly")) is not bool:
@@ -111,33 +101,29 @@ def parse_answer(
     }, ""
 
 
-def _last_answer_object(text: str) -> dict[str, Any] | None:
-    """Last JSON object in *text* that has an ``is_anomaly`` key."""
-    decoder = json.JSONDecoder()
-    found = None
-    index = text.find("{")
-    while index >= 0:
-        try:
-            value, end = decoder.raw_decode(text, index)
-        except ValueError:
-            index = text.find("{", index + 1)
-            continue
-        if isinstance(value, dict) and "is_anomaly" in value:
-            found = value
-        index = text.find("{", end)
-    return found
+def vote(
+    answers: list[dict[str, Any] | None], *, weights: list[float] | None = None
+) -> list[dict[str, Any]]:
+    """Rank whole answers by support. Only model votes have weights and indices."""
+    supporters: dict[str, list[int]] = {}
+    for index, answer in enumerate(answers, 1):
+        if answer is not None:
+            supporters.setdefault(json.dumps(answer, sort_keys=True), []).append(index)
 
+    def rank(key: str) -> tuple[int, float]:
+        indices = supporters[key]
+        priority = max(weights[i - 1] for i in indices) if weights is not None else 0
+        return len(indices), priority
 
-def vote(answers: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Distinct answers with their counts, the majority first.
-
-    Ties keep sample order, so the earliest of the tied answers wins.
-    """
-    counts = Counter(json.dumps(answer, sort_keys=True) for answer in answers)
-    return [
-        {"answer": json.loads(key), "count": count}
-        for key, count in counts.most_common()
-    ]
+    # Stable sorting breaks the remaining ties by first sample or mapper.
+    tally = []
+    for key in sorted(supporters, key=rank, reverse=True):
+        indices = supporters[key]
+        entry: dict[str, Any] = {"answer": json.loads(key), "count": len(indices)}
+        if weights is not None:
+            entry["models"] = indices
+        tally.append(entry)
+    return tally
 
 
 def agree(
@@ -146,34 +132,8 @@ def agree(
     *,
     min_agreement: int = 1,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-    """Vote across models: ``(chosen answer or None, tally)``.
-
-    Each model's answer is one vote; ``None`` abstains. The tally lists each
-    distinct answer with its ``count`` and 1-based ``models``, winner first:
-    most models, then the highest supporter weight, then the earliest
-    supporter. The winner needs at least *min_agreement* models.
-    """
-    supporters: dict[str, list[int]] = {}
-    for index, answer in enumerate(model_answers):
-        if answer is not None:
-            key = json.dumps(answer, sort_keys=True)
-            supporters.setdefault(key, []).append(index)
-    ranked = sorted(
-        supporters.items(),
-        key=lambda item: (
-            -len(item[1]),
-            -max(weights[i] for i in item[1]),
-            item[1][0],
-        ),
-    )
-    tally = [
-        {
-            "answer": json.loads(key),
-            "count": len(models),
-            "models": [i + 1 for i in models],
-        }
-        for key, models in ranked
-    ]
+    """Each model contributes at most one vote to the agreement threshold."""
+    tally = vote(model_answers, weights=weights)
     if not tally or tally[0]["count"] < min_agreement:
         return None, tally
     return tally[0]["answer"], tally
@@ -197,6 +157,86 @@ class MapperModel:
             "samples": self.samples,
             "temperature": self.temperature,
         }
+
+    async def map_report(
+        self,
+        prompt: str,
+        *,
+        catalog: dict[str, set[str]],
+        logger: TraceLogger,
+        index: int | None,
+    ) -> dict[str, Any] | None:
+        """Sample independently and return this model's single vote or abstention."""
+        from langchain_core.callbacks.base import BaseCallbackHandler
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        label = (
+            {"mapper": index, "provider": self.provider, "model": self.model}
+            if index is not None
+            else {}
+        )
+        prefix = f"{self.model}: " if label else ""
+        per_sample = []
+        for sample in range(1, self.samples + 1):
+            messages: list[Any] = [
+                SystemMessage(content=MAP_REPORT_PROMPT),
+                HumanMessage(content=prompt),
+            ]
+            callbacks: list[BaseCallbackHandler] = [ModelCallTracer(logger)]
+            answer: dict[str, Any] | None = None
+            for attempt in range(1, _ATTEMPTS_PER_SAMPLE + 1):
+                reply, text, answer = None, None, None
+                try:
+                    reply = await self.llm.ainvoke(
+                        messages, config={"callbacks": callbacks}
+                    )
+                    text = message_text(reply)
+                except Exception as exc:  # noqa: BLE001 - other samples can still vote
+                    error = f"model call failed: {type(exc).__name__}: {exc}"
+                else:
+                    answer, error = parse_answer(text, **catalog)
+                logger.log(
+                    "submission_sample",
+                    {
+                        **label,
+                        "sample": sample,
+                        "attempt": attempt,
+                        "text": text,
+                        "answer": answer,
+                        "error": error or None,
+                        "message": f"{prefix}sample {sample} attempt {attempt}: "
+                        + ("valid" if answer is not None else f"invalid ({error})"),
+                    },
+                )
+                if (
+                    reply is None
+                    or answer is not None
+                    or attempt == _ATTEMPTS_PER_SAMPLE
+                ):
+                    break
+                messages += [
+                    reply,
+                    HumanMessage(
+                        content=f"Invalid answer: {error} Reply with the corrected "
+                        "JSON object only."
+                    ),
+                ]
+            per_sample.append(answer)
+
+        votes = vote(per_sample)
+        valid = sum(v["count"] for v in votes)
+        chosen = votes[0]["answer"] if votes else None
+        logger.log(
+            "submission_vote",
+            {
+                **label,
+                "answers": per_sample,
+                "votes": votes,
+                "chosen": chosen,
+                "message": f"{prefix}{valid}/{self.samples} valid sample(s)",
+            },
+        )
+        return chosen
 
 
 @dataclass
@@ -232,14 +272,7 @@ class ReportMapper:
             if mapper.temperature is not None:
                 llm = llm.bind(temperature=mapper.temperature)
             models.append(
-                MapperModel(
-                    llm=llm,
-                    provider=mapper.provider,
-                    model=mapper.model,
-                    samples=mapper.samples,
-                    temperature=mapper.temperature,
-                    weight=mapper.weight,
-                )
+                MapperModel(llm=llm, **mapper.model_dump(exclude={"base_url"}))
             )
         return cls(models=models, min_agreement=settings.min_agreement)
 
@@ -264,8 +297,7 @@ class ReportMapper:
     ) -> str:
         """Run the submission phase between its ``agent_start`` and ``agent_done`` / ``agent_error`` rows.
 
-        A result that starts with ``ERROR:`` is logged as ``agent_error`` and
-        returned; the run goes on and is scored as it stands.
+        A result starting with ``ERROR:`` is logged and returned for scoring.
         """
         logger = TraceLogger(SUBMISSION, trace_dir)
         _print_phase(stream_output, "recording structured result")
@@ -301,54 +333,27 @@ class ReportMapper:
         trace_dir: str,
         stream_output: bool = False,
     ) -> str:
-        catalog_ids = {
-            str(item["id"])
-            for item in context["resources"]
-            if isinstance(item, dict) and item.get("id")
-        }
-        fault_types = {
-            str(item.get("id")) if isinstance(item, dict) else str(item)
-            for item in context["fault_ontology"]
+        # Snapshot once before the first await. Each sample owns its message history.
+        prompt = map_report_user_prompt(diagnosis_report, context)
+        catalog = {
+            "catalog_ids": {
+                str(item["id"])
+                for item in context["resources"]
+                if isinstance(item, dict) and item.get("id")
+            },
+            "fault_types": {
+                str(item.get("id")) if isinstance(item, dict) else str(item)
+                for item in context["fault_ontology"]
+            },
         }
         logger = TraceLogger(SUBMISSION, trace_dir, echo=stream_output)
         several = len(self.models) > 1
-        model_answers = []
-        for index, mapper in enumerate(self.models, start=1):
-            # With several models, rows name the model they belong to.
-            label = (
-                {"mapper": index, "provider": mapper.provider, "model": mapper.model}
-                if several
-                else {}
+        model_answers = [
+            await mapper.map_report(
+                prompt, catalog=catalog, logger=logger, index=index if several else None
             )
-            prefix = f"{mapper.model}: " if several else ""
-            per_sample = [
-                await self._sample(
-                    mapper,
-                    diagnosis_report,
-                    context,
-                    sample=sample,
-                    catalog_ids=catalog_ids,
-                    fault_types=fault_types,
-                    logger=logger,
-                    label=label,
-                    prefix=prefix,
-                )
-                for sample in range(1, mapper.samples + 1)
-            ]
-            answers = [answer for answer in per_sample if answer is not None]
-            votes = vote(answers)
-            model_answers.append(votes[0]["answer"] if votes else None)
-            logger.log(
-                "submission_vote",
-                {
-                    **label,
-                    "answers": per_sample,
-                    "votes": votes,
-                    "chosen": model_answers[-1],
-                    "message": f"{prefix}{len(answers)}/{mapper.samples} "
-                    "valid sample(s)",
-                },
-            )
+            for index, mapper in enumerate(self.models, start=1)
+        ]
         if not several:
             chosen = model_answers[0]
             if chosen is None:
@@ -382,68 +387,11 @@ class ReportMapper:
             chosen, session_id=session_id, scenario_name=scenario_name, logger=logger
         )
 
-    async def _sample(
-        self,
-        mapper: MapperModel,
-        diagnosis_report: str,
-        context: dict[str, Any],
-        *,
-        sample: int,
-        catalog_ids: set[str],
-        fault_types: set[str],
-        logger: TraceLogger,
-        label: dict[str, Any],
-        prefix: str,
-    ) -> dict[str, Any] | None:
-        """One mapping of the report; each attempt is logged as ``submission_sample``."""
-        from langchain_core.messages import HumanMessage, SystemMessage
-
-        messages: list[Any] = [
-            SystemMessage(content=MAP_REPORT_PROMPT),
-            HumanMessage(content=map_report_user_prompt(diagnosis_report, context)),
-        ]
-        callbacks = [ModelCallTracer(logger)]
-        for attempt in range(1, _ATTEMPTS_PER_SAMPLE + 1):
-            reply, text, answer = None, None, None
-            try:
-                reply = await mapper.llm.ainvoke(
-                    messages, config={"callbacks": callbacks}
-                )
-            except Exception as exc:  # noqa: BLE001 - other samples can still vote
-                error = f"model call failed: {type(exc).__name__}: {exc}"
-            else:
-                text = message_text(reply)
-                answer, error = parse_answer(
-                    text, catalog_ids=catalog_ids, fault_types=fault_types
-                )
-            logger.log(
-                "submission_sample",
-                {
-                    **label,
-                    "sample": sample,
-                    "attempt": attempt,
-                    "text": text,
-                    "answer": answer,
-                    "error": error or None,
-                    "message": f"{prefix}sample {sample} attempt {attempt}: "
-                    + ("valid" if answer is not None else f"invalid ({error})"),
-                },
-            )
-            if reply is None or answer is not None:
-                return answer
-            messages += [
-                reply,
-                HumanMessage(
-                    content=f"Invalid answer: {error} Reply with the corrected "
-                    "JSON object only."
-                ),
-            ]
-        return None
-
 
 def _print_phase(stream_output: bool, message: str) -> None:
     if not stream_output:
         return
+    message = message.encode("utf-8", "backslashreplace").decode("utf-8")
     banner = f" [{SUBMISSION.upper()}] {message} "
     width = max(60, len(banner) + 4)
     print(f"\n{'=' * width}", file=sys.stderr, flush=True)
@@ -457,11 +405,9 @@ async def _record(
     """Record *answer* through the task MCP ``submit`` tool."""
     from langchain_mcp_adapters.client import MultiServerMCPClient
 
-    from nika.agents.mcp_config import client_mcp_config, load_session_mcp_config
+    from nika.agents.mcp_config import load_session_mcp_config
 
-    config = client_mcp_config(
-        load_session_mcp_config(session_id, scenario_name, phase=SUBMISSION)
-    )
+    config = load_session_mcp_config(session_id, scenario_name, phase=SUBMISSION)
     tools = {t.name: t for t in await MultiServerMCPClient(config).get_tools()}
     call = {"name": "submit", "input": answer, "tool_call_id": "nika-submit"}
     logger.log("tool_start", tool_event_payload(**call))

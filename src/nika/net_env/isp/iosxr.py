@@ -21,6 +21,7 @@ def render_iosxr_isp(plan: IspPlan, bgp_plan: BgpPlan | None = None) -> dict[str
     if plan.igp not in {"ospf", "isis"}:
         raise ValueError("IOS XR ISP rendering supports OSPF and IS-IS only")
     bgp_nodes = {}
+    business_set = ""
     if bgp_plan is not None:
         if bgp_plan.mode not in ("ibgp_rr", "ebgp"):
             raise ValueError(f"Unsupported IOS XR ISP BGP mode: {bgp_plan.mode!r}")
@@ -42,42 +43,48 @@ def render_iosxr_isp(plan: IspPlan, bgp_plan: BgpPlan | None = None) -> dict[str
         bgp_nodes = {node.device_name: node for node in bgp_plan.nodes}
         if set(bgp_nodes) != {node.device_name for node in plan.nodes}:
             raise ValueError("IOS XR ISP BGP nodes must match the IGP plan")
+        prefixes = business_prefixes(origin.prefix for origin in bgp_plan.originated)
+        business_set = ",\n".join(f" {prefix}" for prefix in prefixes)
 
+    render_igp = _render_ospf if plan.igp == "ospf" else _render_isis
     configurations = {}
     for node in plan.nodes:
-        lines = [
-            f"hostname {node.device_name}",
-            "!",
-            "interface Loopback0",
-            f" ipv4 address {node.loopback}/32",
-            " no shutdown",
-            "!",
-        ]
-        for interface in node.interfaces:
+        lines = [f"hostname {node.device_name}", "!"]
+        interfaces = [("Loopback0", f"{node.loopback}/32")]
+        interfaces.extend(
+            (iosxr_interface(iface.name), f"{iface.address}/{iface.prefixlen}")
+            for iface in node.interfaces
+        )
+        if bgp_plan is not None:
+            site = bgp_plan.customer_site
+            if site is not None and node.device_name == site.provider:
+                interfaces.append(
+                    (
+                        iosxr_interface(site.provider_interface(node)),
+                        f"{site.gateway}/{site.prefix.split('/')[1]}",
+                    )
+                )
+            for index, origin in enumerate(
+                bgp_nodes[node.device_name].ordered_origins, 1
+            ):
+                plen = IPv4Network(origin.prefix).prefixlen
+                interfaces.append((f"Loopback{index}", f"{origin.ping_address}/{plen}"))
+        for name, address in interfaces:
             lines.extend(
                 [
-                    f"interface {iosxr_interface(interface.name)}",
-                    f" ipv4 address {interface.address}/{interface.prefixlen}",
+                    f"interface {name}",
+                    f" ipv4 address {address}",
                     " no shutdown",
                     "!",
                 ]
             )
-        site = bgp_plan.customer_site if bgp_plan is not None else None
-        if site is not None and node.device_name == site.provider:
-            lines += [
-                f"interface {iosxr_interface(bgp_plan.customer_interface(node))}",
-                f" ipv4 address {site.gateway}/{site.prefix.split('/')[1]}",
-                " no shutdown",
-                "!",
-            ]
-        if bgp_plan is not None:
-            lines.extend(_origin_interfaces(bgp_nodes[node.device_name]))
         # XR resolves a command in the innermost mode that accepts it, so all
         # interfaces precede routing blocks that also have interface submodes.
-        render_igp = _render_ospf if plan.igp == "ospf" else _render_isis
         lines.extend(render_igp(node))
         if bgp_plan is not None:
-            lines.extend(_render_bgp(bgp_nodes[node.device_name], bgp_plan))
+            lines.extend(
+                _render_bgp(bgp_nodes[node.device_name], bgp_plan, business_set)
+            )
         lines.extend(["end", ""])
         configurations[node.device_name] = "\n".join(lines)
     return configurations
@@ -144,72 +151,29 @@ def _render_isis(node: PlannedNode) -> list[str]:
     return lines
 
 
-def _origin_interfaces(node: BgpNodePlan) -> list[str]:
-    lines = []
-    for index, origin in enumerate(sorted(node.originated, key=lambda p: p.prefix), 1):
-        prefix = IPv4Network(origin.prefix)
-        lines.extend(
-            [
-                f"interface Loopback{index}",
-                f" ipv4 address {origin.ping_address}/{prefix.prefixlen}",
-                " no shutdown",
-                "!",
-            ]
-        )
-    return lines
-
-
-def _render_bgp(node: BgpNodePlan, plan: BgpPlan) -> list[str]:
-    lines = []
+def _render_bgp(node: BgpNodePlan, plan: BgpPlan, business_set: str) -> list[str]:
     site = plan.customer_site
-    # Match the original FRR BUSINESS allow-list, including the dormant prefix
-    # used by unauthorized-origin failures and additional planned origins.
-    lines.append("prefix-set BUSINESS")
-    prefixes = business_prefixes(origin.prefix for origin in plan.originated)
-    lines.extend(
-        f" {prefix}{',' if i < len(prefixes) - 1 else ''}"
-        for i, prefix in enumerate(prefixes)
-    )
-    lines.extend(["end-set", "!"])
-    for name in ("BGP-IN", "BGP-OUT"):
+    lines = ["prefix-set BUSINESS", business_set, "end-set", "!"]
+    defaults = [(name, "BUSINESS", "drop") for name in ("BGP-IN", "BGP-OUT")]
+    if site is not None:
+        defaults.append(("CUSTOMER-IN", f"({site.prefix})", "apply BGP-IN"))
+        if node.device_name == site.provider:
+            defaults.append(("CUSTOMER-OUT", f"({site.prefix})", "apply BGP-OUT"))
+    for name, destinations, fallback in defaults:
         lines.extend(
             [
                 f"route-policy {name}",
-                " if destination in BUSINESS then",
+                f" if destination in {destinations} then",
                 "  pass",
                 " else",
-                "  drop",
+                f"  {fallback}",
                 " endif",
                 "end-policy",
                 "!",
             ]
         )
-    if site is not None:
-        lines += [
-            "route-policy CUSTOMER-IN",
-            f" if destination in ({site.prefix}) then",
-            "  pass",
-            " else",
-            "  apply BGP-IN",
-            " endif",
-            "end-policy",
-            "!",
-        ]
-        if node.device_name == site.provider:
-            lines += [
-                "route-policy CUSTOMER-OUT",
-                f" if destination in ({site.prefix}) then",
-                "  pass",
-                " else",
-                "  apply BGP-OUT",
-                " endif",
-                "end-policy",
-                "!",
-            ]
-    inbound = {}
-    for index, (neighbor, terms) in enumerate(node.import_policies):
-        name = f"NC-IN-{index}"
-        inbound[neighbor] = name
+    default_import = "CUSTOMER-IN" if site else "BGP-IN"
+    for _, name, terms in node.named_imports():
         lines.append(f"route-policy {name}")
         for seq, term in enumerate(terms):
             branch = "if" if seq == 0 else "elseif"
@@ -221,22 +185,22 @@ def _render_bgp(node: BgpNodePlan, plan: BgpPlan) -> list[str]:
             else:
                 lines.append("  drop")
         if terms:
-            lines.extend(
-                [" else", f"  apply {'CUSTOMER-IN' if site else 'BGP-IN'}", " endif"]
-            )
+            lines.extend([" else", f"  apply {default_import}", " endif"])
         else:
-            lines.append(f" apply {'CUSTOMER-IN' if site else 'BGP-IN'}")
+            lines.append(f" apply {default_import}")
         lines.extend(["end-policy", "!"])
     lines.extend([f"router bgp {node.asn}", f" bgp router-id {node.router_id}"])
     if node.cluster_id:
         lines.append(f" bgp cluster-id {node.cluster_id}")
     lines.append(" address-family ipv4 unicast")
-    for origin in sorted(node.originated, key=lambda p: p.prefix):
+    for origin in node.ordered_origins:
         lines.append(f"  network {origin.prefix}")
     if site is not None and node.device_name == site.provider:
         lines.append(f"  network {site.prefix}")
     lines.append(" !")
-    for session in sorted(node.sessions, key=lambda s: (s.remote_ip, s.remote_device)):
+    for session, inbound_policy, outbound_policy in node.session_policies(
+        site, default_import=default_import
+    ):
         lines.extend(
             [
                 f" neighbor {session.remote_ip}",
@@ -248,18 +212,6 @@ def _render_bgp(node: BgpNodePlan, plan: BgpPlan) -> list[str]:
         lines.append("  address-family ipv4 unicast")
         if session.route_reflector_client:
             lines.append("   route-reflector-client")
-        inbound_policy = inbound.get(
-            session.remote_ip, "CUSTOMER-IN" if site else "BGP-IN"
-        )
-        outbound_policy = "BGP-OUT"
-        if site and session.session_type == "ibgp":
-            outbound_policy = "CUSTOMER-IN"
-        elif (
-            site
-            and node.device_name == site.provider
-            and session.remote_ip == site.partner_ip
-        ):
-            outbound_policy = "CUSTOMER-OUT"
         # Preserve reflected next hops (RFC 4456 section 4). Passive OSPF
         # advertisements already make the external-link subnets reachable.
         lines.extend(

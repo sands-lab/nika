@@ -21,13 +21,14 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator, Literal
+from typing import Any, Literal
 
-from nika.remote.config import event_origin
-from nika.utils.logger import console_events_enabled, format_event_line
+from nika.utils.errors import AgentTimeoutError
+from nika.utils.logger import console_events_enabled, event_origin, format_event_line
 
 Stage = Literal["setup", "prepare", "agent", "teardown", "grade"]
 StageStatus = Literal["ok", "error", "timeout", "aborted"]
@@ -43,8 +44,6 @@ def stage_status(error: BaseException | None) -> StageStatus:
         return "ok"
     if isinstance(error, (KeyboardInterrupt, SystemExit)):
         return "aborted"
-    from nika.agents.registry import AgentTimeoutError
-
     if isinstance(error, (TimeoutError, AgentTimeoutError)):
         return "timeout"
     return "error"
@@ -92,11 +91,14 @@ def _append(
         text = "".join(
             json.dumps(row, ensure_ascii=False, default=str) + "\n" for row in rows
         )
-        with _write_lock, (session_dir / EVENTS_FILE).open("ab") as f:
+        path = session_dir / EVENTS_FILE
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise OSError(f"not a regular lifecycle file: {path}")
+        with _write_lock, path.open("ab") as f:
             if f.tell() and _ends_without_newline(f.name):
                 # A killed writer left a partial line; start on a fresh one.
                 text = "\n" + text
-            f.write(text.encode("utf-8"))
+            f.write(text.encode("utf-8", errors="backslashreplace"))
     except OSError as error:
         print(
             f"WARNING: could not write lifecycle stage rows: {error}", file=sys.stderr
@@ -114,13 +116,16 @@ def _ends_without_newline(path: str) -> bool:
 
 def _stage_rows(session_dir: Path) -> Iterator[dict[str, Any]]:
     try:
-        with (session_dir / EVENTS_FILE).open(encoding="utf-8", errors="replace") as f:
+        path = session_dir / EVENTS_FILE
+        if path.is_symlink() or not path.is_file():
+            return
+        with path.open(encoding="utf-8", errors="replace") as f:
             for line in f:
                 if '"stage_' not in line:
                     continue
                 try:
                     row = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(row, dict) and row.get("event") in (
                     "stage_start",
@@ -135,8 +140,9 @@ def open_stages(session_dir: Path) -> list[dict[str, Any]]:
     """``stage_start`` rows in *session_dir* that have no ``stage_end`` yet."""
     started: dict[str, dict[str, Any]] = {}
     for row in _stage_rows(session_dir):
-        span_id = (row.get("data") or {}).get("span_id")
-        if not span_id:
+        data = row.get("data")
+        span_id = data.get("span_id") if isinstance(data, dict) else None
+        if not isinstance(span_id, str) or not span_id:
             continue
         if row["event"] == "stage_start":
             started[span_id] = row
@@ -164,7 +170,7 @@ def close_open_stages(
         try:
             began = datetime.fromisoformat(str(start.get("timestamp")))
             duration_ms = round((now - began).total_seconds() * 1000, 1)
-        except ValueError:
+        except (TypeError, ValueError, OverflowError):
             duration_ms = None
         data["status"] = status
         if error:
@@ -207,7 +213,7 @@ class LifecycleTrace:
         self._session_dir = Path(session_dir) if session_dir else None
         self._pending: list[dict[str, Any]] = []
         # stage name -> (span_id, perf_counter at start)
-        self._open: dict[str, tuple[str, float]] = {}
+        self._open: dict[Stage, tuple[str, float]] = {}
         self._lock = threading.Lock()
 
     def attach(self, session_dir: str | Path) -> None:
@@ -269,7 +275,7 @@ class LifecycleTrace:
     def end_all(self, error: BaseException | None) -> None:
         """Close every open stage, latest first, as *error* implies."""
         for stage in reversed(list(self._open)):
-            self.end(stage, error)  # type: ignore[arg-type]
+            self.end(stage, error)
 
     def _closed_elsewhere(self, span_id: str) -> bool:
         if self._session_dir is None:
@@ -295,5 +301,5 @@ class LifecycleTrace:
 def run_id_of(release_meta: dict[str, Any] | None) -> str | None:
     """The benchmark run id a trial belongs to, from the runner's job metadata."""
     meta = release_meta or {}
-    run_id = meta.get("run_id") or meta.get("job_id")
+    run_id = meta.get("run_id")
     return str(run_id) if run_id else None

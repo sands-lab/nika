@@ -9,17 +9,21 @@ run cannot drift apart.
 
 from __future__ import annotations
 
+import csv
 import json
+from io import StringIO
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 
-from nika.workflows.benchmark.healthy import HEALTHY_PROBLEM
+from nika.incident import HEALTHY_FAILURE
+from nika.workflows.eval.render import render_summary_report
 from nika.workflows.eval.report import (
-    _HEALTHY_LABEL,
     GROUP_DIMENSIONS,
     build_summary_report,
 )
+from nika.workflows.eval.summary import collect_eval_summary
 from nika.workflows.leaderboard.aggregate import aggregate_trial_results
 from nika.workflows.leaderboard.trial_results import trial_result_from_dir
 
@@ -36,7 +40,8 @@ def _write_trial(
     *,
     outcome: str = "success",
     score_status: str | None = None,
-    problem: str | None = "link_down",
+    scoring_id: str = "rule-based",
+    failure: str | None = "link_down",
     scenario: str = "dc_clos",
     failure_domain: str = "link_interface",
     topo_size: str = "s",
@@ -44,8 +49,8 @@ def _write_trial(
     predicted: list[str] | None = None,
     judge: bool = False,
 ) -> None:
-    """Write one trial dir. ``problem=None`` makes it a healthy control case."""
-    healthy = problem is None
+    """Write one trial dir. ``failure=None`` makes it a healthy control case."""
+    healthy = failure is None
     session_dir.mkdir(parents=True, exist_ok=True)
     if score_status is None:
         score_status = "scored" if outcome == "success" else "no_submission"
@@ -55,10 +60,11 @@ def _write_trial(
             "status": "finished",
             "outcome": outcome,
             "score_status": score_status,
+            "scoring_id": scoring_id,
             "session_id": session_dir.name,
             "scenario_name": scenario,
             "scenario_topo_size": topo_size,
-            "problem_names": [HEALTHY_PROBLEM] if healthy else [problem],
+            "problem_names": [HEALTHY_FAILURE] if healthy else [failure],
             "agent_type": "byo.langgraph",
             "model": "test-model",
         },
@@ -68,7 +74,7 @@ def _write_trial(
         {
             "is_anomaly": not healthy,
             "root_causes": (
-                [] if healthy else [{"resource_id": "node/pc1", "fault_type": problem}]
+                [] if healthy else [{"resource_id": "node/pc1", "fault_type": failure}]
             ),
             "failure_domain": "" if healthy else failure_domain,
         },
@@ -99,7 +105,7 @@ def _write_trial(
                 "is_anomaly": not healthy,
                 "root_causes": [
                     {"resource_id": "node/pc1", "fault_type": name}
-                    for name in (predicted if predicted is not None else [problem])
+                    for name in (predicted if predicted is not None else [failure])
                     if name
                 ],
             },
@@ -146,7 +152,9 @@ class TestEvalReportAggregation:
 
     def test_expected_count_read_from_run_config(self, tmp_path: Path):
         """``case_count x n_trials`` at the result root sets the denominator."""
-        _write_json(tmp_path / "run.json", {"case_count": 2, "n_trials": 2})
+        _write_json(
+            tmp_path / "run.json", {"schema_version": 1, "case_count": 2, "n_trials": 2}
+        )
         trials = tmp_path / "trials"
         _write_trial(trials / "a__t01", score=1.0)
 
@@ -160,7 +168,12 @@ class TestEvalReportAggregation:
         """The denominator is always the job's full grid."""
         _write_json(
             tmp_path / "run.json",
-            {"case_count": 85, "n_trials": 3, "planned_trial_count": 1},
+            {
+                "schema_version": 1,
+                "case_count": 85,
+                "n_trials": 3,
+                "planned_trial_count": 1,
+            },
         )
         trials = tmp_path / "trials"
         _write_trial(trials / "a__t01", score=1.0)
@@ -183,8 +196,8 @@ class TestEvalReportAggregation:
     def test_healthy_controls_split_out_of_fault_scores(self, tmp_path: Path):
         """Healthy cases have no root cause, so they must not dilute RCA."""
         trials = tmp_path / "trials"
-        _write_trial(trials / "fault__t01", problem="link_down", score=1.0)
-        _write_trial(trials / "healthy__t01", problem=None, score=0.0)
+        _write_trial(trials / "fault__t01", failure="link_down", score=1.0)
+        _write_trial(trials / "healthy__t01", failure=None, score=0.0)
 
         report = _report(tmp_path, n_trials_expected=2)
 
@@ -195,12 +208,25 @@ class TestEvalReportAggregation:
         assert report.mean_rca_f1 == pytest.approx(0.5)
         # Breakdowns cover fault cases only.
         for breakdown in report.breakdowns:
-            assert all(row.key != _HEALTHY_LABEL for row in breakdown.rows)
+            assert all(row.key != HEALTHY_FAILURE for row in breakdown.rows)
             assert sum(row.stats.n_trials for row in breakdown.rows) == 1
 
-    def test_healthy_label_matches_benchmark_sentinel(self):
-        """report.py mirrors the sentinel rather than importing the lab runtime."""
-        assert _HEALTHY_LABEL == HEALTHY_PROBLEM
+    def test_multi_failure_csv_and_report_keep_recorded_order(self, tmp_path: Path):
+        trial = tmp_path / "trials" / "multi__t01"
+        _write_trial(trial)
+        run = json.loads((trial / "run.json").read_text())
+        run["problem_names"] = ["link_flap", "link_down"]
+        _write_json(trial / "run.json", run)
+
+        summary = collect_eval_summary(
+            results_dir=str(tmp_path), failures=["link_down"]
+        )
+        with summary.csv_path.open() as handle:
+            [row] = csv.DictReader(handle)
+        assert row["problem"] == "link_flap+link_down"
+        assert row["failure_domain"] == "multiple_faults"
+        report = _report(tmp_path, dimensions=("problem",))
+        assert report.breakdowns[0].rows[0].key == row["problem"]
 
     def test_absent_judge_family_is_reported_not_scored(self, tmp_path: Path):
         trials = tmp_path / "trials"
@@ -230,7 +256,7 @@ class TestEvalReportAggregation:
         trials = tmp_path / "trials"
         _write_trial(
             trials / "a__t01",
-            problem="link_down",
+            failure="link_down",
             scenario="dc_clos",
             failure_domain="link_interface",
             topo_size="s",
@@ -238,7 +264,7 @@ class TestEvalReportAggregation:
         )
         _write_trial(
             trials / "b__t01",
-            problem="bgp_acl_block",
+            failure="bgp_acl_block",
             scenario="campus_lan",
             failure_domain="security",
             topo_size="l",
@@ -273,9 +299,9 @@ class TestEvalReportAggregation:
 
     def test_confusion_pairs_ground_truth_against_prediction(self, tmp_path: Path):
         trials = tmp_path / "trials"
-        _write_trial(trials / "hit__t01", problem="link_down", predicted=["link_down"])
+        _write_trial(trials / "hit__t01", failure="link_down", predicted=["link_down"])
         _write_trial(
-            trials / "miss__t01", problem="link_down", predicted=["bgp_acl_block"]
+            trials / "miss__t01", failure="link_down", predicted=["bgp_acl_block"]
         )
 
         report = _report(tmp_path)
@@ -295,13 +321,65 @@ class TestEvalReportAggregation:
 
 
 class TestReportMatchesLeaderboard:
+    def test_engine_primary_in_report_terminal_and_csv(self, tmp_path: Path):
+        _write_json(
+            tmp_path / "run.json",
+            {
+                "schema_version": 1,
+                "scoring": {"id": "timed", "leaderboard_primary": "time_saved_ms"},
+                "case_count": 4,
+                "n_trials": 1,
+            },
+        )
+        for name, value in (("fast", 30.0), ("slow", -5.0)):
+            trial = tmp_path / "trials" / name
+            _write_trial(trial, failure_domain=name, scoring_id="timed")
+            metrics = {"rca_f1": 0.5, "time_saved_ms": value}
+            if name == "slow":
+                metrics["penalty"] = -2
+            _write_json(trial / "eval_metrics.json", metrics)
+        report = _report(tmp_path, dimensions=("domain",))
+        assert report.primary_metric == "time_saved_ms"
+        assert report.to_dict()["main_score"] == 6.25
+        assert report.mean_rca_f1 == 0.25
+        assert [
+            row.stats.value("time_saved_ms") for row in report.breakdowns[0].rows
+        ] == [30, -5]
+
+        output = StringIO()
+        render_summary_report(
+            report,
+            metric=report.primary_metric,
+            console=Console(file=output, width=120),
+        )
+        text = output.getvalue()
+        assert "time_saved_ms  (primary)" in text
+        assert "6.250" in text and "-5.000" in text
+
+        path = collect_eval_summary(results_dir=str(tmp_path)).csv_path
+        with path.open() as handle:
+            rows = {row["session_id"]: row for row in csv.DictReader(handle)}
+        assert rows["slow"]["time_saved_ms"] == "-5.0"
+        assert rows["slow"]["problem"] == "link_down"
+        assert rows["slow"]["penalty"] == "-2"
+        assert rows["fast"]["penalty"] == ""
+
+    def test_scored_trial_needs_declared_metric(self, tmp_path: Path):
+        _write_json(
+            tmp_path / "run.json",
+            {"schema_version": 1, "scoring": {"leaderboard_primary": "gain"}},
+        )
+        _write_trial(tmp_path / "trials" / "a__t01")
+        with pytest.raises(ValueError, match="gain"):
+            _report(tmp_path, n_trials_expected=1)
+
     def test_headline_equals_leaderboard_aggregate(self, tmp_path: Path):
         """One run must not yield two different official numbers."""
         trials = tmp_path / "trials"
         _write_trial(trials / "a__t01", score=1.0)
         _write_trial(trials / "b__t01", score=0.5)
         _write_trial(trials / "c__t01", outcome="agent_failed")
-        _write_trial(trials / "d__t01", problem=None, score=1.0)
+        _write_trial(trials / "d__t01", failure=None, score=1.0)
         expected = 6  # two trials never landed
 
         report = _report(tmp_path, n_trials_expected=expected)
@@ -314,7 +392,7 @@ class TestReportMatchesLeaderboard:
                     case_key=d.name,
                     trial_index=1,
                     scenario="dc_clos",
-                    problem=d.name.split("__")[0],
+                    failure=d.name.split("__")[0],
                     session_dir=d,
                 )
                 for d in session_dirs

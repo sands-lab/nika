@@ -1,138 +1,89 @@
-"""Benchmark trial resource classes for concurrent admission control.
-
-Heavy labs contend on host-shared capacity even when CPU looks idle.
-``resource_class`` + ``tier_limits`` split trials into two tiers: light trials
-run up to ``batch_size`` at once, heavy trials up to ``heavy_batch_size``, and
-the two tiers never share the host. ``heavy_batch_size=1`` runs each heavy
-trial alone.
-
-Heavy: Containerlab, k8s/llmd/XRd, and any case with ``topo_size`` /
-``topo`` ``l``.
-"""
+"""Admission for mutually exclusive light and heavy trial batches."""
 
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping, Sequence
+from collections import deque
 
-from nika.net_env.net_env_pool import list_all_net_envs
+from nika.firecracker import firecracker_enabled
+from nika.release.resource_class import (
+    CLASS_LIGHT,
+    HEAVY_CLASSES,
+    ResourceClass,
+    resource_class_for_row,
+)
 from nika.workflows.benchmark.trials import Trial
 
-ResourceClass = str  # "clab" | "k8s" | "large" | "light"
 
-# Scenarios that always use Containerlab even when ``backend`` is omitted.
-CONTAINERLAB_ONLY_SCENARIOS = frozenset(
-    name
-    for name, spec in list_all_net_envs().items()
-    if spec.supported_backends == ("containerlab",)
-)
-
-# Host-shared heavy labs that must not run two-at-a-time on one machine.
-K8S_CLASS_SCENARIOS = frozenset(
-    name for name, spec in list_all_net_envs().items() if spec.heavy_lab
-)
-
-CLASS_CLAB = "clab"
-CLASS_K8S = "k8s"
-CLASS_LARGE = "large"
-CLASS_LIGHT = "light"
-
-HEAVY_CLASSES = frozenset({CLASS_CLAB, CLASS_K8S, CLASS_LARGE})
-
-TIER_HEAVY = "heavy"
-TIER_LIGHT = "light"
-
-
-def _topo_size(row: Mapping[str, Any]) -> str:
-    return str(row.get("topo_size") or row.get("topo") or "").strip().lower()
-
-
-def resource_class_for_row(row: Mapping[str, Any]) -> ResourceClass:
-    """Classify a benchmark case row for admission control."""
-    scenario = str(row.get("scenario") or "")
-    backend = str(row.get("backend") or "")
-    if backend == "containerlab" or scenario in CONTAINERLAB_ONLY_SCENARIOS:
-        return CLASS_CLAB
-    # case_key / task_id encodes backend for ISP containerlab rows.
-    for key in ("case_key", "task_id"):
-        token = str(row.get(key) or "")
-        if "containerlab" in token:
-            return CLASS_CLAB
-    if str(row.get("device_profile") or "").lower() in {"iosxr", "routeros"}:
-        return CLASS_K8S
-    if scenario in K8S_CLASS_SCENARIOS:
-        return CLASS_K8S
-    if _topo_size(row) == "l":
-        return CLASS_LARGE
-    return CLASS_LIGHT
-
-
-def resource_class(trial: Trial) -> ResourceClass:
+def resource_class(trial: Trial, *, use_vm: bool | None = None) -> ResourceClass:
     """Classify a ``Trial``: a release task's class comes from its engine."""
-    from nika.firecracker import firecracker_enabled
-
-    if firecracker_enabled() and trial.row is not None:
+    if use_vm is None:
+        use_vm = firecracker_enabled()
+    if trial.row is not None and use_vm:
         # Restored labs skip the deploy that makes heavy trials heavy; the
         # runner admits them by huge-page memory instead.
         return CLASS_LIGHT
     if trial.task is not None:
         return trial.task.resource_class
     assert trial.row is not None
-    row = dict(trial.row)
-    row.setdefault("case_key", trial.case_key)
-    return resource_class_for_row(row)
+    return resource_class_for_row(trial.row, case_key=trial.case_key)
 
 
-def tier(cls: ResourceClass) -> str:
-    return TIER_HEAVY if cls in HEAVY_CLASSES else TIER_LIGHT
+class TrialQueue:
+    """Admit one tier at a time while preserving pending order within it.
 
-
-def tier_limits(*, batch_size: int, heavy_batch_size: int) -> dict[str, int]:
-    """In-flight caps per tier: light uses ``batch_size``, heavy ``heavy_batch_size``."""
-    return {
-        TIER_LIGHT: max(1, int(batch_size)),
-        TIER_HEAVY: max(1, int(heavy_batch_size)),
-    }
-
-
-def can_admit(
-    cls: ResourceClass,
-    *,
-    in_flight: Mapping[ResourceClass, int],
-    limits: Mapping[str, int],
-) -> bool:
-    """Whether one more trial of ``cls`` may start given current in-flight counts."""
-    running = {TIER_LIGHT: 0, TIER_HEAVY: 0}
-    for running_cls, count in in_flight.items():
-        running[tier(running_cls)] += max(0, int(count))
-    own = tier(cls)
-    other = TIER_HEAVY if own == TIER_LIGHT else TIER_LIGHT
-    return running[other] == 0 and running[own] < limits[own]
-
-
-def pick_admissible(
-    pending: Sequence[Any],
-    *,
-    in_flight: Mapping[ResourceClass, int],
-    limits: Mapping[str, int],
-    classify: Callable[[Any], ResourceClass] = resource_class,
-    allow_light_backfill: bool = False,
-) -> int | None:
-    """Return the index of the next pending trial to start, or ``None``.
-
-    Scans in order and admits the first trial that ``can_admit``. Once the
-    scan reaches a heavy trial that cannot start, it stops: admitting later
-    light trials would keep the host busy and starve the heavy trial until
-    every light trial had run. Callers may set ``allow_light_backfill`` while
-    a bounded backfill budget remains; tier exclusion and caps still apply.
-    Otherwise light trials drain, then heavy trials start.
-    While heavy trials run, the scan skips blocked light trials so later heavy
-    trials can fill the heavy slots. ``classify`` maps a pending item to its
-    class (``Trial`` by default; pass ``resource_class_for_row`` for case rows).
+    Keep original positions so each admission needs only the two queue heads.
+    Heavy work fills its slots past waiting light work. Once a heavy trial
+    reaches the front during a light phase, allow at most one light batch to
+    pass it before draining the host.
     """
-    for index, trial in enumerate(pending):
-        cls = classify(trial)
-        if can_admit(cls, in_flight=in_flight, limits=limits):
-            return index
-        if tier(cls) == TIER_HEAVY and not allow_light_backfill:
+
+    def __init__(self, trials: list[Trial], *, batch_size: int, heavy_batch_size: int):
+        self.trials = trials
+        self.light: deque[int] = deque()
+        self.heavy: deque[int] = deque()
+        use_vm = firecracker_enabled()
+        for index, trial in enumerate(trials):
+            heavy = resource_class(trial, use_vm=use_vm) in HEAVY_CLASSES
+            queue = self.heavy if heavy else self.light
+            queue.append(index)
+        self.light_limit = max(1, int(batch_size))
+        self.heavy_limit = max(1, int(heavy_batch_size))
+        self.active = self.light
+        self.backfill = 0
+
+    def __bool__(self) -> bool:
+        return bool(self.light or self.heavy)
+
+    def admit(
+        self, running: int, *, free_mib: int | None = None
+    ) -> tuple[Trial, int] | None:
+        """Take the next eligible trial and reserve its huge pages, if enabled."""
+        if not self:
             return None
-    return None
+        heavy_first = bool(self.heavy) and (
+            not self.light or self.heavy[0] < self.light[0]
+        )
+        if not running:
+            self.active = self.heavy if heavy_first else self.light
+            self.backfill = self.light_limit
+        light = self.active is self.light
+        if not self.active or running >= (
+            self.light_limit if light else self.heavy_limit
+        ):
+            return None
+        if light and heavy_first and not self.backfill:
+            return None
+
+        trial = self.trials[self.active[0]]
+        need = 0
+        if free_mib is not None:
+            from nika.firecracker.schedule import hugepage_need_mib, trial_variant
+
+            need = hugepage_need_mib(trial_variant(trial))
+            if running and need > free_mib:
+                return None
+
+        if light and heavy_first:
+            self.backfill -= 1
+        self.active.popleft()
+        return trial, need

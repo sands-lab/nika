@@ -1,6 +1,6 @@
 """Pick one runnable inject → verify → symptom → recover case per failure for PR CI.
 
-Candidates come, in order, from a changed benchmark row on a PR-runnable scenario, the curated Nightly case in ``tests/nika/problems/test_failure_e2e.py``, a row of ``benchmark/working/cases.yaml``, and the compatible scenarios whose seeded parameters form a legal benchmark task. A requested scenario wins; otherwise lighter scenarios come first. Vendor device profiles need licensed images, so PR CI does not select them.
+Candidates come, in order, from a changed benchmark row on a PR-runnable scenario, the curated Nightly case in ``tests/support/failure_catalog.py``, a row of ``benchmark/working/cases.yaml``, and the compatible scenarios whose seeded parameters form a legal benchmark task. A requested scenario wins; otherwise lighter scenarios come first. Vendor device profiles need licensed images, so PR CI does not select them.
 """
 
 from __future__ import annotations
@@ -15,6 +15,11 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from tests.support.failure_catalog import (
+    FAILURE_CASES,
+    FailureE2ECase,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -33,7 +38,18 @@ _RANK = (
     "isp_abilene_ebgp_rtbh",
     "llmd_lab",
 )
-_KATHARA_SIZED = frozenset(_RANK[:6])
+# Only these PR deployments request a small topology. Cluster jobs use
+# their declared default, and fixed topologies take no size argument.
+_KATHARA_SIZED = frozenset(
+    {
+        "dc_clos",
+        "campus_lan",
+        "enterprise_branch",
+        "p4_dc_gateway",
+        "p4_dc_fabric",
+        "sdn_l3_clos",
+    }
+)
 _ISP_COLUMN_ARGS: dict[str, tuple[tuple[str, ...], dict[str, Any]]] = {
     "isis": (("--igp", "isis"), {"igp": "isis", "bgp_mode": "none", "rpki": False}),
     "ospf": (("--igp", "ospf"), {"igp": "ospf", "bgp_mode": "none", "rpki": False}),
@@ -55,11 +71,11 @@ def _rank(scenario: str, env_run_args: tuple[str, ...] = ()) -> tuple[int, int]:
 
 def failures_in_module(path: str) -> list[str]:
     """Registered failure ids whose class is defined in repository file ``path``."""
-    from nika.problems.registry import list_avail_problem_instances
+    from nika.failures.registry import failure_classes
 
     target = (REPO / path).resolve()
     names = []
-    for name, cls in list_avail_problem_instances().items():
+    for name, cls in failure_classes().items():
         source = inspect.getsourcefile(cls)
         if source and Path(source).resolve() == target:
             names.append(name)
@@ -68,15 +84,23 @@ def failures_in_module(path: str) -> list[str]:
 
 def failures_in_package(path: str) -> list[str]:
     """Registered failure ids defined in the package directory of ``path``."""
-    from nika.problems.registry import list_avail_problem_instances
+    from nika.failures.registry import failure_classes
 
     package = (REPO / path).resolve().parent
     return sorted(
         name
-        for name, cls in list_avail_problem_instances().items()
+        for name, cls in failure_classes().items()
         if (source := inspect.getsourcefile(cls))
         and Path(source).resolve().parent == package
     )
+
+
+def case_failures(row: dict) -> list[str]:
+    """Read just the incident from a task file or an inline catalog row."""
+    from nika.task import resolve_incident
+
+    names, _ = resolve_incident(row)
+    return names
 
 
 def changed_case_rows(path: str, *, base: str, repo: Path = REPO) -> list[dict]:
@@ -100,11 +124,11 @@ def changed_case_rows(path: str, *, base: str, repo: Path = REPO) -> list[dict]:
         data = yaml.safe_load(text) if text else None
         if not isinstance(data, dict):
             return []
-        if "failure" in data:  # one pool candidate file
+        if isinstance(data.get("failure"), dict):  # one pool candidate file
             scenario = (data.get("scenario") or {}).get("name")
             failure = data["failure"]
             return [
-                {**row, "scenario": scenario, "problem": failure.get("fault_type")}
+                {**row, "scenario": scenario, "failure": failure.get("fault_type")}
                 for row in failure.get("cases") or []
             ]
         if "cases" not in data:  # one task file
@@ -125,13 +149,11 @@ def changed_case_rows(path: str, *, base: str, repo: Path = REPO) -> list[dict]:
 
 
 @lru_cache(maxsize=1)
-def _curated() -> tuple:
-    import tests.nika.problems.test_failure_e2e as nightly
-
+def _curated() -> tuple[FailureE2ECase, ...]:
     return tuple(
         case
-        for case in nightly._all_e2e_cases()
-        if nightly._device_profile(case) is None and case.scenario in _RANK
+        for case in FAILURE_CASES
+        if case.licensed_profile is None and case.scenario in _RANK
     )
 
 
@@ -140,15 +162,17 @@ def _working_rows() -> tuple[dict, ...]:
     path = REPO / "benchmark" / "working" / "cases.yaml"
     if not path.is_file():
         return ()
-    from nika.workflows.benchmark.load_config import read_benchmark_document
+    from nika.release.load_config import read_benchmark_document
 
-    # The loader expands task file references, so every row is a mapping.
-    return tuple(read_benchmark_document(path)["cases"])
+    # Only single-failure cases have an unambiguous set of inject parameters.
+    return tuple(
+        {**row, "failure": names[0]}
+        for row in read_benchmark_document(path)["cases"]
+        if len(names := case_failures(row)) == 1 and not row.get("schedule")
+    )
 
 
-def _row_case(row: dict):
-    from tests.support.failure_e2e import FailureE2ECase
-
+def _row_case(row: dict) -> FailureE2ECase | None:
     scenario = row["scenario"]
     # Each backend's default device profile, written out or omitted.
     default_profile = "nokia_srlinux" if scenario == "min3clos" else "frr"
@@ -166,7 +190,7 @@ def _row_case(row: dict):
     else:
         return None
     return FailureE2ECase(
-        problem=row["problem"],
+        failure=row["failure"],
         scenario=scenario,
         env_run_args=args,
         topo_size=topo,
@@ -174,19 +198,18 @@ def _row_case(row: dict):
     )
 
 
-def _column_cases(problem: str) -> list:
+def _column_cases(failure: str) -> list[FailureE2ECase]:
+    from nika.failures.registry import compatible_columns
     from nika.net_env.net_env_pool import parse_column
-    from nika.problems.registry import compatible_columns
-    from tests.support.failure_e2e import FailureE2ECase
 
     options = []
-    for column in compatible_columns(problem):
+    for column in compatible_columns(failure):
         scenario, config = parse_column(column)
         if scenario.startswith("isp_") and config in _ISP_COLUMN_ARGS:
             args, isp = _ISP_COLUMN_ARGS[config]
             options.append(
                 FailureE2ECase(
-                    problem=problem,
+                    failure=failure,
                     scenario="isp_abilene",
                     env_run_args=args,
                     topo_size="",
@@ -196,12 +219,12 @@ def _column_cases(problem: str) -> list:
         elif scenario in _KATHARA_SIZED:
             options.append(
                 FailureE2ECase(
-                    problem=problem, scenario=scenario, env_run_args=("-s", "s")
+                    failure=failure, scenario=scenario, env_run_args=("-s", "s")
                 )
             )
         elif scenario in _RANK:
             options.append(
-                FailureE2ECase(problem=problem, scenario=scenario, topo_size="")
+                FailureE2ECase(failure=failure, scenario=scenario, topo_size="")
             )
     return options
 
@@ -219,18 +242,18 @@ def _is_legal(case) -> bool:
 
     try:
         inject = resolve_inject_params(
-            case.problem,
+            case.failure,
             case.scenario,
             case.topo_size,
             seed=case.inject_seed,
-            isp_options=case.isp_options,
+            deploy_options=case.deploy_options,
         )
         validate_benchmark_case(
             case.scenario,
-            case.problem,
+            case.failure,
             inject,
             case.topo_size,
-            isp_options=case.isp_options,
+            deploy_options=case.deploy_options,
         )
     except ValueError:
         return False
@@ -238,61 +261,68 @@ def _is_legal(case) -> bool:
 
 
 def select_failure_case(
-    problem: str,
+    failure: str,
     scenario: str | None = None,
     inject: dict | None = None,
     topo_size: str | None = None,
     device_profile: str | None = None,
     backend: str | None = None,
 ) -> dict | None:
-    """Return one serializable case for ``problem``, or None if PR CI cannot run it."""
-    from nika.problems.registry import get_problem_class
+    """Return one serializable case for ``failure``, or None if PR CI cannot run it."""
+    from nika.failures.registry import get_failure_class
 
-    if get_problem_class(problem) is None:
+    if get_failure_class(failure) is None:
         return None
 
     def ranked(cases) -> list:
         return sorted(cases, key=lambda c: _rank(c.scenario, c.env_run_args))
 
-    rows = [r for r in _working_rows() if r.get("problem") == problem]
-    known = [
-        *ranked(c for c in _curated() if c.problem == problem),
-        *ranked(c for r in rows if (c := _row_case(r)) is not None),
-    ]
     if scenario is not None and inject is not None:
         row = {
-            "problem": problem,
+            "failure": failure,
             "scenario": scenario,
             "inject": inject,
             "topo_size": topo_size,
             "device_profile": device_profile,
             "backend": backend,
         }
-        if (changed := _row_case(row)) is not None:
-            known.insert(0, changed)
-    candidates = [*known, *ranked(_column_cases(problem))]
-    preferred = [c for c in candidates if c.scenario == scenario]
-    ordered = [*preferred, *(c for c in candidates if c.scenario != scenario)]
-    chosen = next((c for c in ordered if c in known or _is_legal(c)), None)
-    return None if chosen is None else _as_dict(chosen)
+        if changed := _row_case(row):
+            return _as_dict(changed)
+
+    def candidates():
+        yield from ranked(c for c in _curated() if c.failure == failure)
+        yield from ranked(
+            c
+            for row in _working_rows()
+            if row["failure"] == failure and (c := _row_case(row)) is not None
+        )
+        # Tags do not describe the topology, so check that the generator
+        # accepts a seeded compatible column.
+        yield from (c for c in ranked(_column_cases(failure)) if _is_legal(c))
+
+    fallback = None
+    for case in candidates():
+        if scenario is None or case.scenario == scenario:
+            return _as_dict(case)
+        if fallback is None:
+            fallback = case
+    return _as_dict(fallback) if fallback is not None else None
 
 
-def _as_dict(case) -> dict:
+def _as_dict(case: FailureE2ECase) -> dict:
     data = asdict(case)
     data["env_run_args"] = list(case.env_run_args)
     data["checks"] = sorted(case.checks)
-    data["id"] = f"{case.problem}@{case.scenario}"
-    args = case.env_run_args
-    data["needs_clab"] = case.scenario == "min3clos" or "containerlab" in args
+    data["id"] = f"{case.failure}@{case.scenario}"
+    data["needs_clab"] = case.needs_clab
     # Kubernetes labs need the disk headroom the Nightly k8s job frees.
     data["needs_disk"] = case.scenario in {"k8s_lab", "llmd_lab"}
     # GitHub matrix entries carry no nulls.
     return {k: v for k, v in data.items() if v is not None}
 
 
-def case_from_dict(data: dict):
+def case_from_dict(data: dict) -> FailureE2ECase:
     """Rebuild the ``FailureE2ECase`` a planner dict describes."""
-    from tests.support.failure_e2e import FailureE2ECase
 
     fields = {
         k: v for k, v in data.items() if k not in {"id", "needs_clab", "needs_disk"}

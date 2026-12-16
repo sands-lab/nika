@@ -8,10 +8,15 @@ frozen report, the fault ontology, and the resource catalog.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING, Any
+
+from agent.llm.endpoints import ENV_ANTHROPIC_BASE_URL, ENV_OPENAI_BASE_URL
 
 if TYPE_CHECKING:
     from agent.base import DiagnosisAgent
+
+__all__ = ["submit_with_agent_model"]
 
 
 async def submit_with_agent_model(
@@ -25,10 +30,24 @@ async def submit_with_agent_model(
             "The default submission uses the agent's model: the run needs a "
             "provider and a model, or the agent must override submit()."
         )
-    from agent.byo.langgraph.phases.submission import SubmissionPhase
+    try:
+        from agent.byo.langgraph.phases.submission import SubmissionPhase
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            f"The default submission needs {exc.name}: install the agent "
+            "SDK's 'submission' extra, or override submit()."
+        ) from exc
 
+    # The proxy exposes one client family. Both providers can use either API.
+    provider = agent.llm_provider
+    if (
+        provider in ("custom", "deepseek")
+        and not os.getenv(ENV_OPENAI_BASE_URL, "").strip()
+        and os.getenv(ENV_ANTHROPIC_BASE_URL, "").strip()
+    ):
+        provider = "anthropic"
     phase = SubmissionPhase(
-        llm_provider=agent.llm_provider,
+        llm_provider=provider,
         model=agent.model,
         reasoning_effort=agent.reasoning_effort,
         max_tokens=agent.max_tokens,

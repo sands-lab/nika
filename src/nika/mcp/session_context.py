@@ -33,7 +33,7 @@ def get_session_meta() -> dict[str, Any]:
         meta = SessionStore().get_session(session_id)
     except FileNotFoundError:
         try:
-            from nika.workflows.session.close import load_session_meta_for_close
+            from nika.utils.session_resolve import load_session_meta_for_close
 
             meta = load_session_meta_for_close(session_id)
         except FileNotFoundError as exc:

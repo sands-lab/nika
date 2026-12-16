@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import urllib.request
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,7 +25,7 @@ from nika.benchmark_engine.protocol import (
     TrialHandle,
     TrialRequest,
 )
-from nika.remote.client import RemoteClient, RemoteError
+from nika.remote.client import LAB_HOST_OPENER, RemoteClient, RemoteError
 from nika.remote.config import REMOTE_TOKEN_HEADER
 from nika.remote.workflows import RemoteLogFollower
 
@@ -52,6 +53,9 @@ class LabHostEngineClient(EngineClient):
         self.remote = remote
         self.engine_id = engine_id
 
+    def _open(self, request: urllib.request.Request, *, timeout: float) -> Any:
+        return LAB_HOST_OPENER.open(request, timeout=timeout)
+
     def start_trial(self, request: TrialRequest) -> TrialHandle:
         handle = super().start_trial(request)
         if handle.agent_session_id is None:
@@ -68,7 +72,11 @@ class LabHostEngineClient(EngineClient):
         """Copy the engine's files of *handle*'s trial into its local folder."""
         try:
             self.remote.pull_trial_files(
-                self.engine_id, handle.trial_dir, skip=FRONTEND_FILES
+                self.engine_id,
+                handle.trial_dir,
+                skip=FRONTEND_FILES,
+                session_id=handle.session_id,
+                agent_session_id=handle.agent_session_id,
             )
         except RemoteError as exc:
             if exc.status == 404:
@@ -82,7 +90,11 @@ class LabHostEngineClient(EngineClient):
         class _TrialLogs:
             def read_log(self, _session_id: str, name: str, offset: int):
                 return engine.remote.read_trial_log(
-                    engine.engine_id, handle.trial_dir, name, offset
+                    engine.engine_id,
+                    handle.trial_dir,
+                    name,
+                    offset,
+                    agent_session_id=handle.agent_session_id,
                 )
 
         return RemoteLogFollower(_TrialLogs(), handle.session_id, handle.trial_dir)
@@ -150,24 +162,28 @@ def lab_host_engine(
             images=list(images),
         )
     )
-    client = LabHostEngineClient(remote, started.engine_id, token=started.token)
     done = threading.Event()
-
-    def renew() -> None:
-        interval = max(1.0, min(30.0, started.lease_sec / 4))
-        while not done.wait(interval):
-            try:
-                remote.renew_engine(started.engine_id)
-            except Exception:  # noqa: BLE001 - the next renewal may succeed
-                logger.warning(
-                    "could not renew the lab host engine lease", exc_info=True
-                )
-
-    heartbeat = threading.Thread(target=renew, name="engine-lease", daemon=True)
-    heartbeat.start()
+    heartbeat: threading.Thread | None = None
     try:
+        client = LabHostEngineClient(remote, started.engine_id, token=started.token)
+
+        def renew() -> None:
+            interval = max(1.0, min(30.0, started.lease_sec / 4))
+            while not done.wait(interval):
+                try:
+                    remote.renew_engine(started.engine_id)
+                except Exception:  # noqa: BLE001 - the next renewal may succeed
+                    logger.warning(
+                        "could not renew the lab host engine lease", exc_info=True
+                    )
+
+        heartbeat = threading.Thread(target=renew, name="engine-lease", daemon=True)
+        heartbeat.start()
         yield client, started.image_id
     finally:
         done.set()
-        heartbeat.join(timeout=5.0)
-        remote.stop_engine(started.engine_id)
+        try:
+            if heartbeat is not None and heartbeat.ident is not None:
+                heartbeat.join(timeout=5.0)
+        finally:
+            remote.stop_engine(started.engine_id)

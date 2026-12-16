@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from itertools import batched
 import re
 import shlex
+from collections import defaultdict
+from itertools import batched
 
 from nika.runtime.base import RuntimeCapabilityError
 from nika.runtime.shared.host_tc import HostTcController
@@ -80,7 +80,9 @@ def connect_wires(runtime, containers, links: set[str]) -> None:
     bridges = _bridges(runtime._net_env.lab, containers, links)
     controller = HostTcController(runtime)
     wires = _wire_pairs(bridges, controller.bridge_veths(bridges))
-    directions = [pair for wire in wires for pair in (wire, wire[::-1])]
+    directions: list[tuple[str, str]] = [
+        pair for near, far in wires for pair in ((near, far), (far, near))
+    ]
 
     # Probe the first port before batching. A kernel without matchall or
     # mirred can still forward the whole lab through its original bridges.

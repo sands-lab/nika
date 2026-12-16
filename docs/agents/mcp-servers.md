@@ -1,8 +1,8 @@
 # MCP servers
 
-Use this reference to find the tools available during an agent diagnosis session. The MCP gateway exposes session-scoped HTTP endpoints. Agents load their URLs with `DiagnosisAgent.diagnosis_mcp_config()`; see [Python MCP client](agent-reference.md#python-mcp-client) for a client example.
+Use this reference to choose tools for the current network and stay within the [configured tool call limits](agent-reference.md#run-settings).
 
-The [server registry](../../src/nika/mcp/registry.py) selects diagnosis servers from the scenario name, tags, backend, and router platform. Every diagnosis session receives `kathara_base_mcp_server`, and every session except those of release `0.1.0` also receives `packet_capture_mcp_server`. PingMesh comes in two forms: tasks of releases `0.1.0` and `0.2.0` receive `pingmesh_mcp_server` with its on-demand snapshot, and other sessions that start with [`pingmesh` telemetry](../operations/network-scenarios.md#telemetry) record continuous measurements that the agent reads with [`prometheus_query`](#prometheus-kathara_prometheus_mcp_server). The base server works with Kathara and Containerlab despite its name. The gateway exposes `task_mcp_server` only after the agent advances to submission.
+To inspect a router during diagnosis, load the session's MCP connections with `self.diagnosis_mcp_config()` and list their tools. Use the [Python MCP client](agent-reference.md#python-mcp-client) to call `exec_shell` on `kathara_base_mcp_server`. Choose a node name from the current environment.
 
 ## Run commands on environment nodes
 
@@ -23,6 +23,10 @@ Use `exec_shell(host_name, command, timeout=10)` for ordinary commands. Set `tim
 
 ## Use dedicated diagnosis tools
 
+Read the gateway’s advertised tools at the start of diagnosis. For a benchmark release, its engine supplies the catalog. Releases `0.1.0` and `0.2.0` expose on-demand PingMesh snapshots. The [current engine](../../src/nika/mcp/registry.py) selects servers from the environment, backend, device profile and telemetry settings. With [PingMesh telemetry](../operations/network-scenarios.md#telemetry), use [`prometheus_query`](#prometheus-kathara_prometheus_mcp_server) to read continuous measurements.
+
+Every diagnosis includes `kathara_base_mcp_server` on both Kathará and Containerlab. All engines except `0.1.0` also provide `packet_capture_mcp_server`. The gateway exposes `task_mcp_server` only after NIKA freezes the diagnosis report.
+
 | Server | When selected | Tools and purpose |
 | --- | --- | --- |
 | `pingmesh_mcp_server` | Published releases `0.1.0` and `0.2.0` | `run_pingmesh_snapshot` probes endpoint pairs and returns the summary and anomalies first. Pairs are sampled evenly across sources, and the summary reports `candidate_pairs` and whether the probe was capped, by `max_pairs` or, at a high `count`, by the snapshot's time budget. Pairs a scenario isolates by design are probed separately and are anomalies (`policy_violation`) only when reachable. The latency threshold never drops below the scenario's design RTT. Healthy per-pair rows appear only with `include_healthy=true`. A pair that times out or fails is reported as that pair's `unknown` anomaly; the rest of the snapshot still returns. |
@@ -40,7 +44,7 @@ Use `exec_shell(host_name, command, timeout=10)` for ordinary commands. Set `tim
 | `kathara_syslog_mcp_server` | Sessions started with `telemetry: [syslog]` | `syslog_query` reads device syslog stored by `telemetry_collector`. |
 | `k8s_mcp_server` | Kubernetes scenarios when `nika.k8s.access` permits MCP | `k8s_list_events` queries session-scoped Kubernetes events. |
 
-PingMesh bounds concurrent probes to leave CPU capacity for business traffic and protocol processing. It increases concurrency within its snapshot budget while preserving selected pairs, packet counts, and anomaly thresholds.
+Both release engines cap concurrent PingMesh probes. Check `candidate_pairs` and the reported cap before drawing conclusions about pairs outside the sample.
 
 ### SDN (`kathara_sdn_mcp_server`)
 
@@ -64,8 +68,6 @@ Traces exist only for packets whose destination address is in `10.0.0.0/8`, the 
 - **Traces by egress port for one switch.** `{"start_time":"-180","view":"delivery","egress_switch":"gateway_1"}` returns the same per-port counts and their total across the switch in a single unpaginated response covering the overlapping retained ten-second buckets; add `egress_port` to keep one port.
 
 These previews use relative bounds that move with each request. To read every page of raw traces or summaries, restart at `offset=0` with fixed UTC bounds and follow the [pagination steps](#telemetry-query-reference); raw pages still rescan the live log, so log eviction can make pages skip or repeat traces.
-
----
 
 #### Telemetry query reference
 
@@ -240,11 +242,11 @@ In sessions that use the installed NIKA code, capture uses `dumpcap` or `tcpdump
 1. Call `packet_capture_start(device, interface, capture_filter=..., max_duration_sec=..., max_packets=...)`. It returns a `capture_id`.
 2. Run traffic with `exec_shell`, `active_tcp_probe`, or the scenario's traffic workflow.
 3. Call `packet_capture_stop(capture_id)`.
-4. Call `packet_capture_inspect(capture_id, view="summary")` for an overview. In sessions using the installed NIKA code, pass `display_filter` with Wireshark syntax to narrow any view; on the pinned `0.2.0` engine, use the `packets` or `protocol` view for filtered evidence because `display_filter` does not constrain `summary`, `conversations`, `endpoints`, or `expert` statistics.
+4. Call `packet_capture_inspect(capture_id, view="summary")` for an overview. On the current engine, pass `display_filter` with Wireshark syntax to narrow any view. On the `0.2.0` engine, use the `packets` or `protocol` view for filtered evidence because `display_filter` does not constrain `summary`, `conversations`, `endpoints`, or `expert` statistics.
 
 Use `limit` and `offset` to page through `packets`, `protocol`, or `expert` results. Each page returns up to 50 items. The `protocol` view requires a protocol name and counts only matching packets. For example, call `packet_capture_inspect(capture_id, view="protocol", protocol="tcp", limit=10, offset=0)`. If `truncated` is true, use `offset=10` for the next page. The `expert` view groups findings and reports each group's `frequency`.
 
-The pinned benchmark engine for release `0.1.0` has no packet capture tools. The pinned benchmark engine for `0.2.0` returns up to 200 `expert` items in one response without `frequency` and ignores `limit` and `offset` for that view. In the `protocol` view, its `total_available` counts packets before applying the protocol name filter.
+The `0.1.0` engine has no packet capture tools. The `0.2.0` engine returns up to 200 `expert` items in one response without `frequency` and ignores `limit` and `offset` for that view. In its `protocol` view, `total_available` counts packets before the protocol name filter.
 
 Set bounded duration and packet limits. The capture and metadata remain on the node; the stop result includes the container path.
 
@@ -258,7 +260,7 @@ With the installed NIKA code, IOS XR port names `GigabitEthernet0/0/0/N` and `Gi
 
 Some tool results, such as long command output, full routing tables, device logs, or event lists, can run to hundreds of kilobytes. One such result could fill the model's context window and end the trial for a reason unrelated to the diagnosis. The MCP gateway therefore passes at most 10,000 characters of each tool result's text to the agent.
 
-The limit is part of what the agent observes, like the tool list and the phase rules, so every agent gets the same one and each release's [benchmark engine](../development/benchmark-contracts.md#c-agent-interface) fixes it. A larger or disabled limit would change the task and make scores incomparable, so NIKA has no setting for it.
+The limit is part of what the agent observes, like the tool list and the phase rules, so every agent gets the same one and each release's [benchmark engine](../../specs/benchmark-contracts.md#c-agent-interface) fixes it. A larger or disabled limit would change the task and make scores incomparable, so NIKA has no setting for it.
 
 The limit is a ceiling, not context management. To read less, an agent asks for less: `prometheus_query`, `syslog_query`, `flow_records`, `flow_top_talkers`, and `k8s_list_events` take a `limit`; `packet_capture_start` takes a capture filter, `max_packets`, and `max_duration_sec`, and `packet_capture_inspect` takes a display filter and a `limit`; and `exec_shell` commands can pipe through `head` or `grep`. Deciding what stays in the model's context across calls is the harness's job, because only the harness knows its model's context window.
 
@@ -274,4 +276,4 @@ On the current engine, a JSON result with a `rows` list keeps its other fields a
 
 ## Submit a diagnosis
 
-`task_mcp_server` exposes `submit` after `begin_submission_mcp_phase(session_id, diagnosis_report)`. Read `resource_id` and `fault_type` values from the frozen submission context, then call `submit` with `is_anomaly` and `root_causes: [{resource_id, fault_type}, ...]`. The server accepts only catalog IDs. See [Root-cause ground truth and scoring](../benchmarks/root-cause-evaluation.md).
+In the [submission phase](agent-reference.md#shared-run-contract), `task_mcp_server` exposes `submit`. Read `resource_id` and `fault_type` values from the frozen submission context, then call `submit` with `is_anomaly` and `root_causes: [{resource_id, fault_type}, ...]`. The server accepts only catalog IDs. See [Root-cause ground truth and scoring](../benchmarks/root-cause-evaluation.md).

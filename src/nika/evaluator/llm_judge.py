@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
@@ -19,11 +20,11 @@ Ground truth lists each diagnosis as a resource id plus a fault_type (failure ID
 Compare the agent's final submit() against those pairs, not device-name lists alone.
 
 Evaluation criteria (each scored 1-5):
-1. Relevance of the actions to the problem
+1. Relevance of the actions to the failure
 2. Correctness of tools/commands used
 3. Efficiency and sequence of actions
 4. Clarity of justification / explanatory reasoning in the agent's actions
-5. Final outcome: whether the final submission exists and matches the problem ground truth
+5. Final outcome: whether the final submission exists and matches the failure ground truth
 
 Instructions:
 - For the provided agent's actions, briefly comment on its relevance, correctness, and efficiency.
@@ -78,71 +79,38 @@ class LLMJudge:
     def __init__(
         self, judge_llm_provider: str = "openai", judge_model: str = "gpt-5-mini"
     ):
-        self.llm = load_model(judge_llm_provider, judge_model)
-        self.llm = self.llm.with_structured_output(JudgeResponse)
-        self.prompt = LLM_JUDGE_PROMPT_TEMPLATE
-
-    def _parse_trace(self, trace: str) -> str:
-        """Parse the agent's action history trace.
-        1. Remove generation info and usage metadata.
-
-        Args:
-            trace: The raw trace string.
-
-        Returns:
-            str: The parsed trace.
-        """
-        new_trace = []
-        for line in trace.splitlines():
-            line = json.loads(line)
-            if "event" in line:
-                if line["event"] == "llm_start":
-                    payload = line.get("prompts", "")
-                    new_trace.append(
-                        {
-                            "timestamp": line.get("timestamp", ""),
-                            "event": "LLM Prompt",
-                            "payload": payload,
-                        }
-                    )
-                elif line["event"] == "llm_end":
-                    payload = line.get("text", "")
-                    new_trace.append(
-                        {
-                            "timestamp": line.get("timestamp", ""),
-                            "event": "LLM Response",
-                            "payload": payload,
-                        }
-                    )
-                else:
-                    new_trace.append(line)
-        return json.dumps(new_trace, ensure_ascii=False)
-
-    def evaluate_agent(self, ground_truth: str, trace_path: str, save_path: str) -> str:
-        """Evaluate the agent's performance based on the problem description, network environment info, and action history.
-
-        Args:
-            problem_description: Description of the problem.
-            net_env_info: Information about the network environment.
-            trace_path: Path to the file containing the agent's action history.
-            save_path: Path to save the evaluation result.
-
-        Returns:
-            str: The evaluation result from the judge model.
-            int: The score extracted from the evaluation result.
-        """
-        with open(trace_path, "r") as f:
-            trace = f.read()
-        trace = self._parse_trace(trace)
-
-        self.prompt = self.prompt.format(
-            ground_truth=ground_truth,
-            trace=trace,
+        self.llm = load_model(judge_llm_provider, judge_model).with_structured_output(
+            JudgeResponse
         )
-        evaluation: JudgeResponse = self.llm.invoke(self.prompt)
 
-        # Save evaluation result to file
-        with open(save_path, "w+") as f:
-            f.write(evaluation.model_dump_json(indent=2))
-
+    def evaluate_agent(
+        self, ground_truth: str, trace_path: str, save_path: str
+    ) -> JudgeResponse:
+        """Judge the recorded actions and save the structured assessment."""
+        actions = []
+        model_events = {
+            "llm_start": ("LLM Prompt", "prompts"),
+            "llm_end": ("LLM Response", "text"),
+        }
+        with Path(trace_path).open(encoding="utf-8") as trace:
+            for line in trace:
+                entry = json.loads(line)
+                if "event" not in entry:
+                    continue
+                if event := model_events.get(entry["event"]):
+                    label, field = event
+                    entry = {
+                        "timestamp": entry.get("timestamp", ""),
+                        "event": label,
+                        "payload": entry.get(field, ""),
+                    }
+                actions.append(entry)
+        prompt = LLM_JUDGE_PROMPT_TEMPLATE.format(
+            ground_truth=ground_truth,
+            trace=json.dumps(actions, ensure_ascii=False),
+        )
+        evaluation = JudgeResponse.model_validate(self.llm.invoke(prompt))
+        Path(save_path).write_text(
+            evaluation.model_dump_json(indent=2), encoding="utf-8"
+        )
         return evaluation

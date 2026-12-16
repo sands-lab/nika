@@ -37,6 +37,7 @@ dependencies = [
     "httpx>=0.28.1,<0.29",
     "func_timeout>=4.3.5,<5",
     "pyyaml>=6.0.3,<7",
+    "loky>=3.7,<4",
     "packaging>=24.0,<27",
     "huggingface_hub>=1.29.0,<2",
     "starlette>=1.0.0,<2",
@@ -73,6 +74,8 @@ include = ["nika*", "agent*"]
 "nika.inspect" = ["www/dist/**/*"]
 "nika.firecracker" = ["*.patch"]
 "nika.metrics" = ["stack/*.yml", "stack/grafana/**/*"]
+# Executed only by Python 2.7 in the pinned NetComplete container.
+"nika.net_env.synthesis" = ["netcomplete_adapter.py2"]
 "nika.net_env.isp.topologies" = ["*.xml", "*.graphml"]
 "nika.net_env.k8s_lab" = ["lab.conf", "*.startup", "*/etc/**/*", "*/k8s/*.yaml", "shared/*.yaml"]
 "nika.net_env.llmd_lab" = ["lab.conf", "*.startup", "*/etc/**/*", "*/k8s/*.yaml"]
@@ -94,13 +97,16 @@ include = ["nika*", "agent*"]
     "web/web_server.service",
     "wireguard/keys.txt",
 ]
-"nika.problems.forwarding_encapsulation_policy" = ["*.bpf.c", "*.p4"]
+"nika.failures.forwarding_encapsulation_policy" = ["*.bpf.c", "*.p4"]
 "agent.skills" = [".claude/**/*"]
 "agent.community.sade" = [".claude/**/*"]
 "nika.agents.sandbox" = ["requirements/*.in", "requirements/*.txt"]
 
 [dependency-groups]
 dev = ["pytest>=9.1.1,<10", "pytest-asyncio>=1.4.0,<2", "ruff==0.15.21"]
+typecheck = ["pyright==1.1.414", "grpcio-tools==1.71.0", "hatchling>=1.27,<2"]
+# Host-side tests of the controller that normally runs in the P4 lab.
+p4 = ["p4runtime==1.6.0"]
 # Agent frameworks, for unit tests of the agent package on the host. Agents run in
 # sandboxes with the pins in src/nika/agents/sandbox/requirements/.
 agents = [
@@ -121,6 +127,7 @@ labs = ["kathara>=3.9.0,<4", "kubernetes>=35.0.0,<36", "docker>=7.1.0,<8"]
 pythonpath = ["src", "."]
 python_classes = ["Test*", "*Test", "*Tests", "*TestCase"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "unit: isolated logic without Docker or external services",
     "contract: offline benchmark, registry, schema, and artifact contracts",
@@ -145,3 +152,13 @@ default-groups = ["dev", "labs", "agents"]
 [tool.ruff]
 # Ruff defaults otherwise; this matches requires-python.
 target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "BLE", "RUF100"]
+ignore = ["B027"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["typer.Option", "typer.Argument"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["BLE001", "B017", "B011"]

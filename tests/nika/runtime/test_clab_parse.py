@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-import pytest
 import tempfile
 from pathlib import Path
+
+import pytest
+
 from nika.net_env.net_env_pool import get_net_env_instance
 from nika.runtime.containerlab import parse_clab_topology
 

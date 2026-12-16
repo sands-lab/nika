@@ -6,9 +6,11 @@ import argparse
 import json
 import re
 import shlex
+from typing import NoReturn
 
 from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER
-from nika.service.kathara.base_api import KatharaBaseAPI, _SupportsBase
+from nika.service.kathara.base_api import KatharaBaseAPI
+from nika.service.lab.protocols import CommandExecutor
 
 P4RT_HELP = """\
 usage: p4rt_exec "<command> [options]"
@@ -34,7 +36,7 @@ class _UsageError(Exception):
 
 
 class _Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:  # noqa: D401 - argparse hook
+    def error(self, message: str) -> NoReturn:
         raise _UsageError(message)
 
 
@@ -74,10 +76,10 @@ def p4rt_command(args: str) -> str | None:
     return f"flock -w {LOCK_WAIT_S} {LOCK_FILE} python3 {MANAGER} {' '.join(argv)}"
 
 
-class BMv2APIMixin:
+class BMv2APIMixin(CommandExecutor):
     """Run read-only P4Runtime queries through the fabric controller."""
 
-    def p4rt_exec(self: _SupportsBase, args: str, timeout: float = 90) -> str:
+    def p4rt_exec(self, args: str, timeout: float = 90) -> str:
         """Run a read-only ``p4rt_manager.py`` query on fabric_mgr."""
         try:
             command = p4rt_command(args)

@@ -27,12 +27,15 @@ class IspValidationPolicy:
     denied_external_prefixes: tuple[str, ...] = ("192.0.2.0/24",)
 
 
+_DEFAULT_VALIDATION_POLICY = IspValidationPolicy()
+
+
 def build_isp_validation_contract(
     plan: IspPlan,
     *,
     traffic: IspTrafficAttachment,
     bgp_plan: BgpPlan | None = None,
-    policy: IspValidationPolicy = IspValidationPolicy(),
+    policy: IspValidationPolicy = _DEFAULT_VALIDATION_POLICY,
     scenario: str | None = None,
 ) -> ValidationContract:
     """Compile stable concrete intents from ISP topology and routing design."""

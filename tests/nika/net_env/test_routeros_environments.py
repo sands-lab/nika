@@ -197,11 +197,10 @@ def test_solved_parameters_translate_to_routeros_routers():
 
 @pytest.mark.unit
 def test_mixed_platform_runtime_report_keeps_each_row(monkeypatch):
+    from pathlib import Path
     from types import SimpleNamespace
 
     from nika.net_env import native_routers
-    from pathlib import Path
-
     from nika.net_env.contract import ValidationReport, ValidationResult
     from nika.net_env.synthesis.requirements import resolve_routing_requirements
     from nika.workflows.validation.scenario_spec import ScenarioExperiment
@@ -259,27 +258,27 @@ def test_mixed_platform_runtime_report_keeps_each_row(monkeypatch):
 def test_failure_providers_follow_the_router_profile():
     from types import SimpleNamespace
 
+    from nika.failures.support.router_ops import native_fault_ops, router_fault_ops
     from nika.net_env.utils.routeros.fault_ops import RouterOsFaultOps
-    from nika.problems.support.router_ops import native_fault_ops, router_fault_ops
     from nika.runtime.base import RuntimeCapabilityError
 
-    def problem(profile):
+    def failure(profile):
         return SimpleNamespace(net_env=_build("dc_clos", profile), runtime=None)
 
     leaf = "leaf_1"
-    ops = router_fault_ops(problem("routeros"), leaf)
+    ops = router_fault_ops(failure("routeros"), leaf)
     assert isinstance(ops, RouterOsFaultOps)
     assert isinstance(
-        native_fault_ops(problem("routeros"), leaf, "block_bgp_transport"),
+        native_fault_ops(failure("routeros"), leaf, "block_bgp_transport"),
         RouterOsFaultOps,
     )
     # FRR routers keep the default path; native routers never fall back to it.
-    assert router_fault_ops(problem("frr"), leaf) is None
-    assert native_fault_ops(problem("frr"), leaf, "block_bgp_transport") is None
+    assert router_fault_ops(failure("frr"), leaf) is None
+    assert native_fault_ops(failure("frr"), leaf, "block_bgp_transport") is None
     with pytest.raises(RuntimeCapabilityError, match="not supported on iosxr"):
-        native_fault_ops(problem("iosxr"), "spine_1", "set_tunnel_peer_public_key")
+        native_fault_ops(failure("iosxr"), "spine_1", "set_tunnel_peer_public_key")
     # RouterOS runs no separate routing daemon to stop.
     with pytest.raises(RuntimeCapabilityError, match="not supported on routeros"):
-        native_fault_ops(problem("routeros"), leaf, "stop_routing_process")
-    ops = router_fault_ops(problem("routeros"), leaf)
+        native_fault_ops(failure("routeros"), leaf, "stop_routing_process")
+    ops = router_fault_ops(failure("routeros"), leaf)
     assert not ops.supports("stop_routing_process")

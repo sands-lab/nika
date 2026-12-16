@@ -2,23 +2,23 @@
 
 from __future__ import annotations
 
-import pytest
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from nika.failures.forwarding_encapsulation_policy.wireguard import (
+    WRONG_HUB_PEER_PUBLIC_KEY,
+    allowed_ips_for_spoke_hub_peer,
+)
 from nika.net_env.enterprise_branch.addressing import edge_name_for
 from nika.net_env.enterprise_branch.topology import (
     SCALE,
     build_topo_spec,
     primary_hq_peer_targets,
     remote_advertised_prefixes_for_spoke,
-    single_path_hq_peer_targets,
 )
 from nika.net_env.enterprise_branch.wireguard import (
     load_key_pairs,
-)
-from nika.problems.forwarding_encapsulation_policy.wireguard import (
-    WRONG_HUB_PEER_PUBLIC_KEY,
-    allowed_ips_for_spoke_hub_peer,
 )
 
 pytestmark = pytest.mark.unit
@@ -32,8 +32,7 @@ pytestmark = pytest.mark.unit
 def test_restore_selects_linux_tunnels_and_peer_probes(size, profile):
     from nika.net_env.enterprise_branch.lab import EnterpriseBranch
 
-    with patch("nika.net_env.enterprise_branch.lab.Kathara.get_instance"):
-        env = EnterpriseBranch(topo_size=size, device_profile=profile)
+    env = EnterpriseBranch(topo_size=size, device_profile=profile)
     runtime = MagicMock()
     env.runtime = runtime
     with (
@@ -145,8 +144,6 @@ def test_primary_hq_peer_targets_by_size() -> None:
         ("br4_edge", "wg_hq"),
     ]
     assert len(primary_hq_peer_targets("l")) == 8
-    # Alias: no single-path spokes under full redundancy.
-    assert single_path_hq_peer_targets("s") == primary_hq_peer_targets("s")
 
 
 def test_allowed_ips_omits_one_remote_prefix() -> None:

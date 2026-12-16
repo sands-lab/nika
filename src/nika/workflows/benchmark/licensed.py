@@ -27,8 +27,8 @@ def row_device_profile(row: dict[str, Any]) -> str:
     from nika.net_env.native_routers import native_profiles
     from nika.net_env.net_env_pool import (
         scenario_containerlab_device_profiles,
-        scenario_tags,
         scenario_supported_backends,
+        scenario_tags,
     )
 
     if row.get("device_profile"):

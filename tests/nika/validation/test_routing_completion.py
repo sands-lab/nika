@@ -3,14 +3,13 @@
 from pathlib import Path
 
 import pytest
-
-from tests.support.scenario_validation import assert_scenario_acceptance
 from pydantic import ValidationError
 
 from nika.net_env.net_env_pool import get_net_env_instance
 from nika.net_env.synthesis.parameters import RoutingParameters
 from nika.workflows.validation.scenario import validate_scenario_design
 from nika.workflows.validation.scenario_spec import ScenarioExperiment
+from tests.support.scenario_validation import assert_scenario_acceptance
 
 SPECIMENS = Path(__file__).resolve().parents[3] / "tests/fixtures/scenario_validation"
 

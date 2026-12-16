@@ -33,7 +33,7 @@ def run_netcomplete(payload, directory: Path, *, image: str, timeout: float = 30
             upload_paths(
                 container,
                 {
-                    "/adapter.py": Path(__file__).with_name("netcomplete_adapter.py"),
+                    "/adapter.py": Path(__file__).with_name("netcomplete_adapter.py2"),
                     "/experiment": directory,
                 },
             )

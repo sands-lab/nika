@@ -3,27 +3,12 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
 from ipaddress import IPv4Interface, IPv4Network
+from typing import ClassVar, cast
 
-from Kathara.manager.Kathara import Kathara, Machine
 from Kathara.model.Lab import Lab
 
-from nika.net_env.utils.download_object import download_object_commands
-from nika.config import pkg_path
-from nika.net_env.utils.static_http import static_http_commands
-from nika.net_env.base import NetworkEnvBase, ProbePath
-from nika.net_env.native_routers import NativeRouterEnv
-from nika.net_env.probe_intent import ProbeIntent
-from nika.net_env.synthesis.design import (
-    DesignRouter,
-    PolicyEntry,
-    PrefixEntry,
-    RetainedStatements,
-    RoutingDesign,
-    WireGuardTunnel,
-)
-from nika.net_env.synthesis.configuration import netlab_script_command
+from nika.net_env.base import LinkTargets, ProbePath
 from nika.net_env.enterprise_branch.addressing import (
     VRF_TABLE,
     edge_name_for,
@@ -31,13 +16,20 @@ from nika.net_env.enterprise_branch.addressing import (
     lan_edge_ip,
     lan_host_ip,
     nat_public_ip,
-    vrf_name,
 )
+from nika.net_env.enterprise_branch.frr_config import (
+    PROVIDER_DAEMONS,
+    EdgeRuntime,
+    HostRuntime,
+    IspRuntime,
+    _render_edge_frr,
+    write_edge_configs,
+    write_isp_configs,
+)
+from nika.net_env.enterprise_branch.scenario import UNDERLAY_ONE_WAY_DELAY_MS
 from nika.net_env.enterprise_branch.topology import (
     HTTP_LARGE_OBJECT_MB,
     HTTP_SMALL_OBJECT_KB,
-    SYNC_OBJECT,
-    SYNC_OBJECT_MB,
     LOCAL_ONLY_ROLES,
     MAX_OVERLAY_RTT_MS,
     OVERLAY_ROLES,
@@ -46,287 +38,60 @@ from nika.net_env.enterprise_branch.topology import (
     PUBLIC_SERVICE_IP,
     PUBLIC_SERVICE_PREFIXLEN,
     SCALE,
-    UNDERLAY_ONE_WAY_DELAY_MS,
+    SYNC_OBJECT,
+    SYNC_OBJECT_MB,
     BuiltTunnel,
     DscpRemarkTarget,
     HijackTarget,
-    TunnelSpec,
-    TopoSpec,
     TopoSize,
+    TopoSpec,
+    TunnelSpec,
     bgp_hijack_targets,
     build_topo_spec,
     dscp_remark_inject_targets,
     hub_iface_for,
     overlay_be_kbit,
     overlay_qos_for,
-    overlay_qos_startup_cmds,
     primary_hq_peer_targets,
     remote_advertised_prefixes_for_spoke,
 )
 from nika.net_env.enterprise_branch.wireguard import load_key_pairs
-from nika.runtime.spec import NodeRole
+from nika.net_env.native_env import NativeRouterEnv
+from nika.net_env.probe_intent import ProbeIntent
+from nika.net_env.synthesis.configuration import apply_routing_configs
+from nika.net_env.synthesis.design import RoutingDesign
+from nika.net_env.utils.download_object import download_object_commands
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
+from nika.net_env.utils.static_http import static_http_commands
+from nika.runtime.spec import NodeRole
+
+__all__ = [
+    "ARCHIVE_ITEMS",
+    "PROVIDER_DAEMONS",
+    "EdgeRuntime",
+    "EnterpriseBranch",
+    "HostRuntime",
+    "IspRuntime",
+    "_render_edge_frr",
+]
 
 # Item count for the baseline archive/ directory listing on server hosts.
 ARCHIVE_ITEMS = 2000
 
-PROVIDER_DAEMONS = """\
-zebra=yes
-bgpd=no
-ospfd=no
-ospf6d=no
-ripd=no
-ripngd=no
-isisd=no
-pimd=no
-ldpd=no
-nhrpd=no
-eigrpd=no
-babeld=no
-sharpd=no
-staticd=no
-pbrd=no
-bfdd=no
-fabricd=no
-vtysh_enable=yes
-zebra_options=" -s 90000000 --daemon -A 127.0.0.1"
-"""
 
-
-@dataclass
-class EdgeRuntime:
-    name: str
-    site: str
-    machine: Machine
-    eth_index: int = 0
-    cmd_list: list[str] = field(default_factory=list)
-    # provider -> (local_wan_cidr, isp_pe_ip, local_wan_ip, interface)
-    wan: dict[str, tuple[str, str, str, str]] = field(default_factory=dict)
-    # iface -> (local_tunnel_cidr, peer_tunnel_ip, listen_port, remote_site, primary, local_pref, remote_wan_ip)
-    tunnels: dict[str, tuple[str, str, int, str, bool, int, str]] = field(
-        default_factory=dict
-    )
-    key_idx: int = 0
-
-
-@dataclass
-class IspRuntime:
-    name: str
-    provider: str
-    machine: Machine
-    eth_index: int = 0
-    cmd_list: list[str] = field(default_factory=list)
-
-
-@dataclass
-class HostRuntime:
-    name: str
-    machine: Machine
-    cmd_list: list[str] = field(default_factory=list)
-    ip: str = ""
-    role: str = ""
-    site: str = ""
-
-
-def _edge_policies(
-    *, is_hub: bool, local_adv_prefixes: list[str], tunnels: dict
-) -> tuple[dict[str, list[PrefixEntry]], dict[str, list[PolicyEntry]], str]:
-    """Return the edge's prefix lists, route maps and overlay export map."""
-    prefix_lists = {
-        "ENTERPRISE": [PrefixEntry("10.0.0.0/8", le=24)],
-        "LOCAL-ADV": [PrefixEntry(prefix) for prefix in local_adv_prefixes]
-        or [PrefixEntry("0.0.0.0/0", permit=False, le=32)],
-    }
-    policies = {
-        "RM-OUT-LOCAL": [PolicyEntry(match_prefix_list="LOCAL-ADV")],
-        "RM-OUT-TRANSIT": [PolicyEntry(match_prefix_list="ENTERPRISE")],
-    }
-    for iface, tunnel in tunnels.items():
-        policies[f"RM-IN-{iface}"] = [
-            PolicyEntry(match_prefix_list="ENTERPRISE", local_preference=tunnel[5])
-        ]
-    return prefix_lists, policies, "RM-OUT-TRANSIT" if is_hub else "RM-OUT-LOCAL"
-
-
-def _vrf_bgp_instance(
-    asn: int, router_id: str, role: str, overlay_roles: tuple[str, ...]
-) -> list[str]:
-    return [
-        f"router bgp {asn} vrf {vrf_name(role)}",
-        f" bgp router-id {router_id}",
-        " no bgp ebgp-requires-policy",
-        " !",
-        " address-family ipv4 unicast",
-        "  redistribute connected",
-        # FRR 10.x accepts `import vrf default` only (no inline route-map).
-        # Guest/IOT have no BGP VRF instance, so they never import overlay.
-        "  import vrf default",
-        *(
-            f"  import vrf {vrf_name(other)}"
-            for other in overlay_roles
-            if other != role
-        ),
-        " exit-address-family",
-        "!",
-        "!",
-    ]
-
-
-def _vrf_leaking(asn: int, router_id: str, overlay_roles: tuple[str, ...]) -> str:
-    """Return the default-table/business-VRF imports for a generated config."""
-    return (
-        "\n".join(f"vrf {vrf_name(role)}\nexit-vrf\n" for role in overlay_roles)
-        + f"\nrouter bgp {asn}\n address-family ipv4 unicast\n"
-        + "".join(f"  import vrf {vrf_name(role)}\n" for role in overlay_roles)
-        + " exit-address-family\n!\n"
-        + "\n".join(
-            "\n".join(_vrf_bgp_instance(asn, router_id, role, overlay_roles)) + "\n"
-            for role in overlay_roles
-        )
-    )
-
-
-def _render_edge_frr(
-    *,
-    hostname: str,
-    asn: int,
-    router_id: str,
-    is_hub: bool,
-    overlay_roles: tuple[str, ...],
-    local_adv_prefixes: list[str],
-    tunnels: dict[str, tuple[str, str, int, str, bool, int, str]],
-    peer_asns: dict[str, int],
-) -> str:
-    """Build FRR conf: default-VRF eBGP overlay + per-business-VRF import/export."""
-    prefix_lists, policies, out_map = _edge_policies(
-        is_hub=is_hub, local_adv_prefixes=local_adv_prefixes, tunnels=tunnels
-    )
-    lines: list[str] = [
-        "!",
-        f"hostname {hostname}",
-        "!",
-        "log file /var/log/frr/frr.log",
-        "!",
-    ]
-    for name, entries in prefix_lists.items():
-        for seq, entry in enumerate(entries, 1):
-            action = "permit" if entry.permit else "deny"
-            le = f" le {entry.le}" if entry.le is not None else ""
-            lines.append(
-                f"ip prefix-list {name} seq {seq * 5} {action} {entry.prefix}{le}"
-            )
-        lines.append("!")
-    for name, entries in policies.items():
-        for seq, entry in enumerate(entries, 1):
-            lines.append(
-                f"route-map {name} {'permit' if entry.permit else 'deny'} {seq * 10}"
-            )
-            if entry.match_prefix_list:
-                lines.append(f" match ip address prefix-list {entry.match_prefix_list}")
-            if entry.local_preference is not None:
-                lines.append(f" set local-preference {entry.local_preference}")
-            lines.append("!")
-
-    for role in overlay_roles:
-        vname = vrf_name(role)
-        lines.extend([f"vrf {vname}", "exit-vrf", "!"])
-
-    lines.extend(
-        [
-            f"router bgp {asn}",
-            f" bgp router-id {router_id}",
-            " no bgp ebgp-requires-policy",
-        ]
-    )
-    for iface, (
-        local_cidr,
-        peer_tun_ip,
-        _port,
-        remote_site,
-        _primary,
-        _local_pref,
-        _rwan,
-    ) in tunnels.items():
-        remote_asn = peer_asns[remote_site]
-        local_ip = local_cidr.split("/")[0]
-        map_name = f"RM-IN-{iface}"
-        lines.append(f" neighbor {peer_tun_ip} remote-as {remote_asn}")
-        lines.append(f" neighbor {peer_tun_ip} update-source {local_ip}")
-        lines.append(f" neighbor {peer_tun_ip} route-map {out_map} out")
-        lines.append(f" neighbor {peer_tun_ip} route-map {map_name} in")
-        if is_hub:
-            lines.append(f" neighbor {peer_tun_ip} next-hop-self")
-    lines.extend([" !", " address-family ipv4 unicast"])
-    for role in overlay_roles:
-        lines.append(f"  import vrf {vrf_name(role)}")
-    for _iface, (
-        _local_cidr,
-        peer_tun_ip,
-        _port,
-        _remote_site,
-        _primary,
-        _local_pref,
-        _rwan,
-    ) in tunnels.items():
-        lines.append(f"  neighbor {peer_tun_ip} activate")
-    lines.extend([" exit-address-family", "!", "!"])
-
-    for role in overlay_roles:
-        lines.extend(_vrf_bgp_instance(asn, router_id, role, overlay_roles))
-
-    lines.extend(["line vty", "!", ""])
-    return "\n".join(lines)
-
-
-def _record_edge_design(
-    router: DesignRouter,
-    *,
-    asn: int,
-    router_id: str,
-    is_hub: bool,
-    overlay_roles: tuple[str, ...],
-    local_adv_prefixes: list[str],
-    tunnels: dict[str, tuple[str, str, int, str, bool, int, str]],
-    peer_asns: dict[str, int],
-    wireguard: dict[str, WireGuardTunnel],
-) -> None:
-    """Record the overlay routing that ``_render_edge_frr`` renders."""
-    prefix_lists, policies, out_map = _edge_policies(
-        is_hub=is_hub, local_adv_prefixes=local_adv_prefixes, tunnels=tunnels
-    )
-    router.asn = asn
-    router.router_id = router_id
-    router.ebgp_requires_policy = False
-    router.prefix_lists = prefix_lists
-    router.policies = policies
-    for iface, (local_cidr, peer_ip, _port, remote_site, *_rest) in tunnels.items():
-        local_ip = local_cidr.split("/")[0]
-        router.add_interface(
-            iface,
-            local_cidr,
-            "tunnel_" + "_".join(sorted((local_ip, peer_ip))),
-            wireguard=wireguard.get(iface),
-        )
-        router.add_neighbor(
-            peer_ip,
-            peer_asns[remote_site],
-            interface=iface,
-            import_policy=f"RM-IN-{iface}",
-            export_policy=out_map,
-        )
-    router.retained.append(
-        RetainedStatements(
-            capability="default-to-business VRF imports",
-            reason="netlab's vrf module leaks routes only between VRFs, not the global table",
-            text=_vrf_leaking(asn, router_id, overlay_roles),
-        )
-    )
-
-
-class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
-    ARCHIVE_JOBS = True
+class EnterpriseBranch(NativeRouterEnv):
     ROUTING_PARAMETER_KINDS = frozenset({"import_preferences"})
-    LAB_NAME = "enterprise_branch"
+    LAB_NAME: ClassVar[str] = "enterprise_branch"
+    LINK_TARGETS = LinkTargets(capacity_rate="10kbit", corruption_percentage="10")
+    PROBE_PEERS = {
+        "br1_corp_pc": "hq_corp_pc",
+        "br2_corp_pc": "hq_corp_pc",
+        "hq_corp_pc": "br1_corp_pc",
+        "br1_guest_pc": "br1_edge",
+        "br2_guest_pc": "br2_edge",
+        "br1_iot_pc": "br1_edge",
+        "br2_iot_pc": "br2_edge",
+    }
     # Deploys the netlab configurations stored under rendered/.
     STORES_RENDERED_CONFIGS = True
     TOPO_LEVEL = "medium"
@@ -339,12 +104,26 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
     }
     NATIVE_PROFILE_SIZES = {"routeros": ("s",)}
 
+    @classmethod
+    def required_routing_scripts(
+        cls, topo_size: str | None, device_profile: str | None
+    ) -> dict[str, tuple[str, ...]]:
+        if device_profile and "edge" in cls.NATIVE_PROFILE_ROLES.get(
+            device_profile, ()
+        ):
+            return {}
+        return {
+            edge: ("tunnel.wireguard",)
+            for edge in build_topo_spec(cast(TopoSize, topo_size or "s")).edge_names()
+        }
+
     def __init__(
         self,
         topo_size: TopoSize = "s",
         routing_parameters: dict | None = None,
         device_profile: str | None = None,
         rendered: bool = True,
+        routing_configs: dict[str, str] | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -352,7 +131,6 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
         self.spec: TopoSpec = build_topo_spec(topo_size)
         self.lab = Lab(self.LAB_NAME)
         self.name = self.LAB_NAME
-        self.instance = Kathara.get_instance()
         self.built_tunnels: list[BuiltTunnel] = []
         self._edges: dict[str, EdgeRuntime] = {}
         self._isps: dict[str, IspRuntime] = {}
@@ -379,13 +157,13 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
             apply_routing_parameters,
         )
 
-        apply_routing_parameters(self, routing_parameters)
-        # Readiness expects the forwarding paths these preferences select.
-        self._import_preferences = (
-            RoutingParameters.model_validate(routing_parameters).import_preferences
+        solved = (
+            RoutingParameters.model_validate(routing_parameters)
             if routing_parameters is not None
-            else ()
+            else None
         )
+        apply_routing_parameters(self, solved)
+        self._import_preferences = solved.import_preferences if solved else ()
 
         self.load_machines()
         self.desc = (
@@ -418,11 +196,14 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
             use_rendered_configs,
         )
 
-        if routing_parameters is not None:
-            # NIKA renders the solved routing; netlab still configures the tunnels.
-            deploy_netlab_scripts(self, routing_parameters)
-        elif rendered:
-            use_rendered_configs(self)
+        if not getattr(routing_configs, "scripts", None):
+            if routing_parameters is not None:
+                # NIKA renders the solved routing; netlab configures the tunnels.
+                deploy_netlab_scripts(self, routing_parameters)
+            elif rendered:
+                use_rendered_configs(self)
+        if routing_configs is not None:
+            apply_routing_configs(self, routing_configs)
 
     def probe_intent(self) -> ProbeIntent | None:
         """Overlay roles form one reachability domain; each local-only LAN its own."""
@@ -485,8 +266,8 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
 
     def post_restore(self) -> bool:
         from nika.net_env.enterprise_branch.wireguard import resume_peer_handshakes
-        from nika.utils.parallel import bounded_parallel_map
         from nika.utils.logger import log_event
+        from nika.utils.parallel import bounded_parallel_map
 
         nodes = []
         for node, identity in self.machine_identities.items():
@@ -503,7 +284,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
             nodes.append(node)
         if not nodes:
             return False
-        runtime = self._build_runtime()
+        runtime = self.get_runtime()
         bounded_parallel_map(
             lambda edge: resume_peer_handshakes(
                 runtime,
@@ -530,7 +311,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
         key_i = 0
         for site_name in self.spec.sites:
             ename = edge_name_for(site_name)
-            machine = self.lab.new_machine(
+            machine = self.require_lab().new_machine(
                 ename, **{"image": nika_image("frr"), "cpus": 0.5, "mem": "256m"}
             )
             self.declare_machine(
@@ -546,7 +327,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
 
         for provider in self.spec.providers:
             iname = isp_name_for(provider)
-            machine = self.lab.new_machine(
+            machine = self.require_lab().new_machine(
                 iname, **{"image": nika_image("frr"), "cpus": 0.5, "mem": "256m"}
             )
             self.declare_machine(
@@ -562,7 +343,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
         for site in self.spec.sites.values():
             for lan in site.lans:
                 for host_name in lan.host_names:
-                    machine = self.lab.new_machine(
+                    machine = self.require_lab().new_machine(
                         host_name,
                         **{
                             "image": nika_image("base"),
@@ -588,8 +369,9 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
                     )
 
     def _connect(self, a: str, b: str, link: str) -> None:
-        self.lab.connect_machine_to_link(a, link)
-        self.lab.connect_machine_to_link(b, link)
+        lab = self.require_lab()
+        lab.connect_machine_to_link(a, link)
+        lab.connect_machine_to_link(b, link)
 
     def _wire_lans(self) -> None:
         for site in self.spec.sites.values():
@@ -608,7 +390,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
                 )
             for lan in site.lans:
                 link = f"{edge.name}_{site.name}_{lan.role}"
-                self.lab.connect_machine_to_link(edge.name, link)
+                self.require_lab().connect_machine_to_link(edge.name, link)
                 eth = f"eth{edge.eth_index}"
                 e_ip = lan_edge_ip(site.site_id, lan.role)
                 edge.cmd_list.append(f"ip link set dev {eth} master {lan.vrf}")
@@ -621,7 +403,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
                 edge.eth_index += 1
                 for host_index, host_name in enumerate(lan.host_names):
                     host = self._hosts[host_name]
-                    self.lab.connect_machine_to_link(host_name, link)
+                    self.require_lab().connect_machine_to_link(host_name, link)
                     h_ip = lan_host_ip(site.site_id, lan.role, host_index)
                     host.cmd_list.append(f"ip addr add {h_ip} dev eth0")
                     host.cmd_list.append(f"ip route add default via {e_ip.ip} dev eth0")
@@ -711,7 +493,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
     def _add_public_service(self) -> None:
         """The public web server on a LAN of the primary provider."""
         isp = self._isps[self.spec.providers[0]]
-        machine = self.lab.new_machine(
+        machine = self.require_lab().new_machine(
             PUBLIC_SERVICE_HOST,
             **{"image": nika_image("base"), "cpus": 0.5, "mem": "256m"},
         )
@@ -731,7 +513,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
             )
         )
         isp.eth_index += 1
-        self.lab.create_file_from_list(
+        self.require_lab().create_file_from_list(
             [
                 f"ip addr add {PUBLIC_SERVICE_IP}/{PUBLIC_SERVICE_PREFIXLEN} dev eth0",
                 f"ip route add default via {PUBLIC_SERVICE_GATEWAY}",
@@ -818,126 +600,63 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
         )
 
     def _write_edge_configs(self) -> None:
-        for site_name, edge in self._edges.items():
-            site = self.spec.sites[site_name]
-            edge.cmd_list.insert(0, "sysctl -w net.ipv4.ip_forward=1")
-            edge.cmd_list.insert(1, "sysctl -w net.ipv4.conf.all.rp_filter=0")
-            edge.cmd_list.insert(2, "sysctl -w net.ipv4.conf.default.rp_filter=0")
-            priv, pub = self._key_pairs[edge.key_idx]
-
-            # WireGuard tunnels: netlab generates the interfaces and peers from
-            # these endpoints; the edge startup runs netlab's script.
-            wireguard = {}
-            for bt in self.built_tunnels:
-                if site_name == bt.spoke:
-                    iface, listen_port = bt.spoke_iface, bt.listen_port_spoke
-                elif site_name == bt.hub:
-                    iface, listen_port = bt.hub_iface, bt.listen_port_hub
-                else:
-                    continue
-                wireguard[iface] = WireGuardTunnel(
-                    source=edge.wan[bt.provider][3],
-                    private_key=priv,
-                    public_key=pub,
-                    listen_port=listen_port,
-                )
-            if wireguard:
-                edge.cmd_list.append(netlab_script_command("tunnel.wireguard"))
-                # netlab's WireGuard script sets per-interface sysctls, which
-                # an unprivileged container cannot write.
-                edge.machine.add_meta("privileged", True)
-            for iface in wireguard:
-                # The startup addresses each tunnel, as it does every Linux
-                # interface; netlab's script creates the interface and peer.
-                edge.cmd_list.append(
-                    f"ip addr replace {edge.tunnels[iface][0]} dev {iface}"
-                )
-                # Healthy overlay egress QoS: EF vs BE classes; no DSCP rewrite.
-                qos = overlay_qos_for(self.spec.size)
-                edge.cmd_list.extend(overlay_qos_startup_cmds(iface, qos))
-
-            # Local-only VRFs: default via primary ISP PE in default VRF + NAT.
-            local_only = [lan for lan in site.lans if lan.role in LOCAL_ONLY_ROLES]
-            if local_only:
-                primary_wan = edge.wan[site.wan_providers[0]]
-                primary_pe = primary_wan[1]
-                primary_wan_dev = primary_wan[3]
-                edge.cmd_list.extend(
-                    [
-                        "nft add table ip nat || true",
-                        "nft 'add chain ip nat POSTROUTING { type nat hook postrouting priority 100 ; }' || true",
-                        "nft add table ip filter || true",
-                        "nft 'add chain ip filter FORWARD { type filter hook forward priority 0 ; policy accept; }' || true",
-                    ]
-                )
-                for lan in local_only:
-                    edge.cmd_list.extend(
-                        (
-                            f"ip route add vrf {lan.vrf} default via {primary_pe} "
-                            f"dev {primary_wan_dev} || true",
-                            # Conntrack applies reverse NAT before the main-table
-                            # route lookup.  Point that lookup back into the
-                            # local VRF so replies reach the guest interface.
-                            f"ip route add {lan.prefix} dev {lan.vrf} || true",
-                        )
-                    )
-                    edge.cmd_list.append(
-                        f"nft add rule ip nat POSTROUTING ip saddr {lan.prefix} "
-                        f"snat to {nat_public_ip(site.site_id)} || true"
-                    )
-                    edge.cmd_list.append(
-                        f"nft add rule ip filter FORWARD ip saddr {lan.prefix} "
-                        "ip daddr 10.0.0.0/8 drop || true"
-                    )
-
-            overlay_roles = tuple(
-                lan.role for lan in site.lans if lan.role in OVERLAY_ROLES
-            )
-            local_adv = [lan.prefix for lan in site.lans if lan.advertise]
-            peer_asns = {name: s.asn for name, s in self.spec.sites.items()}
-            rid = next(iter(edge.wan.values()))[2]
-            design = dict(
-                asn=site.asn,
-                router_id=rid,
-                is_hub=site.is_hub,
-                overlay_roles=overlay_roles,
-                local_adv_prefixes=local_adv,
-                tunnels=edge.tunnels,
-                peer_asns=peer_asns,
-            )
-            frr = _render_edge_frr(hostname=edge.name, **design)
-            _record_edge_design(
-                self.routing_design.router(edge.name), wireguard=wireguard, **design
-            )
-            edge.machine.create_file_from_path(
-                str(pkg_path("net_env/utils/kathara/bgp/daemons")), "/etc/frr/daemons"
-            )
-            edge.machine.create_file_from_path(
-                str(pkg_path("net_env/utils/kathara/bgp/vtysh.conf")),
-                "/etc/frr/vtysh.conf",
-            )
-            edge.machine.create_file_from_string(frr, "/etc/frr/frr.conf")
-            edge.cmd_list.append("service frr start")
-            self.lab.create_file_from_list(edge.cmd_list, f"{edge.name}.startup")
+        write_edge_configs(
+            lab=self.require_lab(),
+            spec=self.spec,
+            edges=self._edges,
+            built_tunnels=self.built_tunnels,
+            key_pairs=self._key_pairs,
+            routing_design=self.routing_design,
+        )
 
     def _write_isp_configs(self) -> None:
-        for isp in self._isps.values():
-            isp.cmd_list.insert(0, "sysctl -w net.ipv4.ip_forward=1")
-            isp.machine.create_file_from_string(PROVIDER_DAEMONS, "/etc/frr/daemons")
-            isp.machine.create_file_from_path(
-                str(pkg_path("net_env/utils/kathara/bgp/vtysh.conf")),
-                "/etc/frr/vtysh.conf",
-            )
-            isp.machine.create_file_from_string(
-                f"!\nhostname {isp.name}\n!\nlog file /var/log/frr/frr.log\n!\nline vty\n!\n",
-                "/etc/frr/frr.conf",
-            )
-            isp.cmd_list.append("service frr start")
-            self.lab.create_file_from_list(isp.cmd_list, f"{isp.name}.startup")
+        write_isp_configs(lab=self.require_lab(), isps=self._isps)
 
     def _write_host_configs(self) -> None:
         for host in self._hosts.values():
-            self.lab.create_file_from_list(host.cmd_list, f"{host.name}.startup")
+            self.require_lab().create_file_from_list(
+                host.cmd_list, f"{host.name}.startup"
+            )
+
+    def link_probe_target(self, ctx):
+        branches = [
+            h for h in ctx.host_pool if "_corp_pc" in h and not h.startswith("hq_")
+        ]
+        source = ctx.rng.choice(branches) if branches else ctx.host0
+        return {
+            "host_name": source,
+            "intf_name": "eth0",
+            "probe_dst_ip": "10.0.20.2",
+            "observer_device": source,
+        }
+
+    def forwarding_probe_target(self, ctx, destination):
+        # File downloads cross the corporate LAN port on their destination edge.
+        sites = [site for site in self.spec.sites.values() if not site.is_hub]
+        if not sites:
+            return None
+        site = ctx.rng.choice(sites)
+        for port, lan in enumerate(site.lans):
+            if lan.role == "corp":
+                if not lan.host_names:
+                    return None
+                return {
+                    "forwarding_device": f"{site.name}_edge",
+                    "intf_name": f"eth{port}",
+                    "observer_device": ctx.rng.choice(lan.host_names),
+                }
+        return None
+
+    def path_mtu_egress(self, rng, routers, interfaces):
+        # Each site's primary WAN peer has an address for the DF probe.
+        site = rng.choice(
+            [
+                site
+                for site in self.spec.sites.values()
+                if f"{site.name}_edge" in routers
+            ]
+        )
+        return f"{site.name}_edge", f"eth{len(site.lans)}"
 
     def target_roles(self) -> dict[str, list[str]]:
         """CORP/SERVER hosts on the overlay business path; edges as routers."""
@@ -978,7 +697,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
 
     def link_symptom_targets(self, node: str, intf: str) -> dict[str, str] | None:
         """A guest host reaches the public web server through its Site Edge NAT."""
-        machine = self.lab.machines.get(node)
+        machine = self.require_lab().machines.get(node)
         match = re.fullmatch(r"eth(\d+)", intf)
         link = (
             machine.interfaces.get(int(match.group(1))) if machine and match else None
@@ -1021,7 +740,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
 
     def wireguard_failover_targets(self) -> list[tuple[str, str, str, str]]:
         """Standby peers on an independent provider, paired with the primary WAN."""
-        from nika.problems.rca.inventory import (
+        from nika.failures.rca.inventory import (
             iter_link_termination_points,
             parse_endpoint,
         )
@@ -1071,6 +790,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
         return ProbePath(
             src_host="br1_corp_pc",
             dst_ip="10.0.20.2",
+            dst_host="hq_srv",
             http_url="http://10.0.20.2/small.bin",
             control_plane_host="br1_edge",
             peer_host="hq_corp_pc",
@@ -1096,7 +816,7 @@ class EnterpriseBranch(NativeRouterEnv, NetworkEnvBase):
         )
 
     def _verify(self, verify, **extra) -> dict:
-        runtime = self._build_runtime()
+        runtime = self.get_runtime()
         kwargs = dict(
             scenario_name=self.LAB_NAME,
             topo_size=self.topo_size,

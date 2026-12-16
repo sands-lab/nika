@@ -7,7 +7,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from nika.config import CACHE_DIR
+from nika.config import cache_dir
 from nika.net_env.isp.traffic.models import (
     DEFAULT_DEMAND_INTERVAL_SEC,
     TrafficFlow,
@@ -33,7 +33,7 @@ DYNAMIC_TRAFFIC_CATALOG: dict[str, dict[str, Any]] = {
 
 
 def default_cache_root() -> Path:
-    return CACHE_DIR
+    return cache_dir()
 
 
 def dynamic_cache_dir(topology: str, *, cache_root: Path | None = None) -> Path:
@@ -169,7 +169,7 @@ def fetch_dynamic_traffic(
 
     cache_dir.mkdir(parents=True, exist_ok=True)
     raw_path = cache_dir / "raw_download.bin"
-    urllib.request.urlretrieve(str(source_url), raw_path)  # noqa: S310
+    urllib.request.urlretrieve(str(source_url), raw_path)
     series = _convert_raw_download(
         topo, raw_path, duration_sec=int(entry["duration_sec"])
     )

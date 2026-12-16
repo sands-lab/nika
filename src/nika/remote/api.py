@@ -7,14 +7,18 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
-from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from nika.engine_protocol import ATTEMPT_FENCED_HEADER, ENGINE_TOKEN_HEADER
+from nika.remote.artifacts import pack_session_dir
+from nika.remote.config import REMOTE_TOKEN_HEADER, daemon_token
+from nika.remote.engines import EngineHost, EngineNotFound
 from nika.remote.handlers import (
     handle_artifacts,
     handle_close_session,
@@ -25,30 +29,26 @@ from nika.remote.handlers import (
     handle_list_sessions,
     handle_mcp_attach,
     handle_mcp_detach,
+    handle_schedule,
     handle_session_containers,
     handle_session_log,
     handle_session_rebind,
     handle_session_verify,
-    handle_schedule,
     handle_symptom,
     handle_symptom_baseline,
 )
-from nika.benchmark_engine.protocol import ENGINE_TOKEN_HEADER
-from nika.remote.artifacts import pack_session_dir
-from nika.remote.config import REMOTE_TOKEN_HEADER, daemon_token
-from nika.remote.engines import EngineHost, EngineNotFound
 from nika.remote.protocol import (
+    FOLLOWED_LOGS,
     EngineStartRequest,
     EnvStartRequest,
-    FOLLOWED_LOGS,
     ErrorBody,
     FailureInjectRequest,
     HealthResponse,
     McpAttachRequest,
+    SchedulePrepareRequest,
     SessionCloseRequest,
     SessionRebindRequest,
     SessionVerifyRequest,
-    SchedulePrepareRequest,
 )
 
 
@@ -60,7 +60,7 @@ def _error_response(exc: BaseException, *, status: int = 400) -> JSONResponse:
 
 
 async def health(_request: Request) -> JSONResponse:
-    from nika.benchmark_engine.host import local_host_info
+    from nika.runtime.shared.host_info import local_host_info
 
     host = await run_in_threadpool(local_host_info)
     return JSONResponse(
@@ -168,7 +168,11 @@ async def session_close(request: Request) -> JSONResponse:
         raw = await request.json()
         body = SessionCloseRequest.model_validate(raw or {})
         await run_in_threadpool(
-            handle_close_session, session_id, undeploy=body.undeploy, stop_all=False
+            handle_close_session,
+            session_id,
+            undeploy=body.undeploy,
+            stop_all=False,
+            expected_agent_session_id=body.agent_session_id,
         )
         return JSONResponse({"ok": True, "session_id": session_id})
     except Exception as exc:  # noqa: BLE001
@@ -226,7 +230,9 @@ async def session_containers(request: Request) -> JSONResponse:
 async def session_artifacts(request: Request) -> Response:
     session_id = request.path_params["session_id"]
     try:
-        payload = await run_in_threadpool(handle_artifacts, session_id)
+        payload = await run_in_threadpool(
+            handle_artifacts, session_id, request.query_params.get("agent_session_id")
+        )
         return Response(
             payload,
             media_type="application/gzip",
@@ -358,28 +364,36 @@ def _engine_routes(engines: EngineHost) -> list[Route]:
             await request.body(),
             request.headers.get(ENGINE_TOKEN_HEADER, ""),
         )
-        return Response(raw, status_code=status, media_type="application/json")
+        return Response(
+            raw,
+            status_code=status,
+            media_type="application/json",
+            headers={ATTEMPT_FENCED_HEADER: "1"},
+        )
 
-    def trial_path(request: Request) -> object:
-        hosted = engines.get(request.path_params["engine_id"])
-        return hosted.local_path(request.query_params["trial_dir"])
+    def read_trial(request: Request, reader):
+        return engines.read_trial(
+            request.path_params["engine_id"],
+            request.query_params["trial_dir"],
+            request.query_params.get("agent_session_id"),
+            reader,
+        )
 
     async def files(request: Request) -> Response:
-        path = await run_in_threadpool(trial_path, request)
-        payload = await run_in_threadpool(pack_session_dir, path)
+        payload = await run_in_threadpool(read_trial, request, pack_session_dir)
         return Response(payload, media_type="application/gzip")
 
     async def log(request: Request) -> Response:
-        from pathlib import Path
 
         from nika.remote.handlers import read_log_chunk
 
         name = request.path_params["name"]
         if name not in FOLLOWED_LOGS:
             raise ValueError(f"Log {name!r} cannot be followed")
-        path = Path(str(await run_in_threadpool(trial_path, request)))
         offset = int(request.query_params.get("offset", "0"))
-        chunk = await run_in_threadpool(read_log_chunk, path / name, offset)
+        chunk = await run_in_threadpool(
+            read_trial, request, lambda path: read_log_chunk(path / name, offset)
+        )
         return JSONResponse(chunk.model_dump())
 
     prefix = "/v1/engines"

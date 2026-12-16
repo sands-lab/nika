@@ -2,7 +2,22 @@
 
 import pytest
 
-from nika.problems.rca.inventory import load_offline_net_env
+from nika.failures.rca.inventory import load_offline_net_env
+
+
+@pytest.mark.unit
+def test_clos_size_table_and_model_scaling() -> None:
+    from nika.net_env.clos.design import SIZE_TABLE, build_clos_fabric_model
+
+    assert SIZE_TABLE == {"s": (2, 4, 3), "m": (4, 8, 4), "l": (8, 16, 4)}
+    for size, (spines, leaves, ep) in SIZE_TABLE.items():
+        model = build_clos_fabric_model(size)
+        assert model.spine_count == spines
+        assert model.leaf_count == leaves
+        assert len(model.endpoints) == leaves * ep
+        assert len(model.web_endpoints()) == leaves
+        assert model.ecmp_fanout == spines
+        assert model.expected_leaf_spine_link_count() == spines * leaves
 
 
 @pytest.mark.unit
@@ -86,11 +101,11 @@ def test_uplink_outage_changes_paths_at_both_ends_of_a_rack_pair():
 @pytest.mark.unit
 @pytest.mark.parametrize("scenario", ["dc_clos", "sdn_l3_clos", "p4_dc_fabric"])
 def test_endpoint_faults_probe_a_remote_rack(scenario):
-    from nika.validation.symptom.probe import _resolve_path
+    from nika.validation.symptom.probe import resolve_probe_path
 
     env = load_offline_net_env(scenario, topo_size="s")
     for endpoint in env.model.client_endpoints():
-        path = _resolve_path(scenario, {"host_name": endpoint.name})
+        path = resolve_probe_path(scenario, {"host_name": endpoint.name})
         destination = next(e for e in env.model.endpoints if e.ip == path.dst_ip)
         control = next(e for e in env.model.endpoints if e.name == path.peer_host)
         assert path.src_host == endpoint.name
@@ -99,22 +114,18 @@ def test_endpoint_faults_probe_a_remote_rack(scenario):
 
 
 @pytest.mark.contract
-@pytest.mark.parametrize("release", ["0.2.0"])
-def test_published_clos_keeps_original_resource_names(release):
-    from nika.net_env.net_env_pool import get_net_env_instance
+def test_clos_resource_names_match_the_failure_inventory():
+    from nika.failures.registry import create_failure
+    from nika.net_env.net_env_pool import get_net_env_instance, get_probe_path
 
-    env = get_net_env_instance("dc_clos", topo_size="s", environment_release=release)
-    env.load_machines()
-    assert "client_0" in env.hosts
-    assert "dns_pod0" in env.lab.machines
-    assert "leaf_router_0_0" in env.routers
-    from nika.problems.registry import get_problem_instance
-
-    problem = get_problem_instance(["host_missing_ip"], "dc_clos", release=release)
-    assert "client_0" in problem.net_env.hosts
-    from nika.net_env.net_env_pool import get_probe_path
-
-    assert get_probe_path("dc_clos", net_env=problem.net_env).src_host == "client_0"
+    failure = create_failure(
+        ["host_missing_ip"], "dc_clos", topo_size="s", offline=True
+    )
+    assert "client_1_1" in failure.net_env.hosts
+    assert (
+        get_probe_path("dc_clos", net_env=failure.net_env).src_host
+        in failure.net_env.hosts
+    )
     current = get_net_env_instance("dc_clos", topo_size="s")
     assert "client_1_1" in current.hosts
     assert "client_0" not in current.lab.machines
@@ -122,10 +133,7 @@ def test_published_clos_keeps_original_resource_names(release):
 
 @pytest.mark.contract
 @pytest.mark.parametrize("scenario", ["sdn_l3_clos", "p4_dc_fabric"])
-def test_published_packet_fabric_keeps_original_port_order(scenario):
-    env = load_offline_net_env(scenario, "s", release="0.2.0")
-    assert env.model.endpoints_per_leaf == 2
-    assert env.model.port_to_peer("leaf_1", "spine_1").name == "eth2"
+def test_packet_fabric_uplinks_follow_endpoint_ports(scenario):
     current = load_offline_net_env(scenario, "s")
     assert current.model.endpoints_per_leaf == 3
     assert current.model.port_to_peer("leaf_1", "spine_1").name == "eth3"

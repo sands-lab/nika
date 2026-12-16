@@ -1,18 +1,23 @@
 """Task layout, relative references, and portable benchmark materialization."""
 
+import hashlib
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 import yaml
 
-from nika.workflows.benchmark.load_config import (
+from nika.release.load_config import (
+    frozen_catalog_row,
     load_benchmark_input,
     normalize_benchmark_row,
+    snapshot_benchmark_document,
+)
+from nika.task_identity import (
+    benchmark_row_fingerprint,
+    task_id_for_row,
 )
 from nika.workflows.benchmark.migrate import migrate_benchmark_yaml
-from nika.workflows.benchmark.resume import benchmark_row_fingerprint
-from nika.workflows.benchmark.trials import case_key_for_row
 
 pytestmark = pytest.mark.contract
 
@@ -27,7 +32,7 @@ def _task():
             "events": [
                 {"traffic": "background", "at": 1},
                 {
-                    "problem": "link_down",
+                    "failure": "link_down",
                     "inject": {"host_name": "client_1_1", "intf_name": "eth0"},
                     "at": 5,
                     "duration": 5,
@@ -58,12 +63,12 @@ def test_task_layout_preserves_traffic_schedule_and_identity(tmp_path, layout):
     expected = normalize_benchmark_row(raw)
     assert loaded == [expected]
     assert benchmark_row_fingerprint(loaded[0]) == benchmark_row_fingerprint(expected)
-    assert case_key_for_row(loaded[0]) == case_key_for_row(expected)
+    assert task_id_for_row(loaded[0]) == task_id_for_row(expected)
 
 
 def test_references_resolve_from_the_benchmark_and_keep_order(tmp_path, monkeypatch):
     first = _task()
-    second = {"scenario": "dc_clos", "topo_size": "s", "problem": "healthy"}
+    second = {"scenario": "dc_clos", "topo_size": "s", "failure": "healthy"}
     third = deepcopy(first)
     third["schedule"]["agent_start"] = 6
     _write(tmp_path / "tasks" / "one.yaml", first)
@@ -126,12 +131,13 @@ def test_mixed_inline_tasks_and_references_are_rejected(tmp_path, references_fir
 
 
 @pytest.mark.parametrize("field", ["scenario", "traffic", "schedule", "topo_size"])
-def test_benchmark_cannot_supply_fields_to_referenced_tasks(tmp_path, field):
-    path = _write(
-        tmp_path / "benchmark.yaml", {field: _task()[field], "cases": ["task.yaml"]}
-    )
-    with pytest.raises(ValueError, match="Define task fields in each referenced task"):
-        load_benchmark_input(path)
+def test_benchmark_cannot_override_individual_tasks(tmp_path, field):
+    for entry in ("task.yaml", _task()):
+        path = _write(
+            tmp_path / "benchmark.yaml", {field: _task()[field], "cases": [entry]}
+        )
+        with pytest.raises(ValueError, match=rf"Define task fields.*{field}"):
+            load_benchmark_input(path)
 
 
 def test_missing_referenced_file_reports_its_path(tmp_path):
@@ -145,3 +151,240 @@ def test_invalid_case_entries_fail_before_execution(tmp_path, entry):
     path = _write(tmp_path / "benchmark.yaml", {"cases": [entry]})
     with pytest.raises(ValueError):
         load_benchmark_input(path)
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        _task(),
+        {"scenario": "min3clos", "failure": "healthy"},
+        {"scenario": "k8s_lab", "failure": "healthy"},
+        {"scenario": "isp_abilene_ebgp_rpki", "topo_size": "s", "failure": "healthy"},
+        {
+            "scenario": "campus_lan",
+            "topo_size": "s",
+            "failure": "healthy",
+            "inject": {},
+        },
+        {
+            "scenario": "dc_clos",
+            "topo_size": "s",
+            "failure": "link_down",
+            "inject": {"host_name": "client_1_1", "intf_name": "eth0"},
+        },
+    ],
+)
+def test_python_yaml_and_rollout_share_task_identity(tmp_path, definition):
+    from nika.benchmark import Task
+    from nika.rollout import RolloutRequest
+
+    task = Task(**definition)
+    payload = task.model_dump(mode="json")
+    assert Task.model_validate_json(task.model_dump_json()) == task
+    request = RolloutRequest(request_id="test", task=task, run_config={})
+    assert request.model_dump(mode="json")["task"] == payload
+    (row,) = load_benchmark_input(_write(tmp_path / "task.yaml", payload))
+    assert row == task.to_row() == normalize_benchmark_row(definition)
+    if task.failure == "healthy":
+        assert row["failure"] == "healthy"
+        assert row["inject"] == {} and row["root_causes"] == []
+    assert row["topo_size"] == definition.get("topo_size", "")
+    assert task.task_id == task_id_for_row(row)
+    from nika.release.candidate_context import row_to_case
+
+    assert normalize_benchmark_row(row_to_case(row)) == row
+
+
+def test_distinct_task_and_agent_inputs():
+    from nika.benchmark import Task
+
+    with pytest.raises(ValueError, match="Unknown task fields"):
+        Task(**_task(), agent="oracle")
+    with pytest.raises(ValueError, match="schedule.events"):
+        Task(**_task(), failure="healthy")
+
+
+@pytest.mark.parametrize(
+    "fields, message",
+    [
+        ({"scenario": "dc_clos_service"}, "dc_clos_service"),
+        ({"scenario": "min3clos"}, "does not use topology sizes.*topo_size"),
+        ({"topo_size": "xl"}, "Topology size"),
+        (
+            {"scenario": "ospf_enterprise_dhcp"},
+            r"ospf_enterprise_dhcp.*not found in the pool",
+        ),
+        ({"workload": "service"}, "workload"),
+        ({"inject": {"intf_name": "eth0"}}, "link_down"),
+        ({"inject": {"host_name": ["pc1"], "intf_name": "eth0"}}, "scalar"),
+        ({"inject": {"host_name": None, "intf_name": "eth0"}}, "scalar"),
+        ({"failure": "healthy"}, "empty 'inject'"),
+        ({"failure": "healthy", "inject": []}, "mapping"),
+        ({"root_causes": {}}, "root_causes"),
+        (
+            {
+                "failure": "healthy",
+                "inject": {},
+                "root_causes": [
+                    {
+                        "resource": {"kind": "node", "node": "pc1"},
+                        "fault_type": "link_down",
+                    }
+                ],
+            },
+            "root_causes",
+        ),
+        (
+            {"scenario": "isp_abilene", "failure": "healthy", "inject": {}},
+            "explicit deploy options",
+        ),
+    ],
+)
+def test_invalid_task_fails_before_launch(fields, message):
+    with pytest.raises(ValueError, match=message):
+        normalize_benchmark_row(
+            {
+                "scenario": "dc_clos",
+                "topo_size": "s",
+                "failure": "link_down",
+                "inject": {"host_name": "client_1_1", "intf_name": "eth0"},
+                **fields,
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "not_registered",
+        "link_fragmentation_disabled",
+        "frr_service_down",
+        "host_vpn_membership_missing",
+        "link_high_packet_corruption",
+        "physical_link_corruption",
+        "faulty_egress_interface",
+    ],
+)
+def test_authored_tasks_require_registered_failure_names(name):
+    from nika.task import Task
+
+    with pytest.raises(ValueError, match=f"Unknown failure '{name}'"):
+        Task(
+            scenario="dc_clos",
+            topo_size="s",
+            failure=name,
+            inject={"host_name": "spine_1"},
+        )
+
+
+def test_editing_exported_task_cannot_change_its_identity():
+    from nika.benchmark import Task
+
+    task = Task(
+        scenario="dc_clos",
+        topo_size="s",
+        failures=["link_down", "link_flap"],
+        inject={
+            "link_down": {"host_name": "client_1_1", "intf_name": "eth0"},
+            "link_flap": {"host_name": "client_1_2", "intf_name": "eth0"},
+        },
+    )
+    identity = task.task_id
+    task.to_row()["inject"]["link_down"]["intf_name"] = "eth1"
+    assert Task.model_validate_json(task.model_dump_json()).task_id == identity
+    payload = task.model_dump(mode="json")
+    payload["inject"]["link_down"]["host_name"] = {"host": "pc1"}
+    with pytest.raises(ValueError, match="scalar"):
+        Task.model_validate(payload)
+
+
+def test_schedule_keeps_its_published_id_and_rejects_runner_fields():
+    raw = _task()
+    del raw["traffic"]
+    raw["schedule"] = {"events": raw["schedule"]["events"][1:]}
+    for row in (normalize_benchmark_row(raw), frozen_catalog_row(raw)):
+        assert task_id_for_row(row) == "dc_clos__link_down__s__h471c29d22d7f"
+    from nika.task_identity import task_catalog_entry
+
+    event = task_catalog_entry(row)["schedule"]["events"][0]
+    assert event["problem"] == "link_down" and "failure" not in event
+    with pytest.raises(ValueError, match="Unknown task fields"):
+        normalize_benchmark_row({**raw, "agent": "mock"})
+
+
+@pytest.mark.parametrize("failure", ["healthy", "link_down"])
+def test_freeze_and_list_authored_failure(tmp_path, failure):
+    from nika.release.catalog import load_release_from_dir
+    from nika.release.freeze import freeze_release
+    from nika.task_identity import task_catalog_entry
+
+    raw = {"scenario": "dc_clos", "topo_size": "s", "failure": failure}
+    if failure != "healthy":
+        raw["inject"] = {"host_name": "client_1_1", "intf_name": "eth0"}
+    path = _write(tmp_path / "task.yaml", raw)
+    release = freeze_release(
+        version="9.9.9", source_cases=path, out_dir=tmp_path / "9.9.9"
+    )
+    manifest = release.manifest
+    manifest["engine"] = {"tag": "abcdef123456", "api": {"version": 1}}
+    _write(release.cases_path, {"cases": [raw]})
+    manifest["splits"]["dev"]["sha256"] = hashlib.sha256(
+        release.cases_path.read_bytes()
+    ).hexdigest()
+    _write(release.root / "RELEASE.yaml", manifest)
+    loaded = load_release_from_dir(release.root, split="dev")
+    assert [task_catalog_entry(row) for row in loaded.cases] == [
+        task_catalog_entry(row) for row in release.cases
+    ]
+
+
+@pytest.mark.parametrize(
+    "conflict, message",
+    [
+        ({"failure": "healthy"}, "cannot be mixed"),
+        ({"problems": ["healthy"]}, "conflicts"),
+    ],
+)
+def test_conflicting_failure_fields_never_launch_a_different_task(conflict, message):
+    row = {
+        "scenario": "dc_clos",
+        "topo_size": "s",
+        "problem": "link_down",
+        "inject": {"host_name": "client_1_1", "intf_name": "eth0"},
+        **conflict,
+    }
+    with pytest.raises(ValueError, match="Unknown task fields"):
+        normalize_benchmark_row(row)
+    with pytest.raises(ValueError, match=message):
+        frozen_catalog_row(row)
+
+
+def test_authoring_rejects_catalog_and_ambiguous_incident_fields():
+    raw = _task()
+    event = raw["schedule"]["events"][-1]
+    event["problem"] = event.pop("failure")
+    with pytest.raises(ValueError, match="events.1.problem"):
+        normalize_benchmark_row(raw)
+    for fields, message in (
+        ({"problem": "healthy"}, "Unknown task fields.*Rename problem to failure"),
+        ({"problems": ["link_down"]}, "Unknown task fields"),
+        ({"failures": ["link_down", "link_down"]}, "schedule.events"),
+        ({"failure": "healthy", "failures": ["link_down"]}, "Declare either"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            normalize_benchmark_row({"scenario": "dc_clos", "topo_size": "s", **fields})
+
+
+def test_pinning_preserves_implicit_isp_deployment_and_objectives(tmp_path):
+    row = {
+        "scenario": "isp_abilene_ebgp_rpki",
+        "failure": "healthy",
+        "slice": "healthy",
+        "objectives": ["detection"],
+    }
+    path = _write(tmp_path / "dev.yaml", row)
+    snapshot = yaml.safe_load(snapshot_benchmark_document(path, release="1.9.0"))
+    frozen = frozen_catalog_row(snapshot["cases"][0])
+    assert frozen == normalize_benchmark_row(row, release="1.9.0")
+    assert frozen["objectives"] == ["detection"]
+    assert task_id_for_row(frozen) == "isp_abilene_ebgp_rpki__healt__hd804f92641af"

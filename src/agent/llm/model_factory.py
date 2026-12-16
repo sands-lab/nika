@@ -16,6 +16,7 @@ from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
 from pydantic import PrivateAttr
 
+from agent.llm.callbacks import log_llm_retry
 from agent.llm.endpoints import (
     ENV_ANTHROPIC_API_KEY,
     ENV_ANTHROPIC_BASE_URL,
@@ -24,7 +25,6 @@ from agent.llm.endpoints import (
     openai_base_url,
 )
 from agent.runtime.task import LlmClientSettings, current_task
-from agent.utils.loggers import log_llm_retry
 from agent.utils.reasoning_capture import attach_openai_reasoning
 
 

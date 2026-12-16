@@ -6,23 +6,23 @@ import random
 
 import pytest
 
+from nika.net_env.isp.bgp import compile_bgp_plan
+from nika.net_env.isp.igp import IspConfig, compile_isp_plan
 from nika.net_env.isp.inject_targets import (
     DEFAULT_HIJACK_PREFIX,
+    hijack_speaker_and_prefix,
+    isp_inject_params,
     link_endpoint,
     originator_target,
     router_target,
-    hijack_speaker_and_prefix,
-    isp_inject_params,
 )
-from nika.net_env.isp.bgp import compile_bgp_plan
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
 
 pytestmark = pytest.mark.unit
 
 
 def test_containerlab_ospf_cut_edges_keep_active_igp_links() -> None:
+    from nika.failures.support.ospf_topology import ospf_host_cut_edges
     from nika.net_env.net_env_pool import get_net_env_instance
-    from nika.problems.routing_control_plane.ospf import ospf_host_cut_edges
 
     env = get_net_env_instance(
         "isp_abilene", backend="containerlab", igp="ospf", bgp_mode="ebgp"
@@ -34,8 +34,8 @@ def test_containerlab_ospf_cut_edges_keep_active_igp_links() -> None:
     assert ("atlang", "e1-3") not in targets
 
 
-def test_link_and_router_targets_polska() -> None:
-    plan = compile_isp_plan(IspConfig(topology="polska"))
+def test_link_and_router_targets_polska(polska_isis_plan) -> None:
+    plan = polska_isis_plan
     inv = plan.inventory
     device, iface = link_endpoint(inv, rng=random.Random(42))
     assert device
@@ -53,25 +53,19 @@ def test_link_and_router_targets_polska() -> None:
         "host_name": device,
         "intf_name": iface,
     }
-    assert isp_inject_params("frr_service_down", inv) == isp_inject_params(
-        "routing_service_down", inv
-    )
     assert isp_inject_params("routing_service_down", inv) == {
         "host_name": router_target(inv, random.Random(42))
     }
+    with pytest.raises(ValueError, match="unsupported isp inject failure"):
+        isp_inject_params("frr_service_down", inv)
 
 
-def test_isp_link_symptom_targets_abilene() -> None:
+def test_isp_link_symptom_targets_abilene(abilene_ospf_plan) -> None:
     from nika.net_env.isp.inject_targets import isp_link_symptom_targets
-    from nika.net_env.isp.kathara.lab import _stub_series_all_routers
-    from nika.net_env.isp.traffic.stubs import attach_traffic_stubs
+    from nika.net_env.isp.traffic.stubs import attach_router_stubs
 
-    plan = compile_isp_plan(IspConfig(topology="abilene", igp="ospf"))
-    attachment = attach_traffic_stubs(
-        plan,
-        _stub_series_all_routers(plan),
-        pop_node_ids=tuple(n.node_id for n in plan.nodes),
-    )
+    plan = abilene_ospf_plan
+    attachment = attach_router_stubs(plan)
     inv = attachment.plan.inventory
     device, iface = link_endpoint(inv, rng=random.Random(42))
     targets = isp_link_symptom_targets(inv, device, iface)
@@ -80,8 +74,8 @@ def test_isp_link_symptom_targets_abilene() -> None:
     assert targets["probe_dst_ip"].startswith("10.254.")
 
 
-def test_bgp_originator_and_hijack() -> None:
-    isp_plan = compile_isp_plan(IspConfig(topology="polska"))
+def test_bgp_originator_and_hijack(polska_isis_plan) -> None:
+    isp_plan = polska_isis_plan
     for mode in ("ibgp_rr", "ebgp"):
         bgp = compile_bgp_plan(isp_plan, mode)
         assert bgp is not None
@@ -128,14 +122,14 @@ def test_bgp_targets_ignore_rpki_content_prefixes() -> None:
     for seed in range(8):
         assert originator_target(inventory, random.Random(seed)) == "r1"
     assert hijack_speaker_and_prefix(inventory) == hijack_speaker_and_prefix(business)
-    for problem in ("bgp_missing_route_advertisement", "bgp_hijacking"):
-        assert isp_inject_params(problem, {}, inventory) == isp_inject_params(
-            problem, {}, business
+    for failure in ("bgp_missing_route_advertisement", "bgp_hijacking"):
+        assert isp_inject_params(failure, {}, inventory) == isp_inject_params(
+            failure, {}, business
         )
 
 
-def test_bgp_rpki_leak_target_from_inventory() -> None:
-    isp_plan = compile_isp_plan(IspConfig(topology="abilene", igp="ospf"))
+def test_bgp_rpki_leak_target_from_inventory(abilene_ospf_plan) -> None:
+    isp_plan = abilene_ospf_plan
     bgp = compile_bgp_plan(isp_plan, "ebgp", rpki=True)
     assert bgp is not None
     params = isp_inject_params(
@@ -144,8 +138,8 @@ def test_bgp_rpki_leak_target_from_inventory() -> None:
     assert params == {"host_name": bgp.inventory["leaker_device"]}
 
 
-def test_bgp_rtbh_leak_target_from_inventory() -> None:
-    isp_plan = compile_isp_plan(IspConfig(topology="abilene", igp="ospf"))
+def test_bgp_rtbh_leak_target_from_inventory(abilene_ospf_plan) -> None:
+    isp_plan = abilene_ospf_plan
     bgp = compile_bgp_plan(isp_plan, "ebgp", rtbh=True)
     assert bgp is not None
     params = isp_inject_params(
@@ -164,8 +158,8 @@ def test_bgp_rtbh_leak_target_from_inventory() -> None:
     assert symptoms["probe_dst_ip"] == "198.51.100.1"
 
 
-def test_bgp_max_prefix_target_ebgp() -> None:
-    isp_plan = compile_isp_plan(IspConfig(topology="abilene"))
+def test_bgp_max_prefix_target_ebgp(abilene_isis_plan) -> None:
+    isp_plan = abilene_isis_plan
     bgp = compile_bgp_plan(isp_plan, "ebgp")
     assert bgp is not None
     params = isp_inject_params(
@@ -201,8 +195,41 @@ def test_default_probe_path_stays_inside_one_as_under_ebgp() -> None:
     assert asn_of[path.control_plane_host] == asn_of[peer_router]
     # Other modes keep the first backbone link, which crosses ASes here.
     assert isp_topology_probe_path("dfn-bwin") != path
+    from nika.failures.rca.inventory import load_offline_net_env
     from nika.net_env.net_env_pool import get_probe_path
-    from nika.problems.rca.inventory import load_offline_net_env
 
     env = load_offline_net_env("isp_dfn-bwin", bgp_mode="ebgp")
     assert get_probe_path("isp_dfn-bwin", net_env=env) == path
+
+
+@pytest.mark.parametrize(
+    ("backend", "profile", "houston", "indianapolis"),
+    [
+        ("kathara", "frr", "eth1", "eth2"),
+        ("kathara", "routeros", "eth2", "eth3"),
+        ("containerlab", "sonic", "eth2", "eth3"),
+    ],
+)
+def test_link_flap_options_follow_each_backbone_peer(
+    backend: str, profile: str, houston: str, indianapolis: str
+) -> None:
+    from nika.workflows.benchmark.inject_enumerate import enumerate_inject_params
+
+    rows = enumerate_inject_params(
+        "link_flap",
+        "isp_abilene",
+        "s",
+        isp_options={
+            "igp": "isis",
+            "bgp_mode": "none",
+            "backend": backend,
+            "device_profile": profile,
+        },
+    )
+    paths = {
+        row["intf_name"]: (row["symptom_host"], row["peer_host"], row["probe_dst_ip"])
+        for row in rows
+        if row["host_name"] == "atlang"
+    }
+    assert paths[houston] == ("pc_atlang", "pc_hstnng", "10.254.0.18")
+    assert paths[indianapolis] == ("pc_atlang", "pc_iplsng", "10.254.0.22")

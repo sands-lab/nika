@@ -8,8 +8,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from func_timeout import FunctionTimedOut, func_timeout
-
 EXEC_TIMEOUT_MARKER = "[TIMEOUT]"
 DEVICE_READ_TIMEOUT_MARKER = "NIKA_DEVICE_READ_TIMEOUT"
 DEVICE_READ_TIMEOUT_MESSAGE = (
@@ -68,7 +66,7 @@ def collect_exec_failures() -> Iterator[list[dict[str, Any]]]:
         yield log
     finally:
         with _FAILURE_LOCK:
-            _FAILURE_LOGS.remove(log)
+            _FAILURE_LOGS[:] = [entry for entry in _FAILURE_LOGS if entry is not log]
 
 
 def exec_with_timeout(
@@ -78,8 +76,13 @@ def exec_with_timeout(
     node: str,
     cmd: str,
 ) -> str:
+    from func_timeout import FunctionTimedOut, func_timeout
+
     try:
-        return func_timeout(timeout, run)
+        output = func_timeout(timeout, run)
+        if not isinstance(output, str):
+            raise RuntimeError(f"Missing command output from {node}")
+        return output
     except FunctionTimedOut:
         note_exec_failure(node, cmd, f"timeout after {timeout}s")
         return f"{EXEC_TIMEOUT_MARKER} Command '{cmd}' on '{node}' exceeded {timeout}s."

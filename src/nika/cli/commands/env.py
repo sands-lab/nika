@@ -7,6 +7,10 @@ from nika.config import ENV_RESULT_DIR
 from nika.telemetry import TELEMETRY_KINDS
 
 env_app = typer.Typer(help="Network lab scenarios (Kathara and Containerlab).")
+_TELEMETRY_HELP = (
+    f"Telemetry to attach, repeatable (supported: {', '.join(TELEMETRY_KINDS)}). "
+    "Devices without support stay unconfigured."
+)
 
 
 @env_app.command("list")
@@ -15,11 +19,10 @@ def env_list() -> None:
     from nika.net_env.net_env_pool import list_all_net_envs
 
     headers = ["SCENARIO", "BACKENDS"]
-    rows = []
-    for name in sorted(list_all_net_envs()):
-        cls = list_all_net_envs()[name]
-        backends = ", ".join(cls.SUPPORTED_BACKENDS)
-        rows.append([name, backends])
+    rows = [
+        [name, ", ".join(spec.supported_backends)]
+        for name, spec in sorted(list_all_net_envs().items())
+    ]
     typer.echo(fmt_table(headers, rows))
 
 
@@ -126,7 +129,7 @@ def env_run(
         False,
         "--rpki/--no-rpki",
         help=(
-            "Deprecated for base ISP scenarios; use named RPKI scenarios "
+            "For RPKI, select a named ISP scenario such as "
             "isp_abilene_ebgp_rpki / isp_geant_ebgp_rpki."
         ),
     ),
@@ -164,10 +167,7 @@ def env_run(
     telemetry: list[str] | None = typer.Option(
         None,
         "--telemetry",
-        help=(
-            f"Telemetry to attach, repeatable (supported: {', '.join(TELEMETRY_KINDS)}). "
-            "Devices without support stay unconfigured."
-        ),
+        help=_TELEMETRY_HELP,
     ),
     traffic: str | None = typer.Option(
         None,
@@ -191,8 +191,11 @@ def env_run(
     ),
 ) -> None:
     """Deploy one scenario and start a new session."""
+    from nika.agents.sandbox.backend import ensure_sandbox_hooks_registered
+    from nika.execution.env_start import start_net_env
     from nika.traffic.profiles import parse_traffic_option
-    from nika.workflows.env.start import start_net_env
+
+    ensure_sandbox_hooks_registered()
 
     session_id = start_net_env(
         name,

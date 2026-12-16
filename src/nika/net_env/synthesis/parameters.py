@@ -173,7 +173,9 @@ def apply_routing_parameters(env, parameters: dict | RoutingParameters | None):
                         "Cannot mix prefix-specific and whole-interface imports"
                     )
                 config = re.sub(
-                    pattern, lambda m: m[1] + str(policies[0].local_preference), config
+                    pattern,
+                    lambda m, pref=str(policies[0].local_preference): m[1] + pref,
+                    config,
                 )
             else:
                 # Keep the existing policy for prefixes outside the declared
@@ -184,7 +186,7 @@ def apply_routing_parameters(env, parameters: dict | RoutingParameters | None):
                     1,
                 )
                 for seq, policy in enumerate(
-                    sorted(policies, key=lambda p: p.prefix), 1
+                    sorted(policies, key=lambda p: p.prefix or ""), 1
                 ):
                     name = f"NC-IN-{interface}-{seq}"
                     config += f"\nip prefix-list {name} seq 5 permit {policy.prefix}\nroute-map RM-IN-{interface} {'permit' if policy.permit else 'deny'} {seq * 10}\n match ip address prefix-list {name}\n"
@@ -205,8 +207,9 @@ def bind_isp_metrics(
 ):
     """Bind complete symmetric metric holes before either vendor renders configs."""
     from dataclasses import replace
-    from nika.net_env.isp.igp.plan import active_igp_links, compile_isp_plan
+
     from nika.net_env.isp.bgp import scope_igp_to_bgp_as
+    from nika.net_env.isp.igp.plan import active_igp_links, compile_isp_plan
 
     if parameters is None:
         return plan

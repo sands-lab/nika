@@ -42,7 +42,7 @@ def _env(*, sonic: bool) -> SimpleNamespace:
     )
 
 
-def _problem(net_env: SimpleNamespace) -> SimpleNamespace:
+def _failure(net_env: SimpleNamespace) -> SimpleNamespace:
     return SimpleNamespace(
         runtime=SimpleNamespace(),
         net_env=net_env,
@@ -64,7 +64,7 @@ def _problem(net_env: SimpleNamespace) -> SimpleNamespace:
 def test_crossing_ends_matches_sonic_kernel_egress(
     monkeypatch, sonic, intf, egress, crossing_sender, expected_sender
 ) -> None:
-    problem = _problem(_env(sonic=sonic))
+    failure = _failure(_env(sonic=sonic))
     params = SimpleNamespace(forwarding_device="leaf1", intf_name=intf)
     declared = {"src": "client1", "dst": "10.0.2.2", "dst_host": "client2"}
     monkeypatch.setattr(cp, "_ends", lambda *_a, **_k: declared)
@@ -86,7 +86,7 @@ def test_crossing_ends_matches_sonic_kernel_egress(
             "client2": [("eth1", "10.0.2.2/24")],
         },
     )
-    ends = cp._crossing_ends(problem, params)
+    ends = cp._crossing_ends(failure, params)
     if expected_sender == "client1":
         assert ends == declared
     elif expected_sender == "client2":

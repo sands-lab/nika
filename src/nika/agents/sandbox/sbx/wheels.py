@@ -38,7 +38,6 @@ def install_agent_packages_in_sandbox(
     """
     stage_requirements(workspace_dir, requirements)
     if needs_agent_venv(requires_python):
-        assert requires_python is not None
         logger.info(
             "Installing agent packages into a Python %s venv in %s",
             requires_python,

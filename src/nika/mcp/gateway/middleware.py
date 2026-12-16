@@ -6,16 +6,18 @@ import asyncio
 import json
 import time
 import uuid
+from collections.abc import Callable
 
+import anyio
 from mcp.server.fastmcp import FastMCP
+from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
+from starlette.datastructures import Headers
 
 from agent.protocols import DIAGNOSIS
 from agent.runtime.contract import SESSION_HEADER, SESSION_TOKEN_HEADER
-from nika.mcp.fastmcp_settings import ensure_fastmcp_settings_ready
 from nika.mcp.gateway.access import decide_diagnosis_access
 from nika.mcp.gateway.context import bind_session, reset_session
 from nika.mcp.gateway.policy import is_server_allowed
-from nika.mcp.gateway.tool_log import record_tool_call, tool_result
 from nika.mcp.gateway.session_registry import (
     access_token_matches,
     bind_transport_session,
@@ -23,11 +25,13 @@ from nika.mcp.gateway.session_registry import (
     reserve_tool_call,
     transport_session_matches,
 )
+from nika.mcp.gateway.tool_log import record_tool_call, tool_result
 from nika.mcp.tool_output import (
+    MAX_CHARS,
     jsonrpc_method,
     rewrite_http_body,
-    MAX_CHARS,
 )
+from nika.utils.fastmcp_settings import ensure_fastmcp_settings_ready
 
 _MCP_JSON = "application/json"
 
@@ -42,14 +46,18 @@ class PhaseGateMiddleware:
         self.app = app
         self.blocked_app = blocked_app
         self.server_name = server_name
+        self._streams = {}
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
-        headers = {name.lower(): value for name, value in scope.get("headers", [])}
-        session_id = headers.get(SESSION_HEADER.lower().encode(), b"").decode().strip()
+        # Match FastMCP's choice of the first value for repeated HTTP headers.
+        headers = Headers(
+            raw=[(name.lower(), value) for name, value in scope.get("headers", [])]
+        )
+        session_id = headers.get(SESSION_HEADER, "").strip()
 
         if not session_id:
             await _send_json(
@@ -67,7 +75,7 @@ class PhaseGateMiddleware:
             return
 
         entry = get_session(session_id)
-        if entry is None:
+        if entry is None or entry.agent_session_id != session_id:
             # An unregistered (mistyped or closed) session must fail loudly:
             # the phase-blocked app would answer with an empty tool list,
             # which reads as "this lab has no tools". 403 rather than 404,
@@ -89,9 +97,7 @@ class PhaseGateMiddleware:
             )
             return
 
-        presented = (
-            headers.get(SESSION_TOKEN_HEADER.lower().encode(), b"").decode().strip()
-        )
+        presented = headers.get(SESSION_TOKEN_HEADER, "").strip()
         if not access_token_matches(session_id, presented):
             await _send_json(
                 send,
@@ -107,7 +113,7 @@ class PhaseGateMiddleware:
             )
             return
 
-        transport_id = headers.get(b"mcp-session-id", b"").decode().strip()
+        transport_id = headers.get("mcp-session-id", "").strip()
         if transport_id and not transport_session_matches(transport_id, session_id):
             await _send_json(
                 send,
@@ -140,7 +146,9 @@ class PhaseGateMiddleware:
         if scope.get("method") != "POST":
             token = bind_session(session_id)
             try:
-                await target_app(scope, receive, send)
+                await self._handle_transport(
+                    target_app, transport_id, headers, scope, receive, send
+                )
             finally:
                 reset_session(token)
             return
@@ -196,7 +204,7 @@ class PhaseGateMiddleware:
             call_phase = entry.phase
             call_id, call_started = uuid.uuid4().hex, time.monotonic()
 
-            def on_result(
+            def record_result(
                 result_body: bytes, content_type: str, raw_body: bytes
             ) -> None:
                 is_error, output = tool_result(result_body, content_type)
@@ -213,6 +221,8 @@ class PhaseGateMiddleware:
                     raw_output=raw_body.decode("utf-8", errors="replace"),
                 )
 
+            on_result = record_result
+
         outbound = (
             _RewritingSend(
                 send, bound_call=(method == "tools/call"), on_result=on_result
@@ -226,6 +236,48 @@ class PhaseGateMiddleware:
             await target_app(scope, _replay_body(body), outbound)
         finally:
             reset_session(token)
+
+    async def _handle_transport(self, app, transport_id, headers, scope, receive, send):
+        # The MCP client sends DELETE with its notification GET still open.
+        # Finish the GET first so FastMCP never closes a live reader underneath it.
+        key = (
+            app,
+            transport_id,
+            scope["path"],
+            headers.get("host"),
+            headers.get("origin"),
+        )
+        if scope["method"] == "DELETE" and key in self._streams:
+            version = headers.get("mcp-protocol-version")
+            if version is None or version in SUPPORTED_PROTOCOL_VERSIONS:
+                cancel, ready, done = self._streams[key]
+                await ready.wait()
+                if not done.is_set():
+                    cancel.cancel()
+                await done.wait()
+        if scope["method"] != "GET" or not transport_id or key in self._streams:
+            return await app(scope, receive, send)
+
+        ready, done = anyio.Event(), anyio.Event()
+        with anyio.CancelScope() as cancel:
+            self._streams[key] = (cancel, ready, done)
+
+            async def track(message):
+                if (
+                    message["type"] == "http.response.start"
+                    and message["status"] == 200
+                ):
+                    ready.set()
+                await send(message)
+
+            try:
+                await app(scope, receive, track)
+            finally:
+                del self._streams[key]
+                done.set()
+                ready.set()
+        if cancel.cancelled_caught:
+            await send({"type": "http.response.body", "body": b""})
 
 
 class _TransportBindingSend:
@@ -248,7 +300,13 @@ class _TransportBindingSend:
 class _RewritingSend:
     """Buffer one HTTP response and rewrite MCP tool list/call payloads."""
 
-    def __init__(self, send, *, bound_call: bool, on_result=None):
+    def __init__(
+        self,
+        send,
+        *,
+        bound_call: bool,
+        on_result: Callable[[bytes, str, bytes], None] | None = None,
+    ):
         self._send = send
         self._bound_call = bound_call
         # Called with the rewritten body: what the agent receives.

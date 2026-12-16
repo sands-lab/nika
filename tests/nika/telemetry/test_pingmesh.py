@@ -84,6 +84,7 @@ def test_declared_service_modules_and_minimum_interval() -> None:
 
 def test_collectors_share_host_probe_budget_and_release_it(tmp_path) -> None:
     import fcntl
+
     from nika.telemetry.pingmesh_targets import host_budget
 
     first = tmp_path / "a.lease"

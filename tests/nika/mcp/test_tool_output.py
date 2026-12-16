@@ -7,7 +7,6 @@ import json
 import pytest
 
 from nika.mcp.gateway.tool_log import tool_result
-
 from nika.mcp.tool_output import (
     annotate_tools_list_result,
     bound_call_tool_result,

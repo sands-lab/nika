@@ -6,14 +6,97 @@ import re
 import shlex
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 from pathlib import Path
+from typing import NamedTuple
 
 from nika.net_env.isp.bgp.policy import BgpPolicyTerm
-from nika.net_env.isp.routeros import _filter_rule
-from nika.net_env.synthesis.netlab import run_netlab
-from nika.net_env.synthesis.parameters import RoutingParameters
+from nika.net_env.isp.routeros import filter_rule
+from nika.net_env.synthesis.netlab import export_rules, run_netlab
+from nika.net_env.synthesis.parameters import BgpExport, RoutingParameters
 
 
-def direct_bgp_topology(env, parameters=None, *, as_frr=False) -> tuple[dict, str]:
+class _Router(NamedTuple):
+    link: IPv4Interface
+    client: IPv4Interface
+    peer: IPv4Address
+    asn: int
+    peer_asn: int
+
+
+def _direct_routers(routers: dict) -> dict[str, _Router]:
+    rows = {}
+    for name, row in routers.items():
+        link_ip = IPv4Interface(row["link_ip"])
+        pc_ip = IPv4Interface(row["pc_ip"])
+        peer_ip = IPv4Address(row["peer_ip"])
+        rows[name] = _Router(
+            link_ip, pc_ip, peer_ip, int(row["as"]), int(row["peer_as"])
+        )
+    for name, router in rows.items():
+        peers = [peer for peer in rows.values() if peer.link.ip == router.peer]
+        if len(peers) != 1:
+            raise ValueError(f"Direct BGP peer on {name} does not resolve uniquely")
+        peer = peers[0]
+        if (
+            peer.link.network != router.link.network
+            or peer.peer_asn != router.asn
+            or peer.asn != router.peer_asn
+            or peer.peer != router.link.ip
+        ):
+            raise ValueError(f"Direct BGP peer definitions are not reciprocal: {name}")
+    return rows
+
+
+def _direct_exports(
+    parameters: dict | RoutingParameters | None, rows: dict[str, _Router]
+) -> dict[str, BgpExport]:
+    solved = RoutingParameters.model_validate(parameters or {})
+    if any(values for kind, values in solved if kind != "bgp_exports"):
+        raise ValueError("Direct vendor netlab supports BGP export parameters only")
+    export_by_node = {}
+    for policy in solved.bgp_exports:
+        if policy.node not in rows or policy.neighbor != str(rows[policy.node].peer):
+            raise ValueError("Solved direct BGP export does not bind to the fixed peer")
+        if policy.node in export_by_node:
+            raise ValueError(f"Duplicate direct BGP export on {policy.node}")
+        export_by_node[policy.node] = policy
+    if solved.bgp_exports and export_by_node.keys() != rows.keys():
+        raise ValueError("Solved direct BGP exports must cover both routers")
+    return export_by_node
+
+
+def _direct_node(
+    router: _Router, render: str, business: list[str], export: BgpExport | None
+) -> dict:
+    from nika.net_env.iosxr_simple_bgp.lab import IMAGE as IOSXR_IMAGE
+    from nika.net_env.utils.routeros.common import IMAGE as ROUTEROS_IMAGE
+
+    node: dict = {
+        "loopback": False,
+        "bgp.as": router.asn,
+        "bgp.router_id": str(router.link.ip),
+    }
+    if render == "iosxr":
+        node["box"] = IOSXR_IMAGE
+    if render != "routeros":
+        # The export design; RouterOS binds it as a filter chain below.
+        routing_prefix = {"ORIGINS": [{"ipv4": prefix} for prefix in business]}
+        policies = {"BGP-IN": [{"action": "permit"}]}
+        terms = (
+            export.terms
+            if export
+            else [BgpPolicyTerm(prefix=prefix, permit=True) for prefix in business]
+        )
+        policies["BGP-OUT"] = export_rules(routing_prefix, terms, "NC-PREFIX-")
+        node["routing"] = {"prefix": routing_prefix, "policy": policies}
+    else:
+        node["box"] = ROUTEROS_IMAGE
+        node["clab.type"] = "vr-ros"
+    return node
+
+
+def direct_bgp_topology(
+    env, parameters: dict | RoutingParameters | None = None, *, as_frr: bool = False
+) -> tuple[dict, str]:
     """Build explicit links, peers, origins, and export policy for direct eBGP.
 
     With ``as_frr``, the design is rendered as FRR under its logical interface
@@ -30,7 +113,6 @@ def direct_bgp_topology(env, parameters=None, *, as_frr=False) -> tuple[dict, st
     routers = env.BGP_ROUTERS
     if len(routers) != 2:
         raise ValueError("Direct eBGP netlab requires exactly two routers")
-    names = set(routers)
     interface_map = dict(env.BGP_INTERFACE_MAP)
     peering = env.BGP_PEERING_INTERFACE
     peer_logical = [key for key, value in interface_map.items() if value == peering]
@@ -38,55 +120,19 @@ def direct_bgp_topology(env, parameters=None, *, as_frr=False) -> tuple[dict, st
         raise ValueError("Direct BGP sketch requires one peer and one client interface")
     peer_logical = peer_logical[0]
     client_logical = next(key for key in interface_map if key != peer_logical)
-    rows = {}
-    for name, row in routers.items():
-        link_ip = IPv4Interface(row["link_ip"])
-        pc_ip = IPv4Interface(row["pc_ip"])
-        peer_ip = IPv4Address(row["peer_ip"])
-        rows[name] = (link_ip, pc_ip, peer_ip, int(row["as"]), int(row["peer_as"]))
-    for name, (link_ip, _pc, peer_ip, asn, peer_as) in rows.items():
-        remote = [node for node, data in rows.items() if data[0].ip == peer_ip]
-        if len(remote) != 1:
-            raise ValueError(f"Direct BGP peer on {name} does not resolve uniquely")
-        remote_name = remote[0]
-        remote_link, _remote_pc, remote_peer, remote_as, remote_peer_as = rows[
-            remote_name
-        ]
-        if (
-            remote_link.network != link_ip.network
-            or remote_peer_as != asn
-            or remote_as != peer_as
-            or remote_peer != link_ip.ip
-        ):
-            raise ValueError(f"Direct BGP peer definitions are not reciprocal: {name}")
-
+    rows = _direct_routers(routers)
     origins = {
         str(IPv4Network(prefix)): node
         for prefix, node in env.bgp_origin_prefixes().items()
     }
-    expected_origins = {str(row[1].network): name for name, row in rows.items()}
+    expected_origins = {str(row.client.network): name for name, row in rows.items()}
     if origins != expected_origins:
         raise ValueError(
             "Direct BGP origins differ from the configured client networks"
         )
 
-    solved = RoutingParameters.model_validate(parameters or {})
-    if any(values for kind, values in solved if kind != "bgp_exports"):
-        raise ValueError("Direct vendor netlab supports BGP export parameters only")
-    export_by_node = {}
-    for policy in solved.bgp_exports:
-        if policy.node not in names or policy.neighbor != str(rows[policy.node][2]):
-            raise ValueError("Solved direct BGP export does not bind to the fixed peer")
-        if policy.node in export_by_node:
-            raise ValueError(f"Duplicate direct BGP export on {policy.node}")
-        export_by_node[policy.node] = policy
-    if solved.bgp_exports and set(export_by_node) != names:
-        raise ValueError("Solved direct BGP exports must cover both routers")
-
-    from nika.net_env.iosxr_simple_bgp.lab import IMAGE as IOSXR_IMAGE
-    from nika.net_env.utils.routeros.common import IMAGE as ROUTEROS_IMAGE
-
-    device = {"iosxr": "iosxr", "routeros": "routeros7"}.get(render, render)
+    export_by_node = _direct_exports(parameters, rows)
+    device = "routeros7" if render == "routeros" else render
     module = ["bgp"] if render == "routeros" else ["bgp", "routing"]
     ifname = {
         peer_logical: peer_logical if as_frr else peering,
@@ -109,62 +155,22 @@ def direct_bgp_topology(env, parameters=None, *, as_frr=False) -> tuple[dict, st
         topology["plugin"] = ["bgp.policy"]
 
     business = sorted(origins)
-    for name, (link_ip, _pc_ip, _peer_ip, asn, _peer_as) in rows.items():
-        node = {
-            "loopback": False,
-            "bgp.as": asn,
-            "bgp.router_id": str(link_ip.ip),
+    endpoints = []
+    for name in sorted(rows):
+        endpoint: dict = {
+            "node": name,
+            "ifname": ifname[peer_logical],
+            "ipv4": str(rows[name].link),
+            "bgp.advertise": False,
         }
-        if render == "iosxr":
-            node["box"] = IOSXR_IMAGE
         if render != "routeros":
-            # The export design; RouterOS binds it as a filter chain below.
-            routing_prefix = {"ORIGINS": [{"ipv4": prefix} for prefix in business]}
-            policies = {"BGP-IN": [{"action": "permit"}]}
-            export = export_by_node.get(name)
-            terms = (
-                list(export.terms)
-                if export
-                else [BgpPolicyTerm(prefix=prefix, permit=True) for prefix in business]
-            )
-            export_entries = []
-            for index, term in enumerate(terms):
-                prefix_set = f"NC-PREFIX-{index}"
-                routing_prefix[prefix_set] = [{"ipv4": term.prefix}]
-                export_entries.append(
-                    {
-                        "action": "permit" if term.permit else "deny",
-                        "match": {"prefix": prefix_set},
-                    }
-                )
-            policies["BGP-OUT"] = export_entries
-            node["routing"] = {"prefix": routing_prefix, "policy": policies}
-        else:
-            node["box"] = ROUTEROS_IMAGE
-            node["clab.type"] = "vr-ros"
-        topology["nodes"][name] = node
-
-    left, right = sorted(rows)
-    left_row, right_row = rows[left], rows[right]
-    left_endpoint = {
-        "node": left,
-        "ifname": ifname[peer_logical],
-        "ipv4": str(left_row[0]),
-        "bgp.advertise": False,
-    }
-    right_endpoint = {
-        "node": right,
-        "ifname": ifname[peer_logical],
-        "ipv4": str(right_row[0]),
-        "bgp.advertise": False,
-    }
-    if render != "routeros":
-        for endpoint in (left_endpoint, right_endpoint):
             endpoint["bgp.policy"] = {"in": "BGP-IN", "out": "BGP-OUT"}
-    topology["links"].append(
-        {"type": "p2p", "interfaces": [left_endpoint, right_endpoint]}
-    )
-    for name, (link_ip, pc_ip, _peer, _asn, _peer_as) in rows.items():
+        endpoints.append(endpoint)
+    topology["links"].append({"type": "p2p", "interfaces": endpoints})
+    for name, router in rows.items():
+        topology["nodes"][name] = _direct_node(
+            router, render, business, export_by_node.get(name)
+        )
         topology["links"].append(
             {
                 "type": "stub",
@@ -172,7 +178,7 @@ def direct_bgp_topology(env, parameters=None, *, as_frr=False) -> tuple[dict, st
                     {
                         "node": name,
                         "ifname": ifname[client_logical],
-                        "ipv4": str(pc_ip),
+                        "ipv4": str(router.client),
                         "bgp.advertise": True,
                     }
                 ],
@@ -317,7 +323,7 @@ def _bind_routeros_filter_chain(config, node, peer, terms):
         prefix = IPv4Network(term.prefix)
         action = "accept" if term.permit else "reject"
         rule = f"if (dst == {prefix} && dst-len == {prefix.prefixlen}) {{ {action}; }}"
-        filter_rules.append(_filter_rule(filter_chain, rule))
+        filter_rules.append(filter_rule(filter_chain, rule))
     filter_rules.append(f'/routing/filter/rule add chain={filter_chain} rule="reject;"')
     return config.rstrip() + "\n" + "\n".join([*community_rules, *filter_rules]) + "\n"
 

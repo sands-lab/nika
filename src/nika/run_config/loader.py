@@ -3,50 +3,36 @@
 from __future__ import annotations
 
 import atexit
-import copy
 import logging
 import os
 import shutil
 import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from nika.config import REPO_ROOT
+from nika import config as _paths
+from nika.config import read_run_config_yaml, runtime_dir
+from nika.run_config.providers import (
+    resolve_agent_provider_rules,
+    validate_provider_name,
+)
 from nika.run_config.schema import RunConfig, default_run_config
 
 logger = logging.getLogger(__name__)
 
-ENV_RUN_CONFIG = "NIKA_RUN_CONFIG"
-DEFAULT_RUN_CONFIG_REL = Path("config") / "nika.yaml"
+ENV_RUN_CONFIG = _paths.ENV_RUN_CONFIG
+DEFAULT_RUN_CONFIG_REL = _paths.DEFAULT_RUN_CONFIG_REL
+REPO_ROOT = _paths.REPO_ROOT
+default_run_config_path = _paths.default_run_config_path
+resolve_run_config_path = _paths.resolve_run_config_path
 
 _current: ContextVar[RunConfig | None] = ContextVar("nika_run_config", default=None)
 _warned_missing = False
-
-
-def _absolutize_run_config_path(cfg_path: Path) -> Path:
-    cfg_path = cfg_path.expanduser()
-    if not cfg_path.is_absolute():
-        return (REPO_ROOT / cfg_path).resolve()
-    return cfg_path.resolve()
-
-
-def default_run_config_path() -> Path:
-    raw = os.environ.get(ENV_RUN_CONFIG, "").strip()
-    if raw:
-        return _absolutize_run_config_path(Path(raw))
-    return (REPO_ROOT / DEFAULT_RUN_CONFIG_REL).resolve()
-
-
-def resolve_run_config_path(path: str | Path | None = None) -> Path:
-    """Resolve a run-config path to an absolute path (REPO_ROOT-relative allowed)."""
-    if path is not None and not str(path).strip():
-        path = None
-    if path is None:
-        return default_run_config_path()
-    return _absolutize_run_config_path(Path(path))
 
 
 def export_run_config_env(path: str | Path | None = None) -> Path:
@@ -57,11 +43,14 @@ def export_run_config_env(path: str | Path | None = None) -> Path:
 
 
 def load_run_config(path: str | Path | None = None) -> RunConfig:
-    """Load YAML run config; missing file → code defaults."""
+    """Load YAML run config; only an implicit missing ``config/nika.yaml`` uses defaults."""
     global _warned_missing
+    explicit = path is not None and bool(str(path).strip())
     cfg_path = resolve_run_config_path(path)
 
     if not cfg_path.is_file():
+        if explicit or not _paths.is_default_run_config(cfg_path):
+            raise _paths.RunConfigNotFoundError(f"Run config not found: {cfg_path}")
         if not _warned_missing:
             _warned_missing = True
             logger.warning(
@@ -71,10 +60,7 @@ def load_run_config(path: str | Path | None = None) -> RunConfig:
             )
         return default_run_config()
 
-    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
-    if not isinstance(data, dict):
-        raise ValueError(f"Run config must be a mapping: {cfg_path}")
-    return RunConfig.model_validate(data)
+    return RunConfig.model_validate(read_run_config_yaml(cfg_path))
 
 
 def get_run_config() -> RunConfig:
@@ -87,22 +73,26 @@ def get_run_config() -> RunConfig:
     return cfg
 
 
+# Honor ContextVar overrides and full schema validation for configured callers.
+_paths._result_dir_provider = lambda: get_run_config().nika.result_dir
+
+
+@contextmanager
+def use_run_config(config: RunConfig) -> Iterator[None]:
+    """Bind a Python caller's run settings for the duration of a benchmark."""
+    token = _current.set(config)
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
 def set_run_config(config: RunConfig) -> None:
     _current.set(config)
 
 
 def reset_run_config() -> None:
     _current.set(None)
-
-
-def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
-    out = copy.deepcopy(base)
-    for key, value in overlay.items():
-        if key in out and isinstance(out[key], dict) and isinstance(value, dict):
-            out[key] = _deep_merge(out[key], value)
-        else:
-            out[key] = copy.deepcopy(value)
-    return out
 
 
 def merge_cli(
@@ -134,99 +124,74 @@ def merge_cli(
     release: str | None = None,
     split: str | None = None,
     enable_skills: bool | None = None,
+    provider_lookup: Callable[[str], frozenset[str] | None] | None = None,
 ) -> RunConfig:
     """Apply non-None CLI overrides onto *config* (CLI wins)."""
-    data = config.model_dump(mode="python")
-    overlay: dict[str, Any] = {}
+    merged: dict[str, Any] = {}
 
-    agent_overlay: dict[str, Any] = {}
-    if agent_type is not None:
-        agent_overlay["type"] = agent_type
-    if llm_provider is not None:
-        agent_overlay["provider"] = llm_provider
-    if model is not None:
-        agent_overlay["model"] = model
-    if max_steps is not None:
-        agent_overlay["max_steps"] = max_steps
-    if reasoning_effort is not None:
-        agent_overlay["reasoning_effort"] = reasoning_effort
-    if access_role is not None:
-        agent_overlay["access"] = {"role": access_role}
-    if base_url is not None:
-        agent_overlay["base_url"] = base_url
-    if enable_skills is not None:
-        agent_overlay["enable_skills"] = enable_skills
-    if agent_overlay:
-        overlay["agent"] = agent_overlay
+    def override(*section: str, **values: Any) -> None:
+        updates = {k: v for k, v in values.items() if v is not None}
+        if not updates:
+            return
+        # The first override creates a fresh tree. Leave the caller's config intact.
+        if not merged:
+            merged.update(config.model_dump(mode="python"))
+        target = merged
+        for key in section:
+            target = target[key]
+        target.update(updates)
 
-    nika_overlay: dict[str, Any] = {}
-    if result_dir is not None:
-        nika_overlay["result_dir"] = result_dir
-    judge_overlay: dict[str, Any] = {}
-    if judge_provider is not None:
-        judge_overlay["provider"] = judge_provider
-    if judge_model is not None:
-        judge_overlay["model"] = judge_model
-    if judge_overlay:
-        nika_overlay["judge"] = judge_overlay
-    sandbox_overlay: dict[str, Any] = {}
-    if sandbox_backend is not None:
-        sandbox_overlay["backend"] = sandbox_backend
-    if sandbox_keep is not None:
-        sandbox_overlay["keep"] = sandbox_keep
-    if sandbox_cpus is not None:
-        sandbox_overlay["cpus"] = sandbox_cpus
-    if sandbox_memory is not None:
-        sandbox_overlay["memory"] = sandbox_memory
-    if sandbox_offline_sdk_wheels is not None:
-        sandbox_overlay["offline_sdk_wheels"] = sandbox_offline_sdk_wheels
-    if sandbox_upstream_proxy is not None:
-        sandbox_overlay["upstream_proxy"] = sandbox_upstream_proxy
-    if sandbox_overlay:
-        nika_overlay["sandbox"] = sandbox_overlay
-    if nika_overlay:
-        overlay["nika"] = nika_overlay
-
-    bench_overlay: dict[str, Any] = {}
-    if batch_size is not None:
-        bench_overlay["batch_size"] = batch_size
-    if heavy_batch_size is not None:
-        bench_overlay["heavy_batch_size"] = heavy_batch_size
-    if case_timeout_sec is not None:
-        bench_overlay["case_timeout_sec"] = case_timeout_sec
-    if continue_on_error is not None:
-        bench_overlay["continue_on_error"] = continue_on_error
-    if retry_passes is not None:
-        bench_overlay["retry_passes"] = retry_passes
-    if resume is not None:
-        bench_overlay["resume"] = resume
-    if session_tag is not None:
-        bench_overlay["session_tag"] = session_tag
-    if release is not None:
-        bench_overlay["release"] = release
-    if split is not None:
-        bench_overlay["split"] = split
-    if bench_overlay:
-        overlay["benchmark"] = bench_overlay
-
-    if not overlay:
-        return config
-    merged = _deep_merge(data, overlay)
-    # If CLI changed agent type without provider, keep YAML provider only when
-    # compatible; otherwise pick a valid default for the new agent.
-    try:
-        return RunConfig.model_validate(merged)
-    except Exception:
-        agent = merged.get("agent") or {}
-        agent_type = str(agent.get("type") or "byo.langgraph")
-        provider = str(agent.get("provider") or "openai")
-        from nika.agents.provider_env import SUPPORTED_PROVIDERS, agent_providers
-
-        allowed = agent_providers(agent_type) or frozenset(SUPPORTED_PROVIDERS)
-        if provider not in allowed and allowed:
-            agent["provider"] = sorted(allowed)[0]
-            merged["agent"] = agent
-        return RunConfig.model_validate(merged)
+    override(
+        "agent",
+        type=agent_type,
+        provider=llm_provider,
+        model=model,
+        max_steps=max_steps,
+        reasoning_effort=reasoning_effort,
+        base_url=base_url,
+        enable_skills=enable_skills,
+    )
+    override("agent", "access", role=access_role)
+    override("nika", result_dir=result_dir)
+    override("nika", "judge", provider=judge_provider, model=judge_model)
+    override(
+        "nika",
+        "sandbox",
+        backend=sandbox_backend,
+        keep=sandbox_keep,
+        cpus=sandbox_cpus,
+        memory=sandbox_memory,
+        offline_sdk_wheels=sandbox_offline_sdk_wheels,
+        upstream_proxy=sandbox_upstream_proxy,
+    )
+    override(
+        "benchmark",
+        batch_size=batch_size,
+        heavy_batch_size=heavy_batch_size,
+        case_timeout_sec=case_timeout_sec,
+        continue_on_error=continue_on_error,
+        retry_passes=retry_passes,
+        resume=resume,
+        session_tag=session_tag,
+        release=release,
+        split=split,
+    )
+    name = (agent_type or config.agent.type).strip()
+    allowed, requires = resolve_agent_provider_rules(name)
+    if requires and allowed is None and provider_lookup is not None:
+        allowed = provider_lookup(name)
+    if allowed is not None:
+        provider = llm_provider if llm_provider is not None else config.agent.provider
+        if (
+            allowed
+            and llm_provider is None
+            and name.lower() != config.agent.type.strip().lower()
+            and provider.strip().lower() not in allowed
+        ):
+            override("agent", provider=min(allowed))
+        else:
+            validate_provider_name(name, provider, allowed=allowed)
+    return RunConfig.model_validate(merged) if merged else config
 
 
 def dump_run_config(config: RunConfig, path: Path) -> None:
@@ -252,8 +217,10 @@ def persist_effective_run_config(config: RunConfig) -> Path:
     """
     global _effective_config_dir
     if _effective_config_dir is None or not _effective_config_dir.is_dir():
-        # One directory per process, removed at exit (after spawn workers end).
-        _effective_config_dir = Path(tempfile.mkdtemp(prefix="nika-run-config-"))
+        # One directory per process under runtime_dir(), removed at exit.
+        parent = runtime_dir() / "run_configs"
+        parent.mkdir(parents=True, exist_ok=True)
+        _effective_config_dir = Path(tempfile.mkdtemp(prefix="run-config-", dir=parent))
         atexit.register(shutil.rmtree, _effective_config_dir, True)
     path = _effective_config_dir / "nika.yaml"
     dump_run_config(config, path)

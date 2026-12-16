@@ -5,28 +5,93 @@ from __future__ import annotations
 import hashlib
 import random
 from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import cached_property
+from types import MappingProxyType
+from typing import TYPE_CHECKING
 
-from nika.net_env.net_env_pool import get_net_env_instance
-from nika.runtime.spec import MachineInventory, NodeRole
-from nika.problems.base import ProblemBase
-from nika.problems.registry import get_problem_class, list_avail_problem_instances
-from nika.problems.support.router_ops import (
-    TARGET_PARAM_KEYS,
-    unsupported_native_targets,
-)
-from nika.problems.support.benchmark_targets import (
+from nika.failures.base import Failure
+from nika.failures.registry import get_failure_class
+from nika.failures.support.benchmark_targets import (
     InjectTargetContext,
     InjectValidationContext,
     MultiInjectContext,
-    all_device_names as _all_device_names,
-    choice as _choice,
-    device_interfaces as _device_interfaces,
     workload_exercises,
 )
-from nika.workflows.benchmark.isp_options import (
+from nika.failures.support.benchmark_targets import (
+    all_device_names as _all_device_names,
+)
+from nika.failures.support.benchmark_targets import (
+    choice as _choice,
+)
+from nika.failures.support.benchmark_targets import (
+    device_interfaces as _device_interfaces,
+)
+from nika.failures.support.router_ops import (
+    TARGET_PARAM_KEYS,
+    unsupported_native_targets,
+)
+from nika.net_env.isp.identity import (
+    ISP_PROTOCOL_KEYS,
     is_isp_base_topology,
     is_isp_scenario,
 )
+from nika.net_env.net_env_pool import get_net_env_instance
+from nika.runtime.spec import MachineInventory, NodeRole
+
+if TYPE_CHECKING:
+    from nika.net_env.base import NetworkEnvBase
+
+
+@dataclass(frozen=True)
+class TargetInventory:
+    """Topology indexes scoped to one offline deployment during generation."""
+
+    net_env: NetworkEnvBase
+
+    @classmethod
+    def from_deployment(
+        cls,
+        scenario: str,
+        topo_size: str = "",
+        *,
+        isp_options: dict[str, str] | None = None,
+        net_env: NetworkEnvBase | None = None,
+    ) -> TargetInventory:
+        """Prepare target roles once for all faults on the same deployment."""
+        if net_env is None:
+            options = isp_options or {}
+            kwargs: dict[str, str] = {
+                "backend": _resolve_benchmark_backend(scenario, isp_options)
+            }
+            if (profile := options.get("device_profile")) not in (None, "", "-"):
+                kwargs["device_profile"] = str(profile)
+            # Named ISP scenarios have fixed protocols, and all ISPs bake
+            # the topology into their scenario ID.
+            if is_isp_base_topology(scenario):
+                for key in ISP_PROTOCOL_KEYS:
+                    if options.get(key) not in (None, "", "-"):
+                        kwargs[key] = options[key]
+            elif topo_size and not is_isp_scenario(scenario):
+                kwargs["topo_size"] = topo_size
+            net_env = get_net_env_instance(scenario, **kwargs)
+        _load_inventory(net_env)
+        return cls(net_env)
+
+    @cached_property
+    def devices(self) -> frozenset[str]:
+        return frozenset(_all_device_names(self.net_env))
+
+    @cached_property
+    def interfaces(self) -> Mapping[str, tuple[str, ...]]:
+        return MappingProxyType(
+            {
+                node: tuple(names)
+                for node, names in _device_interfaces(self.net_env).items()
+            }
+        )
+
 
 DEFAULT_SEED = 42
 
@@ -35,17 +100,14 @@ class UnsupportedNativeTargetError(ValueError):
     """A case targets a native router whose platform cannot run the failure."""
 
 
-_DEVICE_KEYS = TARGET_PARAM_KEYS
-
-
 def _case_rng(
     seed: int,
     scenario: str,
-    problem: str,
+    failure: str,
     topo_size: str,
     isp_key: str = "",
 ) -> random.Random:
-    key = f"{seed}|{scenario}|{problem}|{topo_size}"
+    key = f"{seed}|{scenario}|{failure}|{topo_size}"
     if isp_key:
         key = f"{key}|{isp_key}"
     digest = int.from_bytes(
@@ -67,19 +129,6 @@ def _deploy_rng_key(isp_options: dict[str, str] | None) -> str:
     )
 
 
-def _isp_protocol_kwargs(
-    scenario: str, isp_options: dict[str, str] | None
-) -> dict[str, object]:
-    """Protocol kwargs for get_net_env_instance (topo comes from deploy_defaults)."""
-    if not is_isp_base_topology(scenario) or not isp_options:
-        return {}
-    kwargs: dict[str, object] = {}
-    for key in ("igp", "bgp_mode", "rpki"):
-        if key in isp_options and isp_options[key] not in (None, "", "-"):
-            kwargs[key] = isp_options[key]
-    return kwargs
-
-
 def _resolve_benchmark_backend(
     scenario: str, isp_options: dict[str, str] | None
 ) -> str:
@@ -96,37 +145,6 @@ def _resolve_benchmark_backend(
         backend=requested,
         default_when_ambiguous=DEFAULT_BACKEND_FOR_ISP,
     )
-
-
-def _stack_kwargs(
-    scenario: str, isp_options: dict[str, str] | None
-) -> dict[str, object]:
-    """Backend / device_profile kwargs for any lab (ISP or native profile)."""
-    kwargs: dict[str, object] = {
-        "backend": _resolve_benchmark_backend(scenario, isp_options),
-    }
-    if isp_options:
-        profile = isp_options.get("device_profile")
-        if profile not in (None, "", "-"):
-            kwargs["device_profile"] = str(profile)
-    return kwargs
-
-
-def _get_net_env_for_benchmark(
-    scenario: str,
-    topo_size: str = "",
-    *,
-    isp_options: dict[str, str] | None = None,
-    release: str | None = None,
-):
-    kwargs: dict = {}
-    if release is not None:
-        kwargs["environment_release"] = release
-    if topo_size and not is_isp_scenario(scenario):
-        kwargs["topo_size"] = topo_size
-    kwargs.update(_isp_protocol_kwargs(scenario, isp_options))
-    kwargs.update(_stack_kwargs(scenario, isp_options))
-    return get_net_env_instance(scenario, **kwargs)
 
 
 def _load_inventory(net_env) -> None:
@@ -178,35 +196,27 @@ def _load_inventory(net_env) -> None:
     net_env.switches = sorted(net_env.switches)
 
 
-def _benchmark_problem_class(problem: str) -> type[ProblemBase]:
-    """Failure class owning ``problem``'s benchmark targets.
-
-    Exact registry names only: aliases keep the ``ProblemBase`` default targets.
-    """
-    return list_avail_problem_instances().get(problem) or ProblemBase
+def _benchmark_failure_class(failure: str) -> type[Failure]:
+    return get_failure_class(failure) or Failure
 
 
 def _resolve(
-    problem: str,
+    failure: str,
     scenario: str,
     topo_size: str,
     *,
     seed: int,
     isp_options: dict[str, str] | None,
-    net_env,
+    inventory: TargetInventory,
 ) -> tuple[dict[str, str], InjectTargetContext]:
     rng = _case_rng(
         seed,
         scenario,
-        problem,
+        failure,
         topo_size,
         _deploy_rng_key(isp_options),
     )
-    if net_env is None:
-        net_env = _get_net_env_for_benchmark(
-            scenario, topo_size, isp_options=isp_options
-        )
-    _load_inventory(net_env)
+    net_env = inventory.net_env
     backend = _resolve_benchmark_backend(scenario, isp_options)
 
     hosts = net_env.hosts or []
@@ -227,7 +237,7 @@ def _resolve(
     lb0 = _choice(rng, servers.get("load_balancer"), web0)
 
     ctx = InjectTargetContext(
-        problem=problem,
+        failure=failure,
         scenario=scenario,
         topo_size=topo_size,
         seed=seed,
@@ -251,27 +261,14 @@ def _resolve(
         web0=web0,
         lb0=lb0,
     )
-    params = _benchmark_problem_class(problem).benchmark_inject_params(ctx)
+    params = _benchmark_failure_class(failure).benchmark_inject_params(ctx)
 
-    if is_isp_scenario(scenario):
-        from nika.net_env.isp.inject_targets import enrich_isp_symptom_params
-
-        inventory = getattr(net_env, "inventory", None)
-        if not isinstance(inventory, dict):
-            inventory = {}
-        bgp_inv = inventory.get("bgp")
-        enrich_isp_symptom_params(
-            params,
-            problem,
-            inventory,
-            bgp_inv if isinstance(bgp_inv, dict) else None,
-        )
-
+    net_env.enrich_symptom_params(failure, params)
     return params, ctx
 
 
 def resolve_inject_params(
-    problem: str,
+    failure: str,
     scenario: str,
     topo_size: str = "",
     *,
@@ -281,25 +278,27 @@ def resolve_inject_params(
 ) -> dict[str, str]:
     """Return inject params for one benchmark row."""
     params, _ctx = _resolve(
-        problem,
+        failure,
         scenario,
         topo_size,
         seed=seed,
         isp_options=isp_options,
-        net_env=net_env,
+        inventory=TargetInventory.from_deployment(
+            scenario, topo_size, isp_options=isp_options, net_env=net_env
+        ),
     )
     return params
 
 
 def validate_benchmark_case(
     scenario: str,
-    problem: str,
+    failure: str,
     inject: dict[str, str],
     topo_size: str = "",
     *,
     isp_options: dict[str, str] | None = None,
     net_env=None,
-    release: str | None = None,
+    inventory: TargetInventory | None = None,
 ) -> None:
     """Raise ValueError if a benchmark row is inconsistent with tags or topology."""
     from nika.net_env.net_env_pool import resolve_scenario_id, scenario_tags
@@ -309,43 +308,49 @@ def validate_benchmark_case(
         registered_tags = scenario_tags(canonical)
     except ValueError:
         raise ValueError(f"Unknown scenario {scenario!r}") from None
-    problem_cls = get_problem_class(problem, canonical, release)
-    if problem_cls is None:
-        raise ValueError(f"Unknown problem {problem!r}")
+    failure_cls = get_failure_class(failure)
+    if failure_cls is None:
+        raise ValueError(f"Unknown failure {failure!r}")
 
-    if not problem_cls.is_compatible(
+    backend = _resolve_benchmark_backend(canonical, isp_options)
+    if not failure_cls.is_compatible(
         canonical,
         (isp_options or {}).get("device_profile"),
-        backend=_resolve_benchmark_backend(canonical, isp_options),
+        backend=backend,
     ):
-        compatible_columns = problem_cls.COMPATIBLE_COLUMNS
+        compatible_columns = failure_cls.COMPATIBLE_COLUMNS
         raise ValueError(
-            f"Incompatible {problem} on {scenario}: problem tags "
-            f"{sorted(problem_cls.TAGS)}, scenario tags {sorted(registered_tags)}, "
+            f"Incompatible {failure} on {scenario}: failure tags "
+            f"{sorted(failure_cls.TAGS)}, scenario tags {sorted(registered_tags)}, "
             f"compatible columns "
             f"{sorted(compatible_columns) if compatible_columns is not None else 'any'}"
         )
 
-    if net_env is None:
-        net_env = _get_net_env_for_benchmark(
-            canonical,
-            topo_size,
-            isp_options=isp_options,
-            release=release,
+    if inventory is None:
+        inventory = (
+            TargetInventory(net_env)
+            if net_env is not None
+            else TargetInventory.from_deployment(
+                canonical, topo_size, isp_options=isp_options
+            )
         )
-        _load_inventory(net_env)
+    elif net_env is not None and net_env is not inventory.net_env:
+        raise ValueError("Target inventory belongs to a different deployment")
+    net_env = inventory.net_env
     unsupported = unsupported_native_targets(
-        problem_cls, net_env, [inject[key] for key in _DEVICE_KEYS if inject.get(key)]
+        failure_cls,
+        net_env,
+        [inject[key] for key in TARGET_PARAM_KEYS if inject.get(key)],
     )
     if unsupported:
         raise UnsupportedNativeTargetError(
-            f"{problem} has no native implementation for target routers "
+            f"{failure} has no native implementation for target routers "
             f"{unsupported} in {scenario}."
         )
-    devices = _all_device_names(net_env)
-    ifaces_by_device = _device_interfaces(net_env)
+    devices = inventory.devices
+    ifaces_by_device = inventory.interfaces
 
-    for key in _DEVICE_KEYS:
+    for key in TARGET_PARAM_KEYS:
         value = inject.get(key)
         if value and value not in devices:
             raise ValueError(
@@ -355,49 +360,44 @@ def validate_benchmark_case(
 
     host_name = inject.get("host_name")
     intf_name = inject.get("intf_name")
-    tunnel_iface = problem_cls.BENCHMARK_TUNNEL_IFACE
+    tunnel_iface = failure_cls.BENCHMARK_TUNNEL_IFACE
     # Tunnel ifaces are not Kathara L2 link endpoints; failures validate them.
     if host_name and intf_name and not tunnel_iface:
         device_ifaces = ifaces_by_device.get(host_name) or []
         if device_ifaces and intf_name not in device_ifaces:
             raise ValueError(
                 f"Inject interface {intf_name!r} not on {host_name!r} in {scenario} "
-                f"(topo_size={topo_size!r}); known interfaces: {device_ifaces}"
+                f"(topo_size={topo_size!r}); known interfaces: {list(device_ifaces)}"
             )
 
     if (
-        problem_cls.BENCHMARK_POINT_TO_POINT
+        failure_cls.BENCHMARK_POINT_TO_POINT
         and host_name
         and intf_name
         and not tunnel_iface
     ):
-        from nika.problems.rca.inventory import iter_link_termination_points
+        from nika.failures.rca.inventory import links_at_endpoint
 
         needle = f"{host_name}:{intf_name}"
-        matched = False
-        for _key, tps in iter_link_termination_points(net_env):
-            endpoints = [str(ep) for ep in tps]
-            if needle not in endpoints:
-                continue
-            matched = True
-            if len(endpoints) != 2:
-                raise ValueError(
-                    f"{problem} requires a point-to-point link at {needle} "
-                    f"on {scenario} (topo_size={topo_size!r}); "
-                    f"found {len(endpoints)} endpoints: {endpoints}"
-                )
-            break
-        if not matched:
+        links = links_at_endpoint(net_env, needle)
+        if not links:
             raise ValueError(
-                f"{problem} inject {needle} is not a link endpoint on {scenario} "
+                f"{failure} inject {needle} is not a link endpoint on {scenario} "
                 f"(topo_size={topo_size!r})"
             )
+        endpoints = links[0]
+        if len(endpoints) != 2:
+            raise ValueError(
+                f"{failure} requires a point-to-point link at {needle} "
+                f"on {scenario} (topo_size={topo_size!r}); "
+                f"found {len(endpoints)} endpoints: {list(endpoints)}"
+            )
 
-    if not workload_exercises(problem_cls, net_env, inject):
+    if not workload_exercises(failure_cls, net_env, inject):
         raise ValueError(
-            f"{problem} needs {problem_cls.SYMPTOM_WORKLOAD} traffic, but the "
+            f"{failure} needs {failure_cls.SYMPTOM_WORKLOAD} traffic, but the "
             f"{scenario} business workload does not exercise "
-            f"{problem_cls.symptom_workload_target(inject)} "
+            f"{failure_cls.symptom_workload_target(inject)} "
             f"(topo_size={topo_size!r})"
         )
 
@@ -410,58 +410,60 @@ def validate_benchmark_case(
         devices=devices,
         ifaces_by_device=ifaces_by_device,
     )
-    problem_cls.validate_benchmark_inject(ctx, inject)
+    failure_cls.validate_benchmark_inject(ctx, inject)
 
 
 def _coordinate_multi_inject_params(
-    problems: list[str],
-    params_by_problem: dict[str, dict[str, str]],
+    failures: list[str],
+    params_by_failure: dict[str, dict[str, str]],
     ctx: MultiInjectContext,
 ) -> dict[str, dict[str, str]]:
     """Let the failure that declares the other co-injected ones adjust params."""
-    names = set(problems)
-    for problem in problems:
-        problem_cls = _benchmark_problem_class(problem)
-        coordinates = problem_cls.BENCHMARK_COORDINATES
-        if coordinates and coordinates == names - {problem}:
-            return problem_cls.coordinate_benchmark_inject(ctx, params_by_problem)
-    return params_by_problem
+    names = set(failures)
+    for failure in failures:
+        failure_cls = _benchmark_failure_class(failure)
+        coordinates = failure_cls.BENCHMARK_COORDINATES
+        if coordinates and coordinates == names - {failure}:
+            return failure_cls.coordinate_benchmark_inject(ctx, params_by_failure)
+    return params_by_failure
 
 
 def resolve_multi_inject_params(
-    problems: list[str],
+    failures: list[str],
     scenario: str,
     topo_size: str = "",
     *,
     seed: int = DEFAULT_SEED,
     isp_options: dict[str, str] | None = None,
 ) -> dict[str, dict[str, str]]:
-    """Return per-problem inject params for a coordinated multi-fault case."""
-    if len(problems) < 2:
-        raise ValueError("resolve_multi_inject_params requires at least two problems.")
+    """Return per-failure inject params for a coordinated multi-fault case."""
+    if len(failures) < 2:
+        raise ValueError("resolve_multi_inject_params requires at least two failures.")
+    inventory = TargetInventory.from_deployment(
+        scenario, topo_size, isp_options=isp_options
+    )
     resolved: dict[str, dict[str, str]] = {}
-    for problem in problems:
-        resolved[problem] = resolve_inject_params(
-            problem,
+    for failure in failures:
+        resolved[failure], _ = _resolve(
+            failure,
             scenario,
             topo_size,
             seed=seed,
             isp_options=isp_options,
+            inventory=inventory,
         )
-    net_env = _get_net_env_for_benchmark(scenario, topo_size, isp_options=isp_options)
-    _load_inventory(net_env)
     rng = _case_rng(
         seed,
         scenario,
-        "+".join(sorted(problems)),
+        "+".join(sorted(failures)),
         topo_size,
         _deploy_rng_key(isp_options),
     )
     ctx = MultiInjectContext(
         scenario=scenario,
         topo_size=topo_size,
-        net_env=net_env,
+        net_env=inventory.net_env,
         rng=rng,
         backend=_resolve_benchmark_backend(scenario, isp_options),
     )
-    return _coordinate_multi_inject_params(problems, resolved, ctx)
+    return _coordinate_multi_inject_params(failures, resolved, ctx)

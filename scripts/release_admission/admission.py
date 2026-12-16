@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import fcntl
 import time
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import IO, Callable, Mapping
+from typing import IO
 
 MEMORY_FLOOR_GIB: Mapping[str, float] = {"light": 8, "large": 16, "clab": 32, "k8s": 16}
 # SR Linux nodes keep claiming memory for minutes after a clab lab deploys.

@@ -4,24 +4,15 @@ from copy import deepcopy
 
 import pytest
 
-from tests.support.scenario_validation import assert_scenario_acceptance
-
 from nika.workflows.validation.benchmark_routing import (
     build_benchmark_isp_experiment,
     isp_catalog_profiles,
 )
-
+from tests.support.scenario_validation import assert_scenario_acceptance
 
 NATIVE_ISP_CASES = [
-    (vendor, topology, bgp_mode, "ospf")
-    for vendor in ("iosxr", "routeros")
-    for topology, bgp_mode in (
-        ("arpanet196912", "none"),
-        ("arpanet196912", "ibgp_rr"),
-        ("dataxchange", "ebgp"),
-    )
-] + [
-    (vendor, topology, bgp_mode, "isis")
+    (vendor, topology, bgp_mode, igp)
+    for igp in ("ospf", "isis")
     for vendor in ("iosxr", "routeros")
     for topology, bgp_mode in (
         ("arpanet196912", "none"),
@@ -84,7 +75,7 @@ def test_benchmark_profiles_keep_vendor_identity_and_original_fault(tmp_path):
                 "cases": [
                     {
                         "scenario": "isp_arpanet196912",
-                        "problem": "link_down",
+                        "failure": "link_down",
                         "igp": "ospf",
                         "bgp_mode": "none",
                         "backend": "kathara",
@@ -103,7 +94,7 @@ def test_benchmark_profiles_keep_vendor_identity_and_original_fault(tmp_path):
     profiles = benchmark_isp_profiles([manifest])
     base = "isp_arpanet196912--ospf--none--kathara"
     assert set(profiles) == {base, base + "--iosxr", base + "--routeros"}
-    for key, profile in profiles.items():
+    for profile in profiles.values():
         spec = build_benchmark_isp_experiment(profile)
         (incident,) = spec.incidents
         original = profile["benchmark_cases"][0]["inject"]
@@ -112,12 +103,12 @@ def test_benchmark_profiles_keep_vendor_identity_and_original_fault(tmp_path):
             original["intf_name"],
         )
         profile["benchmark_cases"] = [
-            {"problem": "ospf_area_misconfiguration", "inject": {"host_name": "sri"}}
+            {"failure": "ospf_area_misconfiguration", "inject": {"host_name": "sri"}}
         ]
         if spec.deployment.device_profile != "frr":
             with pytest.raises(ValueError, match="native fault bindings"):
                 build_benchmark_isp_experiment(profile)
-            from nika.problems.registry import get_problem_class
+            from nika.failures.registry import get_failure_class
             from nika.workflows.benchmark.inject_resolve import validate_benchmark_case
 
             # Benchmark cases follow the vendor provider's fault operations.
@@ -127,7 +118,7 @@ def test_benchmark_profiles_keep_vendor_identity_and_original_fault(tmp_path):
                 {"host_name": original["host_name"]},
             )
             native = spec.deployment.device_profile
-            if get_problem_class(args[1]).runs_on_device_profile(native):
+            if get_failure_class(args[1]).runs_on_device_profile(native):
                 validate_benchmark_case(*args, isp_options=profile["deployment"])
             else:
                 with pytest.raises(ValueError, match="no native implementation"):

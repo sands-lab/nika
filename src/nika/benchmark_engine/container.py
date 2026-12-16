@@ -21,13 +21,16 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from nika.benchmark_engine.protocol import ENGINE_TOKEN_HEADER
-from nika.config import CACHE_DIR, ENV_STATE_DIR, REPO_ROOT, RUNTIME_DIR, STATE_DIR
-from nika.config import clab_runtime_root
+from nika import config as nika_config
+from nika.benchmark_engine.protocol import (
+    ENGINE_TOKEN_HEADER,
+    EngineError,
+)
+from nika.config import ENV_STATE_DIR
 
 ENGINE_IMAGE_REPO = "nika/benchmark-engine"
 COMMIT_LABEL = "org.sands-lab.nika.commit"
@@ -35,6 +38,7 @@ RUN_LABEL = "org.sands-lab.nika.engine-run"
 DOCKERFILE = "src/nika/benchmark_engine/docker/Dockerfile"
 ENV_ENGINE_TOKEN = "NIKA_ENGINE_TOKEN"
 _READY_TIMEOUT_SEC = 120.0
+_LOGS_TIMEOUT_SEC = 15.0
 
 
 class EngineContainerError(RuntimeError):
@@ -45,27 +49,34 @@ def _run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
     return subprocess.run(args, capture_output=True, text=True, check=False, **kwargs)
 
 
-def _git_commit(ref: str) -> str:
-    result = _run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=REPO_ROOT)
+def git_commit(ref: str) -> str:
+    repo_root = nika_config.REPO_ROOT
+    result = _run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=repo_root)
     if result.returncode != 0:
         raise EngineContainerError(
-            f"Git ref {ref!r} not found in {REPO_ROOT}; fetch the release tags "
-            "(git fetch --tags) and retry."
+            f"Git ref {ref!r} not found in {repo_root}. Fetch the release branch "
+            "(git fetch origin release/<version>) and retry."
         )
     return result.stdout.strip()
 
 
 def _commit_date(commit: str) -> str:
-    result = _run(["git", "show", "-s", "--format=%cI", commit], cwd=REPO_ROOT)
+    result = _run(
+        ["git", "show", "-s", "--format=%cI", commit], cwd=nika_config.REPO_ROOT
+    )
     return result.stdout.strip()
 
 
-def _image_label(image: str, label: str) -> str | None:
+def image_label(image: str, label: str) -> str | None:
     result = _run(["docker", "image", "inspect", image, "--format", "{{json .}}"])
     if result.returncode != 0:
         return None
     labels = (json.loads(result.stdout).get("Config") or {}).get("Labels") or {}
     return labels.get(label)
+
+
+def engine_image_commit(image: str) -> str | None:
+    return image_label(image, COMMIT_LABEL)
 
 
 def image_id(image: str) -> str | None:
@@ -81,16 +92,54 @@ def build_engine_image(ref: str) -> str:
     The build context is ``git archive`` of the commit, so uncommitted changes
     never reach an engine image.
     """
-    commit = _git_commit(ref)
+    commit = git_commit(ref)
     image = f"{ENGINE_IMAGE_REPO}:{re.sub(r'[^A-Za-z0-9_.-]', '-', ref)[:128]}"
     with tempfile.TemporaryDirectory(prefix="nika-engine-") as tmp:
         archive = subprocess.Popen(
             ["git", "archive", "--format=tar", commit],
-            cwd=REPO_ROOT,
+            cwd=nika_config.REPO_ROOT,
             stdout=subprocess.PIPE,
         )
-        extract = _run(["tar", "-x", "-C", tmp], stdin=archive.stdout)
-        archive.wait()
+        assert archive.stdout is not None
+        try:
+            try:
+                extract = subprocess.Popen(
+                    ["tar", "-x", "-C", tmp],
+                    stdin=archive.stdout,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+            finally:
+                # Close the parent read end so early tar exit sends SIGPIPE to git archive.
+                archive.stdout.close()
+            try:
+                extract.communicate()
+            except BaseException:
+                if extract.poll() is None:
+                    extract.terminate()
+                    try:
+                        extract.wait(timeout=5.0)
+                    except subprocess.TimeoutExpired:
+                        extract.kill()
+                        extract.wait()
+                raise
+            if extract.returncode != 0 and archive.poll() is None:
+                archive.terminate()
+            try:
+                archive.wait(timeout=10.0)
+            except subprocess.TimeoutExpired:
+                archive.kill()
+                archive.wait()
+        except BaseException:
+            if archive.poll() is None:
+                archive.terminate()
+                try:
+                    archive.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    archive.kill()
+                    archive.wait()
+            raise
         if archive.returncode != 0 or extract.returncode != 0:
             raise EngineContainerError(f"Could not export {ref} ({commit}).")
         if not (Path(tmp) / DOCKERFILE).is_file():
@@ -136,7 +185,7 @@ def resolve_engine_image(engine: dict[str, Any]) -> str:
             "names no tag to build it from."
         )
     local = f"{ENGINE_IMAGE_REPO}:{tag}"
-    if _image_label(local, COMMIT_LABEL) == _git_commit(str(tag)):
+    if engine_image_commit(local) == git_commit(str(tag)):
         return local
     return build_engine_image(str(tag))
 
@@ -144,10 +193,87 @@ def resolve_engine_image(engine: dict[str, Any]) -> str:
 @dataclass
 class EngineContainer:
     name: str
+    container_id: str
     image: str
     image_id: str
     base_url: str
-    token: str
+    token: str = field(repr=False)
+
+
+def prepare_engine_images(container: EngineContainer, images: list[str]) -> None:
+    """Use only the running image's build recipes and Docker client.
+
+    The first release checks upstream digests and builds local tags on deploy.
+    Later engines ship the general lab image builder.
+    """
+    script = """
+import sys
+from importlib.util import find_spec
+
+if find_spec("nika.benchmark_engine.images"):
+    from nika.benchmark_engine.images import ensure_lab_images
+    ensure_lab_images()
+else:
+    from nika.net_env.utils.kathara.docker_files.docker_images import ensure_nika_docker_images
+    ensure_nika_docker_images(sys.argv[1:])
+"""
+    result = _run(
+        [
+            "docker",
+            "exec",
+            "--user",
+            str(os.getuid()),
+            "--env",
+            "HOME=/home/nika" if os.getuid() else "HOME=/root",
+            container.container_id,
+            "python",
+            "-c",
+            script,
+            *images,
+        ]
+    )
+    if result.returncode:
+        raise EngineContainerError(
+            f"Engine {container.image_id} could not prepare required lab images {images}: {result.stderr.strip()}"
+        )
+
+
+def describe_release_task(
+    pin: dict[str, Any], release: str, split: str, task_id: str
+) -> str:
+    """Ask the solver shipped with the injector to render its own task preview."""
+    from nika.utils.logger import ENV_ENGINE_SERVER
+
+    image = resolve_engine_image(pin)
+    result = _run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            # Constructing an offline topology queries the local Docker daemon.
+            *_bind("/var/run/docker.sock"),
+            "-e",
+            f"{ENV_ENGINE_SERVER}=1",
+            "--entrypoint",
+            "nika",
+            image,
+            "benchmark",
+            "describe",
+            task_id,
+            "--release",
+            release,
+            "--split",
+            split,
+            "--oracle",
+        ]
+    )
+    if result.returncode:
+        raise EngineContainerError(
+            f"Could not describe {task_id} on {release}: {result.stderr.strip()}"
+        )
+    return result.stdout.rstrip()
 
 
 def _free_port() -> int:
@@ -171,9 +297,14 @@ def _docker_run_args(
     token: str,
     results_path: Path | None = None,
 ) -> list[str]:
-    for path in (RUNTIME_DIR, CACHE_DIR, results_root):
+    state_root = nika_config.state_dir()
+    runtime_root = nika_config.runtime_dir()
+    cache_root = nika_config.cache_dir()
+    for path in (runtime_root, cache_root, results_root):
         path.mkdir(parents=True, exist_ok=True)
-    clab_dir = clab_runtime_root(create=True)
+    clab_dir = nika_config.clab_runtime_root(create=True)
+    if clab_dir is None:
+        raise EngineError("Containerlab runtime directory disappeared before mount")
     args = [
         "docker",
         "run",
@@ -191,7 +322,7 @@ def _docker_run_args(
         "host",
         "--privileged",
         "-e",
-        f"{ENV_STATE_DIR}={STATE_DIR}",
+        f"{ENV_STATE_DIR}={state_root}",
         "-e",
         f"NIKA_UID={os.getuid()}",
         "-e",
@@ -201,12 +332,27 @@ def _docker_run_args(
         "-e",
         f"{ENV_ENGINE_TOKEN}={token}",
         *_bind("/var/run/docker.sock"),
-        *_bind(RUNTIME_DIR),
-        *_bind(CACHE_DIR),
+        *_bind(runtime_root),
+        *_bind(cache_root),
         *_bind(results_root, results_path),
         *_bind(clab_dir),
         *_bind("/lib/modules", ro=True),
     ]
+    # The engine runs its own Dockerfiles against the host's Docker daemon.
+    # Expose the local client's BuildKit plugin even for prebuilt images.
+    plugin = _run(
+        [
+            "docker",
+            "info",
+            "--format",
+            '{{range .ClientInfo.Plugins}}{{if eq .Name "buildx"}}{{.Path}}{{end}}{{end}}',
+        ]
+    )
+    buildx = Path(plugin.stdout.strip())
+    if plugin.returncode == 0 and buildx.is_absolute() and buildx.is_file():
+        args += _bind(
+            buildx.resolve(), "/usr/libexec/docker/cli-plugins/docker-buildx", ro=True
+        )
     if Path("/var/run/netns").is_dir():
         args += [
             "--mount",
@@ -227,7 +373,7 @@ def _docker_run_args(
     ]
 
 
-def _wait_ready(container: EngineContainer) -> None:
+def wait_engine_ready(container: EngineContainer) -> None:
     deadline = time.monotonic() + _READY_TIMEOUT_SEC
     request = urllib.request.Request(
         f"{container.base_url}/health", headers={ENGINE_TOKEN_HEADER: container.token}
@@ -242,10 +388,16 @@ def _wait_ready(container: EngineContainer) -> None:
         if state.stdout.strip() != "true":
             break
         time.sleep(0.5)
-    logs = _run(["docker", "logs", "--tail", "40", container.name])
+    try:
+        logs = _run(
+            ["docker", "logs", "--tail", "40", container.name],
+            timeout=_LOGS_TIMEOUT_SEC,
+        )
+        detail = (logs.stdout + logs.stderr).strip()
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        detail = f"(could not read container logs: {exc})"
     raise EngineContainerError(
-        f"Benchmark engine container {container.name} did not become ready.\n"
-        + (logs.stdout + logs.stderr).strip()
+        f"Benchmark engine container {container.name} did not become ready.\n" + detail
     )
 
 
@@ -256,6 +408,7 @@ def engine_container(
     run_id: str,
     results_root: Path,
     results_path: Path | None = None,
+    fenced: bool = True,
 ) -> Iterator[EngineContainer]:
     """Run one benchmark engine container for a run, then stop it.
 
@@ -266,6 +419,27 @@ def engine_container(
     path, so the trial paths the frontend sends stay valid. The engine also
     exits by itself when this process ends.
     """
+    with starting_engine_container(
+        image, run_id=run_id, results_root=results_root, results_path=results_path
+    ) as container:
+        wait_engine_ready(container)
+        if fenced:
+            from nika.benchmark_engine.fence import fenced_engine_proxy
+
+            with fenced_engine_proxy(
+                container.base_url, token=container.token
+            ) as proxy:
+                container.base_url = proxy.base_url
+                yield container
+        else:
+            yield container
+
+
+@contextmanager
+def starting_engine_container(
+    image: str, *, run_id: str, results_root: Path, results_path: Path | None = None
+) -> Iterator[EngineContainer]:
+    """Give the owner the container ID before it calls wait_engine_ready."""
     port = _free_port()
     token = secrets.token_urlsafe(32)
     name = f"nika-engine-{run_id}-{secrets.token_hex(3)}"
@@ -288,58 +462,73 @@ def engine_container(
         )
     container = EngineContainer(
         name=name,
+        container_id=started.stdout.strip(),
         image=image,
         image_id=resolved,
         base_url=f"http://127.0.0.1:{port}",
         token=token,
     )
     try:
-        _wait_ready(container)
         yield container
     finally:
-        container_id = started.stdout.strip()
+        container_id = container.container_id
         try:
-            logs = _run(["docker", "logs", name])
-            with (results_root / "benchmark_engine.log").open(
-                "a", encoding="utf-8"
-            ) as log:
-                log.write(logs.stdout + logs.stderr)
-        finally:
             try:
-                stopped = _run(
-                    ["docker", "stop", "--time", "30", container_id], timeout=40.0
-                )
-                stop_detail = stopped.stderr.strip()
+                logs = _run(["docker", "logs", name], timeout=_LOGS_TIMEOUT_SEC)
+                output = logs.stdout + logs.stderr
             except (subprocess.TimeoutExpired, OSError) as exc:
-                stop_detail = str(exc)
-            deadline = time.monotonic() + 30.0
-            while (remaining := deadline - time.monotonic()) > 0:
-                try:
-                    state = _run(
-                        [
-                            "docker",
-                            "ps",
-                            "-aq",
-                            "--no-trunc",
-                            "--filter",
-                            f"id={container_id}",
-                        ],
-                        timeout=min(10.0, remaining),
-                    )
-                except (subprocess.TimeoutExpired, OSError) as exc:
-                    raise EngineContainerError(
-                        f"Could not confirm removal of engine container {container_id}: {exc}"
-                    ) from exc
-                if state.returncode != 0:
-                    raise EngineContainerError(
-                        f"Could not confirm removal of engine container {container_id}: "
-                        f"{state.stderr.strip()}"
-                    )
-                if not state.stdout.strip():
-                    break
-                time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
-            else:
-                raise EngineContainerError(
-                    f"Engine container {container_id} still exists after waiting 30s "
-                    f"for removal. docker stop: {stop_detail or 'no error message'}"
+                output = (
+                    f"[docker logs failed or timed out after "
+                    f"{_LOGS_TIMEOUT_SEC:g}s: {exc}]\n"
                 )
+            try:
+                with (results_root / "benchmark_engine.log").open(
+                    "a", encoding="utf-8"
+                ) as log:
+                    log.write(output)
+            except OSError:
+                pass
+        finally:
+            remove_engine_container(container_id)
+
+
+def remove_engine_container(container_id: str) -> None:
+    """Stop and verify removal by immutable ID, including retries."""
+    if not container_id:
+        raise EngineContainerError("Missing container ID")
+    try:
+        stopped = _run(["docker", "stop", "--time", "30", container_id], timeout=40.0)
+        stop_detail = stopped.stderr.strip()
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        stop_detail = str(exc)
+    deadline = time.monotonic() + 30.0
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            state = _run(
+                [
+                    "docker",
+                    "ps",
+                    "-aq",
+                    "--no-trunc",
+                    "--filter",
+                    f"id={container_id}",
+                ],
+                timeout=min(10.0, remaining),
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise EngineContainerError(
+                f"Could not confirm removal of engine container {container_id}: {exc}"
+            ) from exc
+        if state.returncode != 0:
+            raise EngineContainerError(
+                f"Could not confirm removal of engine container {container_id}: "
+                f"{state.stderr.strip()}"
+            )
+        if not state.stdout.strip():
+            break
+        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+    else:
+        raise EngineContainerError(
+            f"Engine container {container_id} still exists after waiting 30s "
+            f"for removal. docker stop: {stop_detail or 'no error message'}"
+        )

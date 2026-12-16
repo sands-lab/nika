@@ -12,6 +12,9 @@ import pytest
 from typer.testing import CliRunner
 
 from nika.cli.main import app
+from nika.execution.env_start import start_net_env
+from nika.execution.fault_inject import inject_failure as inject_failure_workflow
+from nika.execution.session_close import close_session
 from nika.mcp.session_context import SESSION_ID_ENV, get_lab_name
 from nika.net_env.isp.identity import is_isp_scenario
 from nika.utils.session_id import (
@@ -20,9 +23,6 @@ from nika.utils.session_id import (
     session_id_pattern,
 )
 from nika.utils.session_store import SessionStore
-from nika.workflows.env.start import start_net_env
-from nika.workflows.failure.inject import inject_failure as inject_failure_workflow
-from nika.workflows.session.close import close_session
 
 TEST_SESSION_ID_RE = session_id_pattern(TEST_SESSION_TAG)
 
@@ -96,7 +96,8 @@ def _parse_inject_args(extra_args: list[str]) -> dict[str, str]:
 class IntegrationMixin:
     """Workflow API helpers and shared session assertions."""
 
-    def _start_env(self, scenario: str, extra_args: list[str] | None = None) -> str:
+    @staticmethod
+    def _start_env(scenario: str, extra_args: list[str] | None = None) -> str:
         kwargs = _parse_env_run_args(extra_args)
         topo_size = kwargs.pop("topo_size", None)
         return start_net_env(
@@ -106,29 +107,13 @@ class IntegrationMixin:
             **kwargs,
         )
 
-    @classmethod
-    def _start_env_class(
-        cls, scenario: str, extra_args: list[str] | None = None
-    ) -> str:
-        kwargs = _parse_env_run_args(extra_args)
-        topo_size = kwargs.pop("topo_size", None)
-        return start_net_env(
-            scenario,
-            topo_size,
-            session_tag=resolve_session_tag(context="test"),
-            **kwargs,
-        )
-
-    def _close_session(self, session_id: str) -> None:
-        close_session(session_id=session_id)
-
-    @classmethod
-    def _close_session_class(cls, session_id: str) -> None:
+    @staticmethod
+    def _close_session(session_id: str) -> None:
         close_session(session_id=session_id)
 
     def _inject_failure(
         self,
-        problem: str,
+        failure: str,
         params: dict[str, str] | None = None,
         *,
         session_id: str | None = None,
@@ -141,17 +126,17 @@ class IntegrationMixin:
             if params is not None
             else self._benchmark_inject_from_yaml(
                 self.SCENARIO,
-                problem,
+                failure,
                 self._topo_size_from_env_args(),
             )
         )
         inject_failure_workflow(
-            [problem], session_id=sid, param_overrides=inject_params
+            [failure], session_id=sid, param_overrides=inject_params
         )
 
     def _inject_multi_failure(
         self,
-        problems: list[str],
+        failures: list[str],
         params: dict[str, dict[str, str]],
         *,
         session_id: str | None = None,
@@ -159,7 +144,7 @@ class IntegrationMixin:
         sid = session_id or getattr(self, "session_id", None)
         if sid is None:
             raise ValueError("session_id is required")
-        inject_failure_workflow(problems, session_id=sid, param_overrides=params)
+        inject_failure_workflow(failures, session_id=sid, param_overrides=params)
 
     def _run_agent(
         self,
@@ -215,7 +200,7 @@ class IntegrationMixin:
             kwargs["topo_size"] = row["scenario_topo_size"]
         return kwargs
 
-    def _problem(self, cls_, session_id: str | None = None):
+    def _failure(self, cls_, session_id: str | None = None):
         scenario = (
             getattr(self, "SCENARIO", None)
             or self._session_row(session_id)["scenario_name"]
@@ -231,64 +216,41 @@ class IntegrationMixin:
     @staticmethod
     def _benchmark_inject_from_yaml(
         scenario: str,
-        problem: str,
+        failure: str,
         topo_size: str = "",
     ) -> dict[str, str]:
         from tests.benchmark.helpers import (
             inject_params_from_benchmark_yaml,
         )
 
-        return inject_params_from_benchmark_yaml(scenario, problem, topo_size)
+        return inject_params_from_benchmark_yaml(scenario, failure, topo_size)
 
     def _assert_failure_injected(
-        self, problem: str, session_id: str | None = None
+        self, failure: str | list[str], session_id: str | None = None
     ) -> None:
-        sid = session_id or getattr(self, "session_id", None)
-        if sid is None:
-            raise ValueError("session_id is required")
-        failures = SessionStore().list_failure_injections(session_id=sid)
-        matching = [row for row in failures if row.get("problem_name") == problem]
-        assert matching, f"No failure record for {problem}"
-        assert matching[-1].get("status") == "injected"
-        session_row = SessionStore().get_session(sid)
-        gt_path = Path(session_row["session_dir"]) / "ground_truth.json"
+        row = self._session_row(session_id)
+        names = [failure] if isinstance(failure, str) else failure
+        latest = {
+            record["problem_name"]: record["status"]
+            for record in row["failure_injections"]
+        }
+        for name in names:
+            assert latest.get(name) == "injected", (name, latest)
+        gt_path = Path(row["session_dir"]) / "ground_truth.json"
         gt = json.loads(gt_path.read_text(encoding="utf-8"))
         assert gt.get("is_anomaly") is True
-        assert gt.get("root_causes"), f"missing root_causes for {problem}"
-        fault_types = {item.get("fault_type") for item in gt.get("root_causes") or []}
-        assert problem in fault_types
-        for item in gt["root_causes"]:
+        if isinstance(failure, list):
+            assert gt.get("failure_domain") == "multiple_faults"
+        causes = gt["root_causes"]
+        assert len(causes) >= len(names)
+        assert set(names) <= {item["fault_type"] for item in causes}
+        for item in causes:
             resource_id = item.get("resource_id") or (item.get("resource") or {}).get(
                 "id", ""
             )
             assert resource_id.startswith(("node/", "interface/", "link/", "k8s/")), (
                 resource_id
             )
-
-    def _assert_multi_failure_injected(
-        self, problems: list[str], session_id: str | None = None
-    ) -> None:
-        sid = session_id or getattr(self, "session_id", None)
-        if sid is None:
-            raise ValueError("session_id is required")
-        failures = SessionStore().list_failure_injections(session_id=sid)
-        injected = {
-            row.get("problem_name")
-            for row in failures
-            if row.get("status") == "injected"
-        }
-        for problem in problems:
-            assert problem in injected, f"No injected failure record for {problem}"
-        session_row = SessionStore().get_session(sid)
-        gt_path = Path(session_row["session_dir"]) / "ground_truth.json"
-        gt = json.loads(gt_path.read_text(encoding="utf-8"))
-        assert gt.get("is_anomaly") is True
-        assert gt.get("failure_domain") == "multiple_faults"
-        root_causes = gt.get("root_causes") or []
-        assert len(root_causes) >= len(problems)
-        fault_types = {item.get("fault_type") for item in root_causes}
-        for problem in problems:
-            assert problem in fault_types
 
 
 IntegrationTestCase = IntegrationMixin
@@ -300,7 +262,8 @@ class CliIntegrationMixin(IntegrationMixin):
     runner: CliRunner
 
     @pytest.fixture(scope="class")
-    def cli_runner(self) -> CliRunner:
+    @classmethod
+    def cli_runner(cls) -> CliRunner:
         return CliRunner()
 
     @pytest.fixture(autouse=True)
@@ -310,15 +273,6 @@ class CliIntegrationMixin(IntegrationMixin):
     def _invoke_ok(self, args: list[str]) -> str:
         result = self.runner.invoke(app, args)
         assert result.exit_code == 0, result.output
-        return result.output
-
-    @classmethod
-    def _invoke_ok_class(cls, runner: CliRunner, args: list[str]) -> str:
-        result = runner.invoke(app, args)
-        if result.exit_code != 0:
-            raise RuntimeError(
-                f"`nika {' '.join(args)}` exited {result.exit_code}:\n{result.output}"
-            )
         return result.output
 
 
@@ -354,15 +308,12 @@ class PerTestEnvMixin(IntegrationMixin):
     def _scenario_kwargs(self, session_id: str | None = None) -> dict:
         return super()._scenario_kwargs(session_id or self.session_id)
 
-    def _problem(self, cls_):
-        return super()._problem(cls_, self.session_id)
+    def _failure(self, cls_):
+        return super()._failure(cls_, self.session_id)
 
     @property
     def lab_name(self) -> str:
         return self._session_row(self.session_id)["lab_name"]
-
-
-PerTestEnvTestCase = PerTestEnvMixin
 
 
 class SharedSessionMixin(IntegrationMixin):
@@ -370,25 +321,25 @@ class SharedSessionMixin(IntegrationMixin):
 
     SCENARIO: ClassVar[str]
     ENV_RUN_ARGS: ClassVar[list[str]] = []
-    INJECT_PROBLEM: ClassVar[str | None] = None
+    INJECT_FAILURE: ClassVar[str | None] = None
     INJECT_ARGS: ClassVar[list[str]] = []
     INJECT_PARAMS: ClassVar[dict[str, str] | None] = None
 
     session_id: str
 
     @pytest.fixture(scope="class", autouse=True)
-    def _shared_session(self):
-        cls = type(self)
-        cls.session_id = cls._start_env_class(cls.SCENARIO, cls.ENV_RUN_ARGS)
+    @classmethod
+    def _shared_session(cls):
+        cls.session_id = cls._start_env(cls.SCENARIO, cls.ENV_RUN_ARGS)
         try:
-            if cls.INJECT_PROBLEM is not None:
+            if cls.INJECT_FAILURE is not None:
                 params = (
                     dict(cls.INJECT_PARAMS)
                     if cls.INJECT_PARAMS
                     else _parse_inject_args(cls.INJECT_ARGS)
                 )
                 inject_failure_workflow(
-                    [cls.INJECT_PROBLEM],
+                    [cls.INJECT_FAILURE],
                     session_id=cls.session_id,
                     param_overrides=params or None,
                 )
@@ -396,29 +347,30 @@ class SharedSessionMixin(IntegrationMixin):
         finally:
             # Close on inject failure, test errors, and KeyboardInterrupt.
             if getattr(cls, "session_id", None):
-                cls._close_session_class(cls.session_id)
+                cls._close_session(cls.session_id)
 
 
 SharedSessionTestCase = SharedSessionMixin
 
 
-class OrderedPipelineMixin(IntegrationMixin):
-    """Ordered step tests that share session state across methods in one class."""
+class PipelineMixin(IntegrationMixin):
+    """One test owns its session through diagnosis, closure and evaluation."""
 
     session_id: str | None = None
     session_dir: Path | None = None
-    env_destroyed: bool = False
+    _closed = False
 
-    @pytest.fixture(scope="class", autouse=True)
-    def _ordered_pipeline_teardown(self):
-        cls = type(self)
+    def _close_pipeline(self) -> None:
+        if self.session_id and not self._closed:
+            self._close_session(self.session_id)
+            self._closed = True
+
+    @pytest.fixture(autouse=True)
+    def _pipeline_cleanup(self):
         try:
             yield
         finally:
-            # Close when step_05 was skipped/failed, or the run was interrupted.
-            if cls.session_id and not cls.env_destroyed:
-                cls._close_session_class(cls.session_id)
-                cls.env_destroyed = True
+            self._close_pipeline()
 
     def _load_json(self, filename: str) -> dict:
         assert self.session_dir is not None
@@ -433,6 +385,3 @@ class OrderedPipelineMixin(IntegrationMixin):
             .splitlines()
             if line.strip()
         ]
-
-
-OrderedPipelineTestCase = OrderedPipelineMixin

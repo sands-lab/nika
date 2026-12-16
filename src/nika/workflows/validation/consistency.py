@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import json
 from functools import partial
-from uuid import uuid4
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from nika.net_env.contract import ValidationContract
 from nika.validation.consistency import (
@@ -139,8 +139,8 @@ def compare_config_generators(
     """
     from nika.net_env.net_env_pool import get_net_env_instance
     from nika.net_env.synthesis.configuration import apply_routing_configs
-    from nika.net_env.synthesis.rendered import stores_configs
     from nika.net_env.synthesis.netlab import NETLAB_VERSION
+    from nika.net_env.synthesis.rendered import stores_configs
     from nika.workflows.validation.netlab import check_netlab_scope, generate_configs
 
     deployment = {k: v for k, v in (deployment or {}).items() if v is not None}
@@ -154,11 +154,9 @@ def compare_config_generators(
         kwargs["routing_parameters"] = parameters.model_dump(mode="json")
 
     # Compare NIKA's own rendering, not the stored netlab configurations.
-    native_env = get_net_env_instance(
-        scenario,
-        **kwargs,
-        **({"rendered": False} if stores_configs(scenario) else {}),
-    )
+    if stores_configs(scenario):
+        kwargs["rendered"] = False
+    native_env = get_net_env_instance(scenario, **kwargs)
     routing_model, builder = consistency_snapshot_builder(native_env, routing_model)
     if getattr(native_env, "native_routers", None):
         from nika.net_env.native_routers import require_native_validation
@@ -170,11 +168,9 @@ def compare_config_generators(
             )
         require_native_validation(native_env)
     # The candidate's configurations are replaced by the generated ones below.
-    candidate_env = get_net_env_instance(
-        scenario, **kwargs, **({"rendered": False} if stores_configs(scenario) else {})
-    )
-    check_netlab_scope(None, candidate_env)
-    generated = generate_configs(None, candidate_env, parameters, output / "netlab")
+    candidate_env = get_net_env_instance(scenario, **kwargs)
+    check_netlab_scope(candidate_env)
+    generated = generate_configs(candidate_env, parameters, output / "netlab")
     apply_routing_configs(candidate_env, generated)
 
     snapshots = {

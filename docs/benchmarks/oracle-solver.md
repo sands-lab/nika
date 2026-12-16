@@ -1,26 +1,26 @@
 # Oracle solver
 
-A benchmark task is only fair if a careful operator could solve it with the tools the agent gets. The `oracle` agent checks that for every task. For each injected failure it follows the failure's playbook, a reference diagnosis: the commands an operator would run, the observation each one must show, and the evidence that identifies the root cause. It runs those steps through the same [MCP tools](../agents/mcp-servers.md) as any agent, and submits the root cause only when the evidence holds. A task the oracle cannot solve points at a fault the agent cannot observe, or at a defect in the task or its scoring.
+Use the `oracle` agent to check whether a failure is observable through the same [MCP tools](../agents/mcp-servers.md) that other agents receive. The oracle knows the injection parameters and follows a playbook for each failure. It must observe the required evidence before it submits the root cause.
 
-The oracle knows the injected failure and its parameters, so its scores are not agent results. Use it to validate tasks and to read a worked diagnosis for each one, not to compare agents.
+Use its report to find missing evidence, inaccessible tools or incorrect labels. Exclude oracle scores from agent comparisons.
 
 ## Run the oracle on a benchmark release
 
-Run these commands from the repository root on a lab host prepared by [Installation](../operations/installation.md). The oracle runs in the NIKA process, so it needs neither LLM credentials nor an agent sandbox:
+Run the following command on a host prepared by the [installation guide](../operations/installation.md). The oracle needs neither model credentials nor an agent sandbox. For release `0.2.0` and later pinned releases that include an oracle, the release’s [benchmark engine](benchmark-configuration.md#release-runs-and-retries) runs its own oracle, playbooks, MCP tools and scorer inside Docker.
 
 ```shell
 uv run nika benchmark run --release 0.2.0 --split test --agent oracle
 ```
 
-Every solvable fault task scores 1.0 for detection and RCA, and every healthy task scores 1.0 for detection. To run one trial, add `--task-id {task_id}__t01`. To run the oracle on a session where you injected a failure yourself, run `uv run nika agent run --agent oracle`.
+To run one trial, append `--task-id {task_id}__t01`. For a session where you injected the failure yourself, use `uv run nika agent run --agent oracle`. That session uses your installed playbooks.
 
-The oracle builds its playbooks from the failures and environments in the installed NIKA, so it cannot solve tasks of [release 0.1.0](../compat/release-0.1.0.md), which run only on that release's benchmark engine.
+[Release 0.1.0](../compat/release-0.1.0.md) does not include an oracle solver, so `--agent oracle` fails during preflight on `0.1.0`; evaluate `0.1.0` with a sandboxed diagnosis agent or `mock` instead. For remote or Firecracker execution, use a sandboxed agent.
 
 Each trial directory also contains `oracle.json`. `solved` is true when the oracle confirmed every injected failure. Each entry in `faults` lists its steps (tool call, expected observation, whether it held, and an output excerpt) and `failed_evidence`, the numbers of the evidence steps that did not hold. A readable version of the same steps is the diagnosis report, which `nika inspect` shows.
 
 ## Read a task's reference diagnosis
 
-`nika benchmark describe --oracle` prints a task's reference diagnosis without starting the environment:
+Use `nika benchmark describe --oracle` to inspect the reference diagnosis without deploying the network. A pinned release uses its engine for the preview, so Docker must be available.
 
 ```shell
 uv run nika benchmark describe enterprise_branch__link_down__hcecf68b8564f \
@@ -62,45 +62,40 @@ oracle:
 
 Playbooks that read the running environment's state, such as those for Containerlab tasks, cannot be built offline; for them `describe --oracle` prints `unavailable offline`, so run the oracle on a live session instead.
 
+---
+
 ## How the oracle solves a task
 
 1. It rebuilds each injected failure from the session's injection record and asks the failure for its playbook.
-2. It measures the symptom with a Pingmesh snapshot, then runs the playbook steps in order. A step whose observation takes time to settle after injection, or that checks an intermittent fault, is retried until the observation holds.
+2. The release engines start a failure investigation with a PingMesh snapshot. The current engine adds `prometheus_query` for `probe_success` when the session records PingMesh telemetry. The oracle then runs the playbook in order, retrying individual checks up to the number of attempts the playbook sets.
 3. It submits the ground-truth root causes of every failure whose evidence steps all hold. In a multi-fault task it can therefore submit the confirmed faults and leave out an unconfirmed one, which earns partial RCA credit while `oracle.json` reports `solved: false`. When no failure is confirmed, it does not submit, so the trial ends as `no_submission` and scores 0.
 
-A healthy task's playbook is a Pingmesh snapshot that must report no anomalies; the oracle then submits `is_anomaly: false`, and otherwise does not submit.
+For a custom `healthy` task, set `telemetry: [pingmesh]` in the case YAML. The current oracle uses `prometheus_query` to check reachability and isolation over the past minute. It submits `is_anomaly: false` only when the probes confirm the policy. Without probe data, the trial ends with `no_submission`. Published engines use a PingMesh snapshot instead.
 
 ## Write a playbook for a new failure
 
-Each failure implements `oracle_playbook(params)` next to `inject_fault` and `verify_fault`. Build it from the step templates in [`support/oracle.py`](../../src/nika/problems/support/oracle.py), such as `shell`, `ping`, `nft_rule`, `iface_down`, `kubectl`, `p4rt`, and `onos`, and the checks `contains`, `lacks`, and `all_of`. The `link_down` playbook in [`link.py`](../../src/nika/problems/link_interface/link.py):
+Implement `oracle_playbook(params)` on the failure class. Choose a [step builder](../../src/nika/failures/support/oracle.py) for each observation. Use `router_cli` for a routing command, `interface_read` for interface details and `carrier_read` for operational link state. These builders choose the tool from the target node's capabilities.
+
+For example, [LinkFailure](../../src/nika/failures/link_interface/link.py) checks carrier on the affected attachment. The local observation is required evidence. When a peer is available, the playbook also reads its carrier for context.
 
 ```python
-def oracle_playbook(self, params: LinkFailureParams) -> OraclePlaybook:
-    intf = resolve_default_intf(params.intf_name, self.net_env)
-    host = params.host_name
-    steps = [
-        shell(
-            host,
-            "ip -br link; ip route",
-            f"List interface states and routes on {host}, an endpoint of the unreachable paths.",
-        ),
-        iface_down(host, intf),
-    ]
-    peer = self._peer_endpoint(host, intf)
-    if peer is not None:
-        steps.append(iface_down(*peer, evidence=False))
-    return OraclePlaybook(
-        finding=f"The link on {host}:{intf} has no carrier, so every path across it is cut.",
-        steps=steps,
-    )
+from nika.failures.support.oracle import carrier_read
+
+step = carrier_read(
+    self.net_env,
+    host,
+    intf,
+    up=False,
+    purpose=f"Check carrier on {host}:{intf}.",
+)
 ```
 
-Follow these rules so the playbook proves solvability rather than restating the answer:
+Use the following checks to verify the evidence behind the diagnosis.
 
 - Collect evidence only through the agent's MCP tools. Injection parameters and the topology may choose where to look, but not what is observed.
 - Mark as evidence only the observations that tell this failure apart from similar ones in the [fault ontology](root-cause-evaluation.md#submit-a-diagnosis). For example, `dns_service_down` needs no `named` process and no port 53 listener, while `dns_port_blocked` needs `named` running behind a port 53 drop rule.
 - Keep steps read-only. Probe traffic is fine; configuration changes and restarts are not.
-- Cover every backend and device profile the failure runs on. Test the playbook on a real task with `uv run nika benchmark run --release 0.2.0 --split test --agent oracle --task-id {task_id}`, or with `uv run nika agent run --agent oracle` on a session where you injected the failure.
+- Cover each supported backend and device profile. Test your changes on a live session with `uv run nika agent run --agent oracle` after injecting the failure, or use `uv run nika benchmark run --config benchmark/working/cases.yaml --agent oracle --task-id {task_id}`. A published release runs the playbooks in its own image.
 
 ## Release 0.2.0 results
 
