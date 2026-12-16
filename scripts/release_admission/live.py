@@ -494,7 +494,13 @@ def _deployed_effect_stage(problem, directory):
         update={"intents": tuple(i for i in contract.intents if i.id in scope)}
     )
     report = _faulty_batfish_report(problem, scoped, directory)
-    if report is None or not report.sanity or not failed:
+    if (
+        report is None
+        or not report.sanity
+        or not scope
+        or (not failed and not effect.required_sanity)
+        or not effect.has_required_sanity(report)
+    ):
         return _stage(
             "deployed_effect",
             "no_evidence",
@@ -503,7 +509,16 @@ def _deployed_effect_stage(problem, directory):
     impact, exclusions = modeled_impact(report, scope, failed)
     if exclusions:
         impact["model_limitations"] = exclusions
-    if impact["status"] == "passed" and not impact["must_fail_ids"]:
+    if effect.required_sanity:
+        impact["required_sanity"] = effect.required_sanity
+        if exclusions:
+            return _stage(
+                "deployed_effect",
+                "no_evidence",
+                "Incomplete adjacency evidence",
+                impact,
+            )
+    elif impact["status"] == "passed" and not impact["must_fail_ids"]:
         return _stage(
             "deployed_effect",
             "not_applicable",
@@ -617,6 +632,13 @@ def _leak_stage(measure: Callable[[], dict[str, Any]]) -> StageResult:
                 "fail",
                 f"inject left {flagged} artifact(s) that name NIKA or the fault, "
                 "or copy pre-fault state",
+                evidence,
+            )
+        if unreadable := evidence.get("unreadable_nodes"):
+            return _stage(
+                "leak_scan",
+                "no_evidence",
+                f"incomplete snapshots on {len(unreadable)} node(s): {', '.join(unreadable)}",
                 evidence,
             )
         if not evidence.get("nodes_scanned"):

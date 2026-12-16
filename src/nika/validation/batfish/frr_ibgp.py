@@ -9,10 +9,20 @@ from nika.net_env.utils.kathara.frr_origin import BGP_ORIGIN_IFACE
 
 
 def split_frr_ibgp(config: str) -> tuple[str, str]:
-    """Separate concrete protocol blocks, including interleaved tool fragments."""
+    """Separate concrete protocol blocks, including interleaved tool fragments.
+
+    A saved FRR configuration may close with ``end``; nothing may follow it.
+    """
     igp, bgp = [], []
     target = igp
+    ended = False
     for line in config.splitlines(keepends=True):
+        statement = line.strip()
+        if ended and statement and not statement.startswith(("!", "#")):
+            raise ValueError(f"FRR configuration continues after end: {statement!r}")
+        if statement == "end":
+            ended = True
+            continue
         if line and not line[0].isspace() and not line.startswith(("!", "#")):
             if line.startswith(("interface ", "router ")):
                 target = (
@@ -66,7 +76,13 @@ def project_frr_ibgp(
         line = raw.strip()
         if not line or line.startswith(("!", "#")):
             continue
-        if line == f"interface {BGP_ORIGIN_IFACE}":
+        if line == "exit":
+            # FRR's saved configuration closes interface, route-map and
+            # router blocks explicitly.
+            if section not in {"origin", "policy", "router"} or af:
+                reject(line)
+            section, clause = "global", None
+        elif line == f"interface {BGP_ORIGIN_IFACE}":
             if addresses or section == "origin":
                 reject(line)
             section = "origin"

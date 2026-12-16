@@ -7,6 +7,7 @@ import io
 import json
 import re
 import os
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -74,6 +75,8 @@ _PROXY_ENV_KEYS = (
 )
 
 _PRELOAD_SIGNAL_PATH = "/var/run/images-preloaded"
+# Names the last node whose imports finished; controller.startup renews its wait on each change.
+_PRELOAD_PROGRESS_PATH = "/var/run/images-preload-progress"
 _MOUNT_CACHE_DIR = "/image-cache"
 _K3S_API_WAIT_SEC = 600.0
 _K3S_API_POLL_SEC = 2.0
@@ -681,6 +684,11 @@ def preload_workload_images(net_env: NetworkEnvBase) -> None:
                     f"{tar_path.name}: {exc}"
                 ) from exc
         _progress(f"images ready on {node} for {scenario}")
+        runtime.exec(
+            controller,
+            f"mkdir -p /var/run && echo {shlex.quote(node)} > {_PRELOAD_PROGRESS_PATH}",
+            timeout=15.0,
+        )
 
     runtime.exec(
         controller,

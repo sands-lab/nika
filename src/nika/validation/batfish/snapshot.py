@@ -11,6 +11,7 @@ from nika.net_env.isp.igp.ifaces import plan_iface_name
 from nika.net_env.isp.igp.plan import IspPlan
 from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
 from nika.validation.base import ValidationSnapshot
+from nika.validation.batfish.isis import _native_interface, project_frr_isis
 from nika.validation.batfish.rpki import RPKI_MODEL, project_router_rpki
 
 SNAPSHOT_DIRNAME = "batfish-snapshot"
@@ -34,6 +35,7 @@ def build_isp_snapshot(
     traffic: IspTrafficAttachment,
     deployment_configs: dict[str, str],
     rpki_env=None,
+    expected_ospf_router_ids: dict[str, str] | None = None,
 ) -> ValidationSnapshot:
     """Build a Batfish snapshot from deployed FRR, projecting RPKI with the supplied lab assertions."""
     snapshot_root = prepare_snapshot(root)
@@ -51,9 +53,22 @@ def build_isp_snapshot(
             f"unknown={sorted(set(deployment_configs) - expected_devices)}"
         )
 
+    # Batfish parses IS-IS in IOS XR syntax. Translate the actual FRR bytes
+    # so a changed ASN or withdrawn origin survives the projection.
+    projected = plan.igp == "isis"
+
+    def interface(name: str) -> str:
+        return _native_interface(name) if projected else name
+
     for device in sorted(deployment_configs):
         content = project_router_rpki(rpki_env, device, deployment_configs[device])
-        snapshot_content = _cumulus_frr_snapshot(device, "frr version 10.5\n" + content)
+        snapshot_content = (
+            rendered_router_config(
+                device, project_frr_isis(device, content, allow_ebgp=True), "iosxr"
+            )
+            if projected
+            else _cumulus_frr_snapshot(device, "frr version 10.5\n" + content)
+        )
         (configs_dir / f"{device}.cfg").write_text(snapshot_content, encoding="utf-8")
 
     for host in sorted(traffic.hosts, key=lambda item: item.host_name):
@@ -72,13 +87,18 @@ def build_isp_snapshot(
     edges: list[dict[str, Any]] = []
     for link in sorted(plan.links, key=lambda item: item.link_id):
         edges.append(
-            _edge(link.endpoint_a, link.iface_a, link.endpoint_b, link.iface_b)
+            _edge(
+                link.endpoint_a,
+                interface(link.iface_a),
+                link.endpoint_b,
+                interface(link.iface_b),
+            )
         )
     for edge in sorted(traffic.edge_links, key=lambda item: item.router_device):
         edges.append(
             _edge(
                 edge.router_device,
-                edge.router_iface,
+                interface(edge.router_iface),
                 edge.host_name,
                 "eth0",
             )
@@ -94,6 +114,17 @@ def build_isp_snapshot(
         "layer1_edge_count": len(edges),
         "snapshot_config_format": "CUMULUS_CONCATENATED",
     }
+    if expected_ospf_router_ids:
+        metadata["expected_ospf_router_ids"] = expected_ospf_router_ids
+    if projected:
+        metadata["snapshot_config_format"] = "CISCO_IOS_XR"
+        metadata["scope"] = (
+            "Deployed FRR IPv4 level-2 IS-IS and BGP projected to IOS XR"
+        )
+        metadata["interface_aliases"] = {
+            node.device_name: {interface(i.name): i.name for i in node.interfaces}
+            for node in plan.nodes
+        }
     if getattr(rpki_env, "rpki", False):
         metadata["rpki_model"] = RPKI_MODEL
     _write_json(Path(root) / SNAPSHOT_METADATA_FILENAME, metadata)
@@ -119,6 +150,24 @@ def normalize_frr_for_batfish(config: str) -> str:
         if command in config and (not targets or not targets <= discards):
             raise ValueError("Recursive eBGP next hops require explicit discard routes")
         config = config.replace(command, "\n")
+    # FRR numbers saved community-list entries, but the pinned Batfish FRR
+    # grammar accepts only unnumbered entries and evaluates them in file
+    # order. Drop the numbers only where file order is the evaluation order.
+    last_seq: dict[str, int] = {}
+
+    def unnumbered(match: re.Match) -> str:
+        kind, name, seq = match[1], match[2], int(match[3])
+        if seq <= last_seq.get(name, -1):
+            raise ValueError(f"Community-list {name} entries are not in sequence order")
+        last_seq[name] = seq
+        return f"bgp community-list {kind} {name} "
+
+    config = re.sub(
+        r"^bgp community-list (standard|expanded) (\S+) seq ([0-9]+) ",
+        unnumbered,
+        config,
+        flags=re.M,
+    )
     # FRR accepts ``address-family ipv4`` as ``address-family ipv4 unicast``.
     config = re.sub(
         r"^( +)address-family ipv4$",

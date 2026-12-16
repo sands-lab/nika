@@ -20,6 +20,7 @@ from nika.problems.support.dhcp import (
     first_nameserver,
     host_ipv4,
     lease_option,
+    remove_lease_backup,
     segment_router,
     set_subnet_option,
     subnet_declared,
@@ -31,12 +32,15 @@ from nika.problems.support.oracle import (
     OraclePlaybook,
     OracleStep,
     all_of,
+    compare,
     contains,
     lacks,
+    router_cli,
     shell,
 )
 
 from nika.problems.support.recovery import DHCPRecovery
+from nika.problems.support.router_ops import native_router_profile
 
 
 def _probe_name(net_env) -> str:
@@ -155,6 +159,7 @@ class DHCPSpoofedGateway(ProblemBase):
         subnet = client_subnet(self.runtime, client_host, dhcp_server)
         wrong_gw = ".".join(subnet.split(".")[:3] + ["254"])
         self.runtime.dhcp_set_option_routers(dhcp_server, subnet, wrong_gw)
+        remove_lease_backup(self.runtime.exec, dhcp_server)
         self.runtime.renew_dhcp_leases(self.runtime.list_dhcp_client_nodes())
 
     def recover_fault(self, params: DHCPSpoofedGatewayParams) -> dict:
@@ -187,26 +192,36 @@ class DHCPSpoofedGateway(ProblemBase):
         if router is None:
             return []
 
-        def not_router_address(o: str) -> bool:
-            leased, owned = _leased(o, "LEASED_GATEWAY"), addresses(o)
-            return (
-                leased is not None
-                and any(leased in a.network for a in owned)
-                and all(leased != a.ip for a in owned)
+        def not_router_address(output, observations):
+            observed = observations.get("client", "")
+            gateway = default_gateway(observed)
+            host = host_ipv4(observed)
+            if not host or not gateway or gateway != lease_option(observed, "routers"):
+                return False
+            leased = ipaddress.IPv4Address(gateway)
+            owned = addresses(
+                output,
+                profile=native_router_profile(self.net_env, router),
             )
+            return any(
+                host.ip in a.network and leased in a.network for a in owned
+            ) and all(leased != a.ip for a in owned)
 
         return [
-            _real_owner_step(
+            router_cli(
+                self.net_env,
                 router,
-                "LEASED_GATEWAY",
-                default_gateway,
                 f"Compare the leased gateway with the addresses of {router}, the "
                 f"router on the segment of {client}.",
-                Check(
+                compare(
                     f"{router} serves the client subnet with another address, "
                     "so the leased gateway is not the subnet's router",
                     not_router_address,
                 ),
+                frr="ip -4 -o addr show scope global",
+                iosxr_command="show ipv4 interface",
+                routeros_command="/ip/address/print terse",
+                evidence=True,
             )
         ]
 
@@ -307,6 +322,7 @@ class DHCPSpoofedDNS(ProblemBase):
         subnet = client_subnet(self.runtime, client_host, dhcp_server)
         self._wrong_dns = self._spoofed_dns(params, subnet)
         self.runtime.dhcp_set_option_dns(dhcp_server, subnet, self._wrong_dns)
+        remove_lease_backup(self.runtime.exec, dhcp_server)
         self.runtime.renew_dhcp_leases(self.runtime.list_dhcp_client_nodes())
 
     def _spoofed_dns(self, params: DHCPSpoofedDNSParams, subnet: str) -> str:

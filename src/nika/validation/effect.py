@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ipaddress import ip_address, ip_network
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,8 +40,14 @@ class FailureEffectContract(BaseModel):
     failure: str = Field(min_length=1)
     expected_change: tuple[EffectExpectation, ...] = ()
     must_preserve: tuple[str, ...] = ()
+    required_sanity: str | None = None
     supported: bool = True
     reason: str | None = None
+
+    def has_required_sanity(self, report: ValidationReport) -> bool:
+        return self.required_sanity is None or any(
+            check.check == self.required_sanity for check in report.sanity
+        )
 
 
 class FailureEffectReport(BaseModel):
@@ -81,6 +88,8 @@ def build_failure_effect_contract(
             reason="failure has no Batfish-modeled effect declaration",
         )
 
+    preserved = ()
+    required_sanity = None
     if property_name == "reachability":
         # Only prefix destinations are broken by a missing advertisement: the
         # failure node stops originating a designed prefix. Endpoint destinations
@@ -104,8 +113,14 @@ def build_failure_effect_contract(
             and intent.adjacency.protocol == protocol
             and node in {intent.adjacency.local_node, intent.adjacency.remote_node}
         ]
+        if protocol == "ospf" and intents:
+            if getattr(problem, "_twin_host", None):
+                required_sanity = "ospf_router_ids"
+            affected = _ospf_effect_intents(problem, node, intents)
+            preserved = tuple(i.id for i in intents if i not in affected)
+            intents = affected
         from_state, to_state = "established", "not_established"
-    if not intents:
+    if not intents and not preserved:
         return FailureEffectContract(
             failure=failure,
             supported=False,
@@ -113,6 +128,8 @@ def build_failure_effect_contract(
         )
     return FailureEffectContract(
         failure=failure,
+        must_preserve=preserved,
+        required_sanity=required_sanity,
         expected_change=tuple(
             EffectExpectation(
                 intent=intent.id,
@@ -122,6 +139,53 @@ def build_failure_effect_contract(
             for intent in intents
         ),
     )
+
+
+def _ospf_effect_intents(problem, node, intents):
+    """Resolve the injected scope from the baseline before asking Batfish."""
+    if twin := getattr(problem, "_twin_host", None):
+        # Non-neighbors can originate conflicting LSAs with every session up.
+        # The exact router ID inventory proves the collision in either case.
+        if twin == node:
+            raise ValueError("An OSPF collision requires two routers")
+        return [
+            i
+            for i in intents
+            if twin in {i.adjacency.local_node, i.adjacency.remote_node}
+        ]
+
+    binding = getattr(problem, "_dropped_binding", None)
+    if not binding:
+        return intents
+
+    kind, value, _area = binding
+    if kind == "interface":
+        (value,) = (
+            iface.address
+            for router in problem.net_env.plan.nodes
+            if router.device_name == node
+            for iface in router.interfaces
+            if iface.name == value
+        )
+    elif kind != "network":
+        raise ValueError(f"Unknown OSPF binding {kind!r}")
+
+    network = ip_network(value, strict=False)
+    affected = [
+        i
+        for i in intents
+        if ip_address(
+            i.adjacency.local_address
+            if i.adjacency.local_node == node
+            else i.adjacency.remote_address
+        )
+        in network
+    ]
+    if len(affected) != 1:
+        raise ValueError(
+            "Removed OSPF binding must cover exactly one declared adjacency"
+        )
+    return affected
 
 
 def compare_failure_effect(
@@ -157,6 +221,19 @@ def compare_failure_effect(
             expected_change=effect.expected_change,
             must_preserve=effect.must_preserve,
             reason="runtime healthy/faulty reports are required",
+        )
+
+    if any(
+        check.status != "passed"
+        for report in (healthy_static, faulty_static)
+        for check in report.sanity
+    ) or not effect.has_required_sanity(faulty_static):
+        return FailureEffectReport(
+            failure=effect.failure,
+            status="FAIL",
+            expected_change=effect.expected_change,
+            must_preserve=effect.must_preserve,
+            reason="Batfish sanity failed or required fault evidence is missing",
         )
 
     expectations = list(effect.expected_change)
@@ -355,24 +432,45 @@ def _faulty_batfish_report(
     ):
         return None
     from nika.validation.batfish.service import ensure_batfish_service
-    from nika.validation.batfish.snapshot import build_isp_snapshot
     from nika.validation.batfish.verifier import BatfishVerifier
 
+    snapshot = _faulty_batfish_snapshot(problem, contract, root)
+    if snapshot is None:
+        return None
+    ensure_batfish_service()
+    report = BatfishVerifier().verify(contract, snapshot)
+    report.write(root / FAULTY_BATFISH_FILENAME)
+    return report
+
+
+def _faulty_batfish_snapshot(problem, contract, root):
+    """Project the injected files, retaining the plan as the source of expectations."""
+    from nika.validation.batfish.snapshot import (
+        build_isp_snapshot,
+        normalize_frr_for_batfish,
+    )
+
     env = problem.net_env
-    configs = dict(env.deployment_configs)
+    configs = {}
     for node in env.plan.nodes:
         content = problem.runtime.exec(node.device_name, "cat /etc/frr/frr.conf")
         if not content or str(content).startswith("[TIMEOUT]"):
             return None
-        configs[node.device_name] = str(content)
-    snapshot = build_isp_snapshot(
+        configs[node.device_name] = normalize_frr_for_batfish(str(content))
+    ids = None
+    if getattr(problem, "effect_protocol", None) == "ospf" and (
+        twin := getattr(problem, "_twin_host", None)
+    ):
+        ids = {node.device_name: node.router_id for node in env.plan.nodes}
+        if len(set(ids.values())) != len(ids):
+            raise ValueError("Baseline OSPF router IDs must be unique")
+        ids[problem._resolved_params.host_name] = ids[twin]
+    return build_isp_snapshot(
         root=root / "failure-effect",
         contract=contract,
         plan=env.plan,
         traffic=env.traffic,
         deployment_configs=configs,
+        rpki_env=env,
+        expected_ospf_router_ids=ids,
     )
-    ensure_batfish_service()
-    report = BatfishVerifier().verify(contract, snapshot)
-    report.write(root / FAULTY_BATFISH_FILENAME)
-    return report

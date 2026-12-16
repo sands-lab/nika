@@ -18,6 +18,11 @@ DHCPD_CONF = "/etc/dhcp/dhcpd.conf"
 def restart_dhcp_server(exec_cmd, server: str, *, service="isc-dhcp-server") -> None:
     """Restart DHCP and remove the previous lease database left by dhcpd."""
     exec_cmd(server, f"systemctl restart {shlex.quote(service)}")
+    remove_lease_backup(exec_cmd, server)
+
+
+def remove_lease_backup(exec_cmd, server: str) -> None:
+    """Discard only the previous database created by a dhcpd restart."""
     exec_cmd(server, "rm -f /var/lib/dhcp/dhcpd.leases~")
 
 
@@ -68,7 +73,7 @@ def set_subnet_option(
         f"sed -i -e '/{header}/,/}}/{{/option {option} /d}}' "
         f"-e '/{header}/a\\{line}' {DHCPD_CONF}",
     )
-    runtime.systemctl(dhcp_server, "isc-dhcp-server", "restart")
+    restart_dhcp_server(runtime.exec, dhcp_server)
 
 
 def subnet_option_value(
@@ -162,8 +167,26 @@ def segment_router(net_env, host: str, intf: str = "eth0") -> str | None:
     return None
 
 
-def addresses(output: str) -> list[ipaddress.IPv4Interface]:
-    """Every ``inet a.b.c.d/n`` or ``<intf> a.b.c.d/n`` address in *output*."""
+def addresses(
+    output: str, *, profile: str | None = None
+) -> list[ipaddress.IPv4Interface]:
+    """Read IPv4 interface CIDRs from the router's native address listing."""
+    if profile == "iosxr":
+        return [
+            ipaddress.IPv4Interface(value)
+            for value in re.findall(
+                r"(?:Internet address is|Secondary address) ([0-9.]+/\d+)", output
+            )
+        ]
+    if profile == "routeros":
+        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+
+        return [
+            ipaddress.IPv4Interface(row["address"])
+            for row in routeros_terse_rows(output)
+            if "address" in row
+        ]
+
     return [
         ipaddress.IPv4Interface(m)
         for m in re.findall(r"(?:inet |^\S+ )(\d+\.\d+\.\d+\.\d+/\d+)", output, re.M)

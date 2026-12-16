@@ -375,6 +375,38 @@ def test_skopeo_mounts_docker_daemon_mirrors_when_configured(
 
 
 @pytest.mark.unit
+def test_preload_reports_each_finished_node_before_the_signal() -> None:
+    net_env = MagicMock()
+    net_env.LAB_NAME = "k8s_lab"
+    net_env.kubernetes_nodes = ["controller", "worker1", "worker2"]
+    runtime = net_env._build_runtime.return_value
+    runtime.exec.return_value = ""
+    runtime.get_container.return_value.status = "running"
+    tars = [cache.cache_tar_path(cache.workload_images_for_scenario("k8s_lab")[0])]
+
+    with (
+        patch.object(cache, "cache_scenario"),
+        patch.object(cache, "cached_tar_paths", return_value=tars),
+        patch.object(cache, "workload_images_for_scenario", return_value=["image"]),
+        patch.object(cache, "_wait_k3s_api"),
+        patch.object(cache, "import_tar_to_node"),
+    ):
+        cache.preload_workload_images(net_env)
+
+    commands = [
+        call.args[1]
+        for call in runtime.exec.call_args_list
+        if call.args[0] == "controller" and "images-preload" in call.args[1]
+    ]
+    assert commands == [
+        "mkdir -p /var/run && echo controller > /var/run/images-preload-progress",
+        "mkdir -p /var/run && echo worker1 > /var/run/images-preload-progress",
+        "mkdir -p /var/run && echo worker2 > /var/run/images-preload-progress",
+        "mkdir -p /var/run && touch /var/run/images-preloaded",
+    ]
+
+
+@pytest.mark.unit
 def test_preload_records_stopped_node_before_failure_cleanup() -> None:
     net_env = MagicMock()
     net_env.LAB_NAME = "k8s_lab"

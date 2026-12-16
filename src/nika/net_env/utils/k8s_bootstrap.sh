@@ -51,3 +51,15 @@ stage_ready() {
   shift
   stage_wait "$stage" 300 kubectl --request-timeout=15s wait --for=condition=ready pod --timeout=5s "$@"
 }
+
+# The host imports images one node at a time and names each finished node in
+# the progress file, so the budget applies to each node rather than the cluster.
+preload_wait() {
+  budget=$1
+  seen=
+  until [ -f /var/run/images-preloaded ]; do
+    stage_wait "host image preload" "$budget" sh -c \
+      '[ -f /var/run/images-preloaded ] || [ "$(cat /var/run/images-preload-progress 2>/dev/null)" != "$1" ]' _ "$seen"
+    seen=$(cat /var/run/images-preload-progress 2>/dev/null || true)
+  done
+}

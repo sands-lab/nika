@@ -820,7 +820,7 @@ class CampusLanDhcp(NetworkEnvBase):
             os.path.join(cur_path, "nginx.conf"),
             "/etc/nginx/nginx.conf",
         )
-        lb_meta.cmd_list.append("service nginx start")
+        lb_meta.cmd_list.append("nice -n 19 /usr/sbin/nginx")
         self.lab.create_file_from_list(
             lb_meta.cmd_list,
             "load_balancer.startup",

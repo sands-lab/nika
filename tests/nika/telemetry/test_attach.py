@@ -452,3 +452,43 @@ def test_clab_linux_node_metrics_follow_the_operator_domain() -> None:
         "rack": f"{plan['devices']['rack']['mgmt_ip']}:9100",
         "server": "172.100.1.5:9100",
     }
+
+
+def test_clab_linux_stubs_can_use_collectors_probe_tools():
+    from types import SimpleNamespace
+    from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
+
+    class Runtime(_ClabLinuxRuntime):
+        def __init__(self):
+            super().__init__()
+            self.installed = {"rack": set(), "pc": set()}
+
+        def get_container(self, node):
+            if node == "telemetry_collector":
+                return SimpleNamespace(get_archive=lambda path: ([path.encode()], {}))
+            return SimpleNamespace(
+                attrs={"Config": {"Image": nika_image("base")}},
+                put_archive=lambda directory, data: self.installed[node].add(
+                    data.decode()
+                ),
+            )
+
+        def exec(self, node, command, **kwargs):
+            if "prometheus-blackbox-exporter" in command:
+                return "\n".join(self.installed[node])
+            return super().exec(node, command, **kwargs)
+
+    nodes = {
+        name: {"kind": "linux", "mgmt-ipv4": f"172.100.0.{i}"}
+        for i, name in enumerate(("rack", "pc"), 2)
+    }
+    plan = containerlab.inject_collector(
+        {"topology": {"nodes": nodes}}, ("pingmesh",), gnmic=None
+    )
+    plan["probe_plan"] = {
+        "endpoints": {
+            name: {"interfaces": ["eth1"], "group": name} for name in ("rack", "pc")
+        }
+    }
+    configured = containerlab.configure(Runtime(), plan)
+    assert set(configured["kinds"]["pingmesh"]["versions"]) == {"rack", "pc"}

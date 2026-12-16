@@ -122,6 +122,10 @@ def test_kubernetes_probers_use_host_network_cached_images_and_matching_mounts()
     )
     assert all(c["imagePullPolicy"] == "Never" for c in spec["containers"])
     responder = spec["containers"][1]
+    assert responder["readinessProbe"]["tcpSocket"] == {
+        "host": "10.0.0.1",
+        "port": 9116,
+    }
     assert responder["command"][1] == responder["volumeMounts"][0]["mountPath"]
     assert responder["volumeMounts"][0]["name"] in {v["name"] for v in spec["volumes"]}
 
@@ -153,6 +157,7 @@ def test_readiness_checks_exporter_http_health_on_minimal_nodes(monkeypatch):
         return "200\n" if "urllib.request" in command else "pgrep: not found"
 
     runtime = SimpleNamespace(exec=execute)
+    assert not pingmesh.running(runtime, "collector", {})
     assert pingmesh.running(runtime, "collector", {"worker": "172.28.0.1"})
     assert any("/-/healthy" in command for _, command in calls)
     runtime.exec = lambda *_args, **_kwargs: (
@@ -180,3 +185,36 @@ def test_readiness_distinguishes_rotated_targets_from_failed_scrapes(health, rea
         exec=lambda *_args, **_kwargs: json.dumps({"data": {"activeTargets": targets}})
     )
     assert pingmesh._scrapes_running(runtime, "collector") is ready
+
+
+def test_min3clos_probes_a_served_portal_object():
+    env = get_net_env_instance("min3clos")
+    plan = pingmesh.topology_plan(env)
+    endpoints = {
+        name: dict(endpoint, address=f"10.0.0.{i}", management=f"172.28.0.{i}")
+        for i, (name, endpoint) in enumerate(plan["endpoints"].items(), 1)
+    }
+    http = [
+        row["labels"]
+        for row in all_targets(endpoints, [])
+        if row["labels"]["module"] == "http"
+    ]
+    assert len(http) == 1
+    assert http[0]["target"] == "client2"
+    assert (
+        http[0]["__param_target"]
+        == f"http://{endpoints['client2']['address']}/static/index.html?kb=1"
+    )
+
+
+def test_minimal_node_uses_only_declared_data_interface():
+    from types import SimpleNamespace
+
+    def execute(node, command, timeout):
+        if command == "ip -4 addr show dev eth0":
+            return "inet 172.28.1.2/16 scope global eth0\ninet 201.1.1.2/24 scope global eth0"
+        return "ip: invalid option -- j"
+
+    runtime = SimpleNamespace(exec=execute)
+    assert pingmesh.endpoint_address(runtime, "worker", ["eth0"]) == "201.1.1.2"
+    assert pingmesh.endpoint_address(runtime, "worker", ["eth1"]) is None

@@ -22,7 +22,9 @@ def parse_frr_isis(node: str, config: str) -> tuple[str, dict[str, dict]]:
 
     Interface addresses may be absent in a syntactically valid candidate so
     callers can validate withdrawal mutations against the original sketch.
-    The returned metric for loopback is FRR's default IS-IS metric (10).
+    Both the rendered file and the file ``write memory`` saves are accepted.
+    The saved file omits defaults, so an absent interface metric is FRR's
+    default IS-IS metric (10) and an absent metric style is wide.
     """
     net = None
     router_values: dict[str, str] = {}
@@ -37,6 +39,13 @@ def parse_frr_isis(node: str, config: str) -> tuple[str, dict[str, dict]]:
     for raw in config.splitlines():
         line = raw.strip()
         if not line or line.startswith(("!", "#")):
+            continue
+        if line == "exit":
+            # FRR's saved configuration closes every interface and router
+            # block explicitly.
+            if section == "global":
+                reject(line)
+            section, current_iface = "global", None
             continue
         if line.startswith("interface "):
             name = line.removeprefix("interface ")
@@ -78,6 +87,8 @@ def parse_frr_isis(node: str, config: str) -> tuple[str, dict[str, dict]]:
                 "frr defaults traditional",
                 "log file /var/log/frr/frr.log",
                 "ip forwarding",
+                # vtysh's choice of one integrated file; no routing effect.
+                "service integrated-vtysh-config",
             }:
                 if line in seen_global:
                     reject(line)
@@ -166,11 +177,8 @@ def parse_frr_isis(node: str, config: str) -> tuple[str, dict[str, dict]]:
             else:
                 reject(line)
 
-    if (
-        net is None
-        or router_values.get("is-type") != "level-2-only"
-        or router_values.get("metric-style") != "wide"
-    ):
+    # Only ``metric-style wide`` is accepted above, and FRR omits it as the default.
+    if net is None or router_values.get("is-type") != "level-2-only":
         raise ValueError(f"Incomplete FRR IS-IS configuration on {node}")
     if not {"frr defaults traditional", "hostname"} <= seen_global:
         raise ValueError(f"Incomplete FRR configuration header on {node}")
@@ -197,7 +205,7 @@ def parse_frr_isis(node: str, config: str) -> tuple[str, dict[str, dict]]:
                 or iface["point_to_point"]
             ):
                 raise ValueError(f"Unsupported FRR IS-IS loopback config on {node}")
-        elif iface["circuit_type"] != "level-2-only" or not iface["metric_explicit"]:
+        elif iface["circuit_type"] != "level-2-only":
             raise ValueError(f"Incomplete FRR IS-IS interface config on {node}:{name}")
         iface["enabled"] = iface["isis_enabled"]
         del iface["isis_enabled"]

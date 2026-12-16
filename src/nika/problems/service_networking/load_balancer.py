@@ -38,6 +38,7 @@ from nika.problems.support.ab_helpers import (
 )
 from nika.problems.support.cpu_quota_helpers import (
     NANOCPUS_PER_CPU,
+    container_commands,
     cpu_quota_to_nano_cpus,
     read_nano_cpus,
     set_nano_cpus,
@@ -120,6 +121,18 @@ def _vip_recovered(vip: AbSummary, control: AbSummary) -> bool:
         control.p50_ms + _RECOVER_VIP_MEDIAN_SLACK_MS,
     )
     return vip.p50_ms <= limit
+
+
+def _read_counters(path: str) -> str:
+    """Print a kernel counter file with shell builtins, from one snapshot.
+
+    Under the CPU quota, even spawning utilities competes with NGINX. A
+    line-by-line ``read`` loop seeks back after every line, and procfs and
+    cgroupfs regenerate the file on each seek, so later lines come from newer
+    snapshots and start at the wrong byte once an earlier counter changes
+    width. A single unbuffered ``read -d ''`` never seeks.
+    """
+    return f"IFS= read -r -d '' s < {path}; printf '%s' \"$s\""
 
 
 def _cpu_throttled(output: str) -> bool:
@@ -273,7 +286,7 @@ class LoadBalancerOverload(ProblemBase):
 
     def oracle_playbook(self, params: LoadBalancerOverloadParams) -> OraclePlaybook:
         lb, client = params.host_name, params.client_host
-        cpu_stat = "grep -E '^nr_(periods|throttled) ' /sys/fs/cgroup/cpu.stat"
+        cpu_stat = _read_counters("/sys/fs/cgroup/cpu.stat")
         return OraclePlaybook(
             finding=(
                 f"The NGINX load balancer on {lb} is overloaded: a surge of client "
@@ -307,16 +320,17 @@ class LoadBalancerOverload(ProblemBase):
                 ),
                 shell(
                     params.backend_probe_host,
-                    "for i in $(seq 3); do "
-                    f"{_timed_curl('backend', params.backend_url)}; done",
-                    f"Request a VIP backend directly ({params.backend_url}).",
+                    _timed_curl("backend", params.backend_url),
+                    f"From {params.backend_probe_host}, request the VIP backend "
+                    f"directly ({params.backend_url}).",
                     contains(r"^backend 200 ", "the backend answers 200"),
                     evidence=True,
-                    timeout=60,
+                    timeout=30,
+                    attempts=3,
                 ),
                 shell(
                     lb,
-                    "cat /proc/net/sockstat",
+                    _read_counters("/proc/net/sockstat"),
                     f"Read the socket counters on {lb}; a CPU-starved LB cannot afford "
                     "a full connection listing.",
                     Check(
@@ -328,11 +342,13 @@ class LoadBalancerOverload(ProblemBase):
                     ),
                     evidence=True,
                     timeout=30,
+                    # Even a shell exec in the throttled LB can outlast one timeout.
+                    attempts=6,
+                    interval_sec=5,
                 ),
                 shell(
                     lb,
-                    f"cat /sys/fs/cgroup/cpu.max; {cpu_stat}; sleep 3; {cpu_stat}; "
-                    "top -bn1 | head -12",
+                    f"{cpu_stat}; sleep 3; {cpu_stat}",
                     f"Sample CPU use and throttling of {lb}.",
                     Check(
                         "the LB hits its CPU limit in most scheduling periods",
@@ -427,21 +443,42 @@ class LoadBalancerOverload(ProblemBase):
         return (pct / 100.0) / float(quota_cpus)
 
     def _nginx_running(self, host: str) -> bool:
-        out = self.runtime.exec(
-            host, "pgrep -x nginx >/dev/null 2>&1 && echo OK || echo NO", timeout=10
-        ).strip()
-        return "OK" in out
+        # Read the process list from the host; it costs no CPU in the LB.
+        return any(
+            re.match(r"(\S*/)?nginx(:|\s|$)", cmd)
+            for cmd in container_commands(self.runtime, host)
+        )
 
-    def _active_connections(self, host: str) -> int:
-        out = self.runtime.exec(
-            host,
-            "ss -Htan state established '( sport = :80 )' 2>/dev/null | wc -l",
-            timeout=10,
-        ).strip()
+    def _active_connections(self, host: str) -> int | None:
+        # The VIP listens on IPv4 only. Read its table in the LB namespace
+        # and parse it here so the throttled LB need not run ss or wc.
         try:
-            return int(out.splitlines()[-1])
-        except (IndexError, ValueError):
-            return 0
+            output = self.runtime.exec(
+                host, _read_counters("/proc/net/tcp"), timeout=30
+            )
+        except Exception:  # noqa: BLE001 - an unavailable sample is not a measured zero
+            return None
+        lines = (output or "").splitlines()
+        if not lines or lines[0].split()[:4] != [
+            "sl",
+            "local_address",
+            "rem_address",
+            "st",
+        ]:
+            return None
+        count = 0
+        for line in lines[1:]:
+            match = re.match(
+                r"^\s*\d+:\s+[0-9A-F]{8}:([0-9A-F]{4})\s+"
+                r"[0-9A-F]{8}:[0-9A-F]{4}\s+([0-9A-F]{2})\b",
+                line,
+                re.I,
+            )
+            if not match:
+                return None
+            if match.groups() == ("0050", "01"):
+                count += 1
+        return count
 
     def _worker_counts(self, load_hosts: list[str]) -> tuple[int, int]:
         workers = 0

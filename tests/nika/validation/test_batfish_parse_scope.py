@@ -103,3 +103,136 @@ def test_isis_scope_does_not_hide_other_sonic_routing_warnings():
         unaccepted_parse_warnings(warnings, unmodeled_protocols=["isis"])
         == warnings[1:]
     )
+
+
+_RENDERED_ISIS = """\
+frr version 10.5.3
+frr defaults traditional
+hostname r1
+log file /var/log/frr/frr.log informational
+!
+interface lo
+ ip address 10.255.0.1/32
+ ip router isis CORE
+ isis passive
+!
+interface eth0
+ ip address 10.0.0.0/31
+ ip router isis CORE
+ isis circuit-type level-2
+ isis metric 10
+!
+interface eth1
+ ip address 10.0.0.2/31
+ ip router isis CORE
+ isis circuit-type level-2
+ isis metric 20
+!
+router isis CORE
+ net 49.0001.0000.0aff.0001.00
+ is-type level-2
+ metric-style wide
+!
+ip prefix-list BUSINESS seq 100 permit 198.18.0.0/24
+!
+route-map BGP-IN permit 10
+ match ip address prefix-list BUSINESS
+!
+router bgp 65000
+ bgp router-id 10.255.0.1
+ no bgp default ipv4-unicast
+ neighbor 10.255.0.2 remote-as 65000
+ neighbor 10.255.0.2 update-source lo
+ address-family ipv4 unicast
+  neighbor 10.255.0.2 activate
+  neighbor 10.255.0.2 route-map BGP-IN in
+ exit-address-family
+!
+"""
+
+# The same router as ``write memory`` saves it: vtysh header, explicit block
+# ends, and FRR's defaults (metric 10, wide metric style) omitted.
+_SAVED_ISIS = """\
+frr version 10.5.3
+frr defaults traditional
+hostname r1
+log file /var/log/frr/frr.log informational
+service integrated-vtysh-config
+!
+interface eth0
+ ip address 10.0.0.0/31
+ ip router isis CORE
+ isis circuit-type level-2-only
+exit
+!
+interface eth1
+ ip address 10.0.0.2/31
+ ip router isis CORE
+ isis circuit-type level-2-only
+ isis metric 20
+exit
+!
+interface lo
+ ip address 10.255.0.1/32
+ ip router isis CORE
+ isis passive
+exit
+!
+router bgp 65000
+ bgp router-id 10.255.0.1
+ no bgp default ipv4-unicast
+ neighbor 10.255.0.2 remote-as 65000
+ neighbor 10.255.0.2 update-source lo
+ !
+ address-family ipv4 unicast
+  neighbor 10.255.0.2 activate
+  neighbor 10.255.0.2 route-map BGP-IN in
+ exit-address-family
+exit
+!
+router isis CORE
+ is-type level-2-only
+ net 49.0001.0000.0aff.0001.00
+exit
+!
+ip prefix-list BUSINESS seq 100 permit 198.18.0.0/24
+!
+route-map BGP-IN permit 10
+ match ip address prefix-list BUSINESS
+exit
+!
+end
+"""
+
+
+def test_saved_frr_isis_projects_like_the_rendered_configuration():
+    from nika.validation.batfish.frr_ibgp import project_frr_ibgp, split_frr_ibgp
+    from nika.validation.batfish.isis import parse_frr_isis, project_frr_isis
+
+    saved, rendered = split_frr_ibgp(_SAVED_ISIS), split_frr_ibgp(_RENDERED_ISIS)
+    assert parse_frr_isis("r1", saved[0]) == parse_frr_isis("r1", rendered[0])
+    assert project_frr_ibgp(saved[1]) == project_frr_ibgp(rendered[1])
+    # Saved framing does not admit other statements or misplaced terminators.
+    for bad in (
+        _SAVED_ISIS.replace("service integrated-vtysh-config", "service foo"),
+        _SAVED_ISIS.replace("service integrated-vtysh-config\n", "exit\n"),
+        _SAVED_ISIS.replace(" is-type level-2-only\n", " metric-style narrow\n"),
+        _SAVED_ISIS + "ip forwarding\n",
+    ):
+        with pytest.raises(ValueError, match="Unsupported FRR|after end"):
+            project_frr_isis("r1", bad)
+
+
+def test_saved_frr_community_list_numbers_are_dropped_in_order():
+    config = (
+        "bgp community-list standard BH-SIGNAL seq 5 permit 65535:666\n"
+        "bgp community-list standard BH-SIGNAL seq 10 deny 65535:667\n"
+        "route-map IN permit 5\n match community BH-SIGNAL\nexit\n"
+    )
+    normalized = normalize_frr_for_batfish(config)
+    assert normalized.startswith(
+        "bgp community-list standard BH-SIGNAL permit 65535:666\n"
+        "bgp community-list standard BH-SIGNAL deny 65535:667\n"
+    )
+    with pytest.raises(ValueError, match="sequence order"):
+        normalize_frr_for_batfish(config.replace("seq 10", "seq 3"))
