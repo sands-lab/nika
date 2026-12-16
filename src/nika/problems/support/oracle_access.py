@@ -19,6 +19,10 @@ def native_step(step: OracleStep, net_env) -> OracleStep:
         from nika.service.containerlab.sonic_api import sonic_cli_command
 
         command = step.args["command"]
+        # SONiC-VS installs control-plane filters in the node's Linux namespace.
+        # The gateway exposes this read through exec_shell, outside vtysh.
+        if command == "iptables -S":
+            return step
         try:
             sonic_cli_command(command)
         except ValueError:

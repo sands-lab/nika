@@ -111,7 +111,10 @@ def _bgp_paths(output: str) -> list[tuple[str, bool]]:
 
 
 def _router_addresses(output: str) -> set[str]:
-    return set(re.findall(r"^\s*inet (\d+\.\d+\.\d+\.\d+)/", output, re.M))
+    addresses = set(re.findall(r"^\s*inet (\d+\.\d+\.\d+\.\d+)/", output, re.M))
+    # Large interface dumps can be truncated after the BGP summary.
+    addresses.update(re.findall(r"^BGP router identifier ([\d.]+),", output, re.M))
+    return addresses
 
 
 def _other_origin_seen(output: str) -> bool:

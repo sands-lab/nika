@@ -54,3 +54,39 @@ def test_gateway_benchmark_params_target_the_gateway() -> None:
         "lb_connection_state_exhaustion", "p4_dc_gateway", "s", seed=1
     )
     assert params == {"host_name": "gateway_1", "max_connections": "4"}
+
+
+def test_capped_learner_keeps_established_pins_and_refuses_new_ones(monkeypatch):
+    from nika.net_env.p4_dc_gateway import l4_lb
+    from nika.problems.service_networking.gateway import LbConnectionStateExhaustion
+
+    problem = LbConnectionStateExhaustion(None)
+    problem.runtime = None
+    params = problem.resolve_params({"max_connections": 4})
+    status = {"max_connections": 4, "age_sec": 1, "insert_failures": 12}
+    monkeypatch.setattr(l4_lb, "learner_status", lambda *_: status)
+    problem._insert_failures = 12
+    # Keep-alive sessions learned before the cap stay pinned above it.
+    for learned, failures, verified in (
+        (16, 12, False),
+        (16, 13, True),
+        (4, 13, True),
+        (3, 13, False),
+    ):
+        status.update(learned=learned, insert_failures=failures)
+        assert problem.verify_fault(params)["verified"] is verified
+    status["max_connections"] = 256
+    assert problem.verify_fault(params)["verified"] is False
+
+
+def test_capped_table_oracle_accepts_pins_above_the_cap():
+    from nika.problems.registry import get_problem_instance
+
+    problem = get_problem_instance(
+        ["lb_connection_state_exhaustion"], "p4_dc_gateway", offline=True, topo_size="s"
+    )
+    params = problem.resolve_params({"host_name": "gateway_1", "max_connections": 4})
+    step = problem.oracle_playbook(params).steps[-1]
+    assert step.tool == "p4rt_exec"
+    rows = ['"set_lb_dip"\n' * n for n in (0, 3, 4, 16)]
+    assert [step.expect(row) for row in rows] == [False, False, True, True]

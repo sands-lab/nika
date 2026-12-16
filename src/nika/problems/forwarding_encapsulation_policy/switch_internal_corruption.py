@@ -21,6 +21,7 @@ from nika.problems.support.oracle import (
     OracleStep,
     contains,
     shell,
+    toward,
 )
 from nika.problems.support.benchmark_targets import (
     choice,
@@ -530,6 +531,19 @@ class DeviceForwardingPacketCorruption(ProblemBase):
                     contains(
                         r"TcpInCsumErrorsDelta\s+[1-9]",
                         "the transfers produce new TCP checksum errors",
+                    ),
+                    evidence=True,
+                ),
+                # Link corruption also damages large ICMP packets. The device
+                # classifier only changes TCP payloads.
+                toward(
+                    client,
+                    "corrupt_server",
+                    "ping -n -c 200 -i 0.02 -s 1200 -W 1 {ip} | tail -2",
+                    f"Check large ICMP packets between {client} and {web}.",
+                    contains(
+                        r"200 packets transmitted, 200 received, 0% packet loss",
+                        "all large ICMP probes return intact",
                     ),
                     evidence=True,
                 ),

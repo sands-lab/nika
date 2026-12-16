@@ -19,7 +19,14 @@ from nika.problems.support.benchmark_targets import (
     hosts_behind_router,
     require_node_capability,
 )
-from nika.problems.support.oracle import Check, OraclePlaybook, OracleStep, shell, vtysh
+from nika.problems.support.oracle import (
+    Check,
+    OraclePlaybook,
+    OracleStep,
+    compare,
+    shell,
+    vtysh,
+)
 from nika.problems.support.polling import wait_until
 from nika.runtime.base import RuntimeCapabilityError
 from nika.runtime.spec import NodeRole
@@ -398,26 +405,48 @@ class RibFibInconsistency(ProblemBase):
         if not transit:
             raise RuntimeCapabilityError("No router-facing link in the target topology")
         # Reduce output inside the router before the MCP output limit applies.
+        # Prefer an endpoint-facing route, but compare a normal transit route
+        # when the table is healthy so the RIB observation still completes.
         script = (
             "import json,sys; rows=json.load(sys.stdin); "
             f"transit={transit!r}; "
-            "print(json.dumps([r for r in rows "
-            "if r.get('protocol') in ('bgp','ospf','isis') "
-            "and any(h.get('gateway') and h.get('dev') not in transit "
-            "for h in r.get('nexthops') or [r])]))"
+            "routes=[r for r in rows if r.get('protocol') in ('bgp','ospf','isis') "
+            "and r.get('dst') and any(h.get('gateway') and h.get('dev') "
+            "for h in r.get('nexthops') or [r])]; "
+            "routes.sort(key=lambda r: (not any(h.get('gateway') and h.get('dev') "
+            "and h['dev'] not in transit for h in r.get('nexthops') or [r]), r['dst'])); "
+            "print(json.dumps(routes[:1]))"
         )
-        observed = {}
+
+        def fib_rows(raw):
+            rows = json.loads(raw)
+            if rows:
+                dst = rows[0]["dst"]
+                rows[0]["dst"] = str(
+                    ipaddress.ip_network("0.0.0.0/0" if dst == "default" else dst)
+                )
+            return rows
+
+        def endpoint_route(rows):
+            return bool(rows) and any(
+                dev not in transit for _, dev in kernel_hops(rows[0])
+            )
 
         def rib_args(outputs):
-            rows = json.loads(outputs["fib"])
-            row = sorted(rows, key=lambda item: item["dst"])[0]
-            prefix = str(ipaddress.ip_network(row["dst"]))
-            observed["fib"] = [row]
+            rows = fib_rows(outputs["fib"])
+            command = (
+                f"show ip route {rows[0]['dst']} json" if rows else "show ip route json"
+            )
             return {
                 "host_name": params.host_name,
-                "command": vtysh(f"show ip route {prefix} json"),
+                "command": vtysh(command),
                 "timeout": 15,
             }
+
+        def mismatch(output, outputs):
+            rows = fib_rows(outputs["fib"])
+            differences = divergent_routes(rib_routes(output), rows)
+            return endpoint_route(rows) and rows[0]["dst"] in differences
 
         return OraclePlaybook(
             finding=f"{params.host_name}'s main FIB disagrees with the selected FRR next hops.",
@@ -426,10 +455,10 @@ class RibFibInconsistency(ProblemBase):
                     params.host_name,
                     "ip -j -4 route show table main | python3 -c "
                     + shlex.quote(script),
-                    "Inspect dynamic FIB entries that send traffic toward endpoint links.",
+                    "Read a dynamic FIB entry, preferring an endpoint-facing next hop.",
                     Check(
                         "a dynamic FIB entry points toward an endpoint-facing link",
-                        lambda out: bool(json.loads(out)),
+                        lambda out: endpoint_route(fib_rows(out)),
                     ),
                     save_as="fib",
                 ),
@@ -437,11 +466,9 @@ class RibFibInconsistency(ProblemBase):
                     "Compare that prefix's selected RIB path with its installed FIB path.",
                     "exec_shell",
                     rib_args,
-                    Check(
-                        "the selected dynamic RIB next hops differ from the observed main-table entry",
-                        lambda out: bool(
-                            divergent_routes(rib_routes(out), observed["fib"])
-                        ),
+                    compare(
+                        "the selected dynamic RIB next hops differ from the endpoint-facing main-table entry",
+                        mismatch,
                     ),
                     evidence=True,
                 ),

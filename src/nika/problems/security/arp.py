@@ -90,6 +90,17 @@ class ArpCachePoisoning(ProblemBase):
             params["target_ip"] = "200.0.0.8"
         return params
 
+    @classmethod
+    def validate_benchmark_inject(cls, ctx, inject):
+        if ctx.canonical == "llmd_lab" and inject.get("target_ip"):
+            path = ctx.net_env.default_probe_path(topo_size=ctx.topo_size)
+            if (
+                path
+                and path.peer_host == inject.get("host_name")
+                and path.dst_ip == inject["target_ip"]
+            ):
+                raise ValueError("The host cannot poison its own IP address")
+
     def __init__(self, scenario_name: str | None, **kwargs):
         super().__init__(scenario_name, **kwargs)
         self.logger = system_logger
@@ -112,6 +123,8 @@ class ArpCachePoisoning(ProblemBase):
             dev = None
             if routes:
                 dev = routes[0].get("dev")
+                if dev == "lo" or routes[0].get("type") == "local":
+                    raise ValueError(f"{neighbor} is local to {params.host_name}")
             return neighbor, dev
         return self._default_route(params.host_name)
 

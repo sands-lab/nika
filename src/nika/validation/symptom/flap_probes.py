@@ -15,6 +15,11 @@ from typing import Any
 from nika.net_env.base import ProbePath
 from nika.net_env.verify import exec_or_empty, ping_stats
 from nika.problems.base import build_verify_result
+from nika.problems.link_interface.link import (
+    fabric_echo_command,
+    fabric_echo_patterns,
+    fabric_flap_paths,
+)
 from nika.problems.rca.inventory import (
     iter_link_termination_points,
     kernel_data_interface,
@@ -126,7 +131,6 @@ def _echo_train(
         if not output or any(char not in "!." for char in output):
             return {"src": src, "dst": dst, "error": output[:300] or "no_ping_samples"}
         pattern = output
-        sent = len(pattern)
     else:
         output = exec_or_empty(
             runtime,
@@ -146,6 +150,11 @@ def _echo_train(
             if float(rtt) <= LATE_REPLY_MS
         }
         pattern = "".join("!" if seq in answered else "." for seq in range(1, sent + 1))
+    return _train_stats(src, dst, pattern)
+
+
+def _train_stats(src, dst, pattern):
+    sent = len(pattern)
     runs = [match.group(0) for match in re.finditer(r"!+|\.+", pattern)]
     return {
         "src": src,
@@ -158,8 +167,34 @@ def _echo_train(
     }
 
 
+def _fabric_trains(runtime, src, destinations, count):
+    output = exec_or_empty(
+        runtime,
+        src,
+        fabric_echo_command(destinations, count),
+        timeout=count * TRAIN_INTERVAL_SEC + 15,
+    )
+    patterns = fabric_echo_patterns(output)
+    return [_train_stats(src, dst, patterns.get(dst, "")) for dst in destinations]
+
+
+def _periodic_loss(train):
+    return (
+        train["loss_percent"] <= 80.0
+        and train["down_runs"] >= MIN_CYCLES
+        and train["up_runs"] >= MIN_CYCLES
+    )
+
+
 def flap_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Every echo of the train is answered on the healthy path."""
+    fabric = fabric_flap_paths(problem.net_env, params.host_name, params.intf_name)
+    if fabric:
+        trains = _fabric_trains(problem.runtime, *fabric, TRAIN_COUNT)
+        problem._audit_flap_before = {"flows": trains}
+        return bool(trains) and all(
+            t["sent"] == TRAIN_COUNT and t["loss_percent"] <= 1.0 for t in trains
+        ), problem._audit_flap_before
     if (connected := _direct_peer_probe(problem, params)) is not None:
         interface, dst = connected
         train = _echo_train(problem.runtime, params.host_name, dst, interface=interface)
@@ -195,6 +230,17 @@ def evaluate_link_flap_symptom(
             (MIN_CYCLES + 1) * (params.down_time + params.up_time) / TRAIN_INTERVAL_SEC
         ),
     )
+    if "flows" in before:
+        flows = before["flows"]
+        trains = _fabric_trains(
+            problem.runtime, flows[0]["src"], [t["dst"] for t in flows], count
+        )
+        verified = any(t["sent"] == count and _periodic_loss(t) for t in trains)
+        return verified, build_verify_result(
+            problem.root_cause_name,
+            verified,
+            {"before": before, "after": {"flows": trains}},
+        )
     train = _echo_train(
         problem.runtime,
         before["src"],
@@ -208,11 +254,7 @@ def evaluate_link_flap_symptom(
     # The flap shows as repeated bursts of consecutive lost echoes between
     # answered runs. A router that reroutes around the down port cuts each
     # burst short, so the share of lost echoes has no floor beyond them.
-    periodic_loss = (
-        train["loss_percent"] <= 80.0
-        and train["down_runs"] >= MIN_CYCLES
-        and train["up_runs"] >= MIN_CYCLES
-    )
+    periodic_loss = _periodic_loss(train)
     # A 1 s / 1 s flap on a meshed IGP link drops the adjacency and the
     # probe sticks to a longer detour, so later cycles are not lost.
     after_ttls = (

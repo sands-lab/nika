@@ -313,6 +313,21 @@ def diagnose(case_result: CaseResult, error: str | None = None) -> str:
         return view
     if case_result.admission() == "pass":
         return "pass"
+    neighbor = by_stage.get("neighbor_oracle")
+    if neighbor and case_result.admission() == "no_evidence":
+        missing = {
+            check.get("reason")
+            for check in neighbor.evidence.get("checks", {}).values()
+            if check.get("status") != "pass"
+        }
+        if missing == {"pending matrix observation"}:
+            # Missing required stages also count as no evidence.
+            stages = [
+                s.model_copy(update={"status": "pass"}) if s is neighbor else s
+                for s in case_result.stages
+            ]
+            if case_result.model_copy(update={"stages": stages}).admission() == "pass":
+                return "pending: awaiting shared neighbor observations"
     if case_result.admission() == "unsupported":
         weak = [stage for stage in case_result.stages if stage.status != "pass"]
         if weak and all(
@@ -646,6 +661,11 @@ def run_matrix(
         verdict = "pass"
         for repeat in range(repeats):
             case_result = resolved_result(row, repeat, by_key)
+            if row.get("_shared"):
+                print(
+                    f"{row['scenario']} {row['problem']} r{repeat} resolved: {diagnose(case_result)}",
+                    flush=True,
+                )
             digests.append(evidence_digest(case_result.model_dump()))
             if case_result.admission() != "pass" or not result_current(row, repeat):
                 verdict = "fail"

@@ -24,6 +24,7 @@ from nika.problems.support.oracle import (
     router_cli,
     srl_cli,
     interface_read,
+    iosxr,
     lacks,
     shell,
 )
@@ -230,6 +231,47 @@ def _probe_ends(net_env, node: str, intf: str) -> tuple[str, tuple[str, str]] | 
     return src, (target[0], kernel_data_interface(net_env, *target))
 
 
+def fabric_flap_paths(net_env, host: str, intf: str) -> tuple[str, list[str]] | None:
+    """Sample ECMP from the rack attached to an unnumbered OVS uplink."""
+    from nika.net_env.clos.design import ClosFabricModel
+
+    model = getattr(net_env, "model", None)
+    if not isinstance(model, ClosFabricModel) or host not in (
+        getattr(net_env, "ovs_switches", None) or []
+    ):
+        return None
+    port = next((p for p in model.ports[host] if p.name == intf), None)
+    if not port or port.role not in ("leaf", "spine"):
+        return None
+    leaf = host if port.role == "spine" else port.peer
+    rack = model.leaf_id(leaf)
+    src = next(e for e in model.client_endpoints() if e.leaf_id == rack)
+    # Bound concurrent pings on larger fabrics. Each destination samples a separate ECMP hash.
+    return src.name, [e.ip for e in model.endpoints if e.leaf_id != rack][:12]
+
+
+def fabric_echo_command(destinations: list[str], count: int) -> str:
+    """One line per flow, keeping the 100 ms reply deadline across ECMP."""
+    return (
+        f"for dst in {shlex.join(destinations)}; do ("
+        f'ping -n -c {count} -i 0.1 -W 1 "$dst" | '
+        """awk -v dst="$dst" '
+        /icmp_seq=.*ttl=.*time=/ {
+            split($5, seq, "="); split($7, rtt, "=")
+            if (rtt[2] != "" && rtt[2]+0 <= 100) got[seq[2]]=1
+        }
+        /packets transmitted/ {
+            for(i=1;i<=$1;i++) pattern=pattern (got[i] ? "!" : ".")
+            print dst, pattern
+        }'
+        ) & done; wait"""
+    )
+
+
+def fabric_echo_patterns(output: str) -> dict[str, str]:
+    return dict(re.findall(r"^([0-9.]+) ([!.]+)$", output, re.M))
+
+
 def _burst_loss_ping(dst: str, seconds: int = 12) -> str:
     """Sample timely replies with a fresh socket so delayed echoes count as lost."""
     return (
@@ -301,6 +343,9 @@ class LinkFailureParams(BaseModel):
 
     host_name: str = Field(description="Target host name.")
     intf_name: str = Field(default="eth0", description="Target interface name.")
+    symptom_host: str | None = None
+    probe_dst_ip: str | None = None
+    peer_host: str | None = None
 
 
 class LinkFailure(ProblemBase):
@@ -311,7 +356,7 @@ class LinkFailure(ProblemBase):
     description = "Carrier or operational link is down on the selected attachment."
     TAGS: str = ["link"]
     supported_backends = ("kathara", "containerlab")
-    # Sets the container interface down; native routers mirror its link state.
+    # XRd does not mirror Linux carrier changes.
     native_router_operations = frozenset()
     RECORDED_ATTRS = ("faulty_intf",)
 
@@ -339,26 +384,39 @@ class LinkFailure(ProblemBase):
         ]
 
     def _peer_endpoint(self, host: str, intf: str) -> tuple[str, str] | None:
-        needle = f"{host}:{intf}"
-        for _key, tps in iter_link_termination_points(self.net_env):
-            endpoints = [str(ep) for ep in tps]
-            if needle not in endpoints or len(endpoints) != 2:
-                continue
-            other = endpoints[0] if endpoints[1] == needle else endpoints[1]
-            peer_host, peer_intf = parse_endpoint(other)
-            if peer_host and peer_intf:
-                # BMv2 keeps packet sockets bound to its interfaces. Disable
-                # the endpoint attachment without disrupting the switch process.
-                if peer_host in (self.net_env.bmv2_switches or []):
-                    return None
-                return peer_host, peer_intf
-        return None
+        peer = _link_peer(self.net_env, host, intf)
+        # BMv2 keeps packet sockets bound to its interfaces. Only disable
+        # the endpoint attachment so the switch process keeps running.
+        if not peer or not all(peer) or peer[0] in (self.net_env.bmv2_switches or []):
+            return None
+        return peer
 
-    def _set_link_operational_down(self, host: str, intf: str) -> None:
-        self.runtime.set_interface_state(host, intf, "down")
+    def _set_link_state(self, host: str, intf: str, state: str) -> None:
+        self.runtime.set_interface_state(host, intf, state)
+        if native_router_profile(self.net_env, host) == "iosxr":
+            from nika.net_env.utils.iosxr.common import (
+                build_xr_config_command,
+                iosxr_interface,
+            )
 
-    def _set_link_operational_up(self, host: str, intf: str) -> None:
-        self.runtime.set_interface_state(host, intf, "up")
+            action = "shutdown" if state == "down" else "no shutdown"
+            command = build_xr_config_command(
+                [f"interface {iosxr_interface(intf)}", f" {action}"]
+            )
+            # Native commits can take minutes on a busy XRd instance.
+            output = self.runtime.exec(
+                host, f"{command} && echo XR_COMMIT_OK", timeout=300
+            )
+            if "XR_COMMIT_OK" not in output.splitlines():
+                raise RuntimeError(f"IOS XR failed to set {host}:{intf} {state}")
+
+    def _operstate(self, host: str, intf: str) -> str:
+        state = self.runtime.get_interface_operstate(host, intf)
+        if native_router_profile(self.net_env, host) == "iosxr":
+            ops = native_fault_ops(self, host, "interface_up")
+            if ops.interface_up(intf) != (state == "up"):
+                return "inconsistent"
+        return state
 
     def inject_fault(self, params: LinkFailureParams):
         match self.lab_backend:
@@ -374,11 +432,11 @@ class LinkFailure(ProblemBase):
     def _inject_link_down_kathara(self, params: LinkFailureParams) -> None:
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
         self.faulty_intf = intf
-        self._set_link_operational_down(params.host_name, intf)
+        self._set_link_state(params.host_name, intf, "down")
         self._link_down_peer = self._peer_endpoint(params.host_name, intf)
         if self._link_down_peer is not None:
             peer_host, peer_intf = self._link_down_peer
-            self._set_link_operational_down(peer_host, peer_intf)
+            self._set_link_state(peer_host, peer_intf, "down")
 
     def _inject_link_down_containerlab(self, params: LinkFailureParams) -> None:
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
@@ -402,16 +460,12 @@ class LinkFailure(ProblemBase):
 
     def _verify_link_down_kathara(self, params: LinkFailureParams) -> dict:
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
-        operstate = self.runtime.get_interface_operstate(params.host_name, intf)
+        operstate = self._operstate(params.host_name, intf)
         peer = getattr(self, "_link_down_peer", None) or self._peer_endpoint(
             params.host_name, intf
         )
-        peer_ok = True
-        if peer is not None:
-            peer_ok = self.runtime.get_interface_operstate(peer[0], peer[1]) == "down"
-        return self._verify_link_down(
-            params, intf, operstate, operstate == "down" and peer_ok
-        )
+        peer_ok = peer is None or self._operstate(*peer) == "down"
+        return self._verify_link_down(params, intf, operstate, peer_ok)
 
     def _verify_link_down_containerlab(self, params: LinkFailureParams) -> dict:
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
@@ -443,28 +497,32 @@ class LinkFailure(ProblemBase):
     def oracle_playbook(self, params: LinkFailureParams) -> OraclePlaybook:
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
         host = params.host_name
-        steps = [
-            carrier_read(
-                self.net_env,
-                host,
-                intf,
-                up=False,
-                purpose=f"Check carrier on {host}:{intf}.",
+
+        def down(node, port, *, evidence):
+            purpose = f"Check operational state on {node}:{port}."
+            if native_router_profile(self.net_env, node) == "iosxr":
+                from nika.net_env.utils.iosxr.common import iosxr_interface
+
+                return iosxr(
+                    node,
+                    f"show interfaces {iosxr_interface(port)}",
+                    purpose,
+                    contains(
+                        r"line protocol is (?:administratively )?down\b",
+                        f"{node}:{port} is down",
+                    ),
+                    evidence=evidence,
+                )
+            return carrier_read(
+                self.net_env, node, port, up=False, purpose=purpose, evidence=evidence
             )
-        ]
+
+        steps = [down(host, intf, evidence=True)]
         peer = self._peer_endpoint(host, intf)
         if peer is not None:
-            steps.append(
-                carrier_read(
-                    self.net_env,
-                    *peer,
-                    up=False,
-                    purpose=f"Check carrier on {peer[0]}:{peer[1]}.",
-                    evidence=False,
-                )
-            )
+            steps.append(down(*peer, evidence=False))
         return OraclePlaybook(
-            finding=f"The link on {host}:{intf} has no carrier, so every path across it is cut.",
+            finding=f"The link on {host}:{intf} is operationally down, cutting traffic across it.",
             steps=steps,
         )
 
@@ -472,12 +530,12 @@ class LinkFailure(ProblemBase):
         """Restore carrier on the selected attachment."""
         intf = resolve_default_intf(params.intf_name, self.net_env, params.host_name)
         if self.lab_backend == "kathara":
-            self._set_link_operational_up(params.host_name, intf)
+            self._set_link_state(params.host_name, intf, "up")
             peer = getattr(self, "_link_down_peer", None) or self._peer_endpoint(
                 params.host_name, intf
             )
             if peer is not None:
-                self._set_link_operational_up(peer[0], peer[1])
+                self._set_link_state(*peer, "up")
             restore_endpoint_network(self.runtime, self.net_env, params.host_name)
             if peer is not None:
                 restore_endpoint_network(self.runtime, self.net_env, peer[0])
@@ -486,8 +544,12 @@ class LinkFailure(ProblemBase):
                 restore_routes(self.runtime, params.host_name, intf)
                 if peer is not None:
                     restore_routes(self.runtime, *peer)
-            restored = (
-                self.runtime.get_interface_operstate(params.host_name, intf) == "up"
+            restored = wait_until(
+                lambda: (
+                    self._operstate(params.host_name, intf) == "up"
+                    and (peer is None or self._operstate(*peer) == "up")
+                ),
+                15,
             )
         else:
             controller = HostTcController(self.runtime)
@@ -722,7 +784,28 @@ class LinkFlap(ProblemBase):
             f"Probe across the link with a 100 ms reply deadline for {probe_seconds} seconds and look at which "
             "probes are lost."
         )
-        if src and params.probe_dst_ip:
+        fabric = fabric_flap_paths(self.net_env, host, intf)
+        if fabric:
+            src, destinations = fabric
+            steps.append(
+                shell(
+                    src,
+                    fabric_echo_command(destinations, probe_seconds * 10),
+                    purpose,
+                    Check(
+                        _ON_OFF_LOSS.description,
+                        lambda out: any(
+                            dst in destinations
+                            and len(pattern) == probe_seconds * 10
+                            and len(re.findall(r"\.+", pattern)) >= 2
+                            for dst, pattern in fabric_echo_patterns(out).items()
+                        ),
+                    ),
+                    evidence=True,
+                    timeout=probe_seconds + 10,
+                )
+            )
+        elif src and params.probe_dst_ip:
             steps.append(
                 shell(
                     src,

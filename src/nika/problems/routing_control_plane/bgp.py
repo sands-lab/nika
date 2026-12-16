@@ -16,6 +16,7 @@ from nika.problems.support.frr import (
     frr_config_command,
     frr_save_config,
 )
+from nika.problems.compat import is_published_legacy_release
 from nika.problems.support.inject_resolve import resolve_victim_host_ip
 from nika.problems.support.kubernetes.base import control_node_from_net_env
 from nika.problems.support.oracle import (
@@ -230,6 +231,33 @@ _BGP_ROW_DOWN = (
 _BGP_ROW_UP = r"^\S+\s+4\s+\d+(?:\s+\d+){5}\s+\S+\s+(?:\d+|\(Policy\))\s"
 
 
+def _external_interfaces(config: str) -> set[str]:
+    """FRR unnumbered neighbors whose group accepts any external AS."""
+    groups = set(re.findall(r"^ *neighbor (\S+) remote-as external$", config, re.M))
+    ports = set(re.findall(r"^ *neighbor (\S+) interface\b", config, re.M))
+    return {
+        port
+        for port, group in re.findall(
+            r"^ *neighbor (\S+) (?:interface )?peer-group (\S+)$", config, re.M
+        )
+        if port in ports and group in groups
+    }
+
+
+def _upstream_asn(config: str, summary: str) -> int | None:
+    if "bgp listen range" in config:
+        return None
+    ports = _external_interfaces(config)
+    peers = {
+        row[0]: int(row[2])
+        for line in re.findall(_BGP_ROW_UP, summary, re.M)
+        if (row := line.split())
+    }
+    if ports and ports == peers.keys() and len(set(peers.values())) == 1:
+        return next(iter(peers.values()))
+    return None
+
+
 def _peer_expects_other_asn(output: str) -> bool:
     """A peer's down session toward the host expects an AS other than the
     host's local AS (``host_local_as``/``host_addrs`` lines name the host),
@@ -254,6 +282,32 @@ def _peer_expects_other_asn(output: str) -> bool:
         ):
             return True
     return False
+
+
+def _independent_refusals(
+    local_as: str, addresses: list[str], first: str, second: str
+) -> bool:
+    """Single-homed peers must independently reject distinct addresses of the host."""
+
+    def refusal(text):
+        header = re.match(
+            r"BGP neighbor is ([^,]+), remote AS (\d+), local AS \d+", text.strip()
+        )
+        if (
+            header
+            and header[1] in addresses
+            and header[2] != local_as
+            and text.count("BGP neighbor is ") == 1
+            and re.search(
+                r"BGP state = (?:Idle|Active|Connect|OpenSent|OpenConfirm)\b", text
+            )
+            and re.search(r"Last reset .*Notification sent .*Bad Peer AS", text, re.I)
+        ):
+            return header.groups()
+        return None
+
+    a, b = refusal(first), refusal(second)
+    return bool(a and b and a[0] != b[0] and a[1] == b[1])
 
 
 def _speaker_refuses_host(output: str) -> bool:
@@ -365,6 +419,9 @@ class BGPAsnMisconfig(ProblemBase):
     symptom_desc = "Some hosts are experiencing connectivity issues."
 
     def __init__(self, scenario_name: str | None, **kwargs):
+        self._legacy_asn = is_published_legacy_release(
+            kwargs.get("environment_release")
+        )
         super().__init__(scenario_name, **kwargs)
         self.logger = system_logger
 
@@ -385,7 +442,32 @@ class BGPAsnMisconfig(ProblemBase):
             return self._routeros_playbook(host, peer)
         control = control_node_from_net_env(self.net_env)
         if control and getattr(self.net_env, "kubernetes_nodes", None):
+            attached = getattr(
+                getattr(self.net_env, "topology", None), "leaf_nodes", None
+            )
+            if attached and host not in attached and not self._legacy_asn:
+                return self._fabric_playbook(host)
             return self._metallb_playbook(host, control)
+
+        corroboration = []
+        if (
+            not self._legacy_asn
+            and len(peers) >= 2
+            and all(
+                native_router_profile(self.net_env, p) == "sonic"
+                and _bgp_peers(self.net_env, p) == [host]
+                for p in peers[:2]
+            )
+        ):
+            corroboration.append(
+                router_cli(
+                    self.net_env,
+                    peers[1],
+                    f"Read the independent rejection of {host} on {peers[1]}.",
+                    frr=vtysh("show bgp neighbors"),
+                    save_as="second_peer",
+                )
+            )
 
         def peer_expects(output, outputs):
             local = re.search(r"local AS number (\d+)", outputs.get("host_bgp", ""))
@@ -417,6 +499,10 @@ class BGPAsnMisconfig(ProblemBase):
                     addr not in addrs and state == "established"
                     for addr, _, state in rows
                 )
+            if corroboration and _independent_refusals(
+                local[1], addrs, output, outputs.get("second_peer", "")
+            ):
+                return True
             return _peer_expects_other_asn(
                 f"host_local_as={local[1]}\nhost_addrs={','.join(addrs)}\n{summary}\n{output}"
             )
@@ -426,7 +512,12 @@ class BGPAsnMisconfig(ProblemBase):
             peer,
             f"Compare the AS that peer {peer} expects for {host} with {host}'s local AS.",
             compare(
-                f"{peer}'s down session to {host} expects a different AS while other sessions are up",
+                f"{peer} expects a different AS for {host} and has another live session"
+                + (
+                    " or two single-homed peers reject the same AS mismatch"
+                    if corroboration
+                    else ""
+                ),
                 peer_expects,
             ),
             frr=vtysh("show bgp neighbors"),
@@ -435,7 +526,7 @@ class BGPAsnMisconfig(ProblemBase):
             srl_command="show network-instance default protocols bgp neighbor",
             evidence=True,
         )
-        if peer_step.tool == "exec_shell":
+        if peer_step.tool in {"exec_shell", "sonic_exec_cli"}:
             original_args = peer_step.args
 
             def peer_args(outputs):
@@ -523,6 +614,7 @@ class BGPAsnMisconfig(ProblemBase):
                     srl_command="show network-instance default protocols bgp neighbor",
                     save_as="peer_summary",
                 ),
+                *corroboration,
                 peer_step,
             ],
         )
@@ -608,6 +700,79 @@ class BGPAsnMisconfig(ProblemBase):
                         expects_other,
                     ),
                     evidence=True,
+                ),
+            ],
+        )
+
+    def _fabric_playbook(self, host: str) -> OraclePlaybook:
+        """A fabric-only leaf has unnumbered sessions and no MetalLB speakers."""
+        links = linked_routers(self.net_env, host)
+        view = vtysh("show bgp summary", "show running-config")
+
+        def facing(outputs):
+            observed = outputs["host_bgp"]
+            ports = _external_interfaces(observed)
+            for port, peer, remote in links:
+                if port in ports and re.search(
+                    rf"^{re.escape(port)}\s+4\s+", observed, re.M
+                ):
+                    return peer, remote
+            raise ValueError(f"No live external BGP interface on {host}")
+
+        def peer_args(outputs):
+            peer, _ = facing(outputs)
+            return {
+                "host_name": peer,
+                "command": view
+                + "; "
+                + vtysh("show bgp neighbors")
+                + " | grep -E '^BGP neighbor|BGP state|Last reset'",
+            }
+
+        def collision(output, outputs):
+            _, remote = facing(outputs)
+            local = re.search(r"local AS number (\d+)", outputs["host_bgp"])
+            down = {row.split()[0] for row in re.findall(_BGP_ROW_DOWN, output, re.M)}
+            return (
+                local
+                and re.search(rf"local AS number {local[1]}\b", output)
+                and remote in _external_interfaces(output) & down
+                and re.search(_BGP_ROW_UP, output, re.M)
+                and any(
+                    re.match(
+                        rf"BGP neighbor (?:on|is) {re.escape(remote)}(?=[:, ])", block
+                    )
+                    and re.search(r"Last reset .*Bad Peer AS", block)
+                    for block in re.split(r"(?m)^(?=BGP neighbor )", output)
+                )
+            )
+
+        return OraclePlaybook(
+            finding=f"{host} uses the same AS as its external BGP peers, which reject its OPEN.",
+            steps=[
+                shell(
+                    host,
+                    view,
+                    f"Read the AS and external sessions on {host}.",
+                    all_of(
+                        contains(r"local AS number \d+"),
+                        contains(_BGP_ROW_DOWN),
+                        lacks(_BGP_ROW_UP, "none of its sessions is Established"),
+                    ),
+                    evidence=True,
+                    save_as="host_bgp",
+                ),
+                OracleStep(
+                    f"Check the facing external session and reset reason on a peer of {host}.",
+                    "exec_shell",
+                    peer_args,
+                    compare(
+                        "the peer has the same AS and reports Bad Peer AS on the facing interface while other sessions are up",
+                        collision,
+                    ),
+                    evidence=True,
+                    attempts=6,
+                    interval_sec=10,
                 ),
             ],
         )
@@ -856,10 +1021,15 @@ class BGPAsnMisconfig(ProblemBase):
             self._inject_asn_misconfig_native(params, ops)
             return
         as_number = self.runtime.frr_get_bgp_asn_number(params.host_name)
-        wrong_asn = as_number + ASN_MISCONFIG_OFFSET
         self._asn_running_config = self.runtime.exec(
             params.host_name, "vtysh -c 'show running-config'"
         )
+        wrong_asn = as_number + ASN_MISCONFIG_OFFSET
+        if not self._legacy_asn and _external_interfaces(self._asn_running_config):
+            # With remote-as external a different external number is legal.
+            # Collide with the common upstream AS so peers reject the OPEN.
+            summary = self.runtime.exec(params.host_name, vtysh("show bgp summary"))
+            wrong_asn = _upstream_asn(self._asn_running_config, summary) or wrong_asn
         self._asn_config_files = {}
         self._orig_asn = as_number
         # k8s_lab uses split FRR configs (/etc/frr/bgpd.conf); campus etc. use frr.conf.
@@ -917,6 +1087,9 @@ class BGPAsnMisconfig(ProblemBase):
             )
         for conf in patched:
             self.runtime.exec(params.host_name, f"vtysh -f {conf}", timeout=60)
+        self._preserve_ibgp_transport(
+            params.host_name, self._asn_running_config, as_number, wrong_asn
+        )
         wait_until(lambda: self._running_asn(params.host_name) == wrong_asn, 30)
         running = self._running_asn(params.host_name)
         if running != wrong_asn:
@@ -931,13 +1104,66 @@ class BGPAsnMisconfig(ProblemBase):
             f"Injected BGP ASN misconfiguration on {params.host_name} from ASN {as_number} to {wrong_asn}."
         )
 
+    def _preserve_ibgp_transport(self, host, config, original, wrong):
+        """Keep loopback peers reachable when renumbering makes them external."""
+        if self._legacy_asn:
+            return
+        # Scope the edit to the original default instance. Both backends
+        # recreate the instance from the original file during recovery.
+        block = re.search(
+            rf"^router bgp {original}\n((?:[ \t].*\n|!\n)*)", config, re.M
+        )
+        if not block:
+            return
+        body = block[1]
+        peers = re.findall(rf"^ +neighbor ([0-9.]+) remote-as {original}$", body, re.M)
+        commands = [
+            f"neighbor {peer} ebgp-multihop 255"
+            for peer in peers
+            if re.search(
+                rf"^ +neighbor {re.escape(peer)} update-source (?:lo|Loopback\d+)$",
+                body,
+                re.M,
+            )
+            and not re.search(
+                rf"^ +neighbor {re.escape(peer)} (?:ebgp-multihop|ttl-security|local-as)\b",
+                body,
+                re.M,
+            )
+        ]
+        if commands:
+            output = self.runtime.exec(
+                host,
+                vtysh("configure terminal", f"router bgp {wrong}", *commands),
+                timeout=30,
+            )
+            running = self.runtime.exec(host, vtysh("show running-config"))
+            # FRR may omit the default maximum hop count in its rendering.
+            applied = {line.strip() for line in running.splitlines()}
+            if re.search(r"^%|^\[TIMEOUT\]", output, re.M) or any(
+                command not in applied and command.removesuffix(" 255") not in applied
+                for command in commands
+            ):
+                raise RuntimeCapabilityError(
+                    f"Could not preserve BGP transport on {host}"
+                )
+
     def _inject_asn_misconfig_native(
         self, params: BGPAsnMisconfigParams, ops: RouterFaultOps
     ) -> None:
         as_number = ops.bgp_asn()
         self._orig_asn = as_number
         wrong_asn = as_number + ASN_MISCONFIG_OFFSET
+        config = (
+            ops.frr_shell(vtysh("show running-config"))
+            if ops.profile == "sonic" and not self._legacy_asn
+            else ""
+        )
         ops.set_bgp_asn(wrong_asn)
+        if config:
+            self._preserve_ibgp_transport(
+                params.host_name, config, as_number, wrong_asn
+            )
         wait_until(lambda: ops.bgp_asn() == wrong_asn, 8)
         running = ops.bgp_asn()
         if running != wrong_asn:
@@ -1218,6 +1444,28 @@ class BGPMissingAdvertise(ProblemBase):
             enrich_isp_symptom_params(row, ctx.problem, inventory, bgp)
             rows.append(row)
         return rows
+
+    @staticmethod
+    def validate_confusable_target(net_env, params):
+        """A withdrawal needs a declared origin even on an untargeted neighbor run."""
+        host = params.get("host_name")
+        if not host or params.get("prefix"):
+            return
+        attached = getattr(getattr(net_env, "topology", None), "leaf_nodes", None)
+        if (
+            attached
+            and getattr(net_env, "kubernetes_nodes", None)
+            and host not in attached
+        ):
+            raise ValueError(f"{host} originates no Kubernetes access networks")
+        routers = getattr(net_env, "sonic_routers", None)
+        if isinstance(routers, dict) and host in routers:
+            config = routers[host].frr_conf
+            blocks = re.findall(r"^router bgp \d+.*\n((?:[ \t].*\n)*)", config, re.M)
+            if blocks and not any(
+                re.search(r"^ +network \S+", block, re.M) for block in blocks
+            ):
+                raise ValueError(f"{host} has no SONiC BGP network to withdraw")
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
@@ -4431,7 +4679,17 @@ class BGPMd5PasswordMismatch(ProblemBase):
 
         def neighbor_args(outputs):
             # Select the neighbor from the observed authentication configuration.
-            neighbor = _oracle_password_peers(outputs.get("md5_config", ""))[0]
+            observed = outputs.get("md5_config", "")
+            authenticated = _oracle_password_peers(observed)
+            if authenticated:
+                neighbor = authenticated[0]
+            else:
+                # A sham, ACL or TTL fault has no password. Still observe a
+                # configured session. The separate password check must fail.
+                match = re.search(r"^\s*neighbor ([0-9.]+) remote-as ", observed, re.M)
+                if not match:
+                    raise ValueError("No configured IPv4 BGP neighbor was observed")
+                neighbor = str(ipaddress.IPv4Address(match[1]))
             return router_cli(
                 self.net_env,
                 host,

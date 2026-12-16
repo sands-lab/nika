@@ -134,8 +134,21 @@ print(json.dumps(data, separators=(',', ':')))
                         found.append((route, int(annotation)))
             return found
 
+        def observed_route(outputs):
+            policy = outputs["ingress_policy"]
+            limited = limited_routes(policy)
+            if limited:
+                return limited[0]
+            # Run both observations on a live workload route even when no
+            # annotation is undersized. Missing routes remain inconclusive.
+            for obj in json.loads(policy)["items"]:
+                for route in _matching_routes(obj["spec"], routes):
+                    return route, 0
+            raise ValueError("No live Ingress matches the application workload")
+
         def burst_args(outputs):
-            (client, url, _), limit = limited_routes(outputs["ingress_policy"])[0]
+            (client, url, _), limit = observed_route(outputs)
+            requests = 4 * (5 * limit + 1) if limit else 1
             script = f"""
 import collections, concurrent.futures, json, urllib.request, urllib.error
 def request(_):
@@ -148,7 +161,7 @@ def request(_):
     except Exception:
         return 0
 with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-    print(json.dumps(dict(collections.Counter(pool.map(request, range({4 * (5 * limit + 1)}))))))
+    print(json.dumps(dict(collections.Counter(pool.map(request, range({requests}))))))
 """
             return {
                 "host_name": client,
@@ -157,7 +170,7 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             }
 
         def log_args(outputs):
-            (_, url, _), _ = limited_routes(outputs["ingress_policy"])[0]
+            (_, url, _), _ = observed_route(outputs)
             return {
                 "host_name": control,
                 "command": "kubectl logs -n ingress-nginx -l app.kubernetes.io/component=controller --since=180s --tail=1000 "

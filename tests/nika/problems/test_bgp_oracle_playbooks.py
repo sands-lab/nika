@@ -139,3 +139,66 @@ def test_max_prefix_requires_overflow_reason(monkeypatch, profile):
     )
     assert not check("BGP state = Idle; Maximum prefixes allowed 40")
     assert not check("Last reset: authentication failure")
+
+
+def test_md5_negative_control_reads_an_observed_peer_without_a_password(monkeypatch):
+    problem = _problem(monkeypatch, bgp.BGPMd5PasswordMismatch, "frr")
+    configured, state, _ = problem.oracle_playbook(
+        bgp.BGPMd5PasswordMismatchParams(host_name="r1")
+    ).steps
+    config = "router bgp 65003\n neighbor 172.16.0.1 remote-as 65001\n"
+    assert not configured.expect(config)
+    assert (
+        "show bgp neighbors 172.16.0.1" in state.args({"md5_config": config})["command"]
+    )
+    assert not state.expect("BGP state = Established")
+    with pytest.raises(ValueError):
+        state.args({"md5_config": "router bgp 65003\n"})
+
+
+@pytest.mark.parametrize("interface", ["lo", "Loopback0"])
+def test_renumbering_keeps_ibgp_loopback_transport(monkeypatch, interface):
+    from unittest.mock import Mock
+
+    problem = _problem(monkeypatch, bgp.BGPAsnMisconfig, "frr")
+    config = (
+        "router bgp 65000\n neighbor 10.255.0.1 remote-as 65000\n"
+        f" neighbor 10.255.0.1 update-source {interface}\n"
+        " neighbor 10.255.0.2 remote-as 65002\n neighbor 10.255.0.2 update-source lo\n"
+        " neighbor 10.255.0.3 remote-as 65000\nexit\n"
+    )
+    multihop = "neighbor 10.255.0.1 ebgp-multihop 255"
+    problem.runtime = Mock()
+    problem.runtime.exec.side_effect = ["", f"router bgp 65600\n {multihop}\n"]
+    problem._legacy_asn = True
+    problem._preserve_ibgp_transport("prague", config, 65000, 65600)
+    problem.runtime.exec.assert_not_called()
+    problem._legacy_asn = False
+    problem._preserve_ibgp_transport("prague", config, 65000, 65600)
+    command = problem.runtime.exec.call_args_list[0].args[1]
+    assert "router bgp 65600" in command and multihop in command
+    assert "10.255.0.2" not in command and "10.255.0.3" not in command
+    problem.runtime.exec.side_effect = ["", "router bgp 65600\n"]
+    with pytest.raises(bgp.RuntimeCapabilityError):
+        problem._preserve_ibgp_transport("prague", config, 65000, 65600)
+
+
+def test_external_as_collision_requires_a_common_established_upstream():
+    config = (
+        " neighbor SPINES remote-as external\n"
+        " neighbor eth0 interface peer-group SPINES\n"
+        " neighbor eth1 interface peer-group SPINES\n"
+    )
+    summary = (
+        "eth0 4 64517 66 67 14 0 0 00:02:45 13 14 N/A\n"
+        "eth1 4 64517 66 67 14 0 0 00:02:45 13 14 N/A\n"
+    )
+    assert bgp._upstream_asn(config, summary) == 64517
+    assert bgp._upstream_asn(config, summary.replace("64517", "64518", 1)) is None
+    assert bgp._upstream_asn(config, summary.replace("13 14", "Idle 0", 1)) is None
+    assert (
+        bgp._upstream_asn(
+            config + " bgp listen range 201.0.0.0/8 peer-group METALLB", summary
+        )
+        is None
+    )

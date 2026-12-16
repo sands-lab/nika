@@ -61,3 +61,17 @@ def test_verify_uses_neighbor_from_inject_when_route_lookup_times_out() -> None:
     assert result["verified"] is True
     assert result["details"]["gateway"] == _GATEWAY
     assert not any(cmd.startswith("ip -j route") for cmd in runtime.calls)
+
+
+def test_arp_lookalike_selects_an_actual_neighbor():
+    from scripts.release_admission.live import neighbor_rows
+
+    rows, _ = neighbor_rows(
+        {
+            "scenario": "llmd_lab",
+            "problem": "host_ip_conflict",
+            "inject": {"host_name": "web", "host_name_2": "client"},
+        }
+    )
+    arp = next(row for row in rows if row["problem"] == "arp_cache_poisoning")
+    assert arp["inject"] == {"host_name": "client", "target_ip": "200.0.0.8"}

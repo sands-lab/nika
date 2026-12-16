@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from nika.problems.support.benchmark_targets import (
     access_router_victim,
+    loaded_inventory,
     require_role_member,
 )
 from nika.problems.support.inject_resolve import resolve_victim_host_ip
@@ -16,7 +17,7 @@ from nika.problems.support.polling import wait_until
 from nika.problems.support.recovery import route_lines
 from nika.problems.support.router_ops import native_fault_ops
 
-from nika.problems.compat import PUBLISHED_RELEASES
+from nika.problems.compat import PUBLISHED_RELEASES, is_published_legacy_release
 from nika.problems.rca import node_resource
 from nika.problems.support.oracle import (
     srl_cli,
@@ -46,7 +47,7 @@ class StaticBlackHoleParams(BaseModel):
     host_name: str = Field(description="Target router host name.")
 
 
-def _first_bgp_prefix(route_output: str) -> str | None:
+def _first_route_prefix(route_output: str) -> str | None:
     for line in route_output.splitlines():
         match = re.match(r"^(\d+\.\d+\.\d+\.\d+/\d+)\b", line.strip())
         if match:
@@ -218,7 +219,7 @@ class StaticBlackHole(ProblemBase):
             learned = [
                 prefix
                 for line in bgp_routes.splitlines()
-                if (prefix := _first_bgp_prefix(line))
+                if (prefix := _first_route_prefix(line))
             ]
         if learned and self.environment_release in PUBLISHED_RELEASES:
             return learned[0]
@@ -238,6 +239,25 @@ class StaticBlackHole(ProblemBase):
                 for cidr in destinations
             ):
                 return prefix
+        # In a per-AS IGP, BGP can carry only service prefixes. The first
+        # remote host may be in another AS whose access subnets are private.
+        igp = loaded_inventory(self.net_env).get("igp")
+        if (
+            ops is None
+            and self.lab_backend == "kathara"
+            and not is_published_legacy_release(self.environment_release)
+            and igp in ("ospf", "isis")
+        ):
+            routes = self.runtime.exec(
+                params.host_name, f"ip -4 route show proto {igp}"
+            )
+            installed = {_first_route_prefix(line) for line in routes.splitlines()}
+            for cidr in destinations:
+                if cidr in installed:
+                    return cidr
+            raise RuntimeCapabilityError(
+                f"No learned route to a remote endpoint on {params.host_name}"
+            )
         if destinations:
             return destinations[0]
         if learned:
@@ -509,8 +529,10 @@ class StaticBlackHole(ProblemBase):
         def rib_lookup(outputs) -> dict:
             prefixes = _blackhole_prefixes(outputs.get("blackholes", ""))
             if not prefixes:
-                raise ValueError("No blackhole prefix was observed")
-            command = vtysh(*(f"show ip route vrf all {p}" for p in prefixes))
+                # A negative control still needs an independent RIB observation.
+                command = vtysh("show ip route vrf all")
+            else:
+                command = vtysh(*(f"show ip route vrf all {p}" for p in prefixes))
             return {"host_name": host, "command": command, "timeout": 20}
 
         return OraclePlaybook(
