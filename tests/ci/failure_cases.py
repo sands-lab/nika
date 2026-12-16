@@ -1,6 +1,6 @@
 """Pick one runnable inject → verify → symptom → recover case per failure for PR CI.
 
-Candidates come, in order, from a changed benchmark row on a PR-runnable scenario, the curated Nightly case in ``tests/nika/problems/test_failure_e2e.py``, a row of ``benchmark/working/cases.yaml``, and the compatible scenarios with seeded parameters. A requested scenario wins; otherwise lighter scenarios come first. Vendor device profiles need licensed images, so PR CI does not select them.
+Candidates come, in order, from a changed benchmark row on a PR-runnable scenario, the curated Nightly case in ``tests/nika/problems/test_failure_e2e.py``, a row of ``benchmark/working/cases.yaml``, and the compatible scenarios whose seeded parameters form a legal benchmark task. A requested scenario wins; otherwise lighter scenarios come first. Vendor device profiles need licensed images, so PR CI does not select them.
 """
 
 from __future__ import annotations
@@ -206,6 +206,37 @@ def _column_cases(problem: str) -> list:
     return options
 
 
+def _is_legal(case) -> bool:
+    """Whether the benchmark generator accepts the parameters ``case`` injects.
+
+    Compatible columns come from tags, which do not describe the topology: a
+    failure that needs a point-to-point link has no target on a shared LAN.
+    """
+    from nika.workflows.benchmark.inject_resolve import (
+        resolve_inject_params,
+        validate_benchmark_case,
+    )
+
+    try:
+        inject = resolve_inject_params(
+            case.problem,
+            case.scenario,
+            case.topo_size,
+            seed=case.inject_seed,
+            isp_options=case.isp_options,
+        )
+        validate_benchmark_case(
+            case.scenario,
+            case.problem,
+            inject,
+            case.topo_size,
+            isp_options=case.isp_options,
+        )
+    except ValueError:
+        return False
+    return True
+
+
 def select_failure_case(
     problem: str,
     scenario: str | None = None,
@@ -224,10 +255,9 @@ def select_failure_case(
         return sorted(cases, key=lambda c: _rank(c.scenario, c.env_run_args))
 
     rows = [r for r in _working_rows() if r.get("problem") == problem]
-    candidates = [
+    known = [
         *ranked(c for c in _curated() if c.problem == problem),
         *ranked(c for r in rows if (c := _row_case(r)) is not None),
-        *ranked(_column_cases(problem)),
     ]
     if scenario is not None and inject is not None:
         row = {
@@ -238,10 +268,12 @@ def select_failure_case(
             "device_profile": device_profile,
             "backend": backend,
         }
-        candidates.insert(0, _row_case(row))
-    candidates = [c for c in candidates if c is not None]
+        if (changed := _row_case(row)) is not None:
+            known.insert(0, changed)
+    candidates = [*known, *ranked(_column_cases(problem))]
     preferred = [c for c in candidates if c.scenario == scenario]
-    chosen = (preferred or candidates or [None])[0]
+    ordered = [*preferred, *(c for c in candidates if c.scenario != scenario)]
+    chosen = next((c for c in ordered if c in known or _is_legal(c)), None)
     return None if chosen is None else _as_dict(chosen)
 
 

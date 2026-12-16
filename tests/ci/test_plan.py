@@ -222,6 +222,33 @@ def test_kubernetes_utility_modules_check_k8s_lab() -> None:
         ], path
 
 
+def test_llmd_lab_change_runs_a_failure_the_lab_supports() -> None:
+    from nika.workflows.benchmark.inject_resolve import (
+        resolve_inject_params,
+        validate_benchmark_case,
+    )
+
+    plan = classify(["src/nika/net_env/llmd_lab/controller.startup"])
+    resolve(plan, base=None, repo=Path(__file__).parents[2])
+    (case,) = plan.failures
+    assert case["scenario"] == "llmd_lab"
+    assert case["problem"] != "link_flap"
+    inject = case.get("inject_params") or resolve_inject_params(
+        case["problem"], "llmd_lab", case["topo_size"], seed=case["inject_seed"]
+    )
+    validate_benchmark_case("llmd_lab", case["problem"], inject, case["topo_size"])
+
+
+def test_point_to_point_failure_is_not_selected_on_a_shared_lan() -> None:
+    from tests.ci.failure_cases import select_failure_case
+
+    for problem in ("link_flap", "link_packet_corruption"):
+        case = select_failure_case(problem, scenario="llmd_lab")
+        assert case is not None and case["scenario"] != "llmd_lab", problem
+    for problem, scenario in (("link_flap", "k8s_lab"), ("link_down", "llmd_lab")):
+        assert select_failure_case(problem, scenario)["scenario"] == scenario
+
+
 def test_working_rows_expand_task_file_references(tmp_path: Path, monkeypatch) -> None:
     from tests.ci import failure_cases
 
