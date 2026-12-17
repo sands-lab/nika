@@ -31,13 +31,16 @@ from pydantic import BaseModel, Field, model_validator
 
 from nika.config import pkg_path
 from nika.net_env.synthesis.configuration import RouterConfigs
+from nika.utils.errors import NikaScenarioError
 
 MANIFEST = "manifest.json"
 _Name = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")]
 
 
-class StaleRenderedConfigs(ValueError):
+class StaleRenderedConfigs(NikaScenarioError, ValueError):
     """The stored configurations are missing, incomplete or out of date."""
+
+    http_status = 500
 
 
 def _read(path: Path) -> str:

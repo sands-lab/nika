@@ -7,7 +7,7 @@ from docker.errors import NotFound
 from Kathara.exceptions import MachineNotFoundError
 from Kathara.manager.docker.stats.DockerMachineStats import DockerMachineStats
 
-from nika.service.kathara import docker_utils
+from nika.runtime.kathara import docker_utils
 
 pytestmark = pytest.mark.unit
 

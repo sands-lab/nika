@@ -138,23 +138,23 @@ def test_captured_routeros_reflected_paths_keep_inactive_candidate():
 
 @pytest.mark.parametrize("profile", ["iosxr", "routeros"])
 def test_route_presence_rejects_unrecognized_output(profile):
-    from nika.net_env.native_routers import native_platform
+    from nika.platforms.registry import require_platform
 
-    ops = native_platform(profile).fault_ops(
-        SimpleNamespace(exec=lambda *a, **k: "unrecognized output"), "r1"
-    )
+    factory = require_platform(profile).fault_ops_factory
+    assert factory is not None
+    ops = factory(SimpleNamespace(exec=lambda *a, **k: "unrecognized output"), "r1")
     with pytest.raises(ValueError):
         ops.has_bgp_route("198.18.0.0/24")
 
 
 @pytest.mark.parametrize("profile", ["iosxr", "routeros"])
 def test_route_presence_reads_captured_available_paths(profile):
-    from nika.net_env.native_routers import native_platform
+    from nika.platforms.registry import require_platform
 
     output = (FIXTURES / f"{profile}-ibgp-path.txt").read_text()
-    ops = native_platform(profile).fault_ops(
-        SimpleNamespace(exec=lambda *a, **k: output), "r1"
-    )
+    factory = require_platform(profile).fault_ops_factory
+    assert factory is not None
+    ops = factory(SimpleNamespace(exec=lambda *a, **k: output), "r1")
     assert ops.has_bgp_route("198.18.0.0/24")
 
 

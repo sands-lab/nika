@@ -1,13 +1,13 @@
 """OSPF adjacency and route state shared by failure recovery checks."""
 
 import json
-import re
 
 from nika.failures.support.ospf_topology import ospf_link_peer
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import native_fault_ops
+from nika.platforms import native_fault_ops, platform_fault_ops
+from nika.platforms.frr.common import router_lsa_origins as router_lsa_origins
+from nika.platforms.srlinux.common import srl_subif
 from nika.runtime.base import RuntimeCapabilityError
-from nika.service.containerlab.srl_api import srl_subif
+from nika.utils.polling import wait_until
 
 
 def frr_full_adjacencies(raw: str) -> list[tuple[str, str]]:
@@ -31,42 +31,13 @@ def ospf_health(failure, host: str) -> dict[str, set]:
     """Read Full neighbors and installed OSPF routes for recovery checks."""
     from nika.failures.support.routing_state import ospf_routes
 
-    ops = native_fault_ops(failure, host, "ospf_neighbors")
-    if ops is not None:
-        full = {
-            (n.router_id, n.interface)
-            for n in ops.ospf_neighbors()
-            if n.state.lower().startswith("full")
-        }
-    elif failure.lab_backend == "containerlab":
-        full = {
-            (n["router_id"], n["iface"])
-            for n in failure.runtime.lab_api.srl_ospf_neighbors(host)
-            if n["state"].lower().startswith("full")
-        }
-    else:
-        raw = failure.runtime.exec(host, "vtysh -c 'show ip ospf neighbor json'")
-        full = full_frr_neighbors(raw)
+    ops = platform_fault_ops(failure, host, "ospf_neighbors")
+    full = {
+        (n.router_id, n.interface)
+        for n in ops.ospf_neighbors()
+        if n.state.lower().startswith("full")
+    }
     return {"neighbors": full, "routes": ospf_routes(failure, host)}
-
-
-_ROUTER_LSA_SECTION_RE = re.compile(r"Router Link States \(Area ([\d.]+)")
-_LSA_ROW_RE = re.compile(r"^(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)\s+\d+\s+0x")
-
-
-def router_lsa_origins(database: str) -> dict[str, set[str]]:
-    """Area -> advertising routers of its router-LSAs, from ``show ip ospf database``."""
-    origins: dict[str, set[str]] = {}
-    area = None
-    for line in database.splitlines():
-        if match := _ROUTER_LSA_SECTION_RE.search(line):
-            area = match[1]
-            origins.setdefault(area, set())
-        elif "Link States" in line:
-            area = None
-        elif area and (match := _LSA_ROW_RE.match(line.strip())):
-            origins[area].add(match[2])
-    return origins
 
 
 def srl_ospf_interface(failure, host, intf, *, state=True):
@@ -98,23 +69,9 @@ def routing_restored(failure, baseline):
 
 
 def _ospf_link_full(failure, host: str, intf: str) -> bool:
-    ops = native_fault_ops(failure, host, "ospf_interface_neighbor_full")
-    if ops is not None:
-        return ops.ospf_interface_neighbor_full(intf)
-    if failure.lab_backend == "containerlab":
-        return any(
-            n["iface"] == intf and n["state"].lower().startswith("full")
-            for n in failure.runtime.lab_api.srl_ospf_neighbors(host)
-        )
-    raw = failure.runtime.exec(host, "vtysh -c 'show ip ospf neighbor json'")
-    neighbors = json.loads(raw).get("neighbors", {})
-    return any(
-        row.get("ifaceName", "").split(":")[0] == intf
-        and row.get("nbrState", "").lower().startswith("full")
-        for rows in neighbors.values()
-        for row in (rows if isinstance(rows, list) else [rows])
-        if isinstance(row, dict)
-    )
+    return platform_fault_ops(
+        failure, host, "ospf_interface_neighbor_full"
+    ).ospf_interface_neighbor_full(intf)
 
 
 def ospf_route_prefixes(failure, host: str, *, selected: bool) -> set[str]:

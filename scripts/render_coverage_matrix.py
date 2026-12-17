@@ -11,21 +11,21 @@ from nika.config import BENCHMARK_DIR, BENCHMARK_VERSION, REPO_ROOT
 from nika.failures.base import FailureDomain
 from nika.failures.registry import compatible, failure_classes, get_failure_class
 from nika.incident import is_healthy_case, row_failures
-from nika.net_env.isp.identity import is_isp_base_topology
-from nika.net_env.isp.igp.config import DEFAULT_IGP
 from nika.net_env.net_env_pool import (
     coverage_columns,
     list_all_net_envs,
     parse_column,
     scenario_device_profiles,
+    scenario_environment,
+    scenario_selects_protocols,
 )
+from nika.net_env.routing.igp.config import DEFAULT_IGP
 from nika.release.load_config import (
     frozen_catalog_row,
     read_benchmark_document,
 )
 from nika.workflows.benchmark.profile_validation import (
     FAILED,
-    ISP_ENVIRONMENT,
     UNSUPPORTED,
     VALIDATED,
     cell_key,
@@ -71,7 +71,7 @@ def release_pairs(release_dir: Path) -> set[tuple[str, str]]:
         for task in read_benchmark_document(path)["cases"]:
             row = frozen_catalog_row(task)
             column = row["scenario"]
-            if is_isp_base_topology(column):
+            if scenario_selects_protocols(column):
                 bgp = row.get("bgp_mode")
                 variant = (
                     bgp if bgp and bgp != "none" else row.get("igp") or DEFAULT_IGP
@@ -120,9 +120,11 @@ def _profile_environments() -> list[tuple[str, str]]:
         for name, spec in sorted(list_all_net_envs().items())
         if spec.device_profiles
         and not spec.benchmark_excluded
-        and not is_isp_base_topology(name)
+        and not scenario_selects_protocols(name)
     ]
-    return environments + [(ISP_ENVIRONMENT, ISP_REPRESENTATIVE)]
+    return environments + [
+        (scenario_environment(ISP_REPRESENTATIVE), ISP_REPRESENTATIVE)
+    ]
 
 
 def _profile_cell(
@@ -188,7 +190,7 @@ def render_coverage(release_dir: Path) -> str:
         [
             "## Native router profiles",
             f"`{MARK_NATIVE}` includes native routers. `{MARK_COMPATIBLE}` applies only to FRR or Linux nodes. "
-            f"`{ISP_ENVIRONMENT}` uses `{ISP_REPRESENTATIVE}` for capability checks. Validation samples one topology per profile and failure. "
+            f"`{scenario_environment(ISP_REPRESENTATIVE)}` uses `{ISP_REPRESENTATIVE}` for capability checks. Validation samples one topology per profile and failure. "
             f"The last [profile check](../../benchmark/working/validation/device_profiles.yaml) adds "
             f"`{VALIDATION_MARKS[VALIDATED]}` for validated, `{VALIDATION_MARKS[FAILED]}` for failed or "
             f"`{VALIDATION_MARKS[UNSUPPORTED]}` for unsupported. No suffix means no recorded check.",

@@ -7,7 +7,7 @@ from typing import Any
 from nika.config import BENCHMARK_POOL_DIR
 from nika.failures.registry import get_failure_class
 from nika.incident import is_healthy_case
-from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+from nika.net_env import deploy_options
 from nika.net_env.net_env_pool import (
     resolve_scenario_backend,
     scenario_requires_topo_size,
@@ -24,7 +24,7 @@ from nika.task_identity import (
     task_id_for_row,
 )
 
-DEPLOY_KEYS = ("topo_size", *ISP_DEPLOY_KEYS)
+DEPLOY_KEYS = ("topo_size", *deploy_options.DEPLOY_KEYS)
 
 
 def discover_case_failures(
@@ -169,11 +169,13 @@ def start_example_case(row: dict[str, Any], *, result_dir: str | None = None) ->
     from nika.execution.env_start import start_net_env
     from nika.execution.fault_inject import inject_failure
     from nika.execution.session_close import close_session
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
     from nika.workflows.benchmark.inject_resolve import validate_benchmark_case
 
     ensure_sandbox_hooks_registered()
+    ensure_monitoring_hooks_registered()
 
-    options = {key: row[key] for key in ISP_DEPLOY_KEYS if key in row}
+    options = {key: row[key] for key in deploy_options.DEPLOY_KEYS if key in row}
     from nika.workflows.benchmark.licensed import require_licensed_images
 
     require_licensed_images([row])
@@ -182,7 +184,7 @@ def start_example_case(row: dict[str, Any], *, result_dir: str | None = None) ->
         row["failure"],
         row["inject"],
         row.get("topo_size", ""),
-        isp_options=options,
+        deploy_options=options,
     )
     cls = get_failure_class(row["failure"])
     params_class = getattr(cls, "Params", None)

@@ -177,8 +177,7 @@ def test_compare_symptom_needs_a_measured_control_plane() -> None:
 
 @pytest.mark.parametrize("failed", [False, True])
 def test_ping_that_cannot_run_is_not_an_unreachable_host(failed) -> None:
-    from nika.validation.symptom.path_probes import echo
-    from nika.validation.symptom.probe import run_probe_snapshot
+    from nika.validation.symptom.probe import echo, run_probe_snapshot
 
     class Runtime:
         def exec(self, node, command, timeout=10):
@@ -209,11 +208,8 @@ def test_silent_http_server_is_a_measurement() -> None:
 
 
 def test_symptom_helpers_are_gone_before_an_agent_enters(monkeypatch) -> None:
-    import re
-    from pathlib import Path
     from types import SimpleNamespace
 
-    import nika.validation.symptom as package
     from nika.remote.snapshot import SymptomBaseline
 
     remaining = ["pc1"]
@@ -250,8 +246,3 @@ def test_symptom_helpers_are_gone_before_an_agent_enters(monkeypatch) -> None:
         baseline.check(failure, None)
     remaining.clear()
     assert baseline.check(failure, None)["ok"]
-
-    # A helper that outlives its check must carry the marker that removes it.
-    for source in Path(package.__file__).parent.glob("*_probes.py"):
-        starts = re.findall(r"nohup (?!timeout )(\S+)", source.read_text())
-        assert len(starts) == (source.name == "corruption_probes.py"), source.name

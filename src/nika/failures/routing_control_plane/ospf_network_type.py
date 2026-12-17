@@ -13,9 +13,9 @@ from nika.failures.support.ospf_topology import (
     ospf_endpoint_resources,
     ospf_link_peer,
 )
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import native_fault_ops
+from nika.platforms.fault_ops import native_fault_ops
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 
 def mismatch_ospf_network_type(current: str) -> str:
@@ -52,7 +52,7 @@ class OSPFNetworkTypeMismatch(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import ospf_probes as probes
 
         return CustomProbes(
             baseline=probes.ospf_full_unrouted_baseline,

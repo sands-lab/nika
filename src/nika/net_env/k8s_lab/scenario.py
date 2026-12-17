@@ -1,3 +1,11 @@
+from nika.net_env.capabilities import (
+    CAP_BGP_ORIGIN_HIJACK,
+    CAP_INGRESS_NGINX,
+    CAP_K8S_CLUSTER,
+    CAP_K8S_IMAGE_CACHE,
+    CAP_LINUX_PMTU,
+    CAP_PMTU_FRAG_FILTER,
+)
 from nika.net_env.scenario import NetEnvSpec
 
 SCENARIOS = (
@@ -9,9 +17,17 @@ SCENARIOS = (
         family="kubernetes",
         heavy_lab=True,
         coverage_major=True,
-        k8s_image_cache=True,
         fixed_cluster=True,
-        linux_pmtu=True,
+        capabilities=frozenset(
+            {
+                CAP_BGP_ORIGIN_HIJACK,
+                CAP_INGRESS_NGINX,
+                CAP_K8S_CLUSTER,
+                CAP_K8S_IMAGE_CACHE,
+                CAP_LINUX_PMTU,
+                CAP_PMTU_FRAG_FILTER,
+            }
+        ),
         vm_memory="8GiB",
         tags=(
             "kubernetes",

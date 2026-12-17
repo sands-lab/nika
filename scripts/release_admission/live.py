@@ -912,7 +912,7 @@ def _confusable_plans(
     task's inject fields it shares, so its playbook inspects the same place.
     """
     from nika.failures.support.benchmark_targets import NoValidTargetError, role_nodes
-    from nika.failures.support.router_ops import (
+    from nika.platforms.fault_ops import (
         target_nodes,
         unsupported_native_targets,
     )
@@ -921,13 +921,13 @@ def _confusable_plans(
         validate_benchmark_case,
     )
 
-    isp_options = {
+    deploy_options = {
         key: getattr(identity, key, None) or scenario_params.get(key)
         for key in ("igp", "bgp_mode", "backend", "device_profile")
         if getattr(identity, key, None) or scenario_params.get(key)
     }
     if getattr(identity, "rpki", None):
-        isp_options["rpki"] = identity.rpki.lower() == "true"
+        deploy_options["rpki"] = identity.rpki.lower() == "true"
     topo_size = identity.topo_size or str(getattr(net_env, "topo_size", "") or "")
     planned: dict[str, dict[str, Any]] = {}
     skipped: dict[str, str] = {}
@@ -940,14 +940,14 @@ def _confusable_plans(
             continue
         if not cls.is_compatible(
             identity.scenario,
-            isp_options.get("device_profile"),
-            backend=isp_options.get("backend"),
+            deploy_options.get("device_profile"),
+            backend=deploy_options.get("backend"),
         ):
             skipped[other] = "Failure is not supported on this deployment."
             continue
         str_isp_options: dict[str, str] | None = (
-            {k: str(v) for k, v in isp_options.items() if v is not None}
-            if isp_options
+            {k: str(v) for k, v in deploy_options.items() if v is not None}
+            if deploy_options
             else None
         )
         try:
@@ -955,7 +955,7 @@ def _confusable_plans(
                 other,
                 identity.scenario,
                 topo_size,
-                isp_options=str_isp_options,
+                deploy_options=str_isp_options,
                 net_env=net_env,
             )
         except NoValidTargetError as exc:
@@ -993,7 +993,7 @@ def _confusable_plans(
             other,
             identity.scenario,
             topo_size,
-            isp_options=str_isp_options,
+            deploy_options=str_isp_options,
             net_env=net_env,
         )
         # A control-plane object has no host_name to copy. Prefer a legal
@@ -1032,7 +1032,7 @@ def _confusable_plans(
                     other,
                     params,
                     topo_size,
-                    isp_options=str_isp_options,
+                    deploy_options=str_isp_options,
                     net_env=net_env,
                 )
             except ValueError as exc:

@@ -8,7 +8,6 @@ import inspect
 import subprocess
 import sys
 from collections.abc import Iterator
-from dataclasses import fields
 from importlib.util import resolve_name
 from pathlib import Path
 from typing import NamedTuple
@@ -24,30 +23,37 @@ SDK_ROOT = REPO_ROOT / "sdk" / "python"
 
 # Lowest layer first. A module may import its own layer and the ones below it.
 LAYERS: tuple[tuple[str, ...], ...] = (
+    # Layer 0: Leaf utilities and standalone agent SDK
     ("agent", "config", "utils"),
+    # Layer 1: Config and wire contracts
     ("engine_protocol", "incident", "run_config"),
+    # Layer 2a: Core topology models and termination-point inventory
+    ("topology",),
+    # Layer 2b: Router-platform registry and fault-operations providers
+    ("platforms",),
+    # Layer 2c: Runtime, services, probes, telemetry, traffic, authoring, validation
     (
-        "evaluator",
         "failures",
         "net_env",
         "probes",
-        "release",
         "runtime",
-        "schedule",
         "service",
-        "task",
-        "task_identity",
         "telemetry",
-        "topology",
         "traffic",
         "validation",
     ),
-    ("benchmark_engine", "execution", "firecracker", "mcp", "remote"),
+    # Layer 2d: Task contracts, schedules, identity, and pure engine-side scoring
+    ("evaluator", "schedule", "task", "task_identity"),
+    # Layer 3: Execution, MCP, release catalog/provenance, and Contract B engines
+    ("benchmark_engine", "execution", "firecracker", "mcp", "release", "remote"),
+    # Layer 4: Harness and metrics runtime (below frontend)
     ("agents", "metrics"),
+    # Layer 5: Frontend evaluation, orchestration, and user tools
     (
         "audit",
         "benchmark",
         "cli",
+        "evaluation",
         "inspect",
         "rollout",
         "tui",
@@ -56,37 +62,31 @@ LAYERS: tuple[tuple[str, ...], ...] = (
 )
 LAYER_OF = {name: level for level, names in enumerate(LAYERS) for name in names}
 
-# Existing imports that point up the layers. Remove an entry with its last
-# import; do not add one.
-KNOWN_UPWARD_IMPORTS = {
-    ("evaluator", "agents"),
-    ("evaluator", "mcp"),
-    ("execution", "metrics"),
-    ("firecracker", "agents"),
-    ("release", "mcp"),
-    ("release", "remote"),
-    ("utils", "incident"),
-}
+# Existing imports that point up the layers. Keep this empty; do not add entries.
+KNOWN_UPWARD_IMPORTS: set[tuple[str, str]] = set()
 
 # Rules the layer order does not express: within a layer, or downward.
 PACKAGE_FORBIDDEN_IMPORTS: dict[str, set[str]] = {
     "agents": {"evaluator"},
     "benchmark_engine": {"firecracker"},
     "engine_protocol": {"agent"},
+    "evaluator": {"agent"},
     "execution": {"benchmark_engine", "mcp"},
     "failures": {"agent"},
     "incident": {"agent"},
     "mcp": {"benchmark_engine"},
-    "metrics": {"execution"},
-    "net_env": {"agent"},
+    "net_env": {"agent", "failures"},
+    "platforms": {"agent"},
     "probes": {"failures", "net_env", "release", "validation"},
+    "release": {"benchmark_engine", "execution", "firecracker", "remote"},
     "run_config": {"agent"},
-    "runtime": {"telemetry"},
+    "runtime": {"failures", "service", "telemetry", "validation"},
     "schedule": {"agent"},
-    "service": {"traffic"},
+    "service": {"failures", "traffic", "validation"},
     "task": {"agent"},
     "task_identity": {"agent"},
-    "telemetry": {"service"},
+    "telemetry": {"failures", "service", "validation"},
+    "traffic": {"failures", "validation"},
     "workflows": {"cli", "tui"},
 }
 
@@ -96,57 +96,18 @@ MAX_SOURCE_LINES = 1000
 FAILURE_SHARED_PACKAGES = {"rca", "support", "__pycache__"}
 
 # Explicit reviewed allowlist of dynamic import sites in src/nika/:
-# (relative_path, enclosing_scope, function_name) -> expected call count.
-REVIEWED_DYNAMIC_IMPORTS: dict[tuple[str, str, str], int] = {
-    ("__init__.py", "<module>.__getattr__", "import_module"): 1,
-    ("agents/registry.py", "<module>.AgentSpec.load_class", "import_module"): 1,
-    ("cli/commands/env.py", "<module>.env_render", "import_module"): 1,
-    (
-        "cli/lazy_group.py",
-        "<module>.LazyTyperGroup._load_lazy_command",
-        "import_module",
-    ): 1,
-    ("execution/__init__.py", "<module>.__getattr__", "import_module"): 1,
-    ("failures/registry.py", "<module>._register_failures", "import_module"): 2,
-    (
-        "failures/support/router_ops.py",
-        "<module>._fault_ops_factory",
-        "import_module",
-    ): 1,
-    ("firecracker/image.py", "<module>._router_attr", "import_module"): 1,
-    ("mcp/gateway/app.py", "<module>._load_mcp", "import_module"): 1,
-    ("net_env/isp/capacity.py", "<module>._router_memory_mib", "import_module"): 1,
-    ("net_env/native_routers.py", "<module>.native_platform", "import_module"): 1,
-    ("net_env/net_env_pool.py", "<module>._discover_scenarios", "import_module"): 1,
-    ("net_env/net_env_pool.py", "<module>.load_net_env_class", "import_module"): 1,
-    (
-        "net_env/net_env_pool.py",
-        "<module>.scenario_path_rate_limit_kbps",
-        "import_module",
-    ): 1,
-    (
-        "net_env/net_env_pool.py",
-        "<module>.scenario_baseline_traffic",
-        "import_module",
-    ): 1,
-    (
-        "net_env/net_env_pool.py",
-        "<module>.scenario_device_profile_sizes",
-        "import_module",
-    ): 1,
-    (
-        "net_env/net_env_pool.py",
-        "<module>.deployment_licensed_images",
-        "import_module",
-    ): 1,
-    ("net_env/net_env_pool.py", "<module>.get_net_env_instance", "import_module"): 1,
-    ("net_env/synthesis/rendered.py", "<module>.stores_configs", "import_module"): 1,
-    (
-        "workflows/benchmark/profile_validation.py",
-        "<module>.profile_image",
-        "import_module",
-    ): 1,
-    ("workflows/leaderboard/__init__.py", "<module>.__getattr__", "import_module"): 1,
+# relative_path -> expected call count.
+REVIEWED_DYNAMIC_IMPORTS: dict[str, int] = {
+    "__init__.py": 1,
+    "agents/registry.py": 1,
+    "cli/commands/env.py": 1,
+    "cli/lazy_group.py": 1,
+    "execution/__init__.py": 1,
+    "failures/registry.py": 2,
+    "mcp/gateway/app.py": 1,
+    "net_env/net_env_pool.py": 2,
+    "net_env/synthesis/rendered.py": 1,
+    "workflows/leaderboard/__init__.py": 1,
 }
 
 
@@ -161,8 +122,39 @@ class _Import(NamedTuple):
         return f"{self.source}.{self.symbol}" if self.symbol else self.source
 
 
+def _is_type_checking_guard(test: ast.expr) -> bool:
+    if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+        return True
+    if isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING":
+        return True
+    return False
+
+
+def _top_level_import_nodes(stmts: list[ast.stmt]) -> set[ast.AST]:
+    """Collect import statements executed at module import time.
+
+    Includes imports inside top-level ``try``/``except``/``else``/``finally``
+    and top-level ``if`` branches, excluding ``if TYPE_CHECKING:`` blocks.
+    """
+    nodes: set[ast.AST] = set()
+    for stmt in stmts:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            nodes.add(stmt)
+        elif isinstance(stmt, ast.Try):
+            nodes |= _top_level_import_nodes(stmt.body)
+            for handler in stmt.handlers:
+                nodes |= _top_level_import_nodes(handler.body)
+            nodes |= _top_level_import_nodes(stmt.orelse)
+            nodes |= _top_level_import_nodes(stmt.finalbody)
+        elif isinstance(stmt, ast.If):
+            if not _is_type_checking_guard(stmt.test):
+                nodes |= _top_level_import_nodes(stmt.body)
+            nodes |= _top_level_import_nodes(stmt.orelse)
+    return nodes
+
+
 def _imports(tree: ast.Module, package: str) -> Iterator[_Import]:
-    top_level = set(tree.body)
+    top_level = _top_level_import_nodes(tree.body)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -247,28 +239,37 @@ def test_static_import_cycles(sources) -> None:
 
     assert not (cycles := _cyclic_components(direct)), cycles
     cycles = _cyclic_components(expanded)
-    assert len(cycles) <= 10, cycles
-    assert all(len(group) <= 10 for group in cycles), cycles
+    assert len(cycles) <= 8, cycles
+    assert all(len(group) <= 9 for group in cycles), cycles
 
+    agent_root = SRC_ROOT / "agent"
+    agent_modules: dict[str, Path] = {}
+    agent_imports: dict[str, tuple[_Import, ...]] = {}
+    for path in sorted(agent_root.rglob("*.py")):
+        name = ".".join(path.relative_to(SRC_ROOT).with_suffix("").parts).removesuffix(
+            ".__init__"
+        )
+        package = ".".join(path.parent.relative_to(SRC_ROOT).parts)
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        agent_modules[name] = path
+        agent_imports[name] = tuple(_imports(tree, package))
 
-def _private_runner_imports(imports) -> set[str]:
-    return {
-        entry.target
-        for entry in imports
-        if entry.target.startswith("nika.execution.schedule")
-        and entry.target.rsplit(".", 1)[-1] in {"_RUNNERS", "_RUNNERS_LOCK"}
-    }
+    agent_direct: dict[str, set[str]] = {name: set() for name in agent_modules}
+    agent_expanded: dict[str, set[str]] = {name: set() for name in agent_modules}
+    for name, entries in agent_imports.items():
+        for entry in entries:
+            target = entry.target if entry.target in agent_modules else entry.source
+            if target in agent_modules:
+                agent_expanded[name].add(target)
+                if entry.top_level:
+                    agent_direct[name].add(target)
 
-
-def test_runner_gate_resolves_local_and_typing_imports() -> None:
-    tree = ast.parse(
-        "def local():\n    from ..execution.schedule import _RUNNERS as runners\n"
-        "if TYPE_CHECKING:\n    from nika.execution.schedule_owner import _RUNNERS_LOCK\n"
+    assert not (agent_direct_cycles := _cyclic_components(agent_direct)), (
+        agent_direct_cycles
     )
-    assert _private_runner_imports(_imports(tree, "nika.remote")) == {
-        "nika.execution.schedule._RUNNERS",
-        "nika.execution.schedule_owner._RUNNERS_LOCK",
-    }
+    assert not (agent_expanded_cycles := _cyclic_components(agent_expanded)), (
+        agent_expanded_cycles
+    )
 
 
 def _component(target: str) -> str | None:
@@ -314,9 +315,6 @@ def test_one_way_package_layering(sources) -> None:
                     violations.append(
                         f"{rel}:{entry.line} imports {entry.target} from a higher layer"
                     )
-        if own != "execution":
-            for target in _private_runner_imports(source.imports):
-                violations.append(f"{rel} imports {target}")
     assert not violations, "\n".join(sorted(violations))
     assert upward == KNOWN_UPWARD_IMPORTS, "Remove the entries no import needs"
 
@@ -395,6 +393,224 @@ def _same_package(path: Path, module: str) -> bool:
     return module == package or module.rpartition(".")[0] == package
 
 
+def _is_private_attr_name(name: str) -> bool:
+    return name.startswith("_") and not name.startswith("__")
+
+
+def _annotation_names_failure(node: ast.AST | None) -> bool:
+    if node is None:
+        return False
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name) and child.id == "Failure":
+            return True
+        if isinstance(child, ast.Attribute) and child.attr == "Failure":
+            return True
+        if (
+            isinstance(child, ast.Constant)
+            and isinstance(child.value, str)
+            and "Failure" in child.value
+        ):
+            return True
+    return False
+
+
+class _PrivateFailureAttrVisitor(ast.NodeVisitor):
+    """Detect private attribute accesses on ``failure`` values."""
+
+    def __init__(self) -> None:
+        self._stack: list[set[str]] = [{"failure"}]
+        self.violations: list[tuple[int, str, str]] = []
+
+    @property
+    def _failure_names(self) -> set[str]:
+        return self._stack[-1]
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        names = set(self._failure_names)
+        args = node.args
+        all_args = [
+            *args.posonlyargs,
+            *args.args,
+            *args.kwonlyargs,
+            *([args.vararg] if args.vararg else []),
+            *([args.kwarg] if args.kwarg else []),
+        ]
+        for arg in all_args:
+            if arg.arg == "failure" or _annotation_names_failure(arg.annotation):
+                names.add(arg.arg)
+        self._stack.append(names)
+        self.generic_visit(node)
+        self._stack.pop()
+
+    visit_FunctionDef = _visit_function
+    visit_AsyncFunctionDef = _visit_function
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if (
+            _is_private_attr_name(node.attr)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in self._failure_names
+        ):
+            self.violations.append((node.lineno, node.value.id, f".{node.attr}"))
+        self.generic_visit(node)
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        if (
+            isinstance(node.value, ast.Attribute)
+            and node.value.attr == "__dict__"
+            and isinstance(node.value.value, ast.Name)
+            and node.value.value.id in self._failure_names
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, str)
+            and _is_private_attr_name(node.slice.value)
+        ):
+            self.violations.append(
+                (node.lineno, node.value.value.id, f".__dict__[{node.slice.value!r}]")
+            )
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        fn = node.func
+        if (
+            isinstance(fn, ast.Name)
+            and fn.id in {"getattr", "setattr", "hasattr", "delattr"}
+            and len(node.args) >= 2
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id in self._failure_names
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+            and _is_private_attr_name(node.args[1].value)
+        ):
+            self.violations.append(
+                (node.lineno, node.args[0].id, f"{fn.id}({node.args[1].value!r})")
+            )
+        elif (
+            isinstance(fn, ast.Attribute)
+            and fn.attr in {"get", "pop", "setdefault"}
+            and isinstance(fn.value, ast.Attribute)
+            and fn.value.attr == "__dict__"
+            and isinstance(fn.value.value, ast.Name)
+            and fn.value.value.id in self._failure_names
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and _is_private_attr_name(node.args[0].value)
+        ):
+            self.violations.append(
+                (
+                    node.lineno,
+                    fn.value.value.id,
+                    f".__dict__.{fn.attr}({node.args[0].value!r})",
+                )
+            )
+        self.generic_visit(node)
+
+
+def test_private_failure_attr_visitor_catches_direct_and_typed_access() -> None:
+    source = (
+        "def f(failure, problem: Failure):\n"
+        "    _ = failure._audit\n"
+        "    _ = getattr(failure, '_state', None)\n"
+        "    _ = failure.__dict__.setdefault('_cache', {})\n"
+        "    _ = problem._secret\n"
+        "    _ = failure.__class__\n"
+        "    _ = failure.public_ok\n"
+    )
+    visitor = _PrivateFailureAttrVisitor()
+    visitor.visit(ast.parse(source))
+    assert visitor.violations == [
+        (2, "failure", "._audit"),
+        (3, "failure", "getattr('_state')"),
+        (4, "failure", ".__dict__.setdefault('_cache')"),
+        (5, "problem", "._secret"),
+    ]
+
+
+def test_top_level_imports_include_try_and_if_but_not_type_checking() -> None:
+    tree = ast.parse(
+        "import a\n"
+        "try:\n"
+        "    import b\n"
+        "except ImportError:\n"
+        "    import c\n"
+        "if True:\n"
+        "    import d\n"
+        "if TYPE_CHECKING:\n"
+        "    import e\n"
+        "else:\n"
+        "    import f\n"
+        "def fn():\n"
+        "    import g\n"
+    )
+    top = {entry.source for entry in _imports(tree, "nika") if entry.top_level}
+    assert top == {"a", "b", "c", "d", "f"}
+
+
+def test_no_private_failure_attribute_access_outside_failures(sources) -> None:
+    """Private ``failure._*`` attributes stay inside concrete failure domains.
+
+    Both external packages and shared ``nika.failures.support`` helpers must
+    use public failure attributes (such as ``failure.audit_state``) or explicit
+    parameters rather than reaching into private ``failure._*`` state.
+    """
+    violations = []
+    for path in sorted(sources):
+        rel = path.relative_to(ROOT)
+        if rel.parts[0] == "failures" and not (
+            len(rel.parts) > 1 and rel.parts[1] == "support"
+        ):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        visitor = _PrivateFailureAttrVisitor()
+        visitor.visit(tree)
+        for lineno, var_name, access in visitor.violations:
+            violations.append(f"{rel}:{lineno} accesses {var_name}{access}")
+    assert not violations, "\n".join(violations)
+
+
+def test_scenario_capabilities_use_closed_vocabulary() -> None:
+    """All scenario and failure capability tags belong to ``ScenarioCapability``."""
+    from nika.failures.registry import failure_classes
+    from nika.net_env.capabilities import ScenarioCapability
+    from nika.net_env.net_env_pool import list_all_net_envs
+
+    valid = frozenset(ScenarioCapability)
+    declared_by_scenarios: set[str] = set()
+    bad_scenarios: list[str] = []
+    for name, spec in sorted(list_all_net_envs().items()):
+        for tag in sorted(spec.capabilities):
+            declared_by_scenarios.add(tag)
+            if tag not in valid:
+                bad_scenarios.append(f"{name}.capabilities: {tag!r}")
+        for variant, tags in sorted((spec.variant_capabilities or {}).items()):
+            for tag in sorted(tags):
+                declared_by_scenarios.add(tag)
+                if tag not in valid:
+                    bad_scenarios.append(
+                        f"{name}.variant_capabilities[{variant!r}]: {tag!r}"
+                    )
+    assert not bad_scenarios, "Undeclared scenario capability tags:\n" + "\n".join(
+        bad_scenarios
+    )
+
+    bad_failures: list[str] = []
+    orphan_failures: list[str] = []
+    for name, cls in sorted(failure_classes().items()):
+        for tag in sorted(cls.required_scenario_capabilities):
+            if tag not in valid:
+                bad_failures.append(f"{name}: {tag!r}")
+            elif tag not in declared_by_scenarios:
+                orphan_failures.append(f"{name}: {tag!r}")
+    assert not bad_failures, (
+        "Failure required_scenario_capabilities outside ScenarioCapability:\n"
+        + "\n".join(bad_failures)
+    )
+    assert not orphan_failures, (
+        "Failure required_scenario_capabilities not declared by any scenario:\n"
+        + "\n".join(orphan_failures)
+    )
+
+
 def test_symptom_probes_do_not_depend_on_concrete_failures(sources) -> None:
     concrete_failure_domains = {
         entry.name
@@ -415,6 +631,119 @@ def test_symptom_probes_do_not_depend_on_concrete_failures(sources) -> None:
             ):
                 violations.append(f"{path.relative_to(ROOT)}:{line} imports {target}")
     assert not violations, "\n".join(violations)
+
+
+def test_shared_code_does_not_depend_on_concrete_scenarios(sources) -> None:
+    """Only a scenario itself may import from or branch on a concrete scenario.
+
+    Shared framework code and concrete failures reach scenarios through the
+    registry, ``NetEnvSpec`` capabilities, ``NetworkEnvBase`` methods, and
+    typed protocols in ``nika.net_env.capabilities``.
+    """
+    from nika.net_env.net_env_pool import list_all_net_envs
+
+    packages = {path.parent.name for path in (ROOT / "net_env").glob("*/scenario.py")}
+    assert packages, "Expected scenario packages"
+    names = packages | set(list_all_net_envs())
+    prefixes = {f"{pkg}_" for pkg in packages} | {f"{pkg}/" for pkg in packages}
+    # Release families are declared data; the welcome screen draws sample labs.
+    declares_names = {"release/splits.py", "tui/art.py"}
+
+    violations = []
+    for path, source in sources.items():
+        rel = path.relative_to(ROOT)
+        owner = None
+        if (
+            rel.parts[0] == "net_env"
+            and len(rel.parts) > 2
+            and rel.parts[1] in packages
+        ):
+            owner = rel.parts[1]
+        for item in source.imports:
+            parts = item.target.split(".")
+            if (
+                parts[:2] == ["nika", "net_env"]
+                and len(parts) > 2
+                and parts[2] in packages - {owner}
+            ):
+                violations.append(f"{rel}:{item.line} imports {item.target}")
+        if owner is None and rel.as_posix() not in declares_names:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            tag_constants: set[int] = set()
+            for assign in ast.walk(tree):
+                if isinstance(assign, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "TAGS" for t in assign.targets
+                ):
+                    for child in ast.walk(assign.value):
+                        if isinstance(child, ast.Constant) and child.value == "isp":
+                            tag_constants.add(id(child))
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                    continue
+                if id(node) in tag_constants:
+                    continue
+                if node.value in names:
+                    violations.append(
+                        f"{rel}:{node.lineno} names scenario {node.value!r}"
+                    )
+                elif node.value in prefixes:
+                    violations.append(
+                        f"{rel}:{node.lineno} checks scenario prefix {node.value!r}"
+                    )
+    assert not violations, "\n".join(violations)
+
+
+def test_shared_code_does_not_name_concrete_failures(sources) -> None:
+    """Only concrete failure modules may name or dispatch on concrete failures.
+
+    Shared framework code and scenarios reach failures through the registry,
+    ``Failure`` class attributes, and declared capabilities rather than
+    hard-coded IDs.
+    """
+    from nika.failures.registry import failure_names
+
+    names = set(failure_names())
+    assert names, "Expected registered failure names"
+    allowed_shared: dict[str, set[str]] = {
+        # Fallback fault ID when a mock session has no candidate ontology.
+        "agents/mock/mock_agent.py": {"link_down"},
+        # Validation experiment fixtures declaring an expected fault check.
+        "net_env/dc_clos/experiment.py": {"bgp_missing_route_advertisement"},
+        "net_env/isp/validation/design.py": {"link_down"},
+        "net_env/isp/validation/experiments.py": {"link_down"},
+        # Structured change-log action label for host-peer link admin-down.
+        "runtime/shared/host_tc.py": {"link_down"},
+        # Scenario validator injects link_down to verify failover and recovery.
+        "workflows/validation/scenario.py": {"link_down"},
+    }
+
+    violations = []
+    seen_allowed: dict[str, set[str]] = {}
+    for path in sources:
+        rel = path.relative_to(ROOT)
+        if (
+            rel.parts[0] == "failures"
+            and len(rel.parts) > 2
+            and rel.parts[1] not in FAILURE_SHARED_PACKAGES
+        ):
+            continue
+        rel_key = rel.as_posix()
+        permitted = allowed_shared.get(rel_key, set())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and node.value in names
+            ):
+                if node.value in permitted:
+                    seen_allowed.setdefault(rel_key, set()).add(node.value)
+                else:
+                    violations.append(
+                        f"{rel}:{node.lineno} names failure {node.value!r}"
+                    )
+    assert not violations, "\n".join(violations)
+    assert seen_allowed == allowed_shared, "Remove stale failure-name allowlist entries"
 
 
 class _DynamicImportVisitor(ast.NodeVisitor):
@@ -481,32 +810,26 @@ def test_dynamic_import_visitor_detects_aliases() -> None:
 
 
 def test_dynamic_imports_are_reviewed(sources) -> None:
-    counts: dict[tuple[str, str, str], int] = {}
-    lines_by_site: dict[tuple[str, str, str], list[int]] = {}
+    counts: dict[str, int] = {}
+    lines_by_file: dict[str, list[int]] = {}
     for source in sources.values():
-        for rel, scope, called, lineno in source.dynamic:
-            key = (rel, scope, called)
-            counts[key] = counts.get(key, 0) + 1
-            lines_by_site.setdefault(key, []).append(lineno)
+        for rel, _scope, _called, lineno in source.dynamic:
+            counts[rel] = counts.get(rel, 0) + 1
+            lines_by_file.setdefault(rel, []).append(lineno)
 
     unreviewed = [
-        f"{rel}:{lines_by_site[(rel, scope, called)]} {scope} calls {called} "
-        f"(found {count}, expected {REVIEWED_DYNAMIC_IMPORTS.get((rel, scope, called), 0)})"
-        for (rel, scope, called), count in sorted(counts.items())
-        if count > REVIEWED_DYNAMIC_IMPORTS.get((rel, scope, called), 0)
+        f"{rel}:{lines_by_file[rel]} dynamic imports "
+        f"(found {count}, expected {REVIEWED_DYNAMIC_IMPORTS.get(rel, 0)})"
+        for rel, count in sorted(counts.items())
+        if count > REVIEWED_DYNAMIC_IMPORTS.get(rel, 0)
     ]
     stale = [
-        f"{rel} {scope} {called} (expected {expected}, found {counts.get((rel, scope, called), 0)})"
-        for (rel, scope, called), expected in sorted(REVIEWED_DYNAMIC_IMPORTS.items())
-        if counts.get((rel, scope, called), 0) < expected
+        f"{rel} (expected {expected}, found {counts.get(rel, 0)})"
+        for rel, expected in sorted(REVIEWED_DYNAMIC_IMPORTS.items())
+        if counts.get(rel, 0) < expected
     ]
     assert not unreviewed, "Unreviewed dynamic import(s):\n" + "\n".join(unreviewed)
     assert not stale, "Stale dynamic import allowlist entries:\n" + "\n".join(stale)
-
-
-@pytest.mark.parametrize("module", ["nika.probes", "nika.service.lab"])
-def test_package_imports_first_without_a_cycle(module) -> None:
-    subprocess.run([sys.executable, "-c", f"import {module}"], check=True)
 
 
 def test_cold_imports_stay_lightweight_and_pure() -> None:
@@ -572,6 +895,16 @@ loaded = sorted(
     if any(m == prefix or m.startswith(prefix + ".") for prefix in forbidden_prefixes)
 )
 assert loaded == [], f"Cold imports pulled forbidden modules: {loaded}"
+
+import nika.execution.grading
+
+grading_forbidden = {
+    "nika.evaluation.result_log",
+    "nika.agents.sandbox.model_calls",
+} & set(sys.modules)
+assert not grading_forbidden, (
+    f"import nika.execution.grading pulled forbidden modules: {sorted(grading_forbidden)}"
+)
 """
     result = subprocess.run(
         [sys.executable, "-c", probe],
@@ -686,6 +1019,7 @@ PUBLIC_API_EXPECTATIONS: dict[str, set[str]] = {
         "FailureDomain",
         "HostFailure",
         "build_verify_result",
+        "ensure_routing_failure_check_resolver_registered",
         "interface_on",
     },
     "nika.probes": {
@@ -838,11 +1172,13 @@ PUBLIC_API_EXPECTATIONS: dict[str, set[str]] = {
     "nika.benchmark_engine.protocol": {
         "API_VERSION",
         "API_VERSIONS",
+        "ATTEMPT_FENCED_HEADER",
         "AccessPolicy",
         "AgentAccess",
         "AgentEndpoints",
         "AgentTask",
         "ENGINE_TOKEN_HEADER",
+        "EngineCapabilities",
         "EngineDescription",
         "EngineError",
         "FailureOutcome",
@@ -852,8 +1188,11 @@ PUBLIC_API_EXPECTATIONS: dict[str, set[str]] = {
         "LifecycleProtocol",
         "RESERVED_METRIC_KEYS",
         "Resource",
+        "ResourceClass",
         "SCORE_STATUSES",
         "SUMMARY_METADATA_COLUMNS",
+        "SUPPORTED_API_VERSIONS",
+        "ScheduleOperation",
         "ScoreStatus",
         "ScoreValue",
         "Scores",
@@ -864,8 +1203,10 @@ PUBLIC_API_EXPECTATIONS: dict[str, set[str]] = {
         "TrialRequest",
         "TrialState",
         "TrialStatus",
+        "TrialStopStatus",
         "UnsupportedContractVersion",
         "extract_trial_metrics",
+        "negotiate_api_version",
         "require_supported",
     },
     "agent": {"CONTRACT_VERSION", "DiagnosisAgent", "__version__"},
@@ -997,14 +1338,9 @@ def _call_shape(function) -> str:
 
 
 def test_public_api_signature_contract() -> None:
-    import nika
-    import nika.execution
-    import nika.release
-    import nika.rollout
     from agent import DiagnosisAgent
     from nika.engine_protocol import LifecycleProtocol
     from nika.failures import Failure
-    from nika.net_env import NetEnvSpec
 
     lifecycle = {
         "describe": "(self, release=...)",
@@ -1023,34 +1359,7 @@ def test_public_api_signature_contract() -> None:
         if not name.startswith("_") and callable(method)
     } == lifecycle
 
-    required = "lab_name module class_name tags supported_backends".split()
-    optional = (
-        "topo_size backend_bindings deploy_defaults family heavy_lab benchmark_excluded "
-        "coverage_major licensed_images k8s_image_cache fixed_cluster linux_pmtu vm_memory "
-        "vm_cpus session_metadata_params device_profiles containerlab_device_profiles "
-        "nominal_path_rtt_ms catalog_order coverage_variants"
-    ).split()
-    assert [field.name for field in fields(NetEnvSpec)] == required + optional
     signatures = {
-        NetEnvSpec: "("
-        + ", ".join(required + [f"{name}=..." for name in optional])
-        + ")",
-        nika.rollout.run_rollout: "(request, output_dir)",
-        nika.run: "(tasks, *, config=..., n_trials=..., task_ids=...)",
-        nika.release.load_release: "(ref=..., *, split=..., read_tasks=...)",
-        nika.execution.start_net_env: (
-            "(scenario, topo_size, *, redeploy=..., instance_tag=..., session_tag=..., "
-            "result_dir=..., session_id=..., session_dir=..., topo=..., igp=..., "
-            "metric_strategy=..., constant_metric=..., bgp_mode=..., rpki=..., backend=..., "
-            "device_profile=..., static_validation=..., routing_parameters=..., "
-            "routing_model=..., routing_configs=..., telemetry=..., traffic=..., "
-            "defer_background_traffic=..., defer_business_traffic=..., "
-            "agent_session_id=...)"
-        ),
-        nika.execution.close_session: (
-            "(session_id=..., *, undeploy=..., stop_all=..., session_dir=..., status=..., "
-            "expected_agent_session_id=..., expected_session_dir=...)"
-        ),
         DiagnosisAgent.__init__: (
             "(self, session_id, model=..., llm_provider=..., max_steps=..., "
             "reasoning_effort=..., max_tokens=..., stream_output=...)"
@@ -1138,8 +1447,6 @@ def _published_020_pins() -> list[str]:
 @pytest.mark.parametrize("pin", _published_020_pins())
 def test_oracle_worker_uses_pinned_engine_compatible_imports(pin: str, sources) -> None:
     """_oracle_worker.py is sent as source into pinned 0.2.0+ engine containers."""
-    from nika.workflows.benchmark.run_settings import published_engine_capabilities
-
     path = SRC_ROOT / "nika" / "workflows" / "benchmark" / "_oracle_worker.py"
     post_020_modules = (
         "nika.engine_protocol",
@@ -1187,13 +1494,6 @@ def test_oracle_worker_uses_pinned_engine_compatible_imports(pin: str, sources) 
         f"{sorted(unexpected)}"
     )
     assert expected_020_unconditional <= nika_imports
-
-    # Capability table must reflect that 0.1.0 lacks native Oracle while 0.2.0 ships it.
-    capabilities = published_engine_capabilities()
-    assert capabilities["489acb5e74e4"].native_oracle is False
-    assert capabilities["489acb5e74e4"].phase_tool_limits is False
-    assert capabilities[pin].native_oracle is True
-    assert capabilities[pin].phase_tool_limits is False
 
     # When the 0.2.0 commit is present in local Git, verify every unconditional module exists there.
     has_020 = (

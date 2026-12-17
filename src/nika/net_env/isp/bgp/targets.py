@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import random
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
-from nika.failures.support.benchmark_targets import loaded_inventory
-from nika.net_env.isp.identity import is_isp_scenario
 from nika.net_env.isp.inject_targets import (
+    bgp_prefix_symptom_targets,
     business_originated,
     customer_route_session,
-    enrich_isp_symptom_params,
-    isp_inject_params,
+    hijack_speaker_and_prefix,
     isp_protocol_for,
+    originated_prefix_for_device,
+    originator_target,
+    router_target,
+    rpki_leaker_device,
+    rtbh_leaker_device,
+    rtbh_symptom_targets,
 )
+from nika.net_env.targets import loaded_inventory
 
 if TYPE_CHECKING:
-    from nika.failures.base import Failure
-    from nika.failures.support.benchmark_targets import InjectTargetContext
+    from nika.net_env.targets import InjectTargetContext
 
 
 def _compile_inventory(
@@ -35,35 +41,36 @@ def _compile_inventory(
     """
     from nika.net_env.isp.bgp import compile_bgp_plan
     from nika.net_env.isp.identity import isp_topo_from_scenario
-    from nika.net_env.isp.igp import IspConfig, compile_isp_plan
+    from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
 
-    isp_plan = compile_isp_plan(
-        IspConfig(topology=isp_topo_from_scenario(scenario), igp=igp)  # type: ignore[arg-type]
+    routing_plan = compile_routing_plan(
+        IgpConfig(topology=isp_topo_from_scenario(scenario), igp=igp)  # type: ignore[arg-type]
     )
     bgp = compile_bgp_plan(
-        isp_plan,
+        routing_plan,
         bgp_mode,
         rpki=rpki,
         rtbh=rtbh,
         customer_site=backend != "containerlab" or device_profile == "sonic",
     )
     assert bgp is not None
-    return isp_plan, bgp.inventory
+    return routing_plan, bgp.inventory
 
 
 def _originator_inventory(
-    failure_cls: type[Failure], ctx: InjectTargetContext
+    ctx: InjectTargetContext,
+    required_protocols: Mapping[str, Any] | None = None,
 ) -> tuple[dict, dict]:
     """Return ``(inventory, bgp_inventory)`` with BGP originators for an ISP scenario.
 
     Uses the loaded scenario inventory when it has originated prefixes, else
-    compiles the ISP plan from ``ctx.isp_options`` (or the failure's protocol needs).
+    compiles the ISP plan from ``ctx.deploy_options`` (or ``required_protocols``).
     """
     inventory = loaded_inventory(ctx.net_env)
     bgp_inv = inventory.get("bgp")
     if not isinstance(bgp_inv, dict) or not bgp_inv.get("originated"):
-        isp_opts = ctx.isp_options or isp_protocol_for(failure_cls, {"bgp"})
-        isp_plan, bgp_inv = _compile_inventory(
+        isp_opts = ctx.deploy_options or isp_protocol_for(required_protocols, {"bgp"})
+        routing_plan, bgp_inv = _compile_inventory(
             ctx.scenario,
             igp=str(isp_opts.get("igp") or "ospf"),
             bgp_mode=str(isp_opts.get("bgp_mode") or "ebgp"),
@@ -71,28 +78,32 @@ def _originator_inventory(
             backend=isp_opts.get("backend"),
             device_profile=isp_opts.get("device_profile"),
         )
-        inventory = dict(isp_plan.inventory)
+        inventory = dict(routing_plan.inventory)
         inventory["bgp"] = bgp_inv
     return inventory, bgp_inv
 
 
 def advertisement_target(
-    failure_cls: type[Failure], ctx: InjectTargetContext
-) -> dict[str, str] | None:
+    ctx: InjectTargetContext,
+    required_protocols: Mapping[str, Any] | None = None,
+) -> dict[str, str]:
     """Select a business prefix and its originator for an inventory-backed lab."""
-    if not is_isp_scenario(ctx.scenario):
-        return None
-    inventory, bgp = _originator_inventory(failure_cls, ctx)
-    return isp_inject_params(ctx.failure, inventory, bgp, rng=ctx.rng)
+    _inventory, bgp = _originator_inventory(ctx, required_protocols)
+    host = originator_target(bgp, ctx.rng)
+    out: dict[str, str] = {"host_name": host}
+    prefix = originated_prefix_for_device(bgp, host)
+    if prefix:
+        out["prefix"] = prefix
+    return out
 
 
 def advertisement_options(
-    failure_cls: type[Failure], ctx: InjectTargetContext, base: dict[str, str]
-) -> list[dict[str, str]] | None:
+    ctx: InjectTargetContext,
+    base: dict[str, str],
+    required_protocols: Mapping[str, Any] | None = None,
+) -> list[dict[str, str]]:
     """Pair each originated business prefix with its own probe."""
-    if not is_isp_scenario(ctx.scenario):
-        return None
-    inventory, bgp = _originator_inventory(failure_cls, ctx)
+    inventory, bgp = _originator_inventory(ctx, required_protocols)
     rows = []
     for item in sorted(
         business_originated(bgp),
@@ -110,23 +121,12 @@ def advertisement_options(
             row["prefix"] = prefix
         for key in ("symptom_host", "probe_dst_ip", "peer_host"):
             row.pop(key, None)
-        enrich_isp_symptom_params(row, ctx.failure, inventory, bgp)
+        if prefix:
+            extra = bgp_prefix_symptom_targets(inventory, bgp, host, prefix)
+            for key, value in extra.items():
+                row.setdefault(key, value)
         rows.append(row)
     return rows
-
-
-def advertising_routers(ctx) -> list[str] | None:
-    """Use loaded advertisements for validation, or None for role-based labs."""
-    if not is_isp_scenario(ctx.scenario):
-        return None
-    bgp = loaded_inventory(ctx.net_env).get("bgp") or {}
-    return sorted(
-        {
-            str(item["device"])
-            for item in bgp.get("originated") or []
-            if item.get("device")
-        }
-    )
 
 
 def blackhole_target(ctx: InjectTargetContext) -> dict[str, str]:
@@ -136,34 +136,119 @@ def blackhole_target(ctx: InjectTargetContext) -> dict[str, str]:
         _plan, bgp_inv = _compile_inventory(
             ctx.scenario, igp="ospf", bgp_mode="ebgp", rtbh=True
         )
-    return isp_inject_params(ctx.failure, inventory, bgp_inv, rng=ctx.rng)
+    return {"host_name": rtbh_leaker_device(bgp_inv)}
 
 
 def invalid_route_target(
-    failure_cls: type[Failure], ctx: InjectTargetContext
+    ctx: InjectTargetContext,
+    required_protocols: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     inventory = loaded_inventory(ctx.net_env)
     bgp_inv = inventory.get("bgp")
     if not isinstance(bgp_inv, dict) or not bgp_inv.get("rpki"):
-        isp_opts = ctx.isp_options or isp_protocol_for(failure_cls, {"rpki"})
+        isp_opts = ctx.deploy_options or isp_protocol_for(required_protocols, {"rpki"})
         _plan, bgp_inv = _compile_inventory(
             ctx.scenario,
             igp=str(isp_opts.get("igp") or "ospf"),
             bgp_mode=str(isp_opts.get("bgp_mode") or "ebgp"),
             rpki=True,
         )
-    return isp_inject_params(ctx.failure, inventory, bgp_inv, rng=ctx.rng)
+    return {"host_name": rpki_leaker_device(bgp_inv)}
 
 
 def customer_session_target(
-    failure_cls: type[Failure], ctx: InjectTargetContext
+    ctx: InjectTargetContext,
+    required_protocols: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     bgp_inv = loaded_inventory(ctx.net_env).get("bgp")
     if not isinstance(bgp_inv, dict) or "customer_site" not in bgp_inv:
-        isp_opts = ctx.isp_options or isp_protocol_for(failure_cls, {"bgp"})
+        isp_opts = ctx.deploy_options or isp_protocol_for(required_protocols, {"bgp"})
         _plan, bgp_inv = _compile_inventory(
             ctx.scenario,
             igp=str(isp_opts.get("igp") or "ospf"),
             bgp_mode=str(isp_opts.get("bgp_mode") or "ebgp"),
         )
     return customer_route_session(bgp_inv)
+
+
+class IspBgpAdapter:
+    """IspBgpCapability implementation backed by an ISP scenario's compiled inventory."""
+
+    def __init__(self, env: Any) -> None:
+        self._env = env
+
+    @property
+    def inventory(self) -> Mapping[str, Any]:
+        return self._env.inventory
+
+    @property
+    def bgp_inventory(self) -> Mapping[str, Any] | None:
+        bgp = self._env.inventory.get("bgp")
+        return bgp if isinstance(bgp, Mapping) else None
+
+    def business_originated(self) -> list[Mapping[str, Any]]:
+        return business_originated(self.bgp_inventory)
+
+    def router_target(self, rng: random.Random) -> str:
+        return router_target(self._env.inventory, rng)
+
+    def originator_target(self, rng: random.Random) -> str:
+        return originator_target(self.bgp_inventory, rng)
+
+    def originated_prefix_for(self, router_device: str) -> str | None:
+        return originated_prefix_for_device(self.bgp_inventory, router_device)
+
+    def hijack_speaker_and_prefix(self) -> tuple[str, str]:
+        return hijack_speaker_and_prefix(self.bgp_inventory)
+
+    def rtbh_symptom_targets(self, router_device: str) -> dict[str, str]:
+        return rtbh_symptom_targets(self.bgp_inventory, router_device)
+
+    def bgp_prefix_symptom_targets(
+        self, router_device: str, prefix: str
+    ) -> dict[str, str]:
+        return bgp_prefix_symptom_targets(
+            self._env.inventory, self.bgp_inventory, router_device, prefix
+        )
+
+    def advertisement_target(
+        self,
+        ctx: InjectTargetContext,
+        required_protocols: Mapping[str, Any] | None = None,
+    ) -> dict[str, str]:
+        return advertisement_target(ctx, required_protocols=required_protocols)
+
+    def advertisement_options(
+        self,
+        ctx: InjectTargetContext,
+        base: dict[str, str],
+        required_protocols: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, str]]:
+        return advertisement_options(ctx, base, required_protocols=required_protocols)
+
+    def advertising_routers(self) -> list[str]:
+        bgp = self.bgp_inventory or {}
+        return sorted(
+            {
+                str(item["device"])
+                for item in bgp.get("originated") or []
+                if item.get("device")
+            }
+        )
+
+    def blackhole_target(self, ctx: InjectTargetContext) -> dict[str, str]:
+        return blackhole_target(ctx)
+
+    def invalid_route_target(
+        self,
+        ctx: InjectTargetContext,
+        required_protocols: Mapping[str, Any] | None = None,
+    ) -> dict[str, str]:
+        return invalid_route_target(ctx, required_protocols=required_protocols)
+
+    def customer_session_target(
+        self,
+        ctx: InjectTargetContext,
+        required_protocols: Mapping[str, Any] | None = None,
+    ) -> dict[str, str]:
+        return customer_session_target(ctx, required_protocols=required_protocols)

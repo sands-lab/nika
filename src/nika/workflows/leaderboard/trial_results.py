@@ -19,6 +19,7 @@ from nika.evaluator.score_status import (
     infer_score_status_from_artifacts,
 )
 from nika.evaluator.validity import detect_trial_validity, read_optional_artifact
+from nika.utils.errors import NikaLeaderboardError
 from nika.utils.session_artifacts import (
     EVAL_METRICS_FILENAME,
     GROUND_TRUTH_FILENAME,
@@ -31,7 +32,7 @@ from nika.workflows.leaderboard.schema import TrialResult
 VALID_OUTCOMES = frozenset({"success", "agent_failed"})
 
 
-class TrialResultError(ValueError):
+class TrialResultError(NikaLeaderboardError, ValueError):
     """A trial directory cannot be read as a scored trial result."""
 
 

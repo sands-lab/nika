@@ -1,7 +1,6 @@
 from langchain.agents.middleware import before_model
 from langchain_core.messages import HumanMessage, ToolMessage
 
-from agent.base import max_steps_report
 from agent.byo.langgraph.middleware import (
     MAX_STEPS_EXCEEDED,
     message_text,
@@ -11,6 +10,7 @@ from agent.byo.langgraph.phases.base import ReActPhase
 from agent.llm.callbacks import AgentCallbackLogger
 from agent.protocols import SUBMISSION
 from agent.utils.loggers import MessageLogger
+from agent.utils.reports import max_steps_report
 from agent.utils.submission_context import submission_user_prompt
 from agent.utils.template import SUBMIT_PROMPT_TEMPLATE
 

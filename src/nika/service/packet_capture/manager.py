@@ -7,7 +7,14 @@ import uuid
 from datetime import UTC, datetime
 
 from nika.runtime.base import LabRuntime
-from nika.service.packet_capture import artifact, capture_backend, inspect
+from nika.service.packet_capture.artifact import read_meta, write_meta
+from nika.service.packet_capture.capture_backend import (
+    discard_capture,
+    remote_paths,
+    start_capture,
+    stop_capture,
+)
+from nika.service.packet_capture.inspect import inspect_capture, tshark_version
 from nika.service.packet_capture.limits import clamp_start_limits
 from nika.service.packet_capture.models import CaptureMeta
 
@@ -38,7 +45,7 @@ class CaptureManager:
             max_bytes=max_bytes,
         )
         capture_id = uuid.uuid4().hex
-        meta = capture_backend.start_capture(
+        meta = start_capture(
             self.runtime,
             capture_id=capture_id,
             device=device,
@@ -47,9 +54,9 @@ class CaptureManager:
             limits=limits,
         )
         try:
-            artifact.write_meta(self.runtime, device, meta.to_dict())
+            write_meta(self.runtime, device, meta.to_dict())
         except BaseException as error:
-            capture_backend.discard_capture(self.runtime, device, capture_id, error)
+            discard_capture(self.runtime, device, capture_id, error)
             raise
         return {
             "capture_id": capture_id,
@@ -59,8 +66,8 @@ class CaptureManager:
         }
 
     def stop(self, capture_id: str) -> dict:
-        meta = CaptureMeta.from_dict(artifact.read_meta(self.runtime, capture_id))
-        remote_path, pid_path = capture_backend.remote_paths(capture_id)
+        meta = CaptureMeta.from_dict(read_meta(self.runtime, capture_id))
+        remote_path, pid_path = remote_paths(capture_id)
         meta.remote_path = remote_path
         meta.pid_path = pid_path
         if meta.status == "failed":
@@ -69,7 +76,7 @@ class CaptureManager:
             return self._stop_payload(meta)
 
         try:
-            stats = capture_backend.stop_capture(
+            stats = stop_capture(
                 self.runtime,
                 device=meta.device,
                 pid_path=pid_path,
@@ -78,7 +85,7 @@ class CaptureManager:
             )
         except FileNotFoundError:
             meta.status = "failed"
-            artifact.write_meta(self.runtime, meta.device, meta.to_dict())
+            write_meta(self.runtime, meta.device, meta.to_dict())
             raise
         stopped_at = datetime.now(UTC).isoformat()
         meta.status = "stopped"
@@ -88,10 +95,10 @@ class CaptureManager:
         meta.dropped_packets = stats.dropped_packets
         meta.dumpcap_version = stats.dumpcap_version
         try:
-            meta.tshark_version = inspect.tshark_version(self.runtime, meta.device)
+            meta.tshark_version = tshark_version(self.runtime, meta.device)
         except (OSError, RuntimeError):
             meta.tshark_version = None
-        artifact.write_meta(self.runtime, meta.device, meta.to_dict())
+        write_meta(self.runtime, meta.device, meta.to_dict())
         return self._stop_payload(meta)
 
     def inspect(
@@ -104,8 +111,8 @@ class CaptureManager:
         limit: int | None = None,
         offset: int = 0,
     ) -> dict:
-        meta = CaptureMeta.from_dict(artifact.read_meta(self.runtime, capture_id))
-        remote_path, pid_path = capture_backend.remote_paths(capture_id)
+        meta = CaptureMeta.from_dict(read_meta(self.runtime, capture_id))
+        remote_path, pid_path = remote_paths(capture_id)
         meta.remote_path = remote_path
         meta.pid_path = pid_path
         if meta.status == "failed":
@@ -127,9 +134,9 @@ class CaptureManager:
 
         if display_filter and display_filter not in meta.inspect_display_filters:
             meta.inspect_display_filters.append(display_filter)
-            artifact.write_meta(self.runtime, meta.device, meta.to_dict())
+            write_meta(self.runtime, meta.device, meta.to_dict())
 
-        payload = inspect.inspect_capture(
+        payload = inspect_capture(
             self.runtime,
             meta.device,
             remote_path,

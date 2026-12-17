@@ -86,9 +86,7 @@ def config_show(
     """Print the effective run configuration (no secrets)."""
     cfg = load_run_config(run_config)
     typer.echo(
-        yaml.safe_dump(
-            cfg.model_dump(mode="python"), sort_keys=False, allow_unicode=True
-        )
+        yaml.safe_dump(cfg.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
     )
 
 

@@ -32,9 +32,10 @@ ReasoningEffort = Annotated[
         "-e",
         "--reasoning-effort",
         help=(
-            "Reasoning effort for byo, Codex, and Claude agents: none, minimal, "
-            "low, medium, high, xhigh (default: agent.reasoning_effort, else "
-            "medium). byo.mcp_agent supports none/low/medium/high."
+            "Reasoning effort for byo, Codex, Claude, cli.opencode, and cli.dsh "
+            "agents: none, minimal, low, medium, high, xhigh, max (default: "
+            "agent.reasoning_effort, else medium). Supported levels vary by "
+            "harness (byo.mcp_agent: none/low/medium/high; Codex omits max)."
         ),
     ),
 ]

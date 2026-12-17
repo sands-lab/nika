@@ -6,7 +6,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from nika.failures.rca.inventory import iter_link_termination_points, parse_endpoint
-from nika.failures.support.router_ops import native_router_profile, router_fault_ops
+from nika.platforms.fault_ops import native_router_profile, router_fault_ops
 from nika.probes.exec import exec_or_empty
 from nika.probes.routing import (
     frr_isis_neighbors,
@@ -66,7 +66,7 @@ def isis_neighbors(
 ) -> list[dict] | None:
     """IS-IS neighbor rows across FRR, SR Linux, IOS XR, and RouterOS."""
     if profile == "iosxr":
-        from nika.net_env.isp.iosxr import parse_iosxr_isis_adjacencies
+        from nika.net_env.utils.iosxr.isis import parse_iosxr_isis_adjacencies
         from nika.service.lab.iosxr_api import CLI_COMMAND
 
         out = exec_or_empty(
@@ -83,7 +83,7 @@ def isis_neighbors(
         except ValueError:
             return None
     if profile == "routeros":
-        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+        from nika.platforms.routeros.parse import routeros_terse_rows
         from nika.service.lab.routeros_api import CLI_COMMAND
 
         out = exec_or_empty(
@@ -132,7 +132,7 @@ def isis_routes(failure: Any, router: str) -> set[str] | None:
         }
         return {prefix for prefix in found if prefix}
     if profile == "routeros":
-        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+        from nika.platforms.routeros.parse import routeros_terse_rows
         from nika.service.lab.routeros_api import CLI_COMMAND
 
         out = route_query(

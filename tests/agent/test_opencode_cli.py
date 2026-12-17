@@ -123,6 +123,7 @@ class OpenCodeProviderConfigTest:
         assert map_opencode_variant("none") is None
         assert map_opencode_variant("medium") == "medium"
         assert map_opencode_variant("xhigh") == "max"
+        assert map_opencode_variant("max") == "max"
         with pytest.raises(ValueError):
             map_opencode_variant("turbo")
 

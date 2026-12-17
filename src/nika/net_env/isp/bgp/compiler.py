@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
-from nika.net_env.isp.bgp.config import DEFAULT_BGP_MODE, IspBgpMode, normalize_bgp_mode
-from nika.net_env.isp.bgp.errors import BgpCompileError, BgpConfigError
-from nika.net_env.isp.bgp.plan import (
+from nika.net_env.routing.bgp.config import (
+    DEFAULT_BGP_MODE,
+    BgpMode,
+    normalize_bgp_mode,
+)
+from nika.net_env.routing.bgp.errors import BgpCompileError, BgpConfigError
+from nika.net_env.routing.bgp.plan import (
     BgpPlan,
     compile_ebgp,
     compile_ibgp_rr,
     with_customer_site,
 )
-from nika.net_env.isp.igp.models import IspPlan
+from nika.net_env.routing.igp.models import RoutingPlan
 
 
 def compile_bgp_plan(
-    isp_plan: IspPlan,
-    mode: IspBgpMode | str | None = DEFAULT_BGP_MODE,
+    routing_plan: RoutingPlan,
+    mode: BgpMode | str | None = DEFAULT_BGP_MODE,
     *,
     rpki: bool = False,
     rtbh: bool = False,
@@ -32,25 +36,25 @@ def compile_bgp_plan(
     if rpki and rtbh:
         raise BgpConfigError(
             "RPKI and RTBH profiles are mutually exclusive.",
-            topology=isp_plan.topology_name,
+            topology=routing_plan.topology_name,
         )
     if (rpki or rtbh) and resolved != "ebgp":
         profile = "RPKI" if rpki else "RTBH"
         raise BgpConfigError(
             f"{profile} capability requires bgp_mode 'ebgp' (got {resolved!r}).",
-            topology=isp_plan.topology_name,
+            topology=routing_plan.topology_name,
         )
     if resolved == "none":
         return None
-    if not isp_plan.nodes:
+    if not routing_plan.nodes:
         raise BgpCompileError(
             "Cannot build BGP for an empty ISP plan.",
-            topology=isp_plan.topology_name,
+            topology=routing_plan.topology_name,
         )
     if resolved == "ibgp_rr":
-        return compile_ibgp_rr(isp_plan)
+        return compile_ibgp_rr(routing_plan)
     if resolved == "ebgp":
-        plan = compile_ebgp(isp_plan)
+        plan = compile_ebgp(routing_plan)
         if rpki:
             from nika.net_env.isp.bgp.rpki_profile import apply_rpki_profile
 

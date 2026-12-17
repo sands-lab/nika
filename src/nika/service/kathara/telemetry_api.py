@@ -4,7 +4,8 @@ import time
 from datetime import datetime
 from typing import Protocol
 
-from nika.net_env.p4_dc_gateway.topology_model import INT_REPORTS
+from nika.net_env.utils.kathara.p4_fabric import INT_REPORTS
+from nika.runtime.spec import NodeRole
 from nika.service.kathara.base_api import KatharaBaseAPI
 
 
@@ -99,7 +100,19 @@ class TelemetryAPIMixin(_CheckedHost):
                 command += " --path-switch " + shlex.quote(egress_switch)
         elif filters:
             command += " --filters " + shlex.quote(json.dumps(filters))
-        raw = self.exec_cmd_checked("collector", command, timeout=20, retries=0)
+        resolver = getattr(self, "resolve_role_node", None)
+        collector_node = (
+            resolver(
+                role=NodeRole.INFRASTRUCTURE,
+                capability="telemetry",
+                default="collector",
+            )
+            if callable(resolver)
+            else "collector"
+        )
+        if not isinstance(collector_node, str) or not collector_node:
+            collector_node = "collector"
+        raw = self.exec_cmd_checked(collector_node, command, timeout=20, retries=0)
         return [json.loads(line) for line in reversed(raw.splitlines())]
 
 

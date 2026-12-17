@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import nika.net_env as net_env
+from nika.net_env.deploy_options import RESTORED_KEYS, START_KEYS
 from nika.net_env.scenario import NetEnvSpec
 from nika.utils.dependencies import raise_missing_extra, require_backend_extra
 from nika.utils.logger import system_logger
@@ -91,11 +92,6 @@ def scenario_tags(scenario_name: str) -> list[str]:
     return list(_require_scenario(scenario_name).tags)
 
 
-def scenario_uses_k8s_image_cache(scenario_name: str) -> bool:
-    """Return whether ``scenario_name`` host-caches and sideloads k3s workload images."""
-    return _require_scenario(scenario_name).k8s_image_cache
-
-
 def scenario_family(scenario_name: str) -> str:
     """Return the release split-coverage family of ``scenario_name``.
 
@@ -106,6 +102,92 @@ def scenario_family(scenario_name: str) -> str:
     except (KeyError, ValueError):
         return scenario_name
     return spec.family or spec.lab_name
+
+
+def scenario_topology(scenario_name: str) -> str | None:
+    """Catalog topology named by the scenario ID, or ``None``.
+
+    Such a scenario has one size and takes neither a topology nor a size.
+    Unregistered scenario IDs (e.g. rows of an older release) have none.
+    """
+    spec = _NET_ENV_SPECS.get(scenario_name)
+    return None if spec is None else spec.topology
+
+
+def scenario_selects_protocols(scenario_name: str) -> bool:
+    """Whether tasks choose the IGP and BGP mode of the scenario's deployment."""
+    spec = _NET_ENV_SPECS.get(scenario_name)
+    return spec is not None and spec.selectable_protocols
+
+
+def scenario_fixes_protocols(scenario_name: str) -> bool:
+    """Whether the scenario ID stands for one protocol stack that tasks must omit."""
+    spec = _NET_ENV_SPECS.get(scenario_name)
+    return spec is not None and spec.fixed_protocols
+
+
+def scenario_environment(scenario_name: str) -> str:
+    """Environment key under which capability coverage reports the scenario."""
+    spec = _NET_ENV_SPECS.get(scenario_name)
+    return scenario_name if spec is None else spec.environment
+
+
+def scenario_containerlab_router_count(scenario_name: str) -> int | None:
+    """See ``NetEnvSpec.containerlab_router_count``."""
+    spec = _NET_ENV_SPECS.get(scenario_name)
+    return None if spec is None else spec.containerlab_router_count()
+
+
+def resolve_task_options(
+    scenario_name: str,
+    options: dict[str, Any],
+    *,
+    topo_size: str = "",
+    failure: str,
+    failure_tags: set[str],
+    required_protocols: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """See ``NetEnvSpec.resolve_task_options``."""
+    return _require_scenario(scenario_name).resolve_task_options(
+        options,
+        topo_size=topo_size,
+        failure=failure,
+        failure_tags=failure_tags,
+        required_protocols=required_protocols,
+    )
+
+
+def resolve_start_options(
+    scenario_name: str,
+    *,
+    device_profile: str | None = None,
+    backend: str | None = None,
+    **options: Any,
+) -> dict[str, Any]:
+    """See ``NetEnvSpec.resolve_start_options``; unset ``options`` are ``None``."""
+    if unknown := options.keys() - set(START_KEYS):
+        raise TypeError(f"Unknown start options: {', '.join(sorted(unknown))}")
+    return _require_scenario(scenario_name).resolve_start_options(
+        {key: options.get(key) for key in START_KEYS},
+        device_profile=device_profile,
+        backend=backend,
+    )
+
+
+def topology_size_kwargs(scenario_name: str, size: str | None) -> dict[str, str]:
+    """Constructor kwargs for a recorded size, which a catalog topology fixes itself."""
+    if size is None or scenario_topology(scenario_name) is not None:
+        return {}
+    return {"topo_size": size}
+
+
+def restored_option_keys(scenario_name: str) -> tuple[str, ...]:
+    """Recorded scenario params that rebuild a session's network environment."""
+    if scenario_fixes_protocols(scenario_name):
+        return ("device_profile",)
+    if scenario_topology(scenario_name) is not None:
+        return tuple(key for key in RESTORED_KEYS if key != "topo")
+    return RESTORED_KEYS
 
 
 def parse_column(column: str) -> tuple[str, str | None]:
@@ -140,6 +222,32 @@ def effective_tags(column: str) -> frozenset[str]:
     return frozenset(spec.tags)
 
 
+def effective_capabilities(column: str) -> frozenset[str]:
+    """Capability tags exposed by one scenario or coverage column."""
+    scenario, config = parse_column(column)
+    spec = _require_scenario(scenario)
+    if (
+        spec.coverage_variants
+        and config is not None
+        and config not in spec.coverage_variants
+    ):
+        raise ValueError(
+            f"Unknown {spec.family or scenario} config {config!r} for {scenario!r}"
+        )
+    return spec.effective_capabilities(config)
+
+
+def scenario_image_dockerfiles() -> dict[str, Path]:
+    """Return scenario-declared local Dockerfiles keyed by image reference."""
+    from nika.config import pkg_path
+
+    dockerfiles: dict[str, Path] = {}
+    for spec in _NET_ENV_SPECS.values():
+        for image, rel_path in (spec.image_dockerfiles or {}).items():
+            dockerfiles[image] = pkg_path(rel_path)
+    return dockerfiles
+
+
 def scenario_path_bdp_limit_bytes(
     scenario_name: str, device_profile: str | None = None
 ) -> float | None:
@@ -150,9 +258,10 @@ def scenario_path_bdp_limit_bytes(
     Unknown RTTs or unrestricted profiles have no declared ceiling. Runtime
     calibration must still check the actual flow before changing TCP buffers.
     """
-    from nika.net_env.native_routers import platform_rate_limit_kbps
+    from nika.platforms.registry import get_platform
 
-    rate_kbps = platform_rate_limit_kbps(device_profile)
+    platform = get_platform(device_profile)
+    rate_kbps = platform.interface_rate_kbps if platform is not None else None
     rtt_ms = _require_scenario(scenario_name).nominal_path_rtt_ms
     if rate_kbps is None or rtt_ms is None:
         return None
@@ -224,20 +333,15 @@ def deployment_licensed_images(
     (``iosxr_simple_bgp``, ``routeros_simple_bgp``) needs the image of the
     native profile its tags name.
     """
-    from nika.net_env.native_routers import native_profiles
+    from nika.platforms import native_kathara_profiles, platform_image
 
     spec = _require_scenario(scenario_name)
     profiles = set()
     if device_profile in (spec.device_profiles or {}):
         profiles.add(device_profile)
     if spec.licensed_images:
-        profiles.update(set(spec.tags) & native_profiles())
-    return tuple(
-        sorted(
-            import_module(f"nika.net_env.utils.{profile}.common").IMAGE
-            for profile in profiles
-        )
-    )
+        profiles.update(set(spec.tags) & native_kathara_profiles())
+    return tuple(sorted(platform_image(profile) for profile in profiles))
 
 
 def scenario_supported_backends(scenario_name: str) -> list[str]:
@@ -258,21 +362,8 @@ def resolve_scenario_backend(
     - Multi-backend scenarios require ``backend``, or ``default_when_ambiguous``
       when that default is supported.
     """
-    supported = scenario_supported_backends(scenario_name)
-    if backend is not None:
-        if backend not in supported:
-            raise ValueError(
-                f"Scenario '{scenario_name}' does not support backend '{backend}'. "
-                f"Supported: {', '.join(supported)}"
-            )
-        return backend
-    if len(supported) == 1:
-        return supported[0]
-    if default_when_ambiguous is not None and default_when_ambiguous in supported:
-        return default_when_ambiguous
-    raise ValueError(
-        f"Scenario '{scenario_name}' supports multiple backends "
-        f"({', '.join(supported)}); pass --backend (CLI) or set backend in case YAML / API."
+    return _require_scenario(scenario_name).resolve_backend(
+        backend, default_when_ambiguous
     )
 
 
@@ -429,3 +520,44 @@ def get_probe_path(
     except Exception as exc:  # noqa: BLE001
         system_logger.warning(f"No default probe path for {scenario_name!r}: {exc}")
         return None
+
+
+def default_tls_ca_pem(net_env: NetworkEnvBase | None = None) -> tuple[bytes, bytes]:
+    """Return ``(ca_cert_pem, ca_key_pem)`` from ``net_env`` or a TLS-capable scenario."""
+    from nika.net_env.capabilities import CAP_TLS_WEB_SERVER
+
+    if net_env is not None:
+        web = net_env.web_tier_capability()
+        ca_pem = web.tls_ca_pem() if web is not None else None
+        if ca_pem is not None:
+            return ca_pem
+    for name, spec in list_all_net_envs().items():
+        if CAP_TLS_WEB_SERVER not in spec.effective_capabilities():
+            continue
+        cls = load_net_env_class(name)
+        loader = getattr(cls, "tls_ca_pem", None)
+        if callable(loader):
+            result = loader()
+            if isinstance(result, tuple) and len(result) == 2:
+                return result
+    raise RuntimeError("No registered scenario provides TLS CA material")
+
+
+def all_image_dockerfiles() -> dict[str, Path]:
+    """Return all locally buildable images (shared + scenario-declared Dockerfiles)."""
+    from nika.net_env.utils.kathara.docker_files.docker_images import (
+        all_image_dockerfiles as _all_image_dockerfiles,
+    )
+
+    return _all_image_dockerfiles()
+
+
+def _register_scenario_dockerfiles() -> None:
+    from nika.net_env.utils.kathara.docker_files.docker_images import (
+        register_image_dockerfile_provider,
+    )
+
+    register_image_dockerfile_provider(scenario_image_dockerfiles)
+
+
+_register_scenario_dockerfiles()

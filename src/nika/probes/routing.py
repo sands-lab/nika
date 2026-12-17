@@ -8,6 +8,7 @@ import re
 from ipaddress import IPv4Address
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+import nika.service.lab  # noqa: F401 - register LabRuntime lab_api
 from nika.probes.exec import exec_or_empty
 
 if TYPE_CHECKING:

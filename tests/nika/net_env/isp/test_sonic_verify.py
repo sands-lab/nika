@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from nika.net_env.isp.bgp.plan import BgpOriginatedPrefix, BgpPlan, BgpSession
 from nika.net_env.isp.containerlab.verify_sonic import (
     _addresses_ok,
     _appl_routes_ok,
     _bgp_data_plane_probes,
     _services_ok,
 )
+from nika.net_env.routing.bgp.plan import BgpOriginatedPrefix, BgpPlan, BgpSession
 from nika.net_env.utils.sonic.render import SonicRouter
 
 pytestmark = pytest.mark.unit

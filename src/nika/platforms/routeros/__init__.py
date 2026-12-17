@@ -1,0 +1,66 @@
+"""MikroTik RouterOS platform constants, parsers, and fault operations."""
+
+from __future__ import annotations
+
+from nika.platforms.routeros.common import (
+    CLI_COMMAND,
+    IMAGE,
+    INTERFACE_RATE_KBPS,
+    MGMT_ADDR,
+    MGMT_PASSWORD,
+    MGMT_USER,
+    ROUTER_CPU_MILLIS,
+    ROUTER_MEMORY_MIB,
+    bridge_member_command,
+    bridged_interface,
+    routeros_container_interface,
+    routeros_interface,
+    routeros_port,
+    routeros_restore_script,
+)
+from nika.platforms.routeros.fault_ops import FAULT_OPS, RouterOsFaultOps
+from nika.platforms.routeros.parse import (
+    CLI_ERROR,
+    routeros_aspath,
+    routeros_bgp_open_rejections,
+    routeros_bgp_received_notification,
+    routeros_bgp_table,
+    routeros_connection_address_match,
+    routeros_count,
+    routeros_detail_rows,
+    routeros_established_bgp_peers,
+    routeros_filter_rules,
+    routeros_properties,
+    routeros_terse_rows,
+)
+
+__all__ = [
+    "CLI_COMMAND",
+    "CLI_ERROR",
+    "FAULT_OPS",
+    "IMAGE",
+    "INTERFACE_RATE_KBPS",
+    "MGMT_ADDR",
+    "MGMT_PASSWORD",
+    "MGMT_USER",
+    "ROUTER_CPU_MILLIS",
+    "ROUTER_MEMORY_MIB",
+    "RouterOsFaultOps",
+    "bridge_member_command",
+    "bridged_interface",
+    "routeros_aspath",
+    "routeros_bgp_open_rejections",
+    "routeros_bgp_received_notification",
+    "routeros_bgp_table",
+    "routeros_connection_address_match",
+    "routeros_container_interface",
+    "routeros_count",
+    "routeros_detail_rows",
+    "routeros_established_bgp_peers",
+    "routeros_filter_rules",
+    "routeros_interface",
+    "routeros_port",
+    "routeros_properties",
+    "routeros_restore_script",
+    "routeros_terse_rows",
+]

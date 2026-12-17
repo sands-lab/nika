@@ -102,7 +102,7 @@ async def _with_k8s_tools(session_id: str, scenario: str, coro_fn):
             [K8S_MCP_SERVER, "kathara_base_mcp_server"]
         )
         assert K8S_MCP_SERVER in cfg
-        client = MultiServerMCPClient(connections=cfg)
+        client = MultiServerMCPClient(connections=cfg, handle_tool_errors=False)
         tools = {t.name: t for t in await client.get_tools()}
         assert "k8s_list_events" in tools and "exec_shell" in tools
         assert {name for name in tools if name.startswith("k8s_")} == {
@@ -571,7 +571,7 @@ def _prod_shape_mcp_probe(
             cfg = MCPServerConfig(session_id=session_id).load_http_config(
                 [K8S_MCP_SERVER, "kathara_base_mcp_server"]
             )
-            client = MultiServerMCPClient(connections=cfg)
+            client = MultiServerMCPClient(connections=cfg, handle_tool_errors=False)
             tools = {t.name: t for t in await client.get_tools()}
             assert "k8s_list_events" in tools and "exec_shell" in tools
 

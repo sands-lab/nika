@@ -488,7 +488,7 @@ def test_working_cases_have_valid_targets_and_submittable_causes(
 
     from nika.failures.ownership import owner_kind_for_fault
     from nika.incident import is_healthy_case
-    from nika.net_env.isp.identity import ISP_OPTION_KEYS
+    from nika.net_env.deploy_options import OPTION_KEYS
     from nika.workflows.benchmark.inject_resolve import (
         TargetInventory,
         validate_benchmark_case,
@@ -502,12 +502,14 @@ def test_working_cases_have_valid_targets_and_submittable_causes(
     }
     groups = defaultdict(list)
     for case in working_cases:
-        options = tuple((k, case[k]) for k in ISP_OPTION_KEYS if k in case)
+        options = tuple((k, case[k]) for k in OPTION_KEYS if k in case)
         groups[case["scenario"], case.get("topo_size") or "", options].append(case)
     assert groups
     for (scenario, size, options), cases in groups.items():
         deploy = dict(options) or None
-        inventory = TargetInventory.from_deployment(scenario, size, isp_options=deploy)
+        inventory = TargetInventory.from_deployment(
+            scenario, size, deploy_options=deploy
+        )
         snapshot_target_topology(inventory.net_env)
         catalog = {resource.id for resource in catalog_resources(inventory.net_env)}
         for case in cases:
@@ -518,7 +520,7 @@ def test_working_cases_have_valid_targets_and_submittable_causes(
                     fault,
                     dict(case.get("inject") or {}),
                     size,
-                    isp_options=deploy,
+                    deploy_options=deploy,
                     inventory=inventory,
                 )
             for cause in case.get("root_causes") or []:

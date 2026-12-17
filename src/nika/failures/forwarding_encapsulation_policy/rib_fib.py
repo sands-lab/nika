@@ -25,12 +25,11 @@ from nika.failures.support.oracle import (
     shell,
     vtysh,
 )
-from nika.failures.support.polling import wait_until
-from nika.net_env.net_env_pool import coverage_columns
 from nika.probes.network import ping_stats
 from nika.probes.routing import frr_bgp_established_peers, frr_ospf_full_router_ids
 from nika.runtime.base import RuntimeCapabilityError
 from nika.runtime.spec import NodeRole
+from nika.utils.polling import wait_until
 
 _DYNAMIC = {"bgp", "ospf", "isis"}
 
@@ -148,7 +147,9 @@ class RibFibInconsistency(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import rib_fib_probes as probes
+        from nika.failures.forwarding_encapsulation_policy import (
+            rib_fib_probes as probes,
+        )
 
         return CustomProbes(
             baseline=probes.rib_fib_baseline, symptom=probes.rib_fib_diverged
@@ -156,11 +157,7 @@ class RibFibInconsistency(HostFailure):
 
     TAGS = ["frr"]
     supported_backends = ("kathara",)
-    COMPATIBLE_COLUMNS = frozenset(
-        column
-        for column in coverage_columns()
-        if column in {"dc_clos", "campus_lan"} or column.startswith("isp_")
-    )
+    required_scenario_capabilities = frozenset({"frr_rib_fib"})
     Params = RibFibParams
 
     @classmethod

@@ -9,18 +9,24 @@ frozen report, the fault ontology, and the resource catalog.
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from agent.llm.endpoints import ENV_ANTHROPIC_BASE_URL, ENV_OPENAI_BASE_URL
-
-if TYPE_CHECKING:
-    from agent.base import DiagnosisAgent
 
 __all__ = ["submit_with_agent_model"]
 
 
+class _SubmissionAgent(Protocol):
+    llm_provider: str | None
+    model: str | None
+    reasoning_effort: str | None
+    max_tokens: int | None
+    max_steps: int
+    trace_dir: str
+
+
 async def submit_with_agent_model(
-    agent: DiagnosisAgent,
+    agent: _SubmissionAgent,
     diagnosis_report: str,
     context: dict[str, Any],
 ) -> str:

@@ -13,7 +13,7 @@ pytestmark = pytest.mark.unit
 
 def _env(scenario: str, size: str = "", **options: str):
     return TargetInventory.from_deployment(
-        scenario, size, isp_options=options or None
+        scenario, size, deploy_options=options or None
     ).net_env
 
 
@@ -79,7 +79,11 @@ def test_isp_loaded_links_use_linux_interface_names(profile) -> None:
     assert loaded
     assert loaded <= interfaces
     inject = resolve_inject_params(
-        "link_capacity_bottleneck", "isp_arpanet196912", "", seed=1, isp_options=options
+        "link_capacity_bottleneck",
+        "isp_arpanet196912",
+        "",
+        seed=1,
+        deploy_options=options,
     )
     assert workload.covers(BULK_TRANSIT, (inject["host_name"], inject["intf_name"]))
 

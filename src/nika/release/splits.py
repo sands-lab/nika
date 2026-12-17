@@ -6,19 +6,19 @@ from typing import Any
 
 from nika.failures.rca.models import RootCause
 from nika.incident import is_healthy_case, row_failures
-from nika.net_env.isp.identity import is_isp_scenario, isp_topo_from_scenario
-from nika.net_env.isp.profiles import default_device_profile
 from nika.net_env.net_env_pool import (
     list_all_net_envs,
     resolve_scenario_backend,
     scenario_family,
 )
+from nika.platforms.registry import default_device_profile
 from nika.release.candidate_context import (
     deployment_environment_key,
     normalize_topo_scale,
     selection_context_key,
 )
 from nika.release.errors import ReleaseError
+from nika.release.network_identity import catalog_graph
 from nika.task_identity import benchmark_row_fingerprint
 
 REQUIRED_SPLIT_FAMILIES = frozenset(
@@ -96,8 +96,8 @@ def verify_dev_test_isolation(
         identities = set()
         for row in rows:
             scenario = row["scenario"]
-            if is_isp_scenario(scenario):
-                identities.add(("isp_graph", isp_topo_from_scenario(scenario)))
+            if (graph := catalog_graph(scenario)) is not None:
+                identities.add(graph)
             elif scenario in fixed_clusters:
                 if is_healthy_case(row["failure"]):
                     continue
@@ -136,7 +136,7 @@ def verify_dev_test_isolation(
     if overlap:
         raise ReleaseError(
             "Dev/Test network isolation failed: "
-            f"{len(overlap)} shared variant(s), ISP graph(s), or cluster component(s)"
+            f"{len(overlap)} shared variant(s), topology graph(s), or cluster component(s)"
         )
 
 

@@ -172,3 +172,17 @@ def test_resolve_canonical_falls_back_to_session_store(
     assert resolve_canonical_session_id(OPAQUE) == CASE_KEY
     assert store.find_by_agent_session_id(OPAQUE)["session_id"] == CASE_KEY
     assert store.find_by_agent_session_id(CASE_KEY) is None
+
+
+def test_k8s_implicit_target_resolves_non_controller_by_k3s_capability() -> None:
+    from nika.mcp.gateway.access import resolve_implicit_targets
+
+    targets = resolve_implicit_targets(
+        "k8s_list_events",
+        node_roles={"k3s_cp": "controller", "worker1": "host"},
+        node_capabilities={
+            "k3s_cp": ("linux", "k3s"),
+            "worker1": ("linux", "k3s"),
+        },
+    )
+    assert targets == ("k3s_cp",)

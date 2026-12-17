@@ -2,17 +2,7 @@
 
 import re
 
-from nika.net_env.isp.igp.frr import ISIS_PROCESS
-
-
-def analysis_device(device_profile: str, igp: str = "ospf") -> str:
-    """Return the syntax Batfish analyzes for a deployment's routers.
-
-    Batfish parses FRR and IOS XR but models IS-IS only for IOS XR. Other
-    deployments are analyzed through their design rendered by netlab: FRR for
-    OSPF, IOS XR for IS-IS.
-    """
-    return "iosxr" if device_profile == "iosxr" or igp == "isis" else "frr"
+from nika.net_env.routing.igp.frr import ISIS_PROCESS
 
 
 def render_design_for_analysis(spec, env, parameters, directory, changes=()):
@@ -23,7 +13,10 @@ def render_design_for_analysis(spec, env, parameters, directory, changes=()):
     negative control, rendered into the configurations.
     """
     if spec.routing_model in {"srl-isp", "routeros-isp", "frr-isis"}:
-        from nika.net_env.isp.netlab import generate_netlab_configs
+        from nika.net_env.synthesis.netlab_plan import (
+            analysis_device,
+            generate_netlab_configs,
+        )
 
         device = analysis_device(env.device_profile, env.plan.igp)
         configs = generate_netlab_configs(
@@ -97,14 +90,16 @@ def _bind_routeros_runtime(controls, configs):
 
 def check_netlab_scope(env):
     """Check the same supported construction scope in preparation and execution."""
-    from nika.net_env.isp.igp.plan import IspPlan
-    from nika.net_env.isp.netlab import netlab_topology
+    from nika.net_env.routing.igp.plan import RoutingPlan
+    from nika.net_env.synthesis.netlab_plan import netlab_topology
+    from nika.platforms import get_platform
 
-    if getattr(env, "device_profile", None) == "sonic":
+    platform = get_platform(getattr(env, "device_profile", None))
+    if platform is not None and not platform.netlab_supported:
         raise ValueError("netlab does not generate SONiC CONFIG_DB and FRR files")
-    if isinstance(getattr(env, "plan", None), IspPlan):
+    if isinstance(getattr(env, "plan", None), RoutingPlan):
         if env.backend not in {"kathara", "containerlab"}:
-            raise ValueError("netlab ISP construction requires a supported backend")
+            raise ValueError("netlab plan construction requires a supported backend")
         netlab_topology(env.plan, env.bgp_plan, env.device_profile)
     elif hasattr(env, "BGP_ROUTERS"):
         from nika.net_env.synthesis.netlab_direct import direct_bgp_topology
@@ -172,12 +167,12 @@ def generate_configs(env, parameters, directory, changes=()):
     ``changes`` are design changes of a negative control, rendered into the
     configurations.
     """
-    from nika.net_env.isp.igp.plan import IspPlan
+    from nika.net_env.routing.igp.plan import RoutingPlan
 
-    if isinstance(getattr(env, "plan", None), IspPlan):
-        from nika.net_env.isp.netlab import generate_isp_configs
+    if isinstance(getattr(env, "plan", None), RoutingPlan):
+        from nika.net_env.synthesis.netlab_plan import generate_plan_configs
 
-        return generate_isp_configs(env, directory, changes)
+        return generate_plan_configs(env, directory, changes)
     if hasattr(env, "BGP_ROUTERS"):
         from nika.net_env.synthesis.netlab_direct import generate_direct_bgp_configs
 

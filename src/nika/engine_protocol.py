@@ -10,22 +10,34 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    model_validator,
+    with_config,
+)
+
+from nika.utils.errors import NikaContractError, NikaEngineError
 
 __all__ = [
     "API_VERSION",
     "API_VERSIONS",
+    "ATTEMPT_FENCED_HEADER",
     "ENGINE_TOKEN_HEADER",
     "RESERVED_METRIC_KEYS",
     "SCORE_STATUSES",
     "SUMMARY_METADATA_COLUMNS",
+    "SUPPORTED_API_VERSIONS",
     "TRACE_KEYS",
     "AccessPolicy",
     "AgentAccess",
     "AgentEndpoints",
     "AgentTask",
+    "EngineCapabilities",
     "EngineDescription",
     "EngineError",
     "FailureOutcome",
@@ -34,6 +46,8 @@ __all__ = [
     "HostInfo",
     "LifecycleProtocol",
     "Resource",
+    "ResourceClass",
+    "ScheduleOperation",
     "ScoreStatus",
     "ScoreValue",
     "Scores",
@@ -43,12 +57,17 @@ __all__ = [
     "TrialRequest",
     "TrialState",
     "TrialStatus",
+    "TrialStopStatus",
     "UnsupportedContractVersion",
     "extract_trial_metrics",
+    "negotiate_api_version",
     "require_supported",
 ]
 
 ScoreStatus = Literal["scored", "no_submission", "infra_error", "grading_error"]
+ResourceClass = Literal["clab", "k8s", "large", "light"]
+ScheduleOperation = Literal["prepare", "start", "agent-ready", "status", "close"]
+TrialStopStatus = Literal["finished", "aborted", "error"]
 
 SCORE_STATUSES: tuple[ScoreStatus, ...] = (
     "scored",
@@ -91,6 +110,17 @@ class HostInfo(_Reply):
     kernel: str | None = None
 
 
+@with_config(ConfigDict(extra="allow"))
+class EngineCapabilities(TypedDict, total=False):
+    """Capabilities advertised by a benchmark engine in ``EngineDescription``."""
+
+    tool_call_limits: bool
+    opaque_agent_id: bool
+    presence_checks: bool
+    native_oracle: bool
+    scheduled_trials: bool
+
+
 class EngineDescription(_Reply):
     """What ``describe`` reports before a run starts."""
 
@@ -105,7 +135,7 @@ class EngineDescription(_Reply):
     # The engine logs the trial's fault-presence reads itself. The frontend
     # calls ``fault_check`` only on engines that omit this field.
     presence_checks: bool = False
-    capabilities: dict[str, Any] | None = Field(
+    capabilities: EngineCapabilities | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -113,9 +143,10 @@ class EngineDescription(_Reply):
 class TaskInfo(_Reply):
     """One task of a release split, as ``list_tasks`` reports it.
 
-    ``resource_class`` is ``light``, ``large``, ``k8s``, or ``clab``; the
-    frontend admits trials by it. ``label`` is the progress label without the
-    trial number.
+    ``resource_class`` is a known class (``light``, ``large``, ``k8s``, or
+    ``clab``) or a future engine-defined class; the frontend admits unknown
+    classes conservatively as heavy. ``label`` is the progress label without
+    the trial number.
     """
 
     slice: Literal["core", "healthy", "vendor_twin"] | None = Field(
@@ -388,7 +419,7 @@ class Scores(_Reply):
         return self
 
 
-class EngineError(RuntimeError):
+class EngineError(NikaEngineError, RuntimeError):
     """A lifecycle step failed; ``outcome`` drives retry and resume."""
 
     def __init__(self, message: str, *, outcome: FailureOutcome = "infra_failed"):
@@ -396,7 +427,7 @@ class EngineError(RuntimeError):
         self.outcome: FailureOutcome = outcome
 
 
-class UnsupportedContractVersion(ValueError):
+class UnsupportedContractVersion(NikaContractError, ValueError):
     """A release, engine, or run record uses a version this frontend lacks."""
 
 
@@ -453,7 +484,9 @@ class LifecycleProtocol(Protocol):
         """Return the agent's task once it may start; the engine decides when."""
         ...
 
-    def schedule_operation(self, handle: TrialHandle, operation: str) -> dict: ...
+    def schedule_operation(
+        self, handle: TrialHandle, operation: ScheduleOperation
+    ) -> dict[str, Any]: ...
 
     def agent_endpoints(
         self, handle: TrialHandle, request: GatewayRequest
@@ -477,7 +510,9 @@ class LifecycleProtocol(Protocol):
         """
         ...
 
-    def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None:
+    def stop_trial(
+        self, handle: TrialHandle, *, status: TrialStopStatus = "finished"
+    ) -> None:
         """Close the trial's timeline and environment.
 
         An engine with ``presence_checks`` first reads the fault's presence

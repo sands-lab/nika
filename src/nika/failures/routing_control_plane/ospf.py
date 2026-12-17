@@ -16,10 +16,11 @@ from nika.failures.support.frr import FRR_CONF, frr_config_command
 from nika.failures.support.oracle import OraclePlaybook, srl_cli
 from nika.failures.support.ospf import ospf_health, routing_restored, srl_restore_lines
 from nika.failures.support.ospf_config import frr_binding_views, ospf_area_bindings
-from nika.failures.support.polling import wait_until
 from nika.failures.support.recovery import FileSnapshot
-from nika.failures.support.router_ops import native_fault_ops, srl_api
+from nika.failures.support.srlinux import srl_api
+from nika.platforms.fault_ops import native_fault_ops
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 
 def _ospf_config_key(value):
@@ -47,7 +48,7 @@ class OSPFAreaMisconfig(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import ospf_probes as probes
 
         return CustomProbes(
             baseline=probes.ospf_baseline, symptom=probes.ospf_some_lost
@@ -69,6 +70,86 @@ class OSPFAreaMisconfig(HostFailure):
     @classmethod
     def benchmark_inject_params(cls, ctx):
         return {"host_name": ctx.router0}
+
+    @classmethod
+    def routing_validation_handler(cls):
+        from ipaddress import IPv4Network
+
+        from nika.failures.support.ospf_config import ospf_networks
+        from nika.net_env.experiment_spec import RoutingFailureCheck
+        from nika.net_env.routing.igp.frr import render_frr_conf
+        from nika.net_env.routing_checks import FailureCheckHandler
+        from nika.net_env.synthesis.changes import DesignChange
+
+        def _build(design, case, ctx):
+            target = case["inject"]["host_name"]
+            name = "benchmark-area-" + target
+            if name in ctx.states:
+                return None
+            env = design.env
+            removed = {
+                link.link_id
+                for link in design.links
+                if target in (link.endpoint_a, link.endpoint_b)
+            }
+            affected_paths = design.paths_without(removed)
+            affected_contract = design.contract(removed)
+            affected = design.intents_with_paths(affected_contract, affected_paths)
+            by_id = {i.id: i for i in affected}
+            failed = sorted(
+                i.id
+                for i in design.intents_with_paths(design.healthy, design.paths)
+                if i.id not in by_id
+                or by_id[i.id].property == "isolation"
+                or i.route_next_hops != by_id[i.id].route_next_hops
+            )
+            if env.device_profile == "sonic":
+                config = env.sonic_routers[target].frr_conf
+            elif env.device_profile == "nokia_srlinux":
+                node = design.nodes[target]
+                config = render_frr_conf(
+                    node, igp=env.plan.igp, interfaces=node.interfaces
+                )
+            else:
+                config = design.nodes[target].frr_conf
+            old = (
+                "router ospf\n"
+                + config.split("router ospf\n", 1)[1].split("\n!", 1)[0]
+                + "\n"
+            )
+            statements = ospf_networks(old)
+            correct_area = statements[0][1]
+            wrong_area = "66" if correct_area != "66" else "99"
+            new = old
+            changes = []
+            for prefix, area in statements:
+                if area != correct_area:
+                    continue
+                new = new.replace(
+                    f"network {prefix} area {area}\n",
+                    f"network {prefix} area {wrong_area}\n",
+                )
+                changes.append(
+                    DesignChange(
+                        kind="interface_area",
+                        node=target,
+                        prefix=str(IPv4Network(prefix, strict=False)),
+                        area=wrong_area,
+                    )
+                )
+            ctx.states[name] = affected_paths
+            return RoutingFailureCheck(
+                name=name,
+                failure=case["failure"],
+                params=case["inject"],
+                restore_nodes=(target,),
+                requirements=affected_contract,
+                expected_failed_ids=tuple(failed),
+                static_edits={target: (old, new)},
+                changes=tuple(changes),
+            )
+
+        return FailureCheckHandler(build=_build)
 
     def _inject_native(self, params: OSPFAreaMisconfigParams, ops) -> None:
         # Move the router's first area to a wrong area ID, the native form of

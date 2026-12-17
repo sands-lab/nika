@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from nika.net_env.k8s_lab.topology import K8sTopology
-from nika.net_env.utils.k8s_client_hosts import (
+from nika.net_env.k8s_lab.client_hosts import (
     sync_k8s_client_hosts,
     weather_app_http_url,
     word_app_http_url,
 )
+from nika.net_env.k8s_lab.topology import K8sTopology
 from nika.net_env.verify import (
     build_lab_verify_result,
     k8s_namespace_phase_active,

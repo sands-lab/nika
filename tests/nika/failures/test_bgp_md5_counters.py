@@ -2,7 +2,7 @@
 
 import pytest
 
-from nika.validation.symptom.bgp_md5_probes import tcp_md5_counters
+from nika.failures.routing_control_plane.bgp.md5_probes import tcp_md5_counters
 
 pytestmark = pytest.mark.unit
 
@@ -17,7 +17,7 @@ def test_tcp_md5_counters_follow_kernel_field_names():
 
 
 def test_iosxr_neighbor_prefix_accepts_adjacent_internal_status(monkeypatch):
-    from nika.net_env.utils.iosxr.fault_ops import IosxrFaultOps
+    from nika.platforms.iosxr.fault_ops import IosxrFaultOps
 
     ops = IosxrFaultOps(None, "router")
     monkeypatch.setattr(

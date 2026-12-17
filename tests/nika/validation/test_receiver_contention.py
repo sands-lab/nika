@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from nika.validation.symptom import perf_probes
+from nika.failures.endpoint_application import transport_probes
 
 pytestmark = pytest.mark.unit
 
@@ -62,16 +62,16 @@ def test_receiver_contention(
     params = SimpleNamespace(host_name="receiver")
     ping = SimpleNamespace(loss_percent=0, rtt_avg_ms=1)
     stream = {"ok": True, "bps": 30e6, "rwnd_limited_share": 0.01}
-    monkeypatch.setattr(perf_probes, "_start_sink", lambda *args, **kwargs: None)
-    monkeypatch.setattr(perf_probes, "_stream", lambda *args: stream.copy())
-    monkeypatch.setattr(perf_probes, "ping_stats", lambda *args, **kwargs: ping)
-    healthy, sample = perf_probes.receiver_baseline(failure, params)
+    monkeypatch.setattr(transport_probes, "start_sink", lambda *args, **kwargs: None)
+    monkeypatch.setattr(transport_probes, "stream", lambda *args: stream.copy())
+    monkeypatch.setattr(transport_probes, "ping_stats", lambda *args, **kwargs: ping)
+    healthy, sample = transport_probes.receiver_baseline(failure, params)
     assert healthy
     assert sample["delayed_acks"]["delta"] == baseline
 
     stream["rwnd_limited_share"] = rwnd
     ping.loss_percent = loss
-    verified, result = perf_probes.receiver_contention(failure, params)
+    verified, result = transport_probes.receiver_contention(failure, params)
     assert verified is expected
     assert result["details"]["delayed_acks"]["delta"] == (
         None if current == -1 else current

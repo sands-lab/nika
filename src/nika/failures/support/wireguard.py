@@ -4,7 +4,7 @@ netlab configures Linux WireGuard interfaces with a ``wg set`` script that the
 router runs at startup. A peer change applies to the running interface and to
 that script, so the change persists like an edit to the router's
 configuration. The methods match the tunnel operations of
-:class:`nika.failures.support.router_ops.RouterFaultOps`.
+:class:`nika.platforms.fault_ops.RouterFaultOps`.
 """
 
 from __future__ import annotations
@@ -13,36 +13,10 @@ import base64
 import re
 import time
 
-from nika.failures.support.router_ops import TunnelPeer
 from nika.net_env.synthesis.configuration import NETLAB_SCRIPT_DIR
+from nika.platforms.fault_ops import TunnelPeer
 
 SCRIPT = f"{NETLAB_SCRIPT_DIR}/tunnel.wireguard.sh"
-
-
-def require_branch(net_env):
-    """Resolve site and tunnel data only for an enterprise overlay."""
-    from nika.net_env.enterprise_branch.lab import EnterpriseBranch
-
-    if not isinstance(net_env, EnterpriseBranch):
-        raise ValueError("This fault requires an enterprise branch topology.")
-    return net_env
-
-
-def site_lan(net_env, host: str, vrf: str):
-    """Return ``(site, lan, edge)`` for an enterprise Site Edge overlay business VRF."""
-    from nika.net_env.enterprise_branch.topology import OVERLAY_ROLES
-
-    edge = next((e for e in net_env._edges.values() if e.name == host), None)
-    if edge is None:
-        raise ValueError(f"{host!r} is not a Site Edge")
-    site = net_env.spec.sites[edge.site]
-    lan = next(
-        (lan for lan in site.lans if lan.vrf == vrf and lan.role in OVERLAY_ROLES),
-        None,
-    )
-    if lan is None:
-        raise ValueError(f"{host}:{vrf} is not an overlay business VRF")
-    return site, lan, edge
 
 
 class LinuxWireGuard:

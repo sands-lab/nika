@@ -58,6 +58,31 @@ def test_resource_class_from_case_key_token() -> None:
     assert resource_class(trial) == CLASS_CLAB
 
 
+def test_unknown_future_resource_class_falls_back_to_heavy() -> None:
+    from nika.engine_protocol import TaskInfo
+
+    future_task = TaskInfo(
+        task_id="future-task",
+        scenario="dc_clos",
+        resource_class="gpu_cluster",
+        label="dc_clos/future",
+    )
+    future_trial = Trial(
+        case_index=0,
+        trial_index=1,
+        row=None,
+        case_key="future-task",
+        trial_id="future-task__t01",
+        task=future_task,
+    )
+    light = batch_trial(scenario="campus_lan", case_index=1)
+    assert resource_class(future_trial) == "gpu_cluster"
+    pending = TrialQueue([future_trial, light], batch_size=4, heavy_batch_size=1)
+    assert pending.admit(0) == (future_trial, 0)
+    assert pending.admit(1) is None
+    assert pending.admit(0) == (light, 0)
+
+
 @pytest.mark.parametrize("scenario", ["min3clos", "k8s_lab", "dc_clos"])
 def test_heavy_excludes_light_in_either_order(scenario):
     heavy = batch_trial(scenario=scenario)

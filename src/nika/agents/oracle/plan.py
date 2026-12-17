@@ -13,13 +13,13 @@ from nika.failures.support.oracle import (
 )
 from nika.failures.support.oracle_access import native_step
 from nika.incident import HEALTHY_FAILURE
-from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+from nika.net_env.deploy_options import DEPLOY_KEYS
 
 if TYPE_CHECKING:
     from nika.failures.base import Failure
 
 # Benchmark row fields that select the deployment a failure instance targets.
-_DEPLOY_KEYS = ("topo_size", *ISP_DEPLOY_KEYS)
+_DEPLOY_KEYS = ("topo_size", *DEPLOY_KEYS)
 
 
 @dataclass

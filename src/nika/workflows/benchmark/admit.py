@@ -7,14 +7,12 @@ from collections import deque
 from nika.firecracker import firecracker_enabled
 from nika.release.resource_class import (
     CLASS_LIGHT,
-    HEAVY_CLASSES,
-    ResourceClass,
     resource_class_for_row,
 )
 from nika.workflows.benchmark.trials import Trial
 
 
-def resource_class(trial: Trial, *, use_vm: bool | None = None) -> ResourceClass:
+def resource_class(trial: Trial, *, use_vm: bool | None = None) -> str:
     """Classify a ``Trial``: a release task's class comes from its engine."""
     if use_vm is None:
         use_vm = firecracker_enabled()
@@ -43,7 +41,7 @@ class TrialQueue:
         self.heavy: deque[int] = deque()
         use_vm = firecracker_enabled()
         for index, trial in enumerate(trials):
-            heavy = resource_class(trial, use_vm=use_vm) in HEAVY_CLASSES
+            heavy = resource_class(trial, use_vm=use_vm) != CLASS_LIGHT
             queue = self.heavy if heavy else self.light
             queue.append(index)
         self.light_limit = max(1, int(batch_size))

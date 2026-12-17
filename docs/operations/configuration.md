@@ -138,7 +138,7 @@ These keys under `nika.execution.firecracker` apply when `nika.execution.mode` i
 
 | Key | Default | Meaning and constraints |
 | --- | --- | --- |
-| `nika.static_validation.enabled` | `false` | Run the optional Batfish verifier before deployment for supported ISP Kathara FRR scenarios. |
+| `nika.static_validation.enabled` | `false` | Run the optional Batfish verifier before deployment for supported ISP Kathara FRR scenarios and Containerlab SONiC scenarios (`isp_<topology>` and `min3clos`). |
 | `nika.static_validation.batfish_heap` | `8g` | Java heap (`<n>m` or `<n>g`) for the Batfish container NIKA creates. Remove the existing container to apply a new value. |
 
 The CLI flag `--static-validation` overrides this setting for one run. Use `--no-static-validation` to force the runtime-only path.

@@ -4,15 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
-    load_intent,
-    run_manager,
-)
 from nika.net_env.p4_dc_fabric.topology_model import (
     VIRTUAL_ROUTER_MAC,
     ClosFabricModel,
     gateway_ip,
 )
+from nika.net_env.utils.kathara.p4_fabric import load_intent, run_manager
 from nika.net_env.verify import build_lab_verify_result, sparse_cross_rack_http
 from nika.probes.collection import (
     VerifyCollection,
@@ -26,6 +23,7 @@ from nika.probes.exec import (
     host_has_ipv4,
     link_up,
     nodes_deployed,
+    process_command,
     process_running,
 )
 from nika.probes.network import ping_ok
@@ -179,7 +177,7 @@ def _ecmp_multi_path(
 
 def _collect(runtime, model, *, full):
     commands = [
-        VerifyCommand(switch, "pgrep -x simple_switch_grpc", 10)
+        VerifyCommand(switch, process_command("simple_switch_grpc"), 10)
         for switch in model.leaves[:2] + model.spines[:1]
     ]
     if full:

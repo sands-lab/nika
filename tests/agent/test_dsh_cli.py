@@ -155,6 +155,7 @@ class DshEnvTest:
         assert map_dsh_effort("low") == "low"
         assert map_dsh_effort("medium") == "high"
         assert map_dsh_effort("xhigh") == "max"
+        assert map_dsh_effort("max") == "max"
         with pytest.raises(ValueError):
             map_dsh_effort("turbo")
 

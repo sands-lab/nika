@@ -60,18 +60,18 @@ from nika.failures.support.oracle import (
     srl_cli,
     toward,
 )
-from nika.failures.support.polling import wait_until
 from nika.failures.support.recovery import checked_exec
-from nika.failures.support.router_ops import native_fault_ops, native_router_profile
 from nika.failures.support.tbf import tbf_shape
 from nika.net_env.utils.endpoint_network import restore_endpoint_network
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
 from nika.runtime.base import RuntimeCapabilityError
 from nika.runtime.shared.containers import isolated_container_pid, run_labelled_helper
 from nika.runtime.shared.host_tc import HostTcController
 from nika.traffic.workload import BULK_TRANSIT
 from nika.utils.logger import system_logger
 from nika.utils.network_change_log import log_network_change
+from nika.utils.polling import wait_until
 
 __all__ = [
     "LinkCapacityBottleneck",
@@ -121,6 +121,7 @@ class LinkFailureParams(BaseModel):
 class _CableFault(Failure):
     """Faults that change the link outside the router, regardless of vendor."""
 
+    root_cause_owner = "link"
     TAGS = ["link"]
     supported_backends = ("kathara", "containerlab")
     native_router_operations = frozenset()
@@ -154,7 +155,7 @@ class LinkFailure(_CableFault):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import path_probes as probes
+        from nika.failures.link_interface import path_probes as probes
 
         return CustomProbes(
             baseline=probes.link_path_baseline, symptom=probes.link_path_lost
@@ -375,7 +376,7 @@ class LinkFlap(_PointToPointLinkFault):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import flap_probes as probes
+        from nika.failures.link_interface import flap_probes as probes
 
         return CustomProbes(
             baseline=probes.flap_baseline, symptom=probes.evaluate_link_flap_symptom
@@ -625,7 +626,7 @@ class LinkCapacityBottleneck(_PointToPointLinkFault):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import corruption_probes as probes
+        from nika.failures.link_interface import corruption_probes as probes
 
         return CustomProbes(
             baseline=probes.capacity_baseline,
@@ -751,7 +752,7 @@ class LinkDetach(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import path_probes as probes
+        from nika.failures.link_interface import path_probes as probes
 
         return CustomProbes(
             baseline=probes.link_detach_baseline, symptom=probes.link_path_lost

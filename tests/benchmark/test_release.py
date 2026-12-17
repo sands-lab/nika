@@ -177,8 +177,8 @@ def test_build_provenance_accepts_observed_host_facts_without_remote_probe() -> 
     from nika.release.provenance import build_provenance, run_results_fields
 
     with patch(
-        "nika.remote.host_info.engine_host_info",
-        side_effect=AssertionError("should not probe remote host"),
+        "nika.runtime.shared.host_info.local_host_info",
+        side_effect=AssertionError("should not probe local host"),
     ):
         prov = build_provenance(
             None,
@@ -206,7 +206,7 @@ def test_build_provenance_accepts_observed_host_facts_without_remote_probe() -> 
         assert from_engine["host"] == {"docker": "26.0.0", "kernel": "6.6.0"}
 
     with patch(
-        "nika.remote.host_info.engine_host_info",
+        "nika.runtime.shared.host_info.local_host_info",
         return_value=HostInfo(docker="25.0.0", kernel="6.1.0"),
     ) as fallback:
         default_prov = build_provenance(None, commit="deadbeef", dirty=False)

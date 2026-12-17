@@ -7,7 +7,7 @@ from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 from typing import TYPE_CHECKING, Annotated, Literal
 
 if TYPE_CHECKING:
-    from nika.net_env.isp.bgp.plan import BgpPlan
+    from nika.net_env.routing.bgp.plan import BgpPlan
 
 from pydantic import Field, model_validator
 
@@ -199,8 +199,8 @@ def default_as_selections(plan) -> tuple[BgpAsSelectionRequirement, ...]:
     A backup must reach the origin without returning through the local AS.
     Security-controlled prefixes retain their original policy semantics.
     """
-    from nika.net_env.isp.bgp.policy import fixed_policy_prefixes
-    from nika.net_env.isp.igp.plan import shortest_distances
+    from nika.net_env.routing.bgp.policy import fixed_policy_prefixes
+    from nika.net_env.routing.igp.plan import shortest_distances
 
     if plan is None or plan.mode != "ebgp":
         return ()
@@ -264,20 +264,20 @@ def design_addresses(env, node: str) -> list[tuple[str, str]]:
     ISP environments read their plan, Ethernet environments their recorded
     routing design; neither reads rendered configuration.
     """
-    from nika.net_env.isp.igp.plan import IspPlan
+    from nika.net_env.routing.igp.plan import RoutingPlan
 
     plan = getattr(env, "plan", None)
     design = getattr(env, "routing_design", None)
     known = (
         {n.device_name for n in plan.nodes}
-        if isinstance(plan, IspPlan)
+        if isinstance(plan, RoutingPlan)
         else set(design.routers)
         if design is not None
         else set(env.lab.machines)
     )
     if node not in known:
         raise ValueError("Routing path has an unknown terminal router")
-    if isinstance(plan, IspPlan):
+    if isinstance(plan, RoutingPlan):
         (planned,) = [n for n in plan.nodes if n.device_name == node]
         return [(f"{planned.loopback}/32", "lo")] + [
             (f"{i.address}/{i.prefixlen}", i.name) for i in planned.interfaces
@@ -294,7 +294,7 @@ def design_addresses(env, node: str) -> list[tuple[str, str]]:
 def _as_intents(
     requirement: BgpAsSelectionRequirement, plan: BgpPlan | None
 ) -> list[ValidationIntent]:
-    from nika.net_env.isp.bgp.policy import fixed_policy_prefixes
+    from nika.net_env.routing.bgp.policy import fixed_policy_prefixes
 
     if plan is None or requirement.asn not in {n.asn for n in plan.nodes}:
         raise ValueError("BGP selection requires a declared local AS")

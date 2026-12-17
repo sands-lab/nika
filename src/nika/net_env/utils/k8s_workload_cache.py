@@ -15,7 +15,7 @@ import tempfile
 import time
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import docker.errors
@@ -117,12 +117,13 @@ def ensure_docker_bind_path(path: Path) -> None:
         )
 
 
-def _k8s_scenario_class(scenario: str) -> type[NetworkEnvBase] | None:
+def _k8s_scenario_class(scenario: str) -> type[Any] | None:
     if scenario not in K8S_SCENARIOS:
         return None
     from nika.net_env.net_env_pool import load_net_env_class
 
-    return load_net_env_class(scenario, backend="kathara")
+    cls = load_net_env_class(scenario, backend="kathara")
+    return cls if hasattr(cls, "K8S_WORKLOAD_IMAGES") else None
 
 
 def workload_images_for_scenario(scenario: str) -> tuple[str, ...]:

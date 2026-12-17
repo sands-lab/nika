@@ -75,7 +75,7 @@ def _resolve_params(case: FailureE2ECase) -> dict[str, str]:
             case.scenario,
             case.topo_size,
             seed=case.inject_seed,
-            isp_options=case.isp_options,
+            deploy_options=case.deploy_options,
         )
     if case.param_overrides:
         params.update(case.param_overrides)

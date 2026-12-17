@@ -1,6 +1,10 @@
 # Run release 0.1.0
 
-Use this release to evaluate a diagnosis agent on the [original incidents](../../benchmark/releases/0.1.0/README.md). [Install NIKA](../operations/installation.md) from Git and [configure your agent](../agents/agent-implementations.md). The lab host needs the Git commit pinned in the [release manifest](../../benchmark/releases/0.1.0/RELEASE.yaml) even if the engine image is already installed. Fetch it from its release branch.
+Use this release to evaluate a diagnosis agent on the [original incidents](../../benchmark/releases/0.1.0/README.md). [Install NIKA](../operations/installation.md) from Git and [configure your agent](../agents/agent-implementations.md). Before running:
+
+- Load the WireGuard kernel module (`sudo modprobe wireguard`); `rip_small_internet_vpn` in both splits fails to deploy without it.
+- Keep `agent.submission.mode: structured` in `config/nika.yaml`; release `0.1.0` allows structured submission only and rejects `unstructured` before starting.
+- Fetch the Git commit pinned in the [release manifest](../../benchmark/releases/0.1.0/RELEASE.yaml) on the lab host even if the engine image is already installed.
 
 ```shell
 git fetch origin release/0.1.0

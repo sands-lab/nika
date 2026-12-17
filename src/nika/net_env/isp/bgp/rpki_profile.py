@@ -12,17 +12,17 @@ from dataclasses import replace
 from ipaddress import IPv4Network
 from typing import Any
 
-from nika.net_env.isp.bgp.config import EBGP_BASE_ASN
-from nika.net_env.isp.bgp.errors import BgpConfigError
-from nika.net_env.isp.bgp.plan import (
+from nika.net_env.routing.bgp.config import EBGP_BASE_ASN
+from nika.net_env.routing.bgp.errors import BgpConfigError
+from nika.net_env.routing.bgp.plan import (
     BgpNodePlan,
     BgpOriginatedPrefix,
     BgpPlan,
     BgpSession,
-    _build_plan,
-    _ebgp_topology,
-    _index_routes,
     as_reachable,
+    build_plan,
+    ebgp_topology,
+    index_routes,
 )
 
 PROFILE_NAME = "isp_rpki"
@@ -75,7 +75,7 @@ def apply_rpki_profile(plan: BgpPlan) -> BgpPlan:
             topology=plan.topology_name,
         )
 
-    members, ebgp_by_local, as_adj = _ebgp_topology(plan, asn_of)
+    members, ebgp_by_local, as_adj = ebgp_topology(plan, asn_of)
 
     leaker_device = _pick_border(members[LEAKER_ASN], ebgp_by_local)
     rov_observer = _pick_border(
@@ -113,7 +113,7 @@ def apply_rpki_profile(plan: BgpPlan) -> BgpPlan:
     originated = tuple(plan.originated) + tuple(content(origin_device))
     internal = content(leaker_device)
 
-    by_dev_sessions, by_dev_orig = _index_routes(
+    by_dev_sessions, by_dev_orig = index_routes(
         [node.device_name for node in plan.nodes],
         plan.sessions,
         (*originated, *internal),
@@ -148,7 +148,7 @@ def apply_rpki_profile(plan: BgpPlan) -> BgpPlan:
             )
         )
 
-    return _build_plan(
+    return build_plan(
         mode="ebgp",
         topology_name=plan.topology_name,
         nodes=nodes,

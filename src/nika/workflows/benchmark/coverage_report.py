@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from nika.net_env.isp.identity import ISP_OPTION_KEYS
+from nika.net_env.deploy_options import OPTION_KEYS
 from nika.release.candidate_context import MAJOR_SCENARIOS
 from nika.workflows.benchmark.selection import (
     MAX_FAILURE_ENVIRONMENTS,
@@ -100,7 +100,7 @@ def build_coverage_report(
             selected.failure_scenario, pool.failure_scenario
         ),
         "cross_environment_repetition": {
-            "environment_key": ["scenario", "topo_scale", *ISP_OPTION_KEYS],
+            "environment_key": ["scenario", "topo_scale", *OPTION_KEYS],
             "repeatable_failures": len(repeatable),
             "satisfied_failures": len(repeatable) - len(violations),
             "single_environment_failures": sorted(

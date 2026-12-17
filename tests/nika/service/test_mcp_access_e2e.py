@@ -44,7 +44,8 @@ class McpAccessE2ETest(IntegrationTestCase):
                     client = MultiServerMCPClient(
                         connections=MCPServerConfig(session_id).load_http_config(
                             [DIAGNOSIS_HOST_SERVER, SUBMISSION_SERVER]
-                        )
+                        ),
+                        handle_tool_errors=False,
                     )
                     tools = {tool.name: tool for tool in await client.get_tools()}
                     allowed = await tools["exec_shell"].ainvoke(

@@ -13,7 +13,6 @@ from nika.failures.base import (
     HostFailure,
     build_verify_result,
 )
-from nika.failures.support.benchmark_targets import workload_client
 from nika.failures.support.oracle import Check, OraclePlaybook, ping, shell
 from nika.failures.traffic_queueing_resource.tcp_rwnd_helpers import (
     DEFAULT_BDP_DIVISOR,
@@ -103,20 +102,20 @@ class TcpReceiveWindowLimited(HostFailure):
     """Receiver TCP receive buffer undersized relative to path BDP."""
 
     failure_domain = FailureDomain.TRAFFIC_QUEUEING_RESOURCE
+    root_cause_owner = "node_or_k8s"
     symptom_probe = "custom"
     symptom_class = "degradation"
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import perf_probes as probes
+        from nika.failures.traffic_queueing_resource import rwnd_probes as probes
 
         return CustomProbes(baseline=probes.rwnd_baseline, symptom=probes.rwnd_limited)
 
     root_cause_name = "tcp_receive_window_limited"
     description = "Receiver TCP window/buffer is too small for the path."
     TAGS = ["http"]
-    # Temporary: needs privileged hosts + enough path BDP (WAN RTT).
-    COMPATIBLE_COLUMNS = frozenset({"enterprise_branch"})
+    required_scenario_capabilities = frozenset({"high_bdp_wan_http"})
     minimum_path_bdp_bytes = MIN_BDP_BYTES
     Params = TcpReceiveWindowLimitedParams
     SYMPTOM_WORKLOAD = BULK_DOWNLOAD
@@ -128,16 +127,9 @@ class TcpReceiveWindowLimited(HostFailure):
     @classmethod
     def benchmark_inject_params(cls, ctx):
         # Fault the HTTP client (TCP receiver of server->client bulk download).
-        if ctx.scenario != "enterprise_branch":
-            return {"host_name": ctx.host0}
-        # Only active bulk-download clients exercise the receiver window.
-        return {
-            "host_name": workload_client(ctx, BULK_DOWNLOAD),
-            "sender_host": "hq_srv",
-            "sender_ip": "10.0.20.2",
-            "small_url": "http://10.0.20.2/small.bin",
-            "large_url": "http://10.0.20.2/large.bin",
-        }
+        web_tier = ctx.net_env.web_tier_capability()
+        target = web_tier.rwnd_target(ctx) if web_tier is not None else None
+        return target if target is not None else {"host_name": ctx.host0}
 
     symptom_desc = (
         "Receiver TCP receive-buffer configuration is undersized relative to "

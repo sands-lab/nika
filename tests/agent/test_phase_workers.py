@@ -53,8 +53,9 @@ def test_codex_effort(tmp_path, worker):
         worker("sess", tmp_path, reasoning_effort="medium", **options).reasoning_effort
         == "medium"
     )
-    with pytest.raises(ValueError, match="reasoning_effort"):
-        worker("sess", tmp_path, reasoning_effort="invalid", **options)
+    for bad in ("invalid", "max"):
+        with pytest.raises(ValueError, match="reasoning_effort"):
+            worker("sess", tmp_path, reasoning_effort=bad, **options)
 
 
 @pytest.mark.parametrize("agent", [ClaudeSdkAgent, CodexSdkAgent])

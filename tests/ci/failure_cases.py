@@ -220,7 +220,7 @@ def _column_cases(failure: str) -> list[FailureE2ECase]:
                     scenario="isp_abilene",
                     env_run_args=args,
                     topo_size="",
-                    isp_options=isp,
+                    deploy_options=isp,
                 )
             )
         elif scenario in _KATHARA_SIZED:

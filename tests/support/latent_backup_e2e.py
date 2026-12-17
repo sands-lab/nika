@@ -10,14 +10,14 @@ from types import SimpleNamespace
 
 from nika.execution.env_start import start_net_env
 from nika.failures.registry import get_failure_class
-from nika.failures.support.polling import wait_until
+from nika.failures.support.path_probes import echo
 from nika.service.kathara.prometheus_api import prometheus_query_for
 from nika.service.kathara.syslog_api import syslog_query_for
+from nika.utils.polling import wait_until
 from nika.validation.symptom.custom import (
     evaluate_custom_baseline,
     evaluate_custom_symptom,
 )
-from nika.validation.symptom.path_probes import echo
 from nika.workflows.benchmark.inject_resolve import resolve_multi_inject_params
 from nika.workflows.eval.session import build_eval_metrics_payload, run_eval_metrics
 
@@ -52,7 +52,7 @@ def run_latent_backup_e2e(test, profile):
             "enterprise_branch",
             "s",
             seed=42,
-            isp_options={"device_profile": profile},
+            deploy_options={"device_profile": profile},
         )
         key = get_failure_class(KEY)("enterprise_branch", **kwargs)
         kp = key.parse_params(params[KEY])

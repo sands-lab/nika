@@ -10,8 +10,14 @@ from Kathara.manager.Kathara import Kathara
 from Kathara.model.Link import BRIDGE_LINK_NAME
 
 import nika.runtime.kathara.patch  # noqa: F401
+from nika.platforms.spec import Backend
 from nika.runtime.base import LabRuntime, RuntimeCapabilityError
 from nika.runtime.kathara.bridge import sandbox_key
+from nika.runtime.kathara.docker_utils import (
+    get_machine_container,
+    link_neighbors,
+    list_lab_containers,
+)
 from nika.runtime.shared.containers import (
     docker_client,
     isolated_container_pid,
@@ -29,13 +35,8 @@ from nika.runtime.shared.execution import (
 )
 from nika.runtime.shared.host_tc import HostTcController
 from nika.runtime.shared.settings import lab_settings as _lab_settings
+from nika.runtime.shared.shell import ShellResolver
 from nika.runtime.spec import MachineInventory
-from nika.service.kathara.docker_utils import (
-    get_machine_container,
-    link_neighbors,
-    list_lab_containers,
-)
-from nika.service.shell import ShellResolver
 from nika.utils.logger import log_error_event, log_event, log_warning_event
 from nika.utils.parallel import bounded_parallel_map
 
@@ -89,8 +90,8 @@ class KatharaRuntime(LabRuntime):
         self._implicit_bridges = set()
 
     @property
-    def backend(self) -> str:
-        return "kathara"
+    def backend(self) -> Backend:
+        return Backend.KATHARA
 
     def _exec_raw(self, node: str, cmd: str, *, timeout: float = 10.0) -> str:
         def _run() -> str:

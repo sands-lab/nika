@@ -104,7 +104,7 @@ class CoreDNSIsolation(K8sFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import k8s_probes as probes
+        from nika.failures.addressing_neighbor_naming import k8s_dns_probes as probes
 
         return CustomProbes(
             baseline=probes.coredns_baseline, symptom=probes.coredns_isolated

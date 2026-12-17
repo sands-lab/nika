@@ -225,32 +225,11 @@ class SrlApiTest:
 
         assert adapter.srl_bgp_prefix_withdrawn("leaf1", "10.0.0.24/31")
 
-    def test_srl_e1_name_and_zero_net_env_imports(self) -> None:
-        import ast
-        from pathlib import Path
-
-        from nika.net_env.isp.igp.ifaces import srl_e1_name as reexported_srl_e1_name
-        from nika.service.containerlab import srl_api
+    def test_srl_e1_name_conversion(self) -> None:
         from nika.service.containerlab.srl_api import srl_e1_name, srl_linux_intf
 
-        assert reexported_srl_e1_name is srl_e1_name
         assert srl_e1_name("eth0") == "e1-1"
         assert srl_e1_name("eth3") == "e1-4"
         assert srl_linux_intf("eth1") == "e1-2"
         with pytest.raises(ValueError, match="Expected ethN"):
             srl_e1_name("e1-1")
-
-        tree = ast.parse(Path(srl_api.__file__).read_text(encoding="utf-8"))
-        net_env_imports = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                net_env_imports.extend(
-                    a.name for a in node.names if a.name.startswith("nika.net_env")
-                )
-            elif (
-                isinstance(node, ast.ImportFrom)
-                and node.module
-                and node.module.startswith("nika.net_env")
-            ):
-                net_env_imports.append(node.module)
-        assert net_env_imports == []

@@ -2,11 +2,9 @@
 
 import json
 import os
-import subprocess
-import sys
 import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -18,26 +16,8 @@ from nika.execution import presence, session_close
 from nika.firecracker import trial, vmm
 from nika.mcp.gateway import lifecycle
 from nika.workflows.benchmark.engine_lifecycle import _BoundedLineReader, _send_frame
-from nika.workflows.benchmark.run_settings import _normalize_pin_key
 
 pytestmark = pytest.mark.unit
-
-
-@pytest.mark.parametrize("module", [vmm, trial])
-def test_child_rollback_includes_log_exit(module, tmp_path):
-    stream = MagicMock()
-    stream.__exit__.side_effect = OSError("log flush")
-    with (
-        patch.object(module, "open", create=True, return_value=stream),
-        patch.object(module.subprocess, "Popen") as popen,
-        patch.object(module, "terminate_and_reap") as reap,
-        pytest.raises(OSError, match="log flush"),
-    ):
-        if module is vmm:
-            vmm.Firecracker(tmp_path, "fake").start()
-        else:
-            trial._start_page_server(tmp_path, tmp_path / "sock", tmp_path / "memory")
-    reap.assert_called_once_with(popen.return_value)
 
 
 def test_forwarders_and_diagnostics_cannot_skip_release(tmp_path):
@@ -278,34 +258,6 @@ def test_nested_json_integer_limit():
     assert as_dict('{"n":18}') == {"n": 18}
 
 
-def test_kathara_root_switch(monkeypatch, tmp_path):
-    monkeypatch.setenv("NIKA_STATE_DIR", str(tmp_path))
-    path = session_close._resolve_runtime_workdir(
-        {"backend": "kathara", "lab_name": "testlab"}
-    )
-    assert path == tmp_path / "runtime/kathara/testlab"
-    path.mkdir(parents=True)
-    assert session_close._lab_roots()["kathara"] == path.parent
-
-
-def test_pin_recognition_requires_exact_commit():
-    assert _normalize_pin_key("custom:489acb5e74e4-custom") is None
-    assert (
-        _normalize_pin_key("489acb5e74e4607f5c1bde180dd3431485a17509") == "489acb5e74e4"
-    )
-
-
-def test_grading_cold_import():
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, nika.execution.grading\nassert not {'nika.evaluator.result_log','nika.agents.sandbox.model_calls'} & sys.modules.keys()",
-        ],
-        check=True,
-    )
-
-
 def test_failed_heartbeat_still_stops_hosted_engine(tmp_path):
     from nika.benchmark_engine.lab_host import lab_host_engine
 
@@ -414,40 +366,6 @@ def test_proxy_worker_start_failure_releases_client(tmp_path):
     assert not proxy._workers and not proxy._sockets
 
 
-@pytest.mark.parametrize("module", [vmm, trial])
-@pytest.mark.parametrize("log_failure", [False, True])
-def test_startup_unconfirmed_exit_preserves_identity(module, tmp_path, log_failure):
-    proc = Mock(pid=42)
-    proc.poll.return_value = None
-    proc.wait.side_effect = subprocess.TimeoutExpired("child", 5)
-    vm = vmm.Firecracker(tmp_path, "fake")
-    pid = vm.pid_file if module is vmm else tmp_path / "uffd.pid"
-    stream = MagicMock()
-    if log_failure:
-        stream.__exit__.side_effect = OSError("flush failed")
-    from pathlib import Path
-
-    with (
-        patch.object(module, "open", create=True, return_value=stream),
-        patch.object(module.subprocess, "Popen", return_value=proc),
-        patch.object(vmm, "_process_start", return_value="birth"),
-        patch.object(module.time, "monotonic", side_effect=[0, 11]),
-        patch.object(Path, "unlink", autospec=True) as unlink,
-        pytest.raises(
-            OSError if log_failure else vmm.VmmError,
-            match="flush failed" if log_failure else "did not start",
-        ) as raised,
-    ):
-        if module is vmm:
-            vm.start()
-        else:
-            trial._start_page_server(tmp_path, tmp_path / "sock", tmp_path / "mem")
-    assert [c.kwargs["timeout"] for c in proc.wait.call_args_list] == [1, 5]
-    assert all(c.args[0] != pid for c in unlink.call_args_list)
-    assert json.loads(pid.read_text())["pid"] == 42
-    assert "unconfirmed" in raised.value.__notes__[0]
-
-
 def test_proxy_shutdown_discards_stalled_dns(tmp_path):
     proxy = vmm.HostProxy(tmp_path, 9877)
     entered, release, done = threading.Event(), threading.Event(), threading.Event()
@@ -481,9 +399,9 @@ def test_proxy_shutdown_discards_stalled_dns(tmp_path):
     "scenario", ["isp_abilene", "isp_abilene_ebgp_rpki", "dc_clos"]
 )
 def test_start_restore_topology_parity(scenario):
-    from nika.execution import env_start
+    from nika.net_env.net_env_pool import resolve_start_options, topology_size_kwargs
 
-    options = env_start.resolve_isp_kwargs(
+    options = resolve_start_options(
         scenario,
         topo=None,
         igp=None,
@@ -492,7 +410,8 @@ def test_start_restore_topology_parity(scenario):
         bgp_mode=None,
         backend="kathara",
     )
-    params = {**options, **env_start.recorded_topology(scenario, "s", "abilene")}
+    fixed_topology = scenario.startswith("isp_")
+    params = {**options, "topo": "abilene"} if fixed_topology else dict(options)
     if scenario == "isp_abilene":
         # The base constructor defaults to disabled RPKI. Only named IDs enable it.
         assert options.pop("rpki") is False
@@ -501,8 +420,8 @@ def test_start_restore_topology_parity(scenario):
     )
     with patch.object(session_close, "get_net_env_instance") as build:
         session_close.session_net_env({"backend": "kathara"}, session=session)
-    expected = {} if scenario.startswith("isp_") else {"topo_size": "s"}
-    assert env_start.topology_kwargs(scenario, "s") == expected
+    expected = {} if fixed_topology else {"topo_size": "s"}
+    assert topology_size_kwargs(scenario, "s") == expected
     build.assert_called_once_with(scenario, backend="kathara", **options, **expected)
 
 

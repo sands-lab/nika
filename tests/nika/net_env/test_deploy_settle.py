@@ -16,7 +16,7 @@ class _Runtime:
 
 
 class _BareEnv(NetworkEnvBase):
-    def _ensure_runtime_files(self) -> None:
+    def prepare_runtime_files(self) -> None:
         return None
 
     def get_runtime(self):

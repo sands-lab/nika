@@ -8,7 +8,8 @@ import re
 import shlex
 from typing import NoReturn
 
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER
+from nika.net_env.utils.kathara.p4_fabric import MANAGER
+from nika.runtime.spec import NodeRole
 from nika.service.kathara.base_api import KatharaBaseAPI
 from nika.service.lab.protocols import CommandExecutor
 
@@ -87,7 +88,17 @@ class BMv2APIMixin(CommandExecutor):
             return f"error: {exc}\n\n{P4RT_HELP}"
         if command is None:
             return P4RT_HELP
-        raw = self.exec_cmd("fabric_mgr", command, timeout=timeout)
+        resolver = getattr(self, "resolve_role_node", None)
+        controller_node = (
+            resolver(
+                role=NodeRole.CONTROLLER, capability="p4runtime", default="fabric_mgr"
+            )
+            if callable(resolver)
+            else "fabric_mgr"
+        )
+        if not isinstance(controller_node, str) or not controller_node:
+            controller_node = "fabric_mgr"
+        raw = self.exec_cmd(controller_node, command, timeout=timeout)
         try:
             return json.dumps(json.loads(raw), indent=2)
         except ValueError:

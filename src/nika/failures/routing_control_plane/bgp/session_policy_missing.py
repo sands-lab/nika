@@ -13,13 +13,13 @@ from nika.failures.support.benchmark_targets import (
     loaded_inventory,
 )
 from nika.failures.support.bgp import declared_ebgp
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import (
+from nika.platforms.fault_ops import (
     RouterFaultOps,
     native_fault_ops,
     native_router_profile,
 )
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 
 class BGPSessionPolicyMissingParams(BaseModel):
@@ -48,7 +48,7 @@ class BGPSessionPolicyMissing(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import bgp_route_probes as probes
+        from nika.failures.routing_control_plane import bgp_route_probes as probes
 
         return CustomProbes(
             baseline=probes.session_policy_baseline,
@@ -70,7 +70,7 @@ class BGPSessionPolicyMissing(Failure):
     TAGS = ["bgp"]
     # ISP routers also reach each other's hosts over the IGP, where the missing
     # policy changes no path.
-    COMPATIBLE_COLUMNS = frozenset({"dc_clos", "enterprise_branch"})
+    required_scenario_capabilities = frozenset({"bgp_session_policy"})
     supported_backends = ("kathara",)
     native_router_operations = frozenset(
         {
@@ -89,7 +89,7 @@ class BGPSessionPolicyMissing(Failure):
     @classmethod
     def is_compatible(cls, target, device_profile=None, *, backend=None):
         # FRR runs without ebgp-requires-policy in the current environments.
-        from nika.failures.support.router_ops import router_platform_has_provider
+        from nika.platforms.fault_ops import router_platform_has_provider
 
         return (
             device_profile is not None

@@ -139,9 +139,10 @@ def test_frozen_splits_are_independent_of_candidate_files(tmp_path, monkeypatch)
     rows = matrix.admission_plan(cases_file=[source / "dev.yaml", source / "test.yaml"])
     (source / "admission.json").write_text(receipt(*rows).model_dump_json())
     # The two-task fixture exercises storage and receipt validation in isolation.
+    monkeypatch.setattr(freeze, "_validate_release_splits", lambda *a, **k: None)
     monkeypatch.setattr(catalog, "_validate_release_splits", lambda *a, **k: None)
-    monkeypatch.setattr(catalog, "read_git_commit", lambda: (COMMIT, False))
-    monkeypatch.setattr(catalog, "collect_images_for_cases", lambda _: list(IMAGES))
+    monkeypatch.setattr(freeze, "read_git_commit", lambda: (COMMIT, False))
+    monkeypatch.setattr(freeze, "collect_images_for_cases", lambda _: list(IMAGES))
     client = Mock()
     client.images.get.return_value.id = next(iter(IMAGES.values()))
     monkeypatch.setattr(docker, "from_env", lambda: client)
@@ -163,7 +164,7 @@ def test_freeze_requires_receipt_before_creating_destination(tmp_path, monkeypat
     for split in ("dev", "test"):
         (tmp_path / f"{split}.yaml").write_text("cases: []")
     monkeypatch.setattr(freeze, "load_benchmark_yaml", lambda *a, **k: [A])
-    monkeypatch.setattr(catalog, "_validate_release_splits", lambda *a, **k: None)
+    monkeypatch.setattr(freeze, "_validate_release_splits", lambda *a, **k: None)
     destination = tmp_path / "frozen"
     with pytest.raises(catalog.ReleaseError, match="admission.json"):
         freeze.freeze_split_release(
@@ -771,7 +772,7 @@ def test_pending_neighbors_never_replace_missing_or_failed_evidence():
 def test_ingress_sham_reads_route_and_backends_before_injection(monkeypatch, url):
     from types import SimpleNamespace
 
-    from nika.validation.symptom import k8s_probes
+    from nika.failures.service_networking import k8s_probes
 
     rule = {
         "host": "datacenter.com",
@@ -807,7 +808,7 @@ def test_dhcp_baseline_requires_an_observed_offer_after_missed_discover(
     monkeypatch, offer
 ):
 
-    from nika.validation.symptom import dhcp_probes as dhcp
+    from nika.failures.support import dhcp_probes as dhcp
 
     state = {"address": "10.2.3.21/24", "gateway": "10.2.3.1", "dns": ["10.200.0.2"]}
     monkeypatch.setattr(dhcp, "_client_state", lambda *_: state)
@@ -871,7 +872,7 @@ def _dhcp_failure(runtime, **fields):
 
 
 def _dhcp_problem(monkeypatch, client):
-    from nika.validation.symptom import dhcp_probes as dhcp
+    from nika.failures.support import dhcp_probes as dhcp
 
     monkeypatch.setattr(dhcp.time, "sleep", lambda _: None)
     return dhcp, _dhcp_failure(client, root_cause_name="dhcp_spoofed_dns")

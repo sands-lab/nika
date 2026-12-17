@@ -54,9 +54,6 @@ from nika.utils.trace_events import decode_jsonl_bytes, event_name, tool_name
 from nika.utils.warning_capture import (
     apply_worker_warning_env as apply_worker_warning_env,
 )
-from nika.utils.warning_capture import (
-    install_warning_capture as install_warning_capture,
-)
 from nika.workflows.benchmark.display_stats import RollingStats as _RollingStats
 from nika.workflows.leaderboard.schema import PRIMARY_METRIC
 

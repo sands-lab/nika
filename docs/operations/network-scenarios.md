@@ -24,9 +24,9 @@ Use the tables below to compare environments and find setup instructions. Each e
 | Kathará | Docker, `iptables`, Kathará 3.9 or later in the 3.x series and its [network plugins](installation.md#default-install) |
 | Containerlab | Docker, `clab`; `gnmic` for SR Linux routers and for telemetry; passwordless `sudo` for host `ip` and `tc` |
 
-Containerlab uses Nokia SR Linux by default. It is the only backend for `min3clos` and an option for supported ISP environments with `--backend containerlab`. Set up [passwordless sudo for Containerlab](installation.md#allow-passwordless-sudo-for-containerlab) so NIKA can connect links and inject faults on the host.
+Containerlab uses Nokia SR Linux by default. It is the only backend for `min3clos` and an option for `dc_clos` and supported ISP environments with `--backend containerlab`. Set up [passwordless sudo for Containerlab](installation.md#allow-passwordless-sudo-for-containerlab) so NIKA can connect links and inject faults on the host.
 
-Kathará connects each data interface to a Linux bridge on the Docker host and forwards frames on two-endpoint links directly between the two host ports. Containerlab joins the host ends of each link's veth pairs with a `tc` redirect. Both backends apply [link impairments](failures.md#link--interface) to these host ends, outside the nodes that agents inspect. NIKA disables transmit checksum offload on data interfaces so that receivers detect corrupted packets.
+Kathará connects each data interface to a Linux bridge on the Docker host. On two-endpoint links, NIKA redirects frames directly between the two host ports with `tc mirred`; if the kernel lacks redirect support, the bridge forwards them. Shared LANs flood frames through the bridge. On Kathará, each [telemetry](#telemetry) management link connects a device or the collector directly to `telemetry_switch` with a veth pair. Containerlab joins the host ends of each link's veth pairs with a `tc` redirect. Both backends apply [link impairments](failures.md#link--interface) to these host ends, including links between two RouterOS routers on Kathará, so the injection rules stay outside the nodes that agents inspect. NIKA disables transmit checksum offload on data interfaces so that receivers detect corrupted packets.
 
 See [SONiC routers on Containerlab](#sonic-routers-on-containerlab) to select SONiC as the router platform and prepare its image. For workload image preparation on Kubernetes, see [Kubernetes scenarios](#kubernetes-scenarios). The [IOS XR environment](#ios-xr-simple-bgp-scenario) needs a Cisco XRd Control Plane image, and the [RouterOS environment](#routeros-simple-bgp-scenario) needs a MikroTik RouterOS image built with vrnetlab.
 
@@ -36,7 +36,7 @@ Use [benchmark settings](configuration.md#benchmark-settings) to size the two tr
 
 Check these host limits before increasing concurrency.
 
-- `k8s_lab` and `llmd_lab` each run six privileged k3s nodes. Concurrent labs exhaust host inotify capacity and the k3s server exits. `iosxr_simple_bgp` needs the same raised limits. See [Host inotify limits too low](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd).
+- `k8s_lab` and `llmd_lab` each run privileged k3s nodes (`s`/`m`/`l`, default `m` with 6 k3s nodes; 4 at `s` and 9 at `l`). Concurrent labs exhaust host inotify capacity and the k3s server exits. `iosxr_simple_bgp` needs the same raised limits. See [Host inotify limits too low](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd).
 - Every lab adds entries to the host's shared neighbor table. Large or concurrent labs overflow the kernel default and drop packets at random. See [Host neighbor table overflows](troubleshooting.md#host-neighbor-table-overflows-large-or-concurrent-labs).
 - Containerlab scenarios apply their post-deploy SR Linux configuration over gRPC. Under concurrent load the SR Linux management server rejects the keepalives with `ENHANCE_YOUR_CALM` and `too_many_pings`, and `clab deploy` fails. NIKA destroys the partial lab and retries the deploy once. Within one lab, NIKA also passes `clab deploy --max-workers` from `nika.lab.containerlab_max_workers` (default `2`). Lower it if deploy OOMs; see [Containerlab deploy OOM](troubleshooting.md#containerlab-deploy-oom-on-memory-tight-hosts).
 
@@ -44,7 +44,7 @@ Check these host limits before increasing concurrency.
 
 | Scenario ID | Backend | Scale control | Options | Network |
 | --- | --- | --- | --- | --- |
-| `dc_clos` | Kathara | `-s s\|m\|l` | `--device-profile iosxr` or `routeros` (both `s` only) | FRR eBGP Clos with DNS/HTTP leaf services |
+| `dc_clos` | Kathara or Containerlab | `-s s\|m\|l` | Kathara: `--device-profile iosxr` or `routeros` (both `s` only); Containerlab: `nokia_srlinux` or `sonic` | eBGP Clos with DNS/HTTP leaf services |
 | `campus_lan` | Kathara | `-s s\|m\|l` | `--device-profile iosxr` or `routeros` (`s` only for RouterOS) | Hierarchical campus LAN with DHCP/DNS/LB farm |
 | `enterprise_branch` | Kathara | `-s s\|m\|l` | `--device-profile iosxr` or `routeros` (`s` only for RouterOS) | Hub-and-spoke enterprise WAN: provider underlay + WireGuard + eBGP overlay with per-role VRFs |
 | `sdn_l3_clos` | Kathara | `-s s\|m\|l` |  | ONOS + OVS L3 Clos with SELECT ECMP |
@@ -57,8 +57,8 @@ Check these host limits before increasing concurrency.
 | `isp_abilene_ebgp_rpki` / `isp_geant_ebgp_rpki` | Kathara | Fixed | — | Named eBGP + offline RPKI overlays |
 | `isp_abilene_ebgp_rtbh` / `isp_dfn-bwin_ebgp_rtbh` | Kathara | Fixed | — | Named eBGP + RTBH blackhole overlays |
 | `min3clos` | Containerlab | Fixed | `--device-profile sonic` | Five-node SR Linux or SONiC eBGP Clos |
-| `k8s_lab` | Kathara | Fixed |  | FRR fat-tree with a six-node k3s cluster |
-| `llmd_lab` | Kathara | Fixed |  | L2 k3s cluster with simulated llm-d inference |
+| `k8s_lab` | Kathara | `-s s\|m\|l` (default `m`) |  | FRR fat-tree with a scalable k3s cluster (4, 6, or 9 k3s nodes) |
+| `llmd_lab` | Kathara | `-s s\|m\|l` (default `m`) |  | L2 k3s cluster (4, 6, or 9 k3s nodes) with simulated llm-d inference |
 
 Pass a size when deploying an environment that supports `s`, `m` or `l`.
 
@@ -274,7 +274,7 @@ Or place the file at `.nika_cache/vendor/xrd-*.tgz` and run `./scripts/install.s
 
 1. Download the XRd Control Plane container tarball from Cisco (CCO account with an XRd Control Plane entitlement, for example through Cisco Software Download or Cisco Modeling Labs). The file looks like `xrd-control-plane-container-x86_64-<version>.tgz`.
 
-2. Load and tag it to the image reference in [`common.py`](../../src/nika/net_env/utils/iosxr/common.py) (`IMAGE`, currently `ios-xr/xrd-control-plane:26.2.1`). The CCO download wraps the image with signing files, so extract the inner `*.dockerv1.tgz` first. For a different XRd version, retag as `26.2.1` or change that constant:
+2. Load and tag it to the image reference in [`common.py`](../../src/nika/platforms/iosxr/common.py) (`IMAGE`, currently `ios-xr/xrd-control-plane:26.2.1`). The CCO download wraps the image with signing files, so extract the inner `*.dockerv1.tgz` first. For a different XRd version, retag as `26.2.1` or change that constant:
 
 ```shell
 tar -xzf xrd-control-plane-container-x86_64-<version>.tgz --wildcards '*.dockerv1.tgz'
@@ -351,7 +351,7 @@ cd .nika_cache/vendor/vrnetlab/mikrotik/routeros
 make docker-image
 ```
 
-3. Tag the built image to match the image reference in [`common.py`](../../src/nika/net_env/utils/routeros/common.py) (`IMAGE`, currently `vrnetlab/mikrotik_routeros:7.21.5`). For a different RouterOS version, retag as `7.21.5` or change that constant:
+3. Tag the built image to match the image reference in [`common.py`](../../src/nika/platforms/routeros/common.py) (`IMAGE`, currently `vrnetlab/mikrotik_routeros:7.21.5`). For a different RouterOS version, retag as `7.21.5` or change that constant:
 
 ```shell
 docker tag <built-tag> vrnetlab/mikrotik_routeros:7.21.5
@@ -421,7 +421,7 @@ Abilene is one example. The map shows its 12 routers and 15 links; NIKA also att
 
 <img src="../../assets/images/abilene-sndlib-topology.svg" alt="Abilene SNDlib backbone with 12 routers and 15 links across the United States" width="800">
 
-Map: [TopoHub's Abilene topology](https://www.topohub.org/?topology=sndlib%2Fabilene), based on [SNDlib](https://sndlib.put.poznan.pl/networks.overview.action). © Piotr Jurkiewicz; [MIT license](../../assets/images/abilene-sndlib-topology.LICENSE). The topology matches the vendored [`abilene.xml`](../../src/nika/net_env/isp/topologies/abilene.xml).
+Map: [TopoHub's Abilene topology](https://www.topohub.org/?topology=sndlib%2Fabilene), based on [SNDlib](https://sndlib.put.poznan.pl/networks.overview.action). © Piotr Jurkiewicz; [MIT license](../../assets/images/abilene-sndlib-topology.LICENSE). The topology matches the vendored [`abilene.xml`](../../src/nika/topology/data/abilene.xml).
 
 ```shell
 # Default: Kathara, IS-IS, constant metric 10, no BGP
@@ -592,17 +592,17 @@ During iterative work, `nika env run <scenario> --no-redeploy` skips tearing dow
 
 NIKA defines a two-pod FRR fat-tree around the cluster. Pod 1 hosts the k3s nodes; pod 2 provides an exit path to external ASes and a client. BGP unnumbered connects the fabric. MetalLB advertises LoadBalancer addresses through BGP, NGINX provides ingress, and sample `word` and `weather` applications use PostgreSQL and persistent volumes.
 
-The k3s workers connect to `https://201.1.1.2:6443`, matching the controller's advertised API address. This avoids closing bootstrap connections when agents discover the server endpoint. The ingress service uses `externalTrafficPolicy: Local`; its controller pod must run on `worker1` through `worker5`, which have configured MetalLB BGP peers. Required node affinity enforces that placement so MetalLB can advertise the ingress VIP.
+The k3s workers connect to `https://201.1.1.2:6443`, matching the controller's advertised API address. This avoids closing bootstrap connections when agents discover the server endpoint. Cluster size scales with `-s s|m|l` (default `m`): `s` runs 3 workers (4 k3s nodes), `m` runs 5 workers (6 k3s nodes), and `l` runs 8 workers (9 k3s nodes). The ingress service uses `externalTrafficPolicy: Local`; required node affinity places its controller pod on worker nodes that have configured MetalLB BGP peers so MetalLB can advertise the ingress VIP.
 
 `dc_exit` is a plain Linux router with static routes (no routing daemon): it enters the data center through both `leaf_2_*` routers and defaults toward `as1r1`. MetalLB addresses (`101.0.0.0/8`) are served on their service ports only. The k3s workers and the `leaf_2_*` routers discard unused addresses in the `101.0.0.0/8` and `201.0.0.0/8` aggregates, so ICMP to the ingress VIP times out instead of looping while HTTP and HTTPS work.
 
 The client browses both applications through the ingress (`http://datacenter.com/word` and `/weather`) every few seconds, and a per-node `uptime-agent` DaemonSet in the `monitoring` namespace calls them through their Service names.
 
-Use this scenario for faults that combine Kubernetes state with routed underlay behavior. Verification checks the BGP fabric, six Ready nodes, cross-leaf reachability, ingress addressing, and both applications.
+Use this scenario for faults that combine Kubernetes state with routed underlay behavior. Verification checks the BGP fabric, all expected Ready nodes for the selected size, cross-leaf reachability, ingress addressing, and both applications.
 
 ### `llmd_lab`
 
-NIKA connects the controller, five workers, and a client to one L2 domain on `200.0.0.0/24`. MetalLB runs in L2 mode. Gateway API resources route requests through an InferencePool and endpoint picker to three prefill pods and two decode pods. `llm-d-inference-sim` models prefill and decode delays without GPUs.
+NIKA connects the controller, worker nodes for the selected size (`s`: 3 workers, `m` default: 5 workers, `l`: 8 workers), and a client to one L2 domain on `200.0.0.0/24`. MetalLB runs in L2 mode. Gateway API resources route requests through an InferencePool and endpoint picker to prefill and decode pods (`llm-d-inference-sim` models prefill and decode delays without GPUs).
 
 ```text
 controller  worker1  worker2  worker3  worker4  worker5  client
@@ -624,52 +624,7 @@ Many faults only hurt traffic that is actually flowing: a NAT that drops live se
 
 Background business traffic belongs to the environment. Some incidents also start traffic of their own after injection. `tcp_syn_flood_attack` launches SYN generators; `web_dos_attack` and `load_balancer_overload` start ApacheBench workers. Those generators are part of the injected incident, not the environment workload. See the [failure reference](failures.md#registered-failures).
 
-Built-in scenarios declare business traffic. Custom environments can leave `business_workload()` unset for a quiet lab. The programs run on Linux hosts and servers, so the traffic crosses IOS XR, RouterOS, and SR Linux routers the same way it crosses FRR routers. To add a configurable traffic pattern on top of it, see [Background traffic profiles](#background-traffic-profiles).
-
-To declare traffic for an environment, return a `BusinessWorkload` from the environment's `business_workload()` method ([`nika.traffic.workload`](../../src/nika/traffic/workload.py)):
-
-```python
-from nika.traffic.workload import (
-    BULK_DOWNLOAD,
-    BusinessWorkload,
-    WorkloadExercise,
-    WorkloadProcess,
-)
-
-class MyEnv(NetworkEnvBase):
-    def business_workload(self) -> BusinessWorkload | None:
-        return BusinessWorkload(
-            processes=(
-                WorkloadProcess("srv", "file_server", "filedist", ("--rate", "5000k")),
-                WorkloadProcess("pc1", "file_sync", "filesync", ("http://10.0.0.2:8080/large.bin",)),
-            ),
-            exercises=(WorkloadExercise(BULK_DOWNLOAD, ("pc1",)),),
-        )
-```
-
-- `WorkloadProcess(node, app, command, args)` runs the standalone program `app` from [`nika/traffic/apps/`](../../src/nika/traffic/apps/) on `node`, installed as `/usr/local/bin/<command>`. Choose neutral command names that describe the service, since agents see them in `ps`. Each `(node, command)` pair is unique. Starting is idempotent. If any process does not stay up, the session start fails.
-- `exercises` records what the traffic guarantees, as an `(kind, target)` pair. A failure whose symptom needs traffic sets `SYMPTOM_WORKLOAD` to a kind and implements `symptom_workload_target(inject)`. Benchmark target generation and inject validation then keep only targets the workload exercises.
-
-| Exercise kind | Target | Guarantee |
-| --- | --- | --- |
-| `realtime_bulk_contention` | `(router, egress_interface)` | DSCP EF media and best-effort bulk share the egress; bulk stays below the best-effort ceiling, EF media moved into best effort would exceed it |
-| `bulk_download` | `(receiver,)` | Repeated TCP bulk transfers into the host |
-| `bulk_transit` | `(node, egress_interface)` | At least 1.5 Mbit/s of sustained TCP bulk transfers leave the interface |
-| `nat_sessions` | `(nat_router, inside_prefix)` | Persistent and bursty TCP sessions through the router's source NAT, more concurrent connections to one destination than a 64-port pool holds |
-| `vip_keepalive_sessions` | `(gateway,)` | Short-lived keep-alive sessions to the stateful L4 VIP, so new connections keep opening through the gateway |
-| `fan_in_bursts` | `(receiver,)` | Several workers answer the receiver's query at the same moment, each with a block of back-to-back datagrams, so the answers converge on the receiver's last-hop egress port |
-
-| App | Behavior |
-| --- | --- |
-| `file_server` | Static HTTP server with a per-connection pacing limit (`--rate`); a request can ask for a lower rate with `?rate=` |
-| `file_sync` | Downloads URLs in a loop with a random pause; `--parallel` syncs each URL on its own connection |
-| `media_peer` | Sends and receives constant-rate RTP over UDP, marked DSCP EF (`--peer HOST:PORT/KBPS[/BYTES]`); logs per-stream receive loss and RFC 3550 jitter to `--log` |
-| `web_service` | HTTP/1.1 service with long-poll, object, and upload routes |
-| `web_client` | Persistent long-poll or telemetry sessions, parallel page loads, and uploads |
-| `browser` | Users fetching random URLs over HTTP or HTTPS with a random pause, resolving names each time; optional gzip decoding and keep-alive connections |
-| `fanout` | Partition/aggregate over UDP: an `aggregator` queries every `worker` at once and each answers with a block of datagrams |
-
-Keep the traffic light enough for size `l` and keep healthy links below saturation, so that ping-based probes do not read the background traffic as a fault.
+Built-in scenarios declare business traffic. The programs run on Linux hosts and servers, so the traffic crosses IOS XR, RouterOS, and SR Linux routers the same way it crosses FRR routers. To declare business traffic on a custom scenario, see [Generate traffic](../development/creating-benchmark-tasks.md#generate-traffic). To add a configurable traffic pattern on top of it, see [Background traffic profiles](#background-traffic-profiles).
 
 ### Background traffic profiles
 

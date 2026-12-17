@@ -6,9 +6,12 @@ from collections.abc import Callable
 from nika.failures.base import Failure
 from nika.failures.support.benchmark_targets import loaded_inventory
 from nika.failures.support.frr import frr_config_command, frr_save_config
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import RouterFaultOps, router_fault_ops
+from nika.platforms.fault_ops import RouterFaultOps, router_fault_ops
+from nika.platforms.frr.common import (
+    bgp_neighbors_by_instance as bgp_neighbors_by_instance,
+)
 from nika.runtime.base import LabRuntime, RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 
 def bgp_provider(failure: Failure, host: str, operation: str) -> RouterFaultOps | None:
@@ -68,28 +71,6 @@ def session_ip(bgp: dict, local: str, remote: str) -> str:
         ):
             return str(session.get("remote_ip") or "")
     return ""
-
-
-_BGP_BLOCK_RE = re.compile(r"^router bgp \d+(?: vrf \S+)?$")
-_NEIGHBOR_RE = re.compile(
-    r"^\s+neighbor (\S+) (?:interface (?:v6only )?)?remote-as \S+"
-)
-
-
-def bgp_neighbors_by_instance(running_config: str) -> dict[str, list[str]]:
-    """``router bgp`` block line -> neighbors (IP, interface, or peer group) with a remote AS."""
-    blocks: dict[str, list[str]] = {}
-    block = None
-    for line in running_config.splitlines():
-        if _BGP_BLOCK_RE.match(line):
-            block = line
-            blocks.setdefault(block, [])
-        elif line and not line[0].isspace():
-            block = None
-        elif block and (match := _NEIGHBOR_RE.match(line)):
-            if match[1] not in blocks[block]:
-                blocks[block].append(match[1])
-    return {key: value for key, value in blocks.items() if value}
 
 
 def declared_ebgp(net_env, router: str) -> bool | None:

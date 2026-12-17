@@ -28,7 +28,7 @@ from nika.agents.sandbox.config import resolve_sandbox_config
 from nika.agents.sandbox.manager import SandboxManager, SandboxSession
 from nika.agents.sandbox.model_calls import ModelCallLog, model_call_metrics
 from nika.agents.sandbox.model_proxy import create_model_proxy_app, start_model_proxy
-from nika.evaluator.trace_parser import AgentTraceParser
+from nika.evaluation.trace_parser import AgentTraceParser
 from nika.mcp.gateway.tool_log import record_tool_call, tool_result
 
 pytestmark = pytest.mark.unit

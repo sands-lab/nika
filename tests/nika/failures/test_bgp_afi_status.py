@@ -6,7 +6,7 @@ pytestmark = pytest.mark.unit
 
 
 def test_routeros_family_state_matches_vrf_scoped_session_addresses(monkeypatch):
-    from nika.net_env.utils.routeros.fault_ops import RouterOsFaultOps
+    from nika.platforms.routeros.fault_ops import RouterOsFaultOps
 
     connections = "0 name=wg-hq1 remote.address=10.31.11.1 afi=ip\n"
     sessions = (

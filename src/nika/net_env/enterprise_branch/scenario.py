@@ -1,3 +1,15 @@
+from nika.net_env.capabilities import (
+    CAP_ARP_ACL_HOST,
+    CAP_BGP_AFI_ACTIVATION,
+    CAP_BGP_MD5_AUTH,
+    CAP_BGP_ORIGIN_HIJACK,
+    CAP_BGP_PREFIX_LIST,
+    CAP_BGP_SESSION_POLICY,
+    CAP_BRANCH_OVERLAY,
+    CAP_HIGH_BDP_WAN_HTTP,
+    CAP_LINUX_PMTU,
+    CAP_PMTU_FRAG_FILTER,
+)
 from nika.net_env.scenario import BackendEnvBinding, NetEnvSpec
 
 # Regional underlay one-way delay on each Site Edge↔provider attachment.
@@ -14,7 +26,20 @@ SCENARIOS = (
         module="nika.net_env.enterprise_branch.lab",
         class_name="EnterpriseBranch",
         coverage_major=True,
-        linux_pmtu=True,
+        capabilities=frozenset(
+            {
+                CAP_ARP_ACL_HOST,
+                CAP_BGP_AFI_ACTIVATION,
+                CAP_BGP_MD5_AUTH,
+                CAP_BGP_ORIGIN_HIJACK,
+                CAP_BGP_PREFIX_LIST,
+                CAP_BGP_SESSION_POLICY,
+                CAP_BRANCH_OVERLAY,
+                CAP_HIGH_BDP_WAN_HTTP,
+                CAP_LINUX_PMTU,
+                CAP_PMTU_FRAG_FILTER,
+            }
+        ),
         device_profiles={
             profile: BackendEnvBinding(
                 module="nika.net_env.enterprise_branch.lab",
@@ -39,9 +64,3 @@ SCENARIOS = (
         topo_size=["s", "m", "l"],
     ),
 )
-
-
-def is_enterprise_branch_scenario(scenario_name: str) -> bool:
-    from nika.net_env.net_env_pool import resolve_scenario_id
-
-    return resolve_scenario_id(scenario_name) == SCENARIOS[0].lab_name

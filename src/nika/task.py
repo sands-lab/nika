@@ -21,17 +21,14 @@ from nika.incident import (
     join_failure_label,
     row_failures,
 )
-from nika.net_env.isp.identity import (
-    ISP_DEPLOY_KEYS,
-    ISP_OPTION_KEYS,
-    is_isp_base_topology,
-    is_isp_scenario,
-)
-from nika.net_env.isp.options import validate_and_resolve_isp_options
+from nika.net_env.deploy_options import DEPLOY_KEYS, OPTION_KEYS
 from nika.net_env.net_env_pool import (
     resolve_scenario_id,
     resolve_scenario_topo_size,
+    resolve_task_options,
     scenario_fixed_topo_size,
+    scenario_selects_protocols,
+    scenario_topology,
 )
 from nika.schedule import Schedule, normalize_schedule
 from nika.task_identity import task_id_for_row
@@ -79,7 +76,7 @@ def resolve_incident(data: dict[str, Any]) -> tuple[list[str], Schedule | None]:
 def validate_inject_values(params: dict[str, Any], location: str) -> None:
     """Check static parameters before string conversion can hide a malformed value."""
     for key, value in params.items():
-        if not isinstance(value, (str, int, float)):
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
             raise ValueError(f"{location} inject must use scalar values (got {key!r})")
 
 
@@ -213,31 +210,35 @@ class Task(BaseModel):
                 raise ValueError(
                     f"Case {scenario}/{label} must not declare root_causes"
                 )
-            if is_isp_base_topology(scenario):
-                missing = [k for k in ISP_OPTION_KEYS if data.get(k) in (None, "", "-")]
+            if scenario_selects_protocols(scenario):
+                missing = [k for k in OPTION_KEYS if data.get(k) in (None, "", "-")]
                 if missing:
                     raise ValueError(
-                        f"Healthy ISP case requires explicit deploy options; missing {missing}"
+                        f"Healthy {scenario} case requires explicit deploy options; missing {missing}"
                     )
-        else:
+        required_protocols = None
+        if not healthy:
             from nika.failures.registry import get_failure_class
 
-            for name in failures:
+            for idx, name in enumerate(failures):
                 failure = get_failure_class(name)
                 if failure is not None:
                     tags.update(failure.TAGS)
+                    if idx == 0:
+                        required_protocols = failure.required_protocols
                 else:
                     raise ValueError(f"Unknown failure {name!r}")
         size = data.get("topo_size")
         size = "" if size in ("-", "", None) else str(size)
-        profile = validate_and_resolve_isp_options(
-            scenario=scenario,
+        profile = resolve_task_options(
+            scenario,
+            {key: data.get(key) for key in DEPLOY_KEYS},
+            topo_size=size,
             failure=failures[0],
             failure_tags=tags,
-            topo_size=size,
-            **{key: data.get(key) for key in ISP_DEPLOY_KEYS},
+            required_protocols=required_protocols,
         )
-        if is_isp_scenario(scenario):
+        if scenario_topology(scenario) is not None:
             size = size or scenario_fixed_topo_size(scenario) or ""
         elif size:
             resolve_scenario_topo_size(scenario, size)
@@ -276,7 +277,7 @@ class Task(BaseModel):
         row.update(topo_size=self.topo_size, inject=deepcopy(self.inject))
         if healthy:
             row["root_causes"] = []
-        for key in ISP_OPTION_KEYS:
+        for key in OPTION_KEYS:
             if (value := getattr(self, key)) is not None:
                 row[key] = value
         if self.telemetry:

@@ -7,7 +7,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cache
 
-from nika.benchmark_engine.protocol import LifecycleProtocol
+from nika.engine_protocol import LifecycleProtocol
+from nika.utils.errors import NikaEngineError
 from nika.utils.logger import ENV_ENGINE_SERVER, is_engine_server
 
 _active: ContextVar[LifecycleProtocol | None] = ContextVar(
@@ -57,7 +58,7 @@ def use_engine(engine: LifecycleProtocol) -> Iterator[LifecycleProtocol]:
         _active.reset(token)
 
 
-class EngineUnsupported(RuntimeError):
+class EngineUnsupported(NikaEngineError, RuntimeError):
     """This run's execution settings cannot use a benchmark engine container."""
 
 

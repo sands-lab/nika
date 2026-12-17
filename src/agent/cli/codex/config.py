@@ -9,15 +9,20 @@ import subprocess
 from pathlib import Path
 
 from agent.llm.endpoints import ENV_OPENAI_API_KEY, ENV_OPENAI_BASE_URL, openai_base_url
-from agent.runtime.contract import REASONING_EFFORT_LEVELS
 from agent.utils.mcp_client import mcp_read_timeout_seconds
 from agent.utils.skills import prepare_codex_workspace
 
+_CODEX_REASONING_EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh")
+
 
 def validate_reasoning_effort(reasoning_effort: str | None) -> None:
-    if reasoning_effort is not None and reasoning_effort not in REASONING_EFFORT_LEVELS:
+    if (
+        reasoning_effort is not None
+        and reasoning_effort not in _CODEX_REASONING_EFFORT_LEVELS
+    ):
         raise ValueError(
-            f"reasoning_effort must be one of {REASONING_EFFORT_LEVELS}, got {reasoning_effort!r}"
+            "reasoning_effort must be one of "
+            f"{_CODEX_REASONING_EFFORT_LEVELS}, got {reasoning_effort!r}"
         )
 
 

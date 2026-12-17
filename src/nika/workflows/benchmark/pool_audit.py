@@ -12,7 +12,7 @@ from nika.failures.rca.materialize import (
 )
 from nika.failures.registry import failure_classes, get_failure_class
 from nika.incident import is_healthy_case
-from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+from nika.net_env.deploy_options import DEPLOY_KEYS
 from nika.release.candidate_context import (
     MAJOR_SCENARIOS,
     collapse_candidates,
@@ -45,13 +45,15 @@ def _ground_truth_check(
 ) -> None:
     scenario = str(row["scenario"])
     topo_size = str(row.get("topo_size") or "")
-    isp_kwargs: dict[str, Any] = {}
-    for key in ISP_DEPLOY_KEYS:
+    deploy_options: dict[str, Any] = {}
+    for key in DEPLOY_KEYS:
         if key in row:
-            isp_kwargs[key] = row[key]
-    cache_key = (scenario, topo_size, *isp_kwargs.items())
+            deploy_options[key] = row[key]
+    cache_key = (scenario, topo_size, *deploy_options.items())
     if cache_key not in env_cache:
-        env_cache[cache_key] = load_offline_net_env(scenario, topo_size, **isp_kwargs)
+        env_cache[cache_key] = load_offline_net_env(
+            scenario, topo_size, **deploy_options
+        )
     truth = ground_truth_for_case(
         failure=str(row["failure"]),
         params=dict(row.get("inject") or {}),

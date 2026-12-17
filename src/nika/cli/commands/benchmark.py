@@ -11,7 +11,7 @@ from nika.agents.provider_env import agent_providers
 from nika.cli import run_options
 from nika.cli.utils import fmt_table, parse_set_options
 from nika.config import BENCHMARK_POOL_DIR
-from nika.net_env.isp.identity import ISP_PROTOCOL_KEYS
+from nika.net_env.deploy_options import PROTOCOL_KEYS
 from nika.net_env.net_env_pool import resolve_scenario_topo_size
 from nika.release.catalog import (
     DEFAULT_RELEASE_VERSION,
@@ -52,7 +52,7 @@ def _deploy_label(entry: dict[str, Any]) -> str:
         extra.append(f"{backend}/{profile}")
     elif backend:
         extra.append(str(backend))
-    for key in ISP_PROTOCOL_KEYS:
+    for key in PROTOCOL_KEYS:
         if entry.get(key):
             extra.append("rpki" if key == "rpki" else str(entry[key]))
     if extra:
@@ -249,7 +249,7 @@ CatalogRelease = Annotated[
         "--release",
         "-d",
         help=(
-            f"Frozen release version or ref (e.g. {DEFAULT_RELEASE_VERSION}). "
+            f"Benchmark release version or ref (e.g. {DEFAULT_RELEASE_VERSION}). "
             "Mutually exclusive with --config."
         ),
     ),
@@ -389,7 +389,7 @@ def benchmark_run(
         "--release",
         "-d",
         help=(
-            f"Frozen release version or ref (e.g. {DEFAULT_RELEASE_VERSION}, "
+            f"Benchmark release version or ref (e.g. {DEFAULT_RELEASE_VERSION}, "
             f"nika@{DEFAULT_RELEASE_VERSION}, nika-bench@{DEFAULT_RELEASE_VERSION}). "
             "Uses RELEASE.yaml default_split_for_release unless --split is set. "
             "Mutually exclusive with --config."
@@ -473,7 +473,7 @@ def benchmark_run(
         "--heavy-batch-size",
         help=(
             "Batch mode: max concurrent heavy trials (Containerlab, "
-            "k8s/llmd/XRd, topo_size l). Heavy and light trials never overlap; "
+            "k8s/llmd/XRd/RouterOS, topo_size l). Heavy and light trials never overlap; "
             "1 runs each heavy trial alone. "
             "Default: benchmark.heavy_batch_size in run config (1)."
         ),

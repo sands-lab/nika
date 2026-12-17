@@ -52,7 +52,9 @@ class TestHostPingmeshCaptureMcpLive(IntegrationTestCase):
                 )
 
                 async def _run() -> dict[str, str]:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     assert set(tools) == {
                         "exec_shell",
@@ -236,7 +238,9 @@ class TestP4McpLive(IntegrationTestCase):
                 )
 
                 async def _run() -> str:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     assert set(tools) == {"p4rt_exec"}
                     read = await tools["p4rt_exec"].ainvoke(
@@ -274,7 +278,9 @@ class TestTelemetryMcpLive(IntegrationTestCase):
                 )
 
                 async def _run() -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     assert "int_query_telemetry" in tools and "exec_shell" in tools
                     probe = await tools["exec_shell"].ainvoke(
@@ -351,7 +357,9 @@ class TestNetflowMcpLive(IntegrationTestCase):
                 async def _query(
                     tool_name: str = "flow_top_talkers", **args
                 ) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     return parse_tool_rows(
                         tool_name,
@@ -471,7 +479,9 @@ class TestPrometheusMcpLive(IntegrationTestCase):
                 assert "kathara_netflow_mcp_server" not in config
 
                 async def _query(**args) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     raw = await tools["prometheus_query"].ainvoke(args)
                     return parse_tool_rows("prometheus_query", raw)

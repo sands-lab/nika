@@ -551,24 +551,24 @@ def _ensure_host_images(root: Path) -> None:
     would need a rebuild in the guest, which has no network, so every lab
     image build would fail.
     """
+    from nika.net_env.net_env_pool import all_image_dockerfiles
     from nika.net_env.utils.kathara.docker_files.docker_images import (
-        NIKA_IMAGE_DOCKERFILES,
         ensure_nika_docker_images,
     )
 
     with host_file_lock(root / "locks" / "host-images.lock"):
-        ensure_nika_docker_images(NIKA_IMAGE_DOCKERFILES)
+        ensure_nika_docker_images(all_image_dockerfiles())
 
 
 def _check_build_hash(ref: str) -> None:
     """Fail when a ``nika/*`` image no longer matches this checkout."""
+    from nika.net_env.net_env_pool import all_image_dockerfiles
     from nika.net_env.utils.kathara.docker_files.docker_images import (
-        NIKA_IMAGE_DOCKERFILES,
         build_hash,
         image_build_hash,
     )
 
-    if ref in NIKA_IMAGE_DOCKERFILES and image_build_hash(ref) != build_hash(ref):
+    if ref in all_image_dockerfiles() and image_build_hash(ref) != build_hash(ref):
         raise VmmError(
             f"{ref} on this host changed while the base image was built: another "
             "NIKA checkout with different Dockerfiles rebuilt it. Run Firecracker "

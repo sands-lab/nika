@@ -215,7 +215,7 @@ def test_base_image_rebuilds_its_children() -> None:
 
 
 def test_routinator_dockerfile_builds_routinator() -> None:
-    plan = classify(["src/nika/net_env/utils/kathara/isp/rpki/Dockerfile.routinator"])
+    plan = classify(["src/nika/net_env/isp/rpki/Dockerfile.routinator"])
     assert "nika/routinator" in plan.images
 
 
@@ -605,5 +605,5 @@ def test_explicit_default_device_profile_keeps_inject_parameters() -> None:
 
 
 def test_isp_support_files_request_the_isp_check() -> None:
-    plan = classify(["src/nika/net_env/utils/kathara/isp/vtysh.conf"])
+    plan = classify(["src/nika/net_env/isp/vtysh.conf"])
     assert {"failure": "link_flap", "scenario": "isp_abilene"} in plan.failures

@@ -1,40 +1,20 @@
-"""Unit tests for SNDlib traffic replay without net_env reverse imports."""
+"""Unit tests for SNDlib traffic replay."""
 
 from __future__ import annotations
 
-import ast
 from dataclasses import dataclass
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from nika.net_env.isp.traffic.models import (
+from nika.traffic.matrix.models import (
     TrafficFlow,
     TrafficInterval,
     TrafficMatrixSeries,
 )
-from nika.traffic import sndlib_replay
 from nika.traffic.sndlib_replay import SndlibTrafficReplayer
 
 pytestmark = pytest.mark.unit
-
-
-def test_sndlib_replay_has_zero_net_env_imports() -> None:
-    tree = ast.parse(Path(sndlib_replay.__file__).read_text(encoding="utf-8"))
-    net_env_imports = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            net_env_imports.extend(
-                a.name for a in node.names if a.name.startswith("nika.net_env")
-            )
-        elif (
-            isinstance(node, ast.ImportFrom)
-            and node.module
-            and node.module.startswith("nika.net_env")
-        ):
-            net_env_imports.append(node.module)
-    assert net_env_imports == []
 
 
 def test_replay_with_isp_series_preserves_order_and_inventory_ips() -> None:

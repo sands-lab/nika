@@ -4,10 +4,12 @@ from dataclasses import replace
 
 import pytest
 
-from nika.net_env.isp.bgp import compile_bgp_plan, scope_igp_to_bgp_as
-from nika.net_env.isp.bgp.policy import BgpPolicyTerm
-from nika.net_env.isp.igp.frr import isis_net_from_router_id
-from nika.net_env.isp.routeros import render_routeros_isp, routeros_interface
+from nika.net_env.isp.bgp import compile_bgp_plan
+from nika.net_env.isp.routeros import render_routeros_isp
+from nika.net_env.routing.bgp import scope_igp_to_bgp_as
+from nika.net_env.routing.bgp.policy import BgpPolicyTerm
+from nika.net_env.routing.igp.frr import isis_net_from_router_id
+from nika.net_env.utils.routeros.common import routeros_interface
 
 pytestmark = pytest.mark.unit
 

@@ -99,23 +99,13 @@ class NetworkPolicyDeny(K8sFailure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        params = {
+        from nika.net_env.capabilities import require_k8s_cluster
+
+        return {
             "control_node": k8s_control_node(ctx),
             "symptom_host": first(ctx.roles.get("hosts")) or ctx.host0,
+            **require_k8s_cluster(ctx.net_env).network_policy_target(),
         }
-        if ctx.scenario == "llmd_lab":
-            params["namespace"] = "llm-d"
-            params["pod_selector"] = (
-                "gateway.networking.k8s.io/gateway-name=llm-d-gateway"
-            )
-            params["symptom_url"] = "http://llmd/v1/models"
-            params["control_url"] = "http://200.0.0.8/"
-        else:
-            params["namespace"] = "word-ns"
-            params["pod_selector"] = "app=word"
-            params["symptom_url"] = "http://datacenter.com/word"
-            params["control_url"] = "http://datacenter.com/weather?location=London"
-        return params
 
     def root_cause_resources(self, params: NetworkPolicyDenyParams):
         name = params.policy_name or DEFAULT_POLICY_NAME

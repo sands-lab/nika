@@ -7,18 +7,18 @@ import time
 from collections import defaultdict
 from typing import Any
 
-from nika.net_env.isp.bgp.plan import BgpPlan
-from nika.net_env.isp.fib import SRL_FIB_COMMAND, srl_fib, verify_fib
-from nika.net_env.isp.igp.plan import (
-    IspPlan,
-    PlannedNode,
-    active_igp_links,
-    igp_components,
-)
-from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
+from nika.net_env.isp.traffic_stubs import IspTrafficAttachment
 from nika.net_env.isp.verify_support import (
     finish_isp_checks,
     sample_traffic,
+)
+from nika.net_env.routing.bgp.plan import BgpPlan
+from nika.net_env.routing.fib import SRL_FIB_COMMAND, srl_fib, verify_fib
+from nika.net_env.routing.igp.plan import (
+    PlannedNode,
+    RoutingPlan,
+    active_igp_links,
+    igp_components,
 )
 from nika.probes.collection import (
     VerifyCollection,
@@ -140,7 +140,7 @@ def _collect(runtime, plan, bgp_plan, traffic, *, full):
 def verify_isp_srl_lab(
     runtime: LabRuntime,
     *,
-    plan: IspPlan,
+    plan: RoutingPlan,
     scenario_name: str,
     bgp_plan: BgpPlan | None = None,
     traffic: IspTrafficAttachment | None = None,
@@ -238,7 +238,9 @@ def verify_isp_srl_lab(
     return finish_isp_checks(collected, scenario_name, checks, details)
 
 
-def _igp_adjacencies_ok(runtime: LabRuntime | VerifyCollection, plan: IspPlan) -> bool:
+def _igp_adjacencies_ok(
+    runtime: LabRuntime | VerifyCollection, plan: RoutingPlan
+) -> bool:
     if not plan.links:
         return True
     if plan.igp not in {"isis", "ospf"}:
@@ -315,7 +317,7 @@ def _loopbacks_reachable(
 
 
 def _inventory_addresses_ok(
-    runtime: LabRuntime | VerifyCollection, plan: IspPlan
+    runtime: LabRuntime | VerifyCollection, plan: RoutingPlan
 ) -> bool:
     # Confirm loopback present via sr_cli interface summary.
     def node_ok(node) -> bool:

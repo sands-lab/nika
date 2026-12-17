@@ -15,10 +15,10 @@ from nika.failures.support.oracle import (
     shell,
     vtysh,
 )
-from nika.failures.support.polling import wait_until
 from nika.failures.support.recovery import checked_exec
-from nika.failures.support.router_ops import native_fault_ops, native_router_profile
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
 from nika.utils.logger import system_logger
+from nika.utils.polling import wait_until
 
 logger = system_logger
 
@@ -42,7 +42,7 @@ class RoutingServiceDown(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.support import routing_adjacencies as probes
 
         return CustomProbes(
             baseline=probes.routing_baseline, symptom=probes.routing_all_lost
@@ -59,8 +59,8 @@ class RoutingServiceDown(HostFailure):
 
     @classmethod
     def is_compatible(cls, target, device_profile=None, *, backend=None):
-        from nika.failures.support.router_ops import router_platform_has_provider
         from nika.net_env.net_env_pool import effective_tags
+        from nika.platforms.fault_ops import router_platform_has_provider
 
         if not super().is_compatible(target, device_profile, backend=backend):
             return False

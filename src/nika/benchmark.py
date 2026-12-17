@@ -46,6 +46,8 @@ def run(
     else:
         path = None
         definitions = [tasks] if isinstance(tasks, Task) else list(tasks)
+        if not definitions:
+            raise ValueError("Pass at least one Task or the path to a benchmark.")
         if not all(isinstance(task, Task) for task in definitions):
             raise TypeError("Pass Task objects or the path to a benchmark.")
     with use_run_config(cfg), custom_provider_env(cfg):

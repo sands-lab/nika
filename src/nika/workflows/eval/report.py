@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from nika.engine_protocol import RESERVED_METRIC_KEYS, TaskList
-from nika.evaluator.result_log import (
+from nika.evaluation.result_log import (
     GROUND_TRUTH_FILENAME,
     LLM_JUDGE_FILENAME,
     session_failure_domain,

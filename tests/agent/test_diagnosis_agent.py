@@ -16,7 +16,7 @@ from agent.utils.submission_context import submission_user_prompt
 from agent.utils.template import OVERALL_DIAGNOSIS_PROMPT, SUBMIT_PROMPT_TEMPLATE
 from nika.agents.pipeline import AgentTimeoutError
 from nika.agents.registry import get_agent_spec, run_agent
-from nika.evaluator.report_mapper import MapperModel, ReportMapper
+from nika.evaluation.report_mapper import MapperModel, ReportMapper
 from tests.agent._assertions import read_messages
 
 pytestmark = pytest.mark.unit

@@ -26,6 +26,10 @@
       },
       "title": "Resources",
       "type": "array"
+    },
+    "contract_version": {
+      "title": "Contract Version",
+      "type": "integer"
     }
   },
   "required": [

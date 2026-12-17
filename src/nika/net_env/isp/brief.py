@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING
 from nika.net_env.probe_intent import ProbeIntent
 
 if TYPE_CHECKING:
-    from nika.net_env.isp.bgp.plan import BgpPlan
-    from nika.net_env.isp.igp.plan import IspPlan
-    from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
+    from nika.net_env.isp.traffic_stubs import IspTrafficAttachment
+    from nika.net_env.routing.bgp.plan import BgpPlan
+    from nika.net_env.routing.igp.plan import RoutingPlan
     from nika.traffic.workload import BusinessWorkload
 
 EBGP_SCOPE_NOTE = (
@@ -75,10 +75,10 @@ def format_isp_network_info(
 
 
 def design_notes(
-    plan: IspPlan, bgp_plan: BgpPlan | None, *, workload: BusinessWorkload
+    plan: RoutingPlan, bgp_plan: BgpPlan | None, *, workload: BusinessWorkload
 ) -> str:
     """Design sentences for the scenario brief: tunnelled links and user traffic."""
-    from nika.net_env.isp.igp.plan import tunnel_links
+    from nika.net_env.routing.igp.plan import tunnel_links
 
     notes = [
         f"{a} reaches {b} over a GRE tunnel (IP MTU {mtu})."

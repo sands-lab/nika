@@ -5,10 +5,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from nika.net_env.experiment_spec import ScenarioExperiment
 from nika.net_env.net_env_pool import get_net_env_instance
 from nika.net_env.synthesis.parameters import RoutingParameters
 from nika.workflows.validation.scenario import validate_scenario_design
-from nika.workflows.validation.scenario_spec import ScenarioExperiment
 from tests.support.scenario_validation import assert_scenario_acceptance
 
 SPECIMENS = Path(__file__).resolve().parents[3] / "tests/fixtures/scenario_validation"
@@ -38,7 +38,7 @@ def test_reject_conflicting_parameter_bindings():
 
 @pytest.mark.contract
 def test_isp_as_policy_rejects_partial_border_binding_and_unsupported_vendor():
-    from nika.net_env.synthesis.parameters import bind_isp_imports
+    from nika.net_env.synthesis.parameters import bind_plan_imports
 
     env = get_net_env_instance("isp_abilene", backend="kathara", bgp_mode="ebgp")
     sessions = [
@@ -56,7 +56,7 @@ def test_isp_as_policy_rejects_partial_border_binding_and_unsupported_vendor():
     }
     parameters = {"bgp_imports": [policy]}
     with pytest.raises(ValueError, match="all borders consistently"):
-        bind_isp_imports(env.bgp_plan, parameters)
+        bind_plan_imports(env.bgp_plan, parameters)
     with pytest.raises(ValueError, match="ISP capabilities"):
         get_net_env_instance(
             "isp_abilene",
@@ -352,7 +352,7 @@ def test_ospf_ecmp_completes_equal_cost_paths_of_different_lengths(
 def test_shared_clos_router_profiles_preserve_original_packet_requirements(
     profile, tmp_path, netcomplete_image, batfish_verifier
 ):
-    from nika.workflows.validation.clos import build_routing_clos_experiment
+    from nika.net_env.dc_clos.experiment import build_routing_clos_experiment
 
     spec = build_routing_clos_experiment(device_profile=profile)
     result = validate_scenario_design(
@@ -363,8 +363,8 @@ def test_shared_clos_router_profiles_preserve_original_packet_requirements(
 
 @pytest.mark.contract
 def test_fabric_completion_maps_both_ends_of_every_export(monkeypatch, tmp_path):
+    from nika.net_env.dc_clos.experiment import build_routing_clos_experiment
     from nika.net_env.synthesis import completion
-    from nika.workflows.validation.clos import build_routing_clos_experiment
 
     spec = build_routing_clos_experiment("l")
     env = get_net_env_instance(spec.scenario, topo_size="l")

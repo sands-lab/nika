@@ -18,8 +18,8 @@ from nika.failures.support.oracle import (
     routeros,
     shell,
 )
-from nika.failures.support.router_ops import native_router_profile
-from nika.net_env.enterprise_branch.addressing import edge_name_for
+from nika.net_env.capabilities import require_branch_overlay
+from nika.platforms.fault_ops import native_router_profile
 
 # Upper bound for overlay BGP to drop after peer-key change + neighbor clear.
 _SETTLE_SEC = 25
@@ -123,7 +123,13 @@ def _initiations_unanswered(hub_port: int) -> Check:
 
 def _hq_peer_targets(net_env: Any, scenario: str) -> list[tuple[str, str]]:
     """(Branch edge, WireGuard iface) pairs with a primary HQ peer."""
-    targets = getattr(net_env, "wireguard_hq_peer_targets", None)
+    branch_fn = getattr(net_env, "branch_overlay_capability", None)
+    branch: Any = branch_fn() if callable(branch_fn) else None
+    targets = (
+        branch.wireguard_hq_peer_targets
+        if branch is not None
+        else getattr(net_env, "wireguard_hq_peer_targets", None)
+    )
     if targets is None:
         raise ValueError(f"Scenario {scenario!r} has no Site Edge WireGuard peers")
     return targets()
@@ -143,17 +149,17 @@ def _draw_hq_peer_target(ctx) -> tuple[str, str]:
     targets = _hq_peer_targets(ctx.net_env, ctx.scenario)
     if not targets:
         raise ValueError(
-            f"No primary HQ WireGuard peers for enterprise_branch topo_size={ctx.topo_size!r}"
+            f"No primary HQ WireGuard peers for {ctx.scenario!r} topo_size={ctx.topo_size!r}"
         )
     return ctx.rng.choice(targets)
 
 
 def _validate_hq_peer_target(ctx, failure: str, inject: dict[str, str]) -> None:
-    from nika.net_env.enterprise_branch.scenario import is_enterprise_branch_scenario
-
     scenario, topo_size = ctx.scenario, ctx.topo_size
-    if not is_enterprise_branch_scenario(scenario):
-        raise ValueError(f"{failure} requires enterprise_branch (got {scenario!r})")
+    if ctx.net_env.branch_overlay_capability() is None:
+        raise ValueError(
+            f"{failure} requires a branch overlay scenario (got {scenario!r})"
+        )
     eligible = _hq_peer_targets(ctx.net_env, ctx.scenario)
     pair = (inject.get("host_name") or "", inject.get("intf_name") or "")
     if pair not in eligible:
@@ -168,6 +174,7 @@ def peer_key_oracle_playbook(
     net_env: Any, edge: str, intf_name: str, tunnels: list[Any]
 ) -> OraclePlaybook:
     """Build the diagnostic oracle playbook for WireGuard peer-key misconfiguration."""
+    branch = require_branch_overlay(net_env)
     ordered = sorted(tunnels, key=lambda t: t.spoke_iface)
     primary = next(t for t in ordered if t.spoke_iface == intf_name)
     native = native_router_profile(net_env, edge) == "routeros"
@@ -187,7 +194,10 @@ def peer_key_oracle_playbook(
         ),
     ]
     for tunnel in ordered:
-        hub_edge, slot = edge_name_for(tunnel.hub), f"hubkey_{tunnel.spoke_iface}"
+        hub_edge, slot = (
+            branch.edge_name_for(tunnel.hub),
+            f"hubkey_{tunnel.spoke_iface}",
+        )
         hub_end = f"{tunnel.hub_wan_ip}:{tunnel.listen_port_hub}"
         steps.append(
             router_cli(

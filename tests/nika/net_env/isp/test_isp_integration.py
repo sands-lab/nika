@@ -24,10 +24,13 @@ from nika.net_env.contract import (
     ValidationReport,
 )
 from nika.net_env.isp.bgp import compile_bgp_plan
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan, igp_components
-from nika.net_env.isp.inject_targets import isp_inject_params
+from nika.net_env.isp.inject_targets import (
+    link_endpoint,
+    originator_target,
+)
 from nika.net_env.isp.kathara.lab import Isp
 from nika.net_env.net_env_pool import get_net_env_instance
+from nika.net_env.routing.igp import IgpConfig, compile_routing_plan, igp_components
 from nika.net_env.verify import build_lab_verify_result
 from nika.release.catalog import (
     list_releases,
@@ -37,6 +40,7 @@ from nika.runtime.factory import resolve_backend, runtime_for_session
 from nika.topology import load_topology
 from nika.topology.catalog import SNDLIB_TOPOLOGY_NAMES
 from nika.utils.session_id import resolve_session_tag
+from nika.workflows.benchmark.inject_resolve import resolve_inject_params
 from tests.support.ci_depth import artifact_verify_only
 from tests.support.integration_base import CliIntegrationTestCase, IntegrationTestCase
 from tests.support.net_env import assert_verify_success
@@ -166,8 +170,8 @@ class IspDockerTest(IntegrationTestCase):
     )
     def test_topo_starts_verifies_and_destroys(self, topo_name: str, igp: str) -> None:
         ir = load_topology(topo_name)
-        plan = compile_isp_plan(
-            IspConfig(topology=topo_name, igp=igp)  # type: ignore[arg-type]
+        plan = compile_routing_plan(
+            IgpConfig(topology=topo_name, igp=igp)  # type: ignore[arg-type]
         )
         scenario = f"isp_{topo_name}"
         session_id = self._start_env(
@@ -232,8 +236,8 @@ class IspDockerTest(IntegrationTestCase):
     def test_bgp_starts_verifies_and_destroys(
         self, topo_name: str, igp: str, bgp_mode: str
     ) -> None:
-        isp_plan = compile_isp_plan(
-            IspConfig(topology=topo_name, igp=igp)  # type: ignore[arg-type]
+        isp_plan = compile_routing_plan(
+            IgpConfig(topology=topo_name, igp=igp)  # type: ignore[arg-type]
         )
         bgp_plan = compile_bgp_plan(isp_plan, bgp_mode)  # type: ignore[arg-type]
         assert bgp_plan is not None
@@ -382,7 +386,7 @@ class IspTrafficCompatDockerTest(IntegrationTestCase):
     def _tiny_series(
         self, series, *, n_flows: int = 3, duration_sec: int = 8, max_intervals: int = 1
     ):
-        from nika.net_env.isp.traffic.models import TrafficInterval, TrafficMatrixSeries
+        from nika.traffic.matrix.models import TrafficInterval, TrafficMatrixSeries
 
         intervals = []
         for i, src in enumerate(series.intervals[:max_intervals]):
@@ -429,7 +433,7 @@ class IspTrafficCompatDockerTest(IntegrationTestCase):
         n_flows: int = 3,
     ) -> list:
 
-        from nika.net_env.isp.traffic import resolve_traffic_series, series_to_od_dicts
+        from nika.traffic.matrix import resolve_traffic_series, series_to_od_dicts
         from nika.traffic.od_flows import ODFLowGenerator
 
         env = get_net_env_instance(
@@ -502,13 +506,13 @@ class IspTrafficCompatDockerTest(IntegrationTestCase):
         return results
 
     def _write_dynamic_fixture(self, topo: str, cache_root) -> None:
-        from nika.net_env.isp.traffic import (
+        from nika.topology import load_topology
+        from nika.traffic.matrix import (
             dynamic_cache_dir,
             series_from_demands,
             write_normalized_series,
         )
-        from nika.net_env.isp.traffic.models import TrafficInterval, TrafficMatrixSeries
-        from nika.topology import load_topology
+        from nika.traffic.matrix.models import TrafficInterval, TrafficMatrixSeries
 
         base = series_from_demands(load_topology(topo), duration_sec=5)
         flows = base.intervals[0].flows[:4]
@@ -650,10 +654,17 @@ class IspClabReprSmokeTest(CliIntegrationTestCase):
                 runtime.exec(host, "pkill -9 iperf3 || true", timeout=10)
 
     def _assert_inject(self, session_id: str, env) -> None:
-        for failure in ("bgp_asn_misconfig", "link_down"):
-            inject = isp_inject_params(
-                failure, env.inventory, (env.inventory.get("bgp") or None)
-            )
+        import random
+
+        bgp_inv = env.inventory.get("bgp") or None
+        dev, iface = link_endpoint(env.inventory, rng=random.Random(42))
+        targets = {
+            "bgp_asn_misconfig": {
+                "host_name": originator_target(bgp_inv, random.Random(42))
+            },
+            "link_down": {"host_name": dev, "intf_name": iface},
+        }
+        for failure, inject in targets.items():
             self._inject_failure(failure, inject, session_id=session_id)
             self._assert_failure_injected(failure, session_id=session_id)
 
@@ -694,8 +705,8 @@ class IspClabReprSmokeTest(CliIntegrationTestCase):
     def test_live_fib_blackhole_and_recovery(
         self, topo: str, igp: str, bgp_mode: str
     ) -> None:
-        from nika.failures.support.polling import wait_until
         from nika.service.lab import lab_api_for_runtime
+        from nika.utils.polling import wait_until
 
         scenario = f"isp_{topo}"
         session_id = self._start_env(
@@ -763,16 +774,14 @@ class IspSampledFailureInjectTest(IntegrationTestCase):
     def test_inject_verifies(
         self, topo: str, igp: str, bgp_mode: str, failure: str
     ) -> None:
-        isp_plan = compile_isp_plan(
-            IspConfig(topology=topo, igp=igp)  # type: ignore[arg-type]
-        )
-        bgp_inv = None
-        if bgp_mode != "none":
-            bgp = compile_bgp_plan(isp_plan, bgp_mode)  # type: ignore[arg-type]
-            assert bgp is not None
-            bgp_inv = bgp.inventory
-        params = isp_inject_params(failure, isp_plan.inventory, bgp_inv)
         scenario = f"isp_{topo}"
+        params = resolve_inject_params(
+            failure,
+            scenario,
+            "",
+            seed=42,
+            deploy_options={"igp": igp, "bgp_mode": bgp_mode},
+        )
         env_args = ["--igp", igp, "--bgp-mode", bgp_mode]
         session_id = self._start_env(scenario, env_args)
         try:

@@ -534,3 +534,65 @@ def test_agent_sampling_defaults_unset_and_bounds() -> None:
         RunConfig.model_validate({"agent": {"top_p": 0}})
     with pytest.raises(ValidationError, match="agent.temperature"):
         RunConfig.model_validate({"agent": {"temperature": -1}})
+
+
+def test_run_config_rejects_nonfinite_floats_bad_memory_and_unknown_literals() -> None:
+    for bad_float in (float("inf"), float("-inf"), float("nan")):
+        with pytest.raises(ValidationError):
+            RunConfig.model_validate({"agent": {"temperature": bad_float}})
+        with pytest.raises(ValidationError):
+            RunConfig.model_validate({"agent": {"top_p": bad_float}})
+    for bad_mem in ("", "0g", "abc", "-4g", "4xb"):
+        with pytest.raises(ValidationError):
+            RunConfig.model_validate({"nika": {"sandbox": {"memory": bad_mem}}})
+    assert (
+        RunConfig.model_validate(
+            {"nika": {"sandbox": {"memory": "512MiB"}}}
+        ).nika.sandbox.memory
+        == "512MiB"
+    )
+    with pytest.raises(ValidationError):
+        RunConfig.model_validate({"nika": {"judge": {"provider": "unknown"}}})
+    with pytest.raises(ValidationError):
+        RunConfig.model_validate({"nika": {"k8s": {"access": "invalid"}}})
+    assert (
+        RunConfig.model_validate(
+            {"agent": {"reasoning_effort": "max"}}
+        ).agent.reasoning_effort
+        == "max"
+    )
+    with pytest.raises(ValidationError):
+        RunConfig.model_validate({"agent": {"reasoning_effort": "extreme"}})
+
+
+@pytest.mark.parametrize("document", ["false", "0", "[]", '""'])
+def test_yaml_non_mapping(tmp_path, document):
+    path = tmp_path / "config.yaml"
+    path.write_text(document)
+    with pytest.raises(ValueError, match="mapping"):
+        load_run_config(path)
+    path.write_text("")
+    assert load_run_config(path).nika.result_dir == "results"
+
+
+def test_explicit_provider_typo():
+    from nika.run_config.loader import merge_cli
+
+    cfg = RunConfig()
+    for agent in (None, cfg.agent.type, "cli.claude"):
+        with pytest.raises(ValueError, match="opneai"):
+            merge_cli(cfg, agent_type=agent, llm_provider="opneai")
+    assert merge_cli(cfg, agent_type="cli.claude").agent.provider == "anthropic"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_durations(value):
+    from nika.run_config.schema import AgentLlmSettings, LabSettings, McpSettings
+
+    for settings, key in [
+        (LabSettings, "ready_max_wait_sec"),
+        (McpSettings, "read_timeout_sec"),
+        (AgentLlmSettings, "timeout_sec"),
+    ]:
+        with pytest.raises(ValueError):
+            settings.model_validate({key: value})

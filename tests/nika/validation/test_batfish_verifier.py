@@ -313,8 +313,7 @@ def test_runtime_ecmp_counts_selected_installed_active_next_hops(
     import json
 
     from nika.net_env.contract import RouteNextHopsExpectation
-    from nika.net_env.isp.kathara.intents import verify_isp_contract
-    from nika.net_env.isp.verify_support import intent_command
+    from nika.net_env.frr_validation import intent_command, verify_frr_contract
     from nika.probes.collection import CommandResult, VerifyCollection
 
     intent = ValidationIntent(
@@ -359,7 +358,7 @@ def test_runtime_ecmp_counts_selected_installed_active_next_hops(
         ["r1"],
         0,
     )
-    report = verify_isp_contract(observations, contract=_contract(intent), plan=None)
+    report = verify_frr_contract(observations, contract=_contract(intent), plan=None)
     assert report.results[0].status == expected_status
 
 

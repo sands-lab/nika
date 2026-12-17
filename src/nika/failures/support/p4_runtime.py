@@ -20,18 +20,14 @@ def run_manager(
     runtime: LabRuntime, *args: str, timeout: float = 90.0, **kwargs: str
 ) -> dict[str, Any]:
     """Run the shared P4Runtime manager against the live scenario intent."""
-    from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
-        run_manager as shared_run_manager,
-    )
+    from nika.net_env.utils.kathara.p4_fabric import run_manager as shared_run_manager
 
     return shared_run_manager(runtime, *args, timeout=timeout, **kwargs)
 
 
 def load_intent(runtime: LabRuntime) -> dict[str, Any]:
     """Read the intent installed by either supported P4 scenario."""
-    from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
-        load_intent as shared_load_intent,
-    )
+    from nika.net_env.utils.kathara.p4_fabric import load_intent as shared_load_intent
 
     return shared_load_intent(runtime)
 
@@ -57,66 +53,6 @@ def other_group_id(intent: dict[str, Any], switch: str, prefix: str) -> int | No
         (int(entry["group_id"]) for entry in entries if str(entry["prefix"]) != prefix),
         None,
     )
-
-
-def probe_victim_ip(intent: dict[str, Any]) -> str:
-    """Return the cross-rack web IP used by the default p4_dc_fabric probe path."""
-    from nika.net_env.p4_dc_fabric.topology_model import build_clos_fabric_model
-
-    topo_size = intent.get("topo_size", "s")
-    model = build_clos_fabric_model(topo_size)
-    observer = model.client_endpoints()[0]
-    victim = next(
-        web for web in model.web_endpoints() if web.leaf_id != observer.leaf_id
-    )
-    return victim.ip
-
-
-def lpm_prefix_for_dst(intent: dict[str, Any], switch: str, dst_ip: str) -> str | None:
-    """Return the longest programmed LPM prefix on ``switch`` that covers ``dst_ip``."""
-    addr = ipaddress.ip_address(dst_ip)
-    entries = intent["switches"][switch].get("ipv4_lpm") or []
-    best: str | None = None
-    best_len = -1
-    for entry in entries:
-        network = ipaddress.ip_network(str(entry["prefix"]), strict=False)
-        if addr in network and int(network.prefixlen) > best_len:
-            best = str(entry["prefix"])
-            best_len = int(network.prefixlen)
-    return best
-
-
-def wrong_local_group_id(
-    intent: dict[str, Any], switch: str, prefix: str
-) -> int | None:
-    """Pick a local-host ActionSelector group that misroutes traffic off the rack."""
-    entries = intent["switches"][switch].get("ipv4_lpm") or []
-    for entry in entries:
-        if str(entry["prefix"]) != prefix and entry.get("kind") == "local_host":
-            return int(entry["group_id"])
-    return other_group_id(intent, switch, prefix)
-
-
-def fabric_table_entry_prefix(
-    intent: dict[str, Any],
-    switch: str,
-    scenario_name: str | None,
-    dst_ip: str | None = None,
-) -> str | None:
-    """Resolve the LPM prefix for table-entry faults on supported P4 fabrics."""
-    if scenario_name == "p4_dc_fabric":
-        dst_ip = dst_ip or probe_victim_ip(intent)
-        return lpm_prefix_for_dst(intent, switch, dst_ip)
-    return lpm_prefix(intent, switch)
-
-
-def fabric_misconfig_group_id(
-    intent: dict[str, Any], switch: str, prefix: str, scenario_name: str | None
-) -> int | None:
-    """Resolve a wrong ActionSelector group for table-entry misconfig faults."""
-    if scenario_name == "p4_dc_fabric":
-        return wrong_local_group_id(intent, switch, prefix)
-    return other_group_id(intent, switch, prefix)
 
 
 def ecmp_target(intent: dict[str, Any], switch: str) -> tuple[str, int, int, str]:
@@ -216,7 +152,7 @@ def load_blackhole_pipeline(
     so the lab filesystem does not name the fault. Call
     :func:`remove_staged_pipeline` after pushing the pipeline.
     """
-    from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
+    from nika.net_env.utils.kathara.p4_fabric import (
         FABRIC_DIR,
         compile_pipeline_on_switch,
         copy_from_switch,
@@ -266,7 +202,7 @@ def capture_entity(runtime, switch, kind, field, value):
 
 def restore_entities(failure, switch, entities):
     """Restore captured forwarding entities and compare their live fields."""
-    from nika.failures.support.p4runtime_writes import p4runtime_write
+    from nika.net_env.utils.kathara.p4runtime_writes import p4runtime_write
 
     if not entities:
         return build_verify_result(
@@ -319,11 +255,8 @@ def restore_switch(failure, switch, original):
     """Rebuild captured forwarding state with the installed pipeline and intent."""
     import copy
 
-    from nika.failures.support.p4runtime_writes import p4runtime_write, require_ok
-    from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
-        INTENT_PATH,
-        copy_into_switch,
-    )
+    from nika.net_env.utils.kathara.p4_fabric import INTENT_PATH, copy_into_switch
+    from nika.net_env.utils.kathara.p4runtime_writes import p4runtime_write, require_ok
 
     if original is None:
         return build_verify_result(
@@ -449,7 +382,7 @@ print(json.dumps(out))
 
 def table_capacity_command(switch: str) -> str:
     """Build a diagnostic that attempts one route and removes it if installed."""
-    from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
+    from nika.net_env.utils.kathara.p4_fabric import (
         INTENT_PATH,
         MANAGER_DIR,
         P4INFO_PATH,

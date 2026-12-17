@@ -73,17 +73,14 @@ class IngressRateLimitMisconfig(IngressFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import ingress_probes as probes
+        from nika.failures.service_networking import ingress_probes as probes
 
         return CustomProbes(
             baseline=probes.ingress_rate_baseline, symptom=probes.ingress_rate_limited
         )
 
     TAGS = ["kubernetes", "k3s", "ingress"]
-    COMPATIBLE_COLUMNS = frozenset({"k8s_lab"})
-    INCOMPATIBLE_SCENARIOS = {
-        "llmd_lab": "Business traffic uses AgentGateway, not ingress-nginx."
-    }
+    required_scenario_capabilities = frozenset({"ingress_nginx"})
     RECORDED_ATTRS = (*IngressFailure.RECORDED_ATTRS, "limit_rpm")
 
     @classmethod
@@ -266,7 +263,9 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         return self.poll_verify(check)
 
     def recover_fault(self, params):
-        from nika.validation.symptom.ingress_probes import ingress_rate_baseline
+        from nika.failures.service_networking.ingress_probes import (
+            ingress_rate_baseline,
+        )
 
         original = getattr(self, "_original", None)
         if original is None:

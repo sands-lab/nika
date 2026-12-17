@@ -25,15 +25,14 @@ from nika.failures.support.oracle import (
     routeros,
     shell,
 )
-from nika.failures.support.router_ops import native_fault_ops, native_router_profile
-from nika.net_env.enterprise_branch.topology import (
-    DSCP_CS0,
-    DSCP_EF,
-    TopoSize,
-    dscp_remark_inject_targets,
-)
+from nika.net_env.capabilities import require_branch_overlay
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
 from nika.runtime.base import RuntimeCapabilityError
 from nika.traffic.workload import REALTIME_BULK_CONTENTION
+
+# Standard DiffServ codepoints (RFC 2474 / RFC 3246).
+_DSCP_CS0 = 0
+_DSCP_EF = 46
 
 # Keep native nft expressions outside iptables-nft compatibility tables. Use an
 # ordinary operator name so the table does not reveal the injected fault.
@@ -46,7 +45,13 @@ _COUNTER_RE = re.compile(r"(?:counter packets |packets=)(\d+)")
 
 def _remark_targets(cls: type, net_env: Any, scenario: str) -> list[Any]:
     """Remark targets whose egress the scenario workload loads with EF + bulk."""
-    targets = getattr(net_env, "dscp_remark_targets", None)
+    branch_fn = getattr(net_env, "branch_overlay_capability", None)
+    branch: Any = branch_fn() if callable(branch_fn) else None
+    targets = (
+        branch.dscp_remark_targets
+        if branch is not None
+        else getattr(net_env, "dscp_remark_targets", None)
+    )
     if targets is None:
         raise ValueError(f"Scenario {scenario!r} has no Site Edge DSCP remark targets")
     return [
@@ -111,10 +116,17 @@ class VrfDscpRemarking(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import custom as probes
-
         return CustomProbes(
-            baseline=probes.vrf_dscp_baseline, symptom=probes.vrf_dscp_remarking
+            baseline=lambda f, p: (
+                require_branch_overlay(getattr(f, "net_env", None))
+                .symptom_probes()
+                .vrf_dscp_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_branch_overlay(getattr(f, "net_env", None))
+                .symptom_probes()
+                .vrf_dscp_remarking(f, p)
+            ),
         )
 
     root_cause_name = "vrf_dscp_remarking"
@@ -158,7 +170,7 @@ class VrfDscpRemarking(Failure):
         targets = _remark_targets(cls, ctx.net_env, ctx.scenario)
         if not targets:
             raise ValueError(
-                "No DSCP remark inject targets for enterprise_branch "
+                f"No DSCP remark inject targets for {ctx.scenario!r} "
                 f"topo_size={ctx.topo_size!r}"
             )
         target = ctx.rng.choice(targets)
@@ -187,14 +199,10 @@ class VrfDscpRemarking(Failure):
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
-        from nika.net_env.enterprise_branch.scenario import (
-            is_enterprise_branch_scenario,
-        )
-
         scenario, topo_size = ctx.scenario, ctx.topo_size
-        if not is_enterprise_branch_scenario(scenario):
+        if ctx.net_env.branch_overlay_capability() is None:
             raise ValueError(
-                f"vrf_dscp_remarking requires enterprise_branch (got {scenario!r})"
+                f"vrf_dscp_remarking requires a branch overlay scenario (got {scenario!r})"
             )
         eligible_keys = {
             (t.edge, t.intf_name, t.src_host, t.dst_host)
@@ -216,27 +224,12 @@ class VrfDscpRemarking(Failure):
     def root_cause_resources(self, params: VrfDscpRemarkingParams):
         return [interface_resource(params.host_name, params.intf_name)]
 
-    def _topo_size(self) -> TopoSize:
-        size = getattr(self.net_env, "topo_size", None) or "s"
-        if size not in {"s", "m", "l"}:
-            return "s"
-        return size  # type: ignore[return-value]
-
     def _resolve_corp_prefix(self, params: VrfDscpRemarkingParams) -> str:
         if params.corp_prefix:
             return params.corp_prefix
-        size = self._topo_size()
-        for target in dscp_remark_inject_targets(size):
-            if target.edge == params.host_name and target.intf_name == params.intf_name:
-                return target.corp_prefix
-        site = params.host_name.removesuffix("_edge")
-        from nika.net_env.enterprise_branch.topology import (
-            build_topo_spec,
+        return require_branch_overlay(self.net_env).corp_prefix_for(
+            params.host_name, params.intf_name
         )
-
-        spec = build_topo_spec(size)
-        lan = next(lan for lan in spec.sites[site].lans if lan.role == "corp")
-        return lan.prefix
 
     def inject_fault(self, params: VrfDscpRemarkingParams) -> None:
         match self.lab_backend:
@@ -259,7 +252,7 @@ class VrfDscpRemarking(Failure):
         iface = params.intf_name
         ops = native_fault_ops(self, edge, "add_dscp_remark")
         if ops is not None:
-            ops.add_dscp_remark(iface, self._corp_prefix, DSCP_EF, DSCP_CS0)
+            ops.add_dscp_remark(iface, self._corp_prefix, _DSCP_EF, _DSCP_CS0)
             self.logger.info(
                 f"Injected DSCP EF→CS0 remark on {edge} oif={iface} "
                 f"saddr={self._corp_prefix} ({ops.profile})"
@@ -273,7 +266,7 @@ class VrfDscpRemarking(Failure):
             f"nft flush chain ip {_NFT_TABLE} {_NFT_CHAIN} 2>/dev/null || true",
             f"nft add rule ip {_NFT_TABLE} {_NFT_CHAIN} "
             f'oifname "{iface}" ip saddr {self._corp_prefix} '
-            f"ip dscp {DSCP_EF} counter ip dscp set {DSCP_CS0}",
+            f"ip dscp {_DSCP_EF} counter ip dscp set {_DSCP_CS0}",
         ]
         for cmd in cmds:
             self.runtime.exec(edge, cmd)
@@ -303,15 +296,15 @@ class VrfDscpRemarking(Failure):
             "| grep -E 'dscp set' | head -4"
         )
         if native_router_profile(self.net_env, edge) == "routeros":
-            from nika.net_env.utils.routeros.parse import routeros_terse_rows
+            from nika.platforms.routeros.parse import routeros_terse_rows
 
             def matches(output: str) -> bool:
                 return any(
                     row.get("chain") == "postrouting"
                     and row.get("out-interface") == iface
                     and row.get("src-address") == prefix
-                    and row.get("dscp") == str(DSCP_EF)
-                    and row.get("new-dscp") == str(DSCP_CS0)
+                    and row.get("dscp") == str(_DSCP_EF)
+                    and row.get("new-dscp") == str(_DSCP_CS0)
                     and row.get("action") == "change-dscp"
                     for row in routeros_terse_rows(output)
                 )
@@ -321,8 +314,8 @@ class VrfDscpRemarking(Failure):
                 ':if (([:tostr [/ip firewall mangle get $id chain]]="postrouting") && '
                 f'([:tostr [/ip firewall mangle get $id out-interface]]="{iface}") && '
                 f'([:tostr [/ip firewall mangle get $id src-address]]="{prefix}") && '
-                f'([:tostr [/ip firewall mangle get $id dscp]]="{DSCP_EF}") && '
-                f'([:tostr [/ip firewall mangle get $id new-dscp]]="{DSCP_CS0}")) '
+                f'([:tostr [/ip firewall mangle get $id dscp]]="{_DSCP_EF}") && '
+                f'([:tostr [/ip firewall mangle get $id new-dscp]]="{_DSCP_CS0}")) '
                 "do={/ip firewall mangle print stats terse from=$id; }; }"
             )
             steps = [
@@ -419,12 +412,12 @@ class VrfDscpRemarking(Failure):
     def _remark_present(self, params: VrfDscpRemarkingParams) -> bool:
         ops = native_fault_ops(self, params.host_name, "dscp_remark_present")
         if ops is not None:
-            return ops.dscp_remark_present(params.intf_name, DSCP_EF, DSCP_CS0)
+            return ops.dscp_remark_present(params.intf_name, _DSCP_EF, _DSCP_CS0)
         out = self._chain(params)
         return (
             params.intf_name in out
             and ("dscp set 0" in out or "dscp set cs0" in out.lower())
-            and ("dscp ef" in out.lower() or f"dscp {DSCP_EF}" in out)
+            and ("dscp ef" in out.lower() or f"dscp {_DSCP_EF}" in out)
         )
 
     def _remarked_packets(self, params: VrfDscpRemarkingParams) -> int:
@@ -434,7 +427,7 @@ class VrfDscpRemarking(Failure):
     def _remove_remark(self, params: VrfDscpRemarkingParams) -> None:
         ops = native_fault_ops(self, params.host_name, "remove_dscp_remark")
         if ops is not None:
-            ops.remove_dscp_remark(params.intf_name, DSCP_EF, DSCP_CS0)
+            ops.remove_dscp_remark(params.intf_name, _DSCP_EF, _DSCP_CS0)
             return
         self.runtime.exec(
             params.host_name,

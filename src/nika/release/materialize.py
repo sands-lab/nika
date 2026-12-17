@@ -13,7 +13,7 @@ from nika.failures.rca.materialize import (
     ground_truth_for_case,
 )
 from nika.incident import is_healthy_case
-from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+from nika.net_env.deploy_options import DEPLOY_KEYS
 from nika.schedule import Schedule
 from nika.task import Task, task_definition
 from nika.utils.yaml_io import write_yaml_atomic
@@ -55,7 +55,7 @@ def materialize_case(
     if not task.schedule and is_healthy_case(task.failure):
         return out
 
-    profile = {key: out[key] for key in ISP_DEPLOY_KEYS if key in out}
+    profile = {key: out[key] for key in DEPLOY_KEYS if key in out}
     cache = env_cache if env_cache is not None else {}
     key = (task.scenario, task.topo_size, *profile.items())
     if key not in cache:

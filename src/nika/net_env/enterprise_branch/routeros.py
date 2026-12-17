@@ -34,8 +34,8 @@ from nika.net_env.enterprise_branch.topology import (
     overlay_qos_within,
     routeros_rate,
 )
-from nika.net_env.isp.routeros import filter_rule
 from nika.net_env.utils.routeros.common import INTERFACE_RATE_KBPS, bridged_interface
+from nika.net_env.utils.routeros.render import filter_rule
 
 OVERLAY_VRF = "overlay"
 _ENTERPRISE = "dst in 10.0.0.0/8 && dst-len <= 24"
@@ -458,7 +458,7 @@ class RouterOsEdgeView(FrrEdgeView):
         return _cli(f"/interface/wireguard/peers/print terse where interface={iface}")
 
     def wireguard_ok(self, iface: str, output: str) -> bool:
-        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+        from nika.platforms.routeros.parse import routeros_terse_rows
 
         # A CLI error or an empty table is output too; require the peer row.
         try:
@@ -494,7 +494,7 @@ class RouterOsEdgeView(FrrEdgeView):
         return self.bgp_route(prefix)
 
     def installed_next_hops(self, prefix: str, output: str) -> set[str]:
-        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+        from nika.platforms.routeros.parse import routeros_terse_rows
 
         try:
             rows = routeros_terse_rows(output)
@@ -520,7 +520,7 @@ class RouterOsEdgeView(FrrEdgeView):
     def qos_checks(
         self, outputs: tuple[str, ...], qos: OverlayQosSpec
     ) -> dict[str, bool]:
-        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+        from nika.platforms.routeros.parse import routeros_terse_rows
 
         try:
             trees, marks = (routeros_terse_rows(output) for output in outputs)

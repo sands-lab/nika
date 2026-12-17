@@ -1,54 +1,14 @@
-"""Deterministic inject params for the ISP scenario from compiled inventory."""
+"""Role-keyed inventory queries and IspBgpCapability for ISP scenarios."""
 
 from __future__ import annotations
 
 import ipaddress
 import random
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from nika.failures.base import Failure
+from typing import Any
 
 # Synthetic prefix permitted by BGP policy but unowned in the healthy baseline.
 DEFAULT_HIJACK_PREFIX = "198.18.0.0/24"
-
-LINK_INTF_FAILURES = frozenset(
-    {
-        "link_down",
-        "link_flap",
-        "link_detach",
-    }
-)
-LINK_BACKBONE_FAILURES = frozenset(
-    {
-        "link_capacity_bottleneck",
-        "link_packet_corruption",
-    }
-)
-LINK_HOST_ONLY_FAILURES = frozenset(
-    {
-        "link_capacity_bottleneck",
-        "link_packet_corruption",
-        "icmp_acl_block",
-        "routing_service_down",
-        "ospf_area_misconfiguration",
-        "ospf_neighbor_missing",
-        "ospf_acl_block",
-    }
-)
-BGP_ORIGINATOR_FAILURES = frozenset(
-    {
-        "bgp_asn_misconfig",
-        "bgp_acl_block",
-        "bgp_missing_route_advertisement",
-        "host_static_blackhole",
-    }
-)
-BGP_HIJACK_FAILURE = "bgp_hijacking"
-BGP_RPKI_LEAK_FAILURE = "bgp_rpki_invalid_route_leak"
-BGP_RTBH_LEAK_FAILURE = "bgp_blackhole_community_leak"
-BGP_MAX_PREFIX_FAILURE = "bgp_max_prefix_exceeded"
 
 
 def link_peer_endpoint(
@@ -71,7 +31,7 @@ def link_peer_endpoint(
 
 
 def stub_host_for_router(router_device: str) -> str:
-    from nika.net_env.isp.traffic.models import stub_host_name
+    from nika.traffic.matrix.models import stub_host_name
 
     return stub_host_name(router_device)
 
@@ -124,10 +84,10 @@ def isp_default_probe_path(
 def isp_topology_probe_path(topo: str, bgp_mode: str | None = None):
     """Default probe path for an SNDlib topology, compiled offline (OSPF layout)."""
     from nika.net_env.isp.bgp import compile_bgp_plan
-    from nika.net_env.isp.igp import IspConfig, compile_isp_plan
-    from nika.net_env.isp.traffic.stubs import attach_router_stubs
+    from nika.net_env.isp.traffic_stubs import attach_router_stubs
+    from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
 
-    plan = compile_isp_plan(IspConfig(topology=topo, igp="ospf"))
+    plan = compile_routing_plan(IgpConfig(topology=topo, igp="ospf"))
     attachment = attach_router_stubs(plan, render_frr=False)
     bgp_plan = compile_bgp_plan(plan, bgp_mode) if bgp_mode else None
     asn_of = (
@@ -210,7 +170,7 @@ def hijack_speaker_and_prefix(
 ) -> tuple[str, str]:
     """Prefer a non-originator BGP speaker; fall back to first BGP node."""
     if not bgp_inventory:
-        raise ValueError("bgp inventory required for bgp_hijacking")
+        raise ValueError("bgp inventory required for BGP hijack target selection")
     originators = {
         str(item["device"])
         for item in business_originated(bgp_inventory)
@@ -238,7 +198,7 @@ def customer_route_session(
     site = (bgp_inventory or {}).get("customer_site")
     if not isinstance(site, Mapping):
         raise ValueError(
-            "bgp_max_prefix_exceeded needs a plain eBGP ISP with a customer site"
+            "customer route session needs a plain eBGP ISP with a customer site"
         )
     return {
         "receiver_name": str(site["partner"]),
@@ -247,7 +207,27 @@ def customer_route_session(
     }
 
 
-def _originated_prefix_for_device(
+def rpki_leaker_device(bgp_inventory: Mapping[str, Any] | None) -> str:
+    """Return the designated RPKI leak speaker from BGP inventory."""
+    if not bgp_inventory or not bgp_inventory.get("rpki"):
+        raise ValueError("RPKI leaker target requires ISP eBGP RPKI inventory")
+    leaker = bgp_inventory.get("leaker_device")
+    if not leaker:
+        raise ValueError("bgp inventory missing leaker_device")
+    return str(leaker)
+
+
+def rtbh_leaker_device(bgp_inventory: Mapping[str, Any] | None) -> str:
+    """Return the designated RTBH leak speaker from BGP inventory."""
+    if not bgp_inventory or not bgp_inventory.get("rtbh"):
+        raise ValueError("RTBH leaker target requires ISP eBGP RTBH inventory")
+    leaker = bgp_inventory.get("leaker_device")
+    if not leaker:
+        raise ValueError("bgp inventory missing leaker_device")
+    return str(leaker)
+
+
+def originated_prefix_for_device(
     bgp_inventory: Mapping[str, Any] | None, router_device: str
 ) -> str | None:
     if not bgp_inventory:
@@ -265,98 +245,60 @@ def _originated_prefix_for_device(
     return str(rows[0]["prefix"])
 
 
-def isp_bgp_symptom_targets(
-    isp_inventory: Mapping[str, Any],
-    bgp_inventory: Mapping[str, Any] | None,
-    router_device: str,
-    failure: str,
-    *,
-    hijack_prefix: str | None = None,
+def rtbh_symptom_targets(
+    bgp_inventory: Mapping[str, Any] | None, router_device: str
 ) -> dict[str, str]:
-    """Cross-PoP probe endpoints for BGP-originator faults on ``router_device``."""
-    if failure == "bgp_blackhole_community_leak" and bgp_inventory is not None:
-        observer = str(bgp_inventory.get("data_plane_observer_host") or "")
-        ping_addr = str(bgp_inventory.get("target_ping_address") or "")
-        leaker = str(bgp_inventory.get("leaker_device") or router_device)
-        if observer and ping_addr:
-            return {
-                "symptom_host": observer,
-                "probe_dst_ip": ping_addr,
-                "peer_host": stub_host_for_router(leaker),
-            }
+    """Cross-PoP probe endpoints for an RTBH blackhole community leak."""
+    if bgp_inventory is None:
         return {}
-
-    prefix: str | None = None
-    if failure == "bgp_missing_route_advertisement":
-        prefix = _originated_prefix_for_device(bgp_inventory, router_device)
-    elif failure == "bgp_hijacking":
-        prefix = hijack_prefix or DEFAULT_HIJACK_PREFIX
-
-    if prefix:
-        net = ipaddress.ip_network(prefix, strict=False)
-        dst = str(net.network_address + 1)
-        # Prefer a lab-verified cross-AS observer for this prefix when present.
-        observers = [
-            str(item.get("observer") or "")
-            for item in (bgp_inventory or {}).get("expect_reachable") or []
-            if str(item.get("prefix") or "") == prefix and item.get("observer")
-        ]
-        remote = ""
-        if observers:
-            remote = sorted(observers)[0]
-        if not remote:
-            nodes = sorted(
-                str(n["device"])
-                for n in (isp_inventory.get("nodes") or [])
-                if n.get("device") and str(n["device"]) != router_device
-            )
-            remote = nodes[0] if nodes else ""
-        if remote:
-            # Probe from the observer router (same source as lab
-            # ``bgp_prefixes_propagated``). Stub hosts are not required for
-            # this control-plane advertisement withdrawal signal.
-            return {
-                "symptom_host": remote,
-                "probe_dst_ip": dst,
-                "peer_host": stub_host_for_router(router_device),
-            }
+    observer = str(bgp_inventory.get("data_plane_observer_host") or "")
+    ping_addr = str(bgp_inventory.get("target_ping_address") or "")
+    leaker = str(bgp_inventory.get("leaker_device") or router_device)
+    if observer and ping_addr:
+        return {
+            "symptom_host": observer,
+            "probe_dst_ip": ping_addr,
+            "peer_host": stub_host_for_router(leaker),
+        }
     return {}
 
 
-def enrich_isp_symptom_params(
-    params: dict[str, str],
-    failure: str,
+def bgp_prefix_symptom_targets(
     isp_inventory: Mapping[str, Any],
     bgp_inventory: Mapping[str, Any] | None,
-) -> None:
-    """Attach symptom probe endpoints for ISP BGP faults when not already set."""
-    if params.get("symptom_host") and params.get("probe_dst_ip"):
-        return
-    router = params.get("host_name")
-    if not router:
-        return
-    if failure in BGP_ORIGINATOR_FAILURES or failure == BGP_HIJACK_FAILURE:
-        extra = isp_bgp_symptom_targets(
-            isp_inventory,
-            bgp_inventory,
-            router,
-            failure,
-            hijack_prefix=params.get("target_network"),
+    router_device: str,
+    prefix: str,
+) -> dict[str, str]:
+    """Cross-PoP probe endpoints observing ``prefix`` originated or hijacked by ``router_device``."""
+    if not prefix:
+        return {}
+    net = ipaddress.ip_network(prefix, strict=False)
+    dst = str(net.network_address + 1)
+    observers = [
+        str(item.get("observer") or "")
+        for item in (bgp_inventory or {}).get("expect_reachable") or []
+        if str(item.get("prefix") or "") == prefix and item.get("observer")
+    ]
+    remote = ""
+    if observers:
+        remote = sorted(observers)[0]
+    if not remote:
+        nodes = sorted(
+            str(n["device"])
+            for n in (isp_inventory.get("nodes") or [])
+            if n.get("device") and str(n["device"]) != router_device
         )
-        for key, value in extra.items():
-            params.setdefault(key, value)
-    if failure == BGP_RTBH_LEAK_FAILURE:
-        extra = isp_bgp_symptom_targets(
-            isp_inventory,
-            bgp_inventory,
-            router,
-            failure,
-        )
-        for key, value in extra.items():
-            params.setdefault(key, value)
+        remote = nodes[0] if nodes else ""
+    if remote:
+        return {
+            "symptom_host": remote,
+            "probe_dst_ip": dst,
+            "peer_host": stub_host_for_router(router_device),
+        }
+    return {}
 
 
-def _backbone_egress(
+def backbone_egress(
     inventory: Mapping[str, Any],
     bgp_inventory: Mapping[str, Any] | None,
     rng: random.Random,
@@ -371,56 +313,6 @@ def _backbone_egress(
     return link_endpoint(inventory, asn_of, rng=rng)
 
 
-def isp_inject_params(
-    failure: str,
-    isp_inventory: Mapping[str, Any],
-    bgp_inventory: Mapping[str, Any] | None = None,
-    *,
-    rng: random.Random | None = None,
-) -> dict[str, str]:
-    """Build ``--set``-style inject overrides for an ISP-compatible failure."""
-    rng = rng or random.Random(42)
-    if failure in LINK_INTF_FAILURES or failure in LINK_BACKBONE_FAILURES:
-        device, iface = _backbone_egress(isp_inventory, bgp_inventory, rng)
-        return {"host_name": device, "intf_name": iface}
-    if failure in LINK_HOST_ONLY_FAILURES:
-        return {"host_name": router_target(isp_inventory, rng)}
-    if failure in BGP_ORIGINATOR_FAILURES:
-        host = originator_target(bgp_inventory, rng)
-        out: dict[str, str] = {"host_name": host}
-        if failure == "bgp_missing_route_advertisement":
-            prefix = _originated_prefix_for_device(bgp_inventory, host)
-            if prefix:
-                out["prefix"] = prefix
-        return out
-    if failure == BGP_HIJACK_FAILURE:
-        host, prefix = hijack_speaker_and_prefix(bgp_inventory)
-        return {"host_name": host, "target_network": prefix}
-    if failure == BGP_RPKI_LEAK_FAILURE:
-        if not bgp_inventory or not bgp_inventory.get("rpki"):
-            raise ValueError(
-                "bgp_rpki_invalid_route_leak requires ISP eBGP RPKI inventory"
-            )
-        # The profile provisions the policy and test prefix on its designated speaker.
-        leaker = bgp_inventory.get("leaker_device")
-        if not leaker:
-            raise ValueError("bgp inventory missing leaker_device")
-        return {"host_name": str(leaker)}
-    if failure == BGP_RTBH_LEAK_FAILURE:
-        if not bgp_inventory or not bgp_inventory.get("rtbh"):
-            raise ValueError(
-                "bgp_blackhole_community_leak requires ISP eBGP RTBH inventory"
-            )
-        # The profile provisions the policy and test prefix on its designated speaker.
-        leaker = bgp_inventory.get("leaker_device")
-        if not leaker:
-            raise ValueError("bgp inventory missing leaker_device")
-        return {"host_name": str(leaker)}
-    if failure == BGP_MAX_PREFIX_FAILURE:
-        return customer_route_session(bgp_inventory)
-    raise ValueError(f"unsupported isp inject failure: {failure!r}")
-
-
 class IspTargets:
     """Target and probe selection shared by all ISP deployments."""
 
@@ -433,7 +325,7 @@ class IspTargets:
         return isp_topology_probe_path(topo, deploy_kwargs.get("bgp_mode"))
 
     def backbone_egress(self, rng: random.Random) -> tuple[str, str]:
-        return _backbone_egress(self.inventory, self.inventory.get("bgp"), rng)
+        return backbone_egress(self.inventory, self.inventory.get("bgp"), rng)
 
     def benchmark_link_observers(self, node: str, intf: str) -> dict[str, str] | None:
         try:
@@ -442,32 +334,25 @@ class IspTargets:
             # Stub and edge attachments are outside the backbone inventory.
             return None
 
-    def access_router_target(self, failure: str, rng: random.Random) -> dict[str, str]:
-        return isp_inject_params(
-            failure, self.inventory, self.inventory.get("bgp"), rng=rng
-        )
-
-    def enrich_symptom_params(self, failure: str, params: dict[str, str]) -> None:
-        enrich_isp_symptom_params(
-            params, failure, self.inventory, self.inventory.get("bgp")
-        )
-
 
 def isp_protocol_for(
-    failure_cls: type[Failure] | None, tags: set[str]
+    required_protocols: Mapping[str, Any] | None, tags: set[str]
 ) -> dict[str, Any]:
-    """Pick ISP protocol options from failure needs (topology comes from scenario).
+    """Pick ISP protocol options from declared protocol needs and tags.
 
-    A failure's declared ``isp_protocol`` wins; otherwise the stack follows
-    ``tags`` plus the failure's own TAGS.
+    Declared ``required_protocols`` wins; otherwise the stack follows ``tags``.
     """
-    from nika.net_env.isp.bgp.config import DEFAULT_BGP_MODE
-    from nika.net_env.isp.igp.config import DEFAULT_IGP
+    from nika.net_env.routing.bgp.config import DEFAULT_BGP_MODE
+    from nika.net_env.routing.igp.config import DEFAULT_IGP
 
-    if failure_cls is not None:
-        if failure_cls.isp_protocol is not None:
-            return dict(failure_cls.isp_protocol)
-        tags = set(tags) | set(failure_cls.TAGS)
+    if required_protocols is not None:
+        base: dict[str, Any] = {
+            "igp": "ospf",
+            "bgp_mode": DEFAULT_BGP_MODE,
+            "rpki": False,
+        }
+        base.update(required_protocols)
+        return base
     if "ospf" in tags:
         return {"igp": "ospf", "bgp_mode": "none", "rpki": False}
     if "bgp" in tags:

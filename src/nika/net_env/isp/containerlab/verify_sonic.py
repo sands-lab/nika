@@ -12,13 +12,13 @@ from collections.abc import Callable, Mapping
 from ipaddress import ip_network
 from typing import Any
 
-from nika.net_env.isp.bgp.plan import BgpPlan
 from nika.net_env.isp.containerlab import verify as clab
-from nika.net_env.isp.fib import LINUX_FIB_COMMAND, linux_fib, verify_fib
-from nika.net_env.isp.igp.plan import IspPlan, igp_components
 from nika.net_env.isp.kathara import verify as frr
-from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
+from nika.net_env.isp.traffic_stubs import IspTrafficAttachment
 from nika.net_env.isp.verify_support import sample_traffic
+from nika.net_env.routing.bgp.plan import BgpPlan
+from nika.net_env.routing.fib import LINUX_FIB_COMMAND, linux_fib, verify_fib
+from nika.net_env.routing.igp.plan import RoutingPlan, igp_components
 from nika.net_env.utils.sonic.common import BOOT_SERVICES
 from nika.net_env.utils.sonic.render import SonicRouter
 from nika.net_env.verify import build_lab_verify_result
@@ -137,7 +137,7 @@ def _addresses_ok(runtime, routers: Mapping[str, SonicRouter]) -> bool:
     return True
 
 
-def _appl_routes_ok(runtime, plan: IspPlan, bgp_plan: BgpPlan | None) -> bool:
+def _appl_routes_ok(runtime, plan: RoutingPlan, bgp_plan: BgpPlan | None) -> bool:
     """FRR's IGP and BGP routes reach SONiC's APPL_DB through FPM."""
     loopbacks = {node.device_name: node.loopback for node in plan.nodes}
     wanted: dict[str, set[str]] = {node.device_name: set() for node in plan.nodes}
@@ -199,7 +199,7 @@ def _bgp_data_plane_ok(runtime, bgp_plan: BgpPlan) -> bool:
 def verify_isp_sonic_lab(
     runtime: LabRuntime,
     *,
-    plan: IspPlan,
+    plan: RoutingPlan,
     routers: Mapping[str, SonicRouter],
     port_name: Callable[[str], str],
     scenario_name: str,

@@ -179,7 +179,7 @@ def addresses(
             )
         ]
     if profile == "routeros":
-        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+        from nika.platforms.routeros.parse import routeros_terse_rows
 
         return [
             ipaddress.IPv4Interface(row["address"])

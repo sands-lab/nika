@@ -13,38 +13,23 @@ from nika.failures.forwarding_encapsulation_policy.p4_runtime import (
     scope_ping,
     switch_state,
 )
-from nika.failures.support.benchmark_targets import choice, require_model
+from nika.failures.forwarding_encapsulation_policy.p4_runtime_helpers import (
+    fabric_misconfig_group_id,
+    fabric_table_entry_prefix,
+)
+from nika.failures.support.benchmark_targets import choice
 from nika.failures.support.oracle import OraclePlaybook
 from nika.failures.support.p4_oracle import table_read
 from nika.failures.support.p4_runtime import (
     capture_entity,
-    fabric_misconfig_group_id,
-    fabric_table_entry_prefix,
     load_intent,
     restore_entities,
     run_manager,
 )
-from nika.failures.support.p4runtime_writes import p4runtime_write
-from nika.net_env.clos.design import ClosFabricModel
+from nika.net_env.utils.kathara.p4runtime_writes import p4runtime_write
 from nika.utils.logger import system_logger
 
 logger = system_logger
-
-
-def _fabric_table_entry_options(ctx):
-    model = require_model(ctx.net_env, ClosFabricModel)
-    rows = []
-    for client in model.client_endpoints():
-        # The HTTP probe reaches the remote web endpoint selected for this client.
-        _, web, _ = model.probe_endpoints(client.name)
-        rows.append(
-            {
-                "host_name": f"leaf_{client.leaf_id}",
-                "observer_device": client.name,
-                "probe_dst_ip": web.ip,
-            }
-        )
-    return rows
 
 
 class _TableEntryParams(BaseModel):
@@ -82,7 +67,7 @@ def _gateway_table_entry_probe(failure, parsed):
     ):
         return parsed
     prefix = fabric_table_entry_prefix(
-        declared_intent(failure.net_env), switch, failure.scenario_name
+        declared_intent(failure.net_env), switch, failure.net_env
     )
     if not prefix:
         return parsed
@@ -130,14 +115,16 @@ class P4TableEntryMisconfigParams(_TableEntryParams):
 class _P4TableEntry(Failure):
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        if ctx.scenario == "p4_dc_fabric":
-            return ctx.rng.choice(_fabric_table_entry_options(ctx))
+        fab = ctx.net_env.p4_fabric_capability()
+        if fab is not None:
+            return ctx.rng.choice(fab.table_entry_options(ctx))
         return {"host_name": choice(ctx.rng, ctx.bmv2, ctx.host0)}
 
     @classmethod
     def benchmark_inject_options(cls, ctx, base):
-        if ctx.scenario == "p4_dc_fabric":
-            return _fabric_table_entry_options(ctx)
+        fab = ctx.net_env.p4_fabric_capability()
+        if fab is not None:
+            return fab.table_entry_options(ctx)
         return super().benchmark_inject_options(ctx, base)
 
     def parse_params(self, params=None, **overrides):
@@ -148,7 +135,7 @@ class _P4TableEntry(Failure):
 
     def _required_prefix(self, intent, params) -> str:
         prefix = fabric_table_entry_prefix(
-            intent, params.host_name, self.scenario_name, params.probe_dst_ip
+            intent, params.host_name, self.net_env, params.probe_dst_ip
         )
         if not prefix:
             raise RuntimeError(f"No IPv4 LPM prefix on {params.host_name}")
@@ -217,7 +204,7 @@ class P4TableEntryMissing(_P4TableEntry, HostFailure):
         """Verify that the selected live P4Runtime entry is absent."""
         intent = load_intent(self.runtime)
         prefix = self._cleared_prefix or fabric_table_entry_prefix(
-            intent, params.host_name, self.scenario_name, params.probe_dst_ip
+            intent, params.host_name, self.net_env, params.probe_dst_ip
         )
         entries = self._live_entries(params.host_name)
         # A missing target or an empty switch read cannot prove removal.
@@ -294,7 +281,7 @@ class P4TableEntryMisconfig(_P4TableEntry, HostFailure):
         intent = load_intent(self.runtime)
         prefix = self._required_prefix(intent, params)
         other = fabric_misconfig_group_id(
-            intent, params.host_name, prefix, self.scenario_name
+            intent, params.host_name, prefix, self.net_env
         )
         if other is None:
             raise RuntimeError(
@@ -331,12 +318,12 @@ class P4TableEntryMisconfig(_P4TableEntry, HostFailure):
         intent = load_intent(self.runtime)
         details = self._misconfig_details or {}
         prefix = details.get("prefix") or fabric_table_entry_prefix(
-            intent, params.host_name, self.scenario_name, params.probe_dst_ip
+            intent, params.host_name, self.net_env, params.probe_dst_ip
         )
         group_id = details.get("group_id")
         if group_id is None and prefix:
             group_id = fabric_misconfig_group_id(
-                intent, params.host_name, prefix, self.scenario_name
+                intent, params.host_name, prefix, self.net_env
             )
         entries = self._live_entries(params.host_name)
         got = next((entry for entry in entries if entry.get("prefix") == prefix), None)
@@ -361,7 +348,7 @@ class P4TableEntryMisconfig(_P4TableEntry, HostFailure):
         switch = params.host_name
         intent = declared_intent(self.net_env)
         prefix = self._required_prefix(intent, params)
-        wrong = fabric_misconfig_group_id(intent, switch, prefix, self.scenario_name)
+        wrong = fabric_misconfig_group_id(intent, switch, prefix, self.net_env)
         if wrong is None:
             raise RuntimeError(f"No alternate ActionSelector group on {switch}")
         intended = next(

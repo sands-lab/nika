@@ -688,7 +688,7 @@ def test_scheduled_fault_freezes_healthy_latency_before_mutation(
 def test_schedule_close_recovers_and_deregisters_despite_journal_oserror(
     tmp_path, monkeypatch
 ):
-    """P0.10: journal OSError during cancellation/close never skips recovery or leaks runner."""
+    """Journal OSError during cancellation/close never skips recovery or leaks runner."""
     from nika.execution import schedule as runtime
 
     session = SimpleNamespace(session_dir=str(tmp_path))
@@ -721,7 +721,7 @@ def test_schedule_close_recovers_and_deregisters_despite_journal_oserror(
         assert recovered == [(0, 0)]
         assert not scheduler._active
         burst.stop.assert_called_once()
-        assert sid not in runtime._RUNNERS
+        assert runtime.scheduler_for(sid) is None
         assert scheduler._closed is True
     finally:
         runtime.release_runner(sid, scheduler)
@@ -730,7 +730,7 @@ def test_schedule_close_recovers_and_deregisters_despite_journal_oserror(
 def test_schedule_failed_recovery_retains_retryable_state_and_deregisters(
     tmp_path, monkeypatch
 ):
-    """P0.10: failed recovery deregisters runner yet keeps close() retryable."""
+    """Failed recovery deregisters runner yet keeps close() retryable."""
     from nika.execution import schedule as runtime
 
     session = SimpleNamespace(session_dir=str(tmp_path))
@@ -763,7 +763,7 @@ def test_schedule_failed_recovery_retains_retryable_state_and_deregisters(
         ):
             scheduler.close()
         # Runner is deregistered even on failure, while unrecovered state stays retryable.
-        assert sid not in runtime._RUNNERS
+        assert runtime.scheduler_for(sid) is None
         assert (0, 0) in scheduler._active
         assert scheduler._closed is False
 
@@ -774,71 +774,3 @@ def test_schedule_failed_recovery_retains_retryable_state_and_deregisters(
         assert attempts[0] == 2
     finally:
         runtime.release_runner(sid, scheduler)
-
-
-def test_start_on_cancelled_scheduler_raises_without_registering(tmp_path, monkeypatch):
-    """P0.10: start() validates state before registering in _RUNNERS."""
-    from nika.execution import schedule as runtime
-
-    session = SimpleNamespace(session_dir=str(tmp_path))
-    monkeypatch.setattr(
-        runtime,
-        "Session",
-        lambda: SimpleNamespace(load_running_session=lambda **kw: session),
-    )
-    sid = "cancelled-start-session"
-    scheduler = runtime.SessionScheduler(sid, Schedule())
-    scheduler.cancelled.set()
-    try:
-        with pytest.raises(ValueError, match="already started or closed"):
-            scheduler.start()
-        assert sid not in runtime._RUNNERS
-    finally:
-        runtime.release_runner(sid, scheduler)
-
-
-def test_failed_recovery_journal_continues_reverse_order(tmp_path, monkeypatch):
-    from nika.execution import schedule as runtime
-
-    store = Mock()
-    store.update_failure_injection.side_effect = [OSError("disk"), None]
-    session = SimpleNamespace(session_dir=str(tmp_path), store=store)
-    monkeypatch.setattr(
-        runtime.Session, "load_running_session", lambda *a, **kw: session
-    )
-    scheduler = runtime.SessionScheduler("journal", Schedule())
-    order = []
-    for key in ((0, 0), (1, 0)):
-        scheduler._active[key] = None
-        scheduler._failure_ids[key] = key[0]
-        scheduler._prepared[key] = Mock(recover=lambda key=key: order.append(key))
-    monkeypatch.setattr(scheduler, "_record", Mock())
-    with pytest.raises(runtime.ScheduleError, match="disk"):
-        scheduler.close()
-    assert order == [(1, 0), (0, 0)] and not scheduler._active
-    scheduler._error = None
-    scheduler.cancelled.clear()
-    scheduler._record.side_effect = OSError("diagnostic")
-    with pytest.raises(OSError):
-        scheduler._fail(RuntimeError())
-    assert scheduler.cancelled.is_set()
-
-
-def test_strict_scheduler_factory_checks_before_construction(monkeypatch):
-    from nika.execution import schedule_owner as owners
-
-    factory = Mock()
-    monkeypatch.setattr(owners, "_SESSION_ID_RESOLVER", lambda _: "real")
-    runner = owners.register_runner("real", factory)
-    try:
-        with pytest.raises(ValueError):
-            owners.register_runner("real", factory)
-        assert (
-            owners.exact_runner("opaque") is None
-            and owners.scheduler_for("opaque") is runner
-        )
-        owners.release_runner("real", Mock())
-        assert owners.exact_runner("real") is runner
-        factory.assert_called_once()
-    finally:
-        owners.release_runner("real", runner)

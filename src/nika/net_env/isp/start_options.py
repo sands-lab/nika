@@ -4,22 +4,22 @@ from __future__ import annotations
 
 from typing import Any
 
-from nika.net_env.isp.bgp.config import normalize_bgp_mode
-from nika.net_env.isp.bgp.errors import BgpConfigError
-from nika.net_env.isp.igp.config import (
+from nika.net_env.net_env_pool import resolve_scenario_backend
+from nika.net_env.routing.bgp.config import normalize_bgp_mode
+from nika.net_env.routing.bgp.errors import BgpConfigError
+from nika.net_env.routing.igp.config import (
     DEFAULT_CONSTANT_METRIC,
     DEFAULT_IGP,
     DEFAULT_METRIC_STRATEGY,
     SUPPORTED_IGPS,
     SUPPORTED_METRIC_STRATEGIES,
 )
-from nika.net_env.isp.profiles import (
-    DEFAULT_BACKEND_FOR_ISP,
+from nika.platforms.registry import (
+    DEFAULT_BACKEND,
     default_device_profile,
     normalize_device_profile,
     validate_backend_profile,
 )
-from nika.net_env.net_env_pool import resolve_scenario_backend
 
 
 def resolve_named_special_kwargs(
@@ -65,7 +65,7 @@ def resolve_isp_base_kwargs(
     resolved_backend = resolve_scenario_backend(
         scenario,
         backend=backend,
-        default_when_ambiguous=DEFAULT_BACKEND_FOR_ISP,
+        default_when_ambiguous=DEFAULT_BACKEND,
     )
     resolved_igp = igp if igp is not None else DEFAULT_IGP
     resolved_strategy = (
@@ -102,5 +102,5 @@ def resolve_isp_base_kwargs(
         "constant_metric": resolved_metric,
         "bgp_mode": resolved_bgp,
         "rpki": False,
-        "device_profile": resolved_profile,
+        "device_profile": str(resolved_profile),
     }

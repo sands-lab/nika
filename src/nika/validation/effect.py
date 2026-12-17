@@ -78,7 +78,7 @@ def build_failure_effect_contract(
     failure = str(getattr(instance, "root_cause_name", type(instance).__name__))
     protocol = getattr(instance, "effect_protocol", None)
     property_name = getattr(instance, "effect_property", None)
-    params = getattr(instance, "_resolved_params", None)
+    params = getattr(instance, "resolved_params", None)
     node = getattr(params, "host_name", None)
     if (protocol is None and property_name is None) or not node:
         return FailureEffectContract(

@@ -175,7 +175,9 @@ class PipelineCaseBase(CliIntegrationTestCase, PipelineMixin):
             diagnosis_config = mcp_config.load_http_config(self.DIAGNOSIS_MCP_SERVERS)
 
             async def _run() -> dict:
-                client = MultiServerMCPClient(connections=diagnosis_config)
+                client = MultiServerMCPClient(
+                    connections=diagnosis_config, handle_tool_errors=False
+                )
                 tools = {t.name: t for t in await client.get_tools()}
                 ping = await tools["exec_shell"].ainvoke(
                     {
@@ -220,7 +222,9 @@ class PipelineCaseBase(CliIntegrationTestCase, PipelineMixin):
             )
 
             async def _run() -> str:
-                client = MultiServerMCPClient(connections=config)
+                client = MultiServerMCPClient(
+                    connections=config, handle_tool_errors=False
+                )
                 tools = {t.name: t for t in await client.get_tools()}
                 context = load_submission_context(self.session_id)
                 catalog_ids = {

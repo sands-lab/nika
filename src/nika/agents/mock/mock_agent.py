@@ -25,6 +25,7 @@ from agent.protocols import DIAGNOSIS, SUBMISSION
 from agent.utils.loggers import tool_event_payload
 from nika.agents.mcp_config import load_session_mcp_config
 from nika.failures.rca import RootCause
+from nika.platforms import platform_for_mcp_server, require_platform
 from nika.runtime.factory import resolve_backend
 from nika.utils.session_artifacts import FAILURE_NAMES_KEY
 
@@ -116,40 +117,43 @@ def _mock_diagnosis_tool_calls(
     elif devices:
         calls.append(("exec_shell", {"host_name": devices[0], "command": "hostname"}))
 
-    if backend == "containerlab":
-        router = _pick_router(devices) or (preferred[0] if preferred else None)
-        if router and "containerlab_srl_mcp_server" in server_names:
+    router = _pick_router(devices) or (preferred[0] if preferred else None)
+    if router:
+        matched = next(
+            (
+                platform
+                for name in server_names
+                if (platform := platform_for_mcp_server(name)) is not None
+                and platform.backend == backend
+                and platform.cli_tool is not None
+                and platform.cli_tool != "exec_shell"
+                and platform.cli_tool_arg is not None
+                and platform.mock_route_command is not None
+            ),
+            None,
+        )
+        if matched is not None:
+            assert matched.cli_tool is not None
+            assert matched.cli_tool_arg is not None
+            assert matched.mock_route_command is not None
             calls.append(
                 (
-                    "srl_exec_cli",
+                    matched.cli_tool,
                     {
-                        "device_name": router,
-                        "command": "show network-instance default route-table ipv4-unicast summary",
+                        matched.cli_tool_arg: router,
+                        "command": matched.mock_route_command,
                     },
                 )
             )
-        elif router and "containerlab_sonic_mcp_server" in server_names:
+        elif backend != "containerlab":
+            frr = require_platform("frr")
+            assert frr.cli_tool is not None
+            assert frr.cli_tool_arg is not None
+            assert frr.mock_route_command is not None
             calls.append(
                 (
-                    "sonic_exec_cli",
-                    {"device_name": router, "command": "show ip route"},
-                )
-            )
-    else:
-        router = _pick_router(devices) or (preferred[0] if preferred else None)
-        if router and "kathara_iosxr_mcp_server" in server_names:
-            calls.append(
-                ("iosxr_exec", {"router_name": router, "command": "show route"})
-            )
-        elif router and "kathara_routeros_mcp_server" in server_names:
-            calls.append(
-                ("routeros_exec", {"router_name": router, "command": "/ip route print"})
-            )
-        elif router:
-            calls.append(
-                (
-                    "exec_shell",
-                    {"host_name": router, "command": "vtysh -c 'show ip route'"},
+                    frr.cli_tool,
+                    {frr.cli_tool_arg: router, "command": frr.mock_route_command},
                 )
             )
     return calls

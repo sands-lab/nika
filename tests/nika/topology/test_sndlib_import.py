@@ -91,10 +91,7 @@ def test_each_topology_converts(name: str) -> None:
 
 
 def test_catalog_reads_are_isolated_and_match_the_file() -> None:
-    path = (
-        Path(__file__).resolve().parents[3]
-        / "src/nika/net_env/isp/topologies/atlanta.xml"
-    )
+    path = Path(__file__).resolve().parents[3] / "src/nika/topology/data/atlanta.xml"
     original = load_topology(path)
     cached = load_topology("atlanta")
     assert cached == original

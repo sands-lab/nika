@@ -2,7 +2,7 @@
 
 import pytest
 
-from nika.net_env.utils.routeros.parse import routeros_bgp_received_notification
+from nika.platforms.routeros.parse import routeros_bgp_received_notification
 
 pytestmark = pytest.mark.unit
 

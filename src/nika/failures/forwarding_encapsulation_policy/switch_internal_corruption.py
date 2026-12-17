@@ -36,7 +36,7 @@ from nika.failures.support.oracle import (
     shell,
     toward,
 )
-from nika.failures.support.router_ops import unsupported_native_targets
+from nika.platforms.fault_ops import unsupported_native_targets
 from nika.runtime.base import RuntimeCapabilityError
 from nika.runtime.spec import NodeRole
 from nika.traffic.workload import BULK_TRANSIT
@@ -232,7 +232,9 @@ class DeviceForwardingPacketCorruption(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import corruption_probes as probes
+        from nika.failures.forwarding_encapsulation_policy import (
+            corruption_probes as probes,
+        )
 
         return CustomProbes(
             baseline=probes.forwarding_corruption_baseline,
@@ -261,7 +263,7 @@ class DeviceForwardingPacketCorruption(Failure):
         the router OS, so any platform works. RouterOS also forwards through
         the Kathara container interface.
         """
-        from nika.net_env.isp.profiles import SUPPORTED_BACKEND_PROFILE_PAIRS
+        from nika.platforms.registry import SUPPORTED_BACKEND_PROFILE_PAIRS
 
         return (
             device_profile == "routeros"

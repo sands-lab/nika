@@ -4,27 +4,24 @@ from __future__ import annotations
 
 import pytest
 
-from nika.net_env.isp.bgp import (
+from nika.net_env.isp.bgp import compile_bgp_plan
+from nika.net_env.isp.contract import build_isp_validation_contract
+from nika.net_env.isp.traffic_stubs import attach_traffic_stubs
+from nika.net_env.routing.bgp import (
     BgpConfigError,
-    compile_bgp_plan,
     merge_frr_conf,
     render_bgp_frr_fragment,
     scope_igp_to_bgp_as,
 )
-from nika.net_env.isp.contract import build_isp_validation_contract
-from nika.net_env.isp.igp import (
-    IspConfig,
+from nika.net_env.routing.igp import (
+    IgpConfig,
     active_igp_links,
-    compile_isp_plan,
+    compile_routing_plan,
     igp_components,
-)
-from nika.net_env.isp.traffic import (
-    TrafficInterval,
-    TrafficMatrixSeries,
-    attach_traffic_stubs,
 )
 from nika.net_env.utils.kathara.frr_origin import BGP_ORIGIN_IFACE
 from nika.topology.catalog import SNDLIB_TOPOLOGY_NAMES
+from nika.traffic.matrix import TrafficInterval, TrafficMatrixSeries
 
 pytestmark = pytest.mark.unit
 
@@ -141,7 +138,7 @@ def test_abilene_ebgp_rpki_profile(abilene_isis_plan, subtests) -> None:
 
 
 def test_geant_ebgp_rpki_profile() -> None:
-    isp_plan = compile_isp_plan(IspConfig(topology="geant", igp="ospf"))
+    isp_plan = compile_routing_plan(IgpConfig(topology="geant", igp="ospf"))
     plan = compile_bgp_plan(isp_plan, "ebgp", rpki=True)
     assert plan is not None
     inv = plan.inventory
@@ -186,7 +183,7 @@ def test_abilene_ebgp_rtbh_profile(abilene_ospf_plan) -> None:
 
 
 def test_dfn_bwin_ebgp_rtbh_profile() -> None:
-    isp_plan = compile_isp_plan(IspConfig(topology="dfn-bwin", igp="ospf"))
+    isp_plan = compile_routing_plan(IgpConfig(topology="dfn-bwin", igp="ospf"))
     plan = compile_bgp_plan(isp_plan, "ebgp", rtbh=True)
     assert plan is not None
     inv = plan.inventory
@@ -294,7 +291,7 @@ def test_business_prefixes_stay_out_of_the_igp(
 def test_catalog_ebgp_has_connected_as_scoped_igp_and_linear_sessions(
     topology: str,
 ) -> None:
-    isp_plan = compile_isp_plan(IspConfig(topology=topology, igp="ospf"))
+    isp_plan = compile_routing_plan(IgpConfig(topology=topology, igp="ospf"))
     bgp = compile_bgp_plan(isp_plan, "ebgp")
     assert bgp is not None
     rebuilt = compile_bgp_plan(isp_plan, "ebgp")
@@ -351,7 +348,7 @@ def test_ebgp_customer_route_rides_one_session(
     isp_plan = (
         abilene_ospf_plan
         if topology == "abilene"
-        else compile_isp_plan(IspConfig(topology=topology, igp="ospf"))
+        else compile_routing_plan(IgpConfig(topology=topology, igp="ospf"))
     )
     plan = compile_bgp_plan(isp_plan, "ebgp")
     site = plan.customer_site

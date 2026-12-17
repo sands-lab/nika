@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import run_manager
-from nika.net_env.p4_dc_gateway.topology_model import INT_REPORTS, GatewayFabricModel
+from nika.net_env.p4_dc_gateway.topology_model import GatewayFabricModel
+from nika.net_env.utils.kathara.p4_fabric import INT_REPORTS, run_manager
 from nika.net_env.verify import build_lab_verify_result
 from nika.probes.collection import (
     VerifyCollection,
@@ -14,7 +14,12 @@ from nika.probes.collection import (
     collect_verify_commands,
     http_command,
 )
-from nika.probes.exec import exec_or_empty, nodes_deployed, process_running
+from nika.probes.exec import (
+    exec_or_empty,
+    nodes_deployed,
+    process_command,
+    process_running,
+)
 from nika.probes.network import http_ok
 from nika.runtime.base import LabRuntime
 
@@ -145,7 +150,7 @@ def verify_p4_dc_gateway_lab_startup(
     collected = collect_verify_commands(
         runtime,
         [
-            VerifyCommand(switch, "pgrep -x simple_switch_grpc", 10)
+            VerifyCommand(switch, process_command("simple_switch_grpc"), 10)
             for switch in model.fabric_switches()
         ],
     )
@@ -179,7 +184,7 @@ def verify_p4_dc_gateway_lab(
         observed = {}
     p4runtime, p4runtime_details = _p4runtime_consistent(observed, model)
     commands = [
-        VerifyCommand(switch, "pgrep -x simple_switch_grpc", 10)
+        VerifyCommand(switch, process_command("simple_switch_grpc"), 10)
         for switch in model.fabric_switches()
     ]
     commands.extend(

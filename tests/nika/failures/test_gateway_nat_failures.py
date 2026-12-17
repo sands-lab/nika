@@ -61,7 +61,7 @@ def test_capped_learner_keeps_established_pins_and_refuses_new_ones(monkeypatch)
     from nika.failures.service_networking.gateway import LbConnectionStateExhaustion
     from nika.net_env.p4_dc_gateway import l4_lb
 
-    problem = LbConnectionStateExhaustion(None)
+    problem = LbConnectionStateExhaustion("p4_dc_gateway", offline=True)
     # The learner status below stands in for the lab.
     problem.runtime = object()
     params = problem.resolve_params({"max_connections": 4})

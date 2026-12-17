@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 
+from nika.net_env.experiment_spec import ScenarioExperiment
 from nika.net_env.net_env_pool import get_net_env_instance
 from nika.workflows.validation.scenario_build import (
     configuration_manifest,
@@ -14,7 +15,6 @@ from nika.workflows.validation.scenario_build import (
     save_candidate_configs,
     validation_session,
 )
-from nika.workflows.validation.scenario_spec import ScenarioExperiment
 
 SPECIMENS = Path(__file__).resolve().parents[2] / "fixtures/scenario_validation"
 
@@ -106,7 +106,7 @@ def test_saved_build_deploys_with_original_requirements(
     from nika.cli.main import app
     from nika.execution.env_start import start_net_env
     from nika.execution.session_close import close_session
-    from nika.net_env.isp.kathara.intents import verify_isp_contract
+    from nika.net_env.frr_validation import verify_frr_contract
     from nika.net_env.verify import frr_bgp_established_peers
     from nika.runtime.factory import runtime_for_session
     from nika.utils.session import Session
@@ -142,7 +142,7 @@ def test_saved_build_deploys_with_original_requirements(
                 continue
             deadline = time.monotonic() + spec.convergence_timeout_sec
             while True:
-                report = verify_isp_contract(backend, contract=contract, plan=None)
+                report = verify_frr_contract(backend, contract=contract, plan=None)
                 report.write(tmp_path / f"replayed-{contract.contract_id}.json")
                 if all(result.status == "passed" for result in report.results):
                     break

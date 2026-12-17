@@ -11,7 +11,7 @@ import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from pydantic import ValidationError
 
-from nika.evaluator.report_mapper import (
+from nika.evaluation.report_mapper import (
     MapperModel,
     ReportMapper,
     agree,
@@ -121,7 +121,7 @@ def submit_report(tmp_path, monkeypatch):
 
     def submit(*models, min_agreement=1, rejection=None):
         record = AsyncMock(return_value=rejection or "Submitted")
-        monkeypatch.setattr("nika.evaluator.report_mapper._record", record)
+        monkeypatch.setattr("nika.evaluation.report_mapper._record", record)
         mapper = ReportMapper(list(models), min_agreement=min_agreement)
         result = asyncio.run(
             mapper.run("report", context, stream_output=bool(rejection), **run)
@@ -273,12 +273,13 @@ def test_optional_healthy_causes(fields):
     )
 
 
-def test_record_logs_tool_error_on_mcp_tool_exception(tmp_path, monkeypatch) -> None:
+def test_record_logs_tool_error_and_reraises_mcp_tool_exception(
+    tmp_path, monkeypatch
+) -> None:
     from types import SimpleNamespace
 
     from langchain_core.tools import ToolException
 
-    from nika.evaluation import report_mapper
     from nika.evaluation.report_mapper import _record
 
     class _FakeLogger:
@@ -311,11 +312,10 @@ def test_record_logs_tool_error_on_mcp_tool_exception(tmp_path, monkeypatch) -> 
     )
 
     logger = _FakeLogger()
-    result = asyncio.run(
-        _record(_HEALTHY, session_id="s", scenario_name="x", logger=logger)  # type: ignore[arg-type]
-    )
+    with pytest.raises(ToolException, match="MCP submit failed"):
+        asyncio.run(
+            _record(_HEALTHY, session_id="s", scenario_name="x", logger=logger)  # type: ignore[arg-type]
+        )
     assert captured["handle_tool_errors"] is False
-    assert result.startswith(report_mapper.ERROR_PREFIX)
-    assert "MCP submit failed" in result
     assert [event for event, _ in logger.events] == ["tool_start", "tool_error"]
     assert logger.events[1][1]["error"] == "MCP submit failed"

@@ -30,7 +30,7 @@ from nika.failures.support.oracle import (
     vtysh,
 )
 from nika.failures.support.recovery import FileSnapshot, route_lines
-from nika.failures.support.router_ops import native_router_profile
+from nika.platforms.fault_ops import native_router_profile
 
 # Kathara runs each node's startup script under ``set -x`` into this log, so
 # it records the addresses and routes the node was provisioned with.

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from agent.protocols import DIAGNOSIS, PHASES
 from agent.runtime.contract import (
+    CONTRACT_VERSION,
     ENV_WORKSPACE,
     REPORT_FILENAME,
     RUNTIME_ENV_FILENAME,
@@ -97,7 +98,8 @@ def main(phase: str) -> None:
     if phase == DIAGNOSIS:
         agent = create_agent(task)
         report = DiagnosisReport(
-            report=asyncio.run(agent.run_diagnosis(task.task_description))
+            contract_version=CONTRACT_VERSION,
+            report=asyncio.run(agent.run_diagnosis(task.task_description)),
         )
         (workspace / REPORT_FILENAME).write_text(
             json.dumps(report, ensure_ascii=False), encoding="utf-8"

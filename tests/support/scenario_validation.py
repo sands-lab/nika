@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 
 from nika.net_env.contract import ValidationReport
+from nika.net_env.experiment_spec import ScenarioExperiment
 from nika.utils.session_store import SessionStore
-from nika.workflows.validation.scenario_spec import ScenarioExperiment
 
 
 def assert_scenario_acceptance(

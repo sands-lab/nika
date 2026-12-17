@@ -15,6 +15,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from nika.runtime.shared.execution import EXEC_TIMEOUT_MARKER
+from nika.runtime.shared.shell import ping_exec_timeout
 from nika.service.pingmesh.endpoints import discover_endpoints, resolve_endpoint_ip
 from nika.service.pingmesh.parser import parse_ping_output
 from nika.service.pingmesh.types import (
@@ -26,7 +27,6 @@ from nika.service.pingmesh.types import (
     PingStats,
     PingStatus,
 )
-from nika.service.shell import ping_exec_timeout
 
 if TYPE_CHECKING:
     from nika.net_env.probe_intent import ProbeIntent

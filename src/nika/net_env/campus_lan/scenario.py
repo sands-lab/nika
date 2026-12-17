@@ -1,3 +1,13 @@
+from nika.net_env.capabilities import (
+    CAP_ARP_ACL_HOST,
+    CAP_FRR_RIB_FIB,
+    CAP_INDEPENDENT_CONTROL_WEB,
+    CAP_LINUX_PMTU,
+    CAP_NGINX_LOAD_BALANCER,
+    CAP_OSPF_MULTI_AREA,
+    CAP_PMTU_FRAG_FILTER,
+    CAP_TLS_WEB_SERVER,
+)
 from nika.net_env.scenario import BackendEnvBinding, NetEnvSpec
 
 SCENARIOS = (
@@ -8,7 +18,18 @@ SCENARIOS = (
         class_name="CampusLan",
         family="campus",
         coverage_major=True,
-        linux_pmtu=True,
+        capabilities=frozenset(
+            {
+                CAP_ARP_ACL_HOST,
+                CAP_FRR_RIB_FIB,
+                CAP_INDEPENDENT_CONTROL_WEB,
+                CAP_LINUX_PMTU,
+                CAP_NGINX_LOAD_BALANCER,
+                CAP_OSPF_MULTI_AREA,
+                CAP_PMTU_FRAG_FILTER,
+                CAP_TLS_WEB_SERVER,
+            }
+        ),
         device_profiles={
             profile: BackendEnvBinding(
                 module="nika.net_env.campus_lan.lab", class_name="CampusLan"

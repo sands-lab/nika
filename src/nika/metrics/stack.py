@@ -494,3 +494,13 @@ def status() -> dict[str, object]:
         "exporter_running": CHECKOUT_KEY in exporters,
         "exporters": len(exporters),
     }
+
+
+def ensure_monitoring_hooks_registered() -> None:
+    """Register resource-monitoring callbacks with :mod:`nika.execution`."""
+    from nika.execution.monitoring_hooks import register_monitoring_hooks
+
+    register_monitoring_hooks(start_monitoring=start_monitoring)
+
+
+ensure_monitoring_hooks_registered()

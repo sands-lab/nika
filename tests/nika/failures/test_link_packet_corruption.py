@@ -32,7 +32,7 @@ class CorruptionScenarioCase:
     scenario: str
     env_args: tuple[str, ...]
     topo_size: str = "s"
-    isp_options: dict[str, str] | None = None
+    deploy_options: dict[str, str] | None = None
     require_clab: bool = False
     require_privileged: bool = False
 
@@ -52,7 +52,7 @@ CORRUPTION_CASES = (
         "isp_abilene",
         ("--igp", "ospf", "--bgp-mode", "ebgp"),
         "s",
-        isp_options={
+        deploy_options={
             "igp": "ospf",
             "bgp_mode": "ebgp",
             "rpki": False,
@@ -63,7 +63,7 @@ CORRUPTION_CASES = (
         "isp_abilene_ebgp_rpki",
         (),
         "s",
-        isp_options=None,
+        deploy_options=None,
     ),
 )
 
@@ -117,7 +117,7 @@ class TestLinkPacketCorruptionE2E(IntegrationTestCase):
                 case.scenario,
                 case.topo_size,
                 seed=seed,
-                isp_options=case.isp_options,
+                deploy_options=case.deploy_options,
             )
             cls = get_failure_class(FAILURE)
             assert cls is not None

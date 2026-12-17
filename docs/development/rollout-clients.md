@@ -104,7 +104,7 @@ The model proxy records actual request and response bodies, response status, dur
 
 ## Cancel and retry safely
 
-The wrapper runs a benchmark subprocess in its process group. A supervisor must propagate cancellation to the whole group so the benchmark lifecycle can close its session and sandbox. Do not kill only an arbitrary child or delete its result directory while a trial is active. Inspect recorded session identities and the configured Firecracker trial root after an ungraceful host failure.
+The wrapper runs the benchmark subprocess in the caller's process group. A supervisor must propagate cancellation to the whole group so the benchmark lifecycle can close its session and sandbox. Do not kill only an arbitrary child or delete its result directory while a trial is active. Inspect recorded session identities and the configured Firecracker trial root after an ungraceful host failure.
 
 This API does not restore an interrupted model trajectory. Start a new attempt after cleanup, preserving the old attempt's logs. Higher-level experiment resume, source freezing and candidate selection belong to the client.
 

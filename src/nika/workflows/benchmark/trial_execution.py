@@ -21,6 +21,7 @@ from nika.engine_protocol import (
     Scores,
     TrialHandle,
     TrialRequest,
+    TrialStopStatus,
 )
 from nika.firecracker import firecracker_enabled
 from nika.firecracker.case import wants_case_image
@@ -29,7 +30,7 @@ from nika.firecracker.trial import (
     TrialLab,
     active_trial_lab,
 )
-from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+from nika.net_env.deploy_options import DEPLOY_KEYS
 from nika.net_env.net_env_pool import (
     resolve_scenario_id,
     resolve_scenario_topo_size,
@@ -90,7 +91,7 @@ RELEASE_ACCESS_KEY = "agent_access"
 
 _BENCHMARK_DONE_PREFIX = "benchmark_done "
 
-_ISP_BANNER_LABELS = {
+_OPTION_LABELS = {
     "topo": "Topo",
     "igp": "IGP",
     "bgp_mode": "BGP",
@@ -130,7 +131,7 @@ def _close_quietly(
     session_dir: Path,
     *,
     trace: LifecycleTrace,
-    status: str = "finished",
+    status: TrialStopStatus = "finished",
     handle: TrialHandle | None = None,
     created_at: str | None = None,
     expected_session_id: str | None = None,
@@ -333,8 +334,8 @@ def run_single_case(
     topo_size = resolved.task["topo_size"]
     telemetry = resolved.task.get("telemetry")
     deploy_bits = [
-        f"{_ISP_BANNER_LABELS[key]}: {'on' if key == 'rpki' else row[key]}"
-        for key in ISP_DEPLOY_KEYS
+        f"{_OPTION_LABELS[key]}: {'on' if key == 'rpki' else row[key]}"
+        for key in DEPLOY_KEYS
         if row.get(key)
     ]
     if telemetry:
@@ -905,7 +906,16 @@ def _firecracker_trial_scope(trial: Trial, *, agent_type: str, result_dir: str |
     if not firecracker_enabled():
         return nullcontext()
     from nika.agents.registry import get_agent_spec
+    from nika.agents.sandbox.backend import backend_class
     from nika.agents.sandbox.config import resolve_sandbox_config
+    from nika.firecracker.trial import gateway_route
+
+    gateway_hosts = None
+    if get_agent_spec(agent_type).template is not None:
+        backend = backend_class(resolve_sandbox_config().backend)
+        gateway_hosts = gateway_route(
+            backend.gateway_agent_host, bind_host=backend.gateway_bind_host
+        )
 
     return TrialLab(
         trial_variant(trial),
@@ -913,11 +923,7 @@ def _firecracker_trial_scope(trial: Trial, *, agent_type: str, result_dir: str |
         trial_key=store_session_id_for_trial(trial.trial_id, result_dir)
         or trial.trial_id,
         owner=str(resolve_results_root(result_dir)),
-        sandbox_backend=(
-            resolve_sandbox_config().backend
-            if get_agent_spec(agent_type).template is not None
-            else None
-        ),
+        gateway_hosts=gateway_hosts,
         case_row=trial.row
         if trial.row is not None and wants_case_image(trial.row)
         else None,

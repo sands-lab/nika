@@ -6,6 +6,7 @@ import shlex
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cache
 from typing import Any
 
 from prompt_toolkit import prompt as text_prompt
@@ -59,17 +60,15 @@ def _short_help(command: Any) -> str:
         return ""
 
 
+@cache
 def _lazy_help() -> dict[str, str]:
     from nika.cli.main import LAZY_COMMANDS
 
     return {name: spec.help for name, spec in LAZY_COMMANDS.items()}
 
 
-_LAZY_HELP = _lazy_help()
-
-
 def _lazy_cli_names() -> list[str]:
-    return [name for name in _LAZY_HELP if name != "tui"]
+    return [name for name in _lazy_help() if name != "tui"]
 
 
 @dataclass

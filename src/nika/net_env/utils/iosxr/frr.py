@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Interface
 
-from nika.net_env.native_routers import NativeConversion
+from nika.net_env.native_types import NativeConversion
 from nika.net_env.utils.frr_sketch import (
     Bgp,
     Ospf,

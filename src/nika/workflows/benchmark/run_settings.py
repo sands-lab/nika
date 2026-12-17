@@ -451,8 +451,20 @@ def build_run_identity(
         "submission": agent.submission.identity(),
         "n_trials": int(n_trials),
         "official": official,
-        **run_results_fields(engine, pinned=pinned_engine, commit=commit, dirty=dirty),
+        **run_results_fields(
+            engine,
+            pinned=pinned_engine,
+            commit=commit,
+            dirty=dirty,
+            host_facts=_observed_host_facts() if engine is None else None,
+        ),
     }
+
+
+def _observed_host_facts():
+    from nika.remote.host_info import engine_host_info
+
+    return engine_host_info()
 
 
 def build_job_metadata(

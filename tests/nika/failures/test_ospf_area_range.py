@@ -60,7 +60,9 @@ def test_redundant_abr_rejected():
 def test_frr_summary_lsdb_excludes_maxage_and_other_areas():
     import json
 
-    from nika.validation.symptom.ospf_range_probes import frr_summary_lsa_ids
+    from nika.failures.routing_control_plane.ospf_range_probes import (
+        frr_summary_lsa_ids,
+    )
 
     output = json.dumps(
         {
@@ -88,7 +90,7 @@ def test_frr_summary_lsdb_excludes_maxage_and_other_areas():
 
 @pytest.mark.parametrize("configured_area", ["1", "0.0.0.1"])
 def test_iosxr_range_preserves_configured_area_spelling(configured_area):
-    from nika.net_env.utils.iosxr.fault_ops import IosxrFaultOps
+    from nika.platforms.iosxr.fault_ops import IosxrFaultOps
 
     # XR rejects the same area ID when an edit uses a different spelling.
     config = f"router ospf CORE\n area 0\n !\n area {configured_area}\n !\n!\n"
@@ -105,8 +107,8 @@ def test_iosxr_range_preserves_configured_area_spelling(configured_area):
 def test_suppression_checks_the_branch_after_dhcp_renewal_is_cut_off(monkeypatch):
     from types import SimpleNamespace
 
+    from nika.failures.routing_control_plane import ospf_range_probes as probes
     from nika.failures.routing_control_plane.ospf_range import OspfAreaRangeSuppression
-    from nika.validation.symptom import ospf_range_probes as probes
 
     problem = OspfAreaRangeSuppression.__new__(OspfAreaRangeSuppression)
     problem.net_env = CampusLan()
@@ -131,8 +133,8 @@ def test_suppression_checks_the_branch_after_dhcp_renewal_is_cut_off(monkeypatch
             else set()
         ),
     )
-    monkeypatch.setattr(probes, "_connected_routes", lambda *_: set())
-    monkeypatch.setattr(probes, "_ospf_intf_neighbor_full", lambda *_: True)
+    monkeypatch.setattr(probes, "connected_routes", lambda *_: set())
+    monkeypatch.setattr(probes, "ospf_intf_neighbor_full", lambda *_: True)
     monkeypatch.setattr(
         probes,
         "_summary_ids",

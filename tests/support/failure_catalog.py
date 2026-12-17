@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from nika.net_env.utils.iosxr.common import IMAGE as XRD_IMAGE
-from nika.net_env.utils.routeros.common import IMAGE as ROUTEROS_IMAGE
+from nika.platforms import native_kathara_profiles, platform_image
 
-VENDOR_IMAGES = {"iosxr": XRD_IMAGE, "routeros": ROUTEROS_IMAGE}
+VENDOR_IMAGES = {
+    profile: platform_image(profile) for profile in sorted(native_kathara_profiles())
+}
 
 
 @dataclass(frozen=True)
@@ -18,7 +19,7 @@ class FailureE2ECase:
     topo_size: str = "s"
     inject_params: dict[str, str] | None = None
     inject_seed: int = 1
-    isp_options: dict[str, str | bool] | None = None
+    deploy_options: dict[str, str | bool] | None = None
     checks: frozenset[str] = frozenset({"verify", "symptom", "recover"})
     param_overrides: dict[str, str] = field(default_factory=dict)
     sleep_after_inject_sec: float = 0.0
@@ -57,7 +58,7 @@ FAILURE_CASES = (
             failure="rib_fib_inconsistency",
             scenario="isp_abilene",
             env_run_args=("--igp", igp, "--bgp-mode", mode),
-            isp_options={"igp": igp, "bgp_mode": mode, "rpki": False},
+            deploy_options={"igp": igp, "bgp_mode": mode, "rpki": False},
             inject_seed=seed,
             sleep_after_inject_sec=30,
         )
@@ -87,7 +88,7 @@ FAILURE_CASES = (
                 (("-s", "s") if scenario == "campus_lan" else ("--igp", "ospf"))
                 + (("--device-profile", profile) if profile != "frr" else ())
             ),
-            isp_options=(
+            deploy_options=(
                 {
                     "igp": "ospf",
                     "bgp_mode": "none",
@@ -174,7 +175,7 @@ FAILURE_CASES = (
                 "--device-profile",
                 "routeros",
             ),
-            isp_options={
+            deploy_options={
                 "igp": "isis" if mode == "ibgp_rr" else "ospf",
                 "bgp_mode": mode,
                 "rpki": False,
@@ -192,7 +193,7 @@ FAILURE_CASES = (
                 (("-s", "s") if scenario == "campus_lan" else ("--igp", "ospf"))
                 + (("--device-profile", profile) if profile != "frr" else ())
             ),
-            isp_options=(
+            deploy_options=(
                 {
                     "igp": "ospf",
                     "bgp_mode": "none",
@@ -215,7 +216,7 @@ FAILURE_CASES = (
         failure="bgp_max_prefix_exceeded",
         scenario="isp_abilene",
         env_run_args=("--igp", "ospf", "--bgp-mode", "ebgp"),
-        isp_options={"igp": "ospf", "bgp_mode": "ebgp", "rpki": False},
+        deploy_options={"igp": "ospf", "bgp_mode": "ebgp", "rpki": False},
     ),
     FailureE2ECase(
         failure="ospf_neighbor_missing",
@@ -227,7 +228,7 @@ FAILURE_CASES = (
         failure="ospf_neighbor_missing",
         scenario="isp_abilene",
         env_run_args=("--igp", "ospf"),
-        isp_options={"igp": "ospf", "bgp_mode": "none", "rpki": False},
+        deploy_options={"igp": "ospf", "bgp_mode": "none", "rpki": False},
     ),
     *(
         FailureE2ECase(
@@ -241,7 +242,7 @@ FAILURE_CASES = (
                 "--device-profile",
                 profile,
             ),
-            isp_options={
+            deploy_options={
                 "igp": "ospf",
                 "bgp_mode": "ebgp",
                 "rpki": False,
@@ -265,7 +266,7 @@ FAILURE_CASES = (
             failure="ospf_neighbor_missing",
             scenario="isp_abilene",
             env_run_args=("--igp", "ospf", "--device-profile", profile),
-            isp_options={
+            deploy_options={
                 "igp": "ospf",
                 "bgp_mode": "none",
                 "rpki": False,
@@ -366,7 +367,7 @@ FAILURE_CASES = (
                 mode,
                 *profile_args,
             ),
-            isp_options={
+            deploy_options={
                 "igp": "isis" if mode == "ibgp_rr" else "ospf",
                 "bgp_mode": mode,
                 "rpki": False,
@@ -401,20 +402,20 @@ FAILURE_CASES = (
         failure="ospf_duplicate_router_id",
         scenario="isp_abilene",
         env_run_args=("--igp", "ospf", "--bgp-mode", "ebgp"),
-        isp_options={"igp": "ospf", "bgp_mode": "ebgp", "rpki": False},
+        deploy_options={"igp": "ospf", "bgp_mode": "ebgp", "rpki": False},
     ),
     FailureE2ECase("ospf_network_type_mismatch", "campus_lan", ("-s", "s")),
     FailureE2ECase(
         failure="ospf_network_type_mismatch",
         scenario="isp_abilene",
         env_run_args=("--igp", "ospf"),
-        isp_options={"igp": "ospf", "bgp_mode": "none", "rpki": False},
+        deploy_options={"igp": "ospf", "bgp_mode": "none", "rpki": False},
     ),
     FailureE2ECase(
         failure="ospf_network_type_mismatch",
         scenario="isp_abilene",
         env_run_args=("--igp", "ospf", "--device-profile", "routeros"),
-        isp_options={
+        deploy_options={
             "igp": "ospf",
             "bgp_mode": "none",
             "rpki": False,
@@ -520,7 +521,7 @@ FAILURE_CASES = (
             "--device-profile",
             "iosxr",
         ),
-        isp_options={"igp": "ospf", "bgp_mode": "ebgp", "rpki": False},
+        deploy_options={"igp": "ospf", "bgp_mode": "ebgp", "rpki": False},
         inject_params={"host_name": "chinng"},
     ),
     FailureE2ECase(
@@ -573,14 +574,14 @@ FAILURE_CASES = (
         failure="isis_metric_style_mismatch",
         scenario="isp_abilene",
         env_run_args=("--igp", "isis"),
-        isp_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
+        deploy_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
     ),
     *(
         FailureE2ECase(
             failure="isis_metric_style_mismatch",
             scenario="isp_arpanet196912",
             env_run_args=("--igp", "isis", "--device-profile", profile),
-            isp_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
+            deploy_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
         )
         for profile in ("iosxr", "routeros")
     ),
@@ -588,14 +589,14 @@ FAILURE_CASES = (
         failure="isis_circuit_level_mismatch",
         scenario="isp_abilene",
         env_run_args=("--igp", "isis"),
-        isp_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
+        deploy_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
     ),
     *(
         FailureE2ECase(
             failure="isis_circuit_level_mismatch",
             scenario="isp_arpanet196912",
             env_run_args=("--igp", "isis", "--device-profile", profile),
-            isp_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
+            deploy_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
         )
         for profile in ("iosxr", "routeros")
     ),
@@ -603,13 +604,13 @@ FAILURE_CASES = (
         failure="isis_authentication_mismatch",
         scenario="isp_abilene",
         env_run_args=("--igp", "isis"),
-        isp_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
+        deploy_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
     ),
     FailureE2ECase(
         failure="isis_authentication_mismatch",
         scenario="isp_arpanet196912",
         env_run_args=("--igp", "isis", "--device-profile", "iosxr"),
-        isp_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
+        deploy_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
     ),
     FailureE2ECase(
         failure="bmv2_switch_down",
@@ -632,7 +633,7 @@ FAILURE_CASES = (
             scenario="isp_dfn-bwin",
             topo_size="",
             env_run_args=("--backend", "containerlab", "--igp", "isis"),
-            isp_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
+            deploy_options={"igp": "isis", "bgp_mode": "none", "rpki": False},
             inject_params={"host_name": "berlin"},
         )
         for failure in (
@@ -653,7 +654,7 @@ FAILURE_CASES = (
                 "--bgp-mode",
                 "ebgp",
             ),
-            isp_options={"igp": "ospf", "bgp_mode": "ebgp", "rpki": False},
+            deploy_options={"igp": "ospf", "bgp_mode": "ebgp", "rpki": False},
             inject_params={
                 "host_name": "atlang",
                 **(
@@ -682,7 +683,7 @@ FAILURE_CASES = (
                 "--bgp-mode",
                 mode,
             ),
-            isp_options={"igp": igp, "bgp_mode": mode, "rpki": False},
+            deploy_options={"igp": igp, "bgp_mode": mode, "rpki": False},
         )
         for igp, mode in (("isis", "ibgp_rr"), ("ospf", "ebgp"))
     ),
@@ -725,7 +726,7 @@ FAILURE_CASES = (
         "link_flap",
         "isp_abilene",
         ("--igp", "ospf", "--bgp-mode", "ebgp"),
-        isp_options={"igp": "ospf", "bgp_mode": "ebgp", "rpki": False},
+        deploy_options={"igp": "ospf", "bgp_mode": "ebgp", "rpki": False},
     ),
     FailureE2ECase("link_flap", "isp_abilene_ebgp_rpki"),
 )

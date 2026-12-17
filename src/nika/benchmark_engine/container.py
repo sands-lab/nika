@@ -26,11 +26,12 @@ from pathlib import Path
 from typing import Any
 
 from nika import config as nika_config
-from nika.benchmark_engine.protocol import (
+from nika.config import ENV_STATE_DIR
+from nika.engine_protocol import (
     ENGINE_TOKEN_HEADER,
     EngineError,
 )
-from nika.config import ENV_STATE_DIR
+from nika.utils.errors import NikaEngineError
 
 ENGINE_IMAGE_REPO = "nika/benchmark-engine"
 COMMIT_LABEL = "org.sands-lab.nika.commit"
@@ -41,7 +42,7 @@ _READY_TIMEOUT_SEC = 120.0
 _LOGS_TIMEOUT_SEC = 15.0
 
 
-class EngineContainerError(RuntimeError):
+class EngineContainerError(NikaEngineError, RuntimeError):
     """A benchmark engine image could not be built or its container started."""
 
 

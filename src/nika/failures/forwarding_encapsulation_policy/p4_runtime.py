@@ -68,7 +68,7 @@ from nika.failures.support.p4_runtime import (
 from nika.failures.support.p4_runtime import (
     ecmp_target as _ecmp_target,
 )
-from nika.failures.support.p4runtime_writes import p4runtime_write, require_ok
+from nika.net_env.utils.kathara.p4runtime_writes import p4runtime_write, require_ok
 from nika.utils.logger import system_logger
 
 logger = system_logger
@@ -114,7 +114,9 @@ class P4ActionSelectorMemberMisconfig(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import p4_runtime_probes as probes
+        from nika.failures.forwarding_encapsulation_policy import (
+            p4_runtime_probes as probes,
+        )
 
         return CustomProbes(
             baseline=probes.selector_sweep_baseline,
@@ -260,7 +262,9 @@ class P4EcmpGroupMemberMissing(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import p4_runtime_probes as probes
+        from nika.failures.forwarding_encapsulation_policy import (
+            p4_runtime_probes as probes,
+        )
 
         return CustomProbes(
             baseline=probes.ecmp_sweep_baseline, symptom=probes.ecmp_member_missing
@@ -520,7 +524,9 @@ class P4RuntimePartialWrite(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import p4_runtime_probes as probes
+        from nika.failures.forwarding_encapsulation_policy import (
+            p4_runtime_probes as probes,
+        )
 
         return CustomProbes(
             baseline=probes.crossed_routes_baseline, symptom=probes.crossed_routes
@@ -543,10 +549,7 @@ class P4RuntimePartialWrite(HostFailure):
         self._pair: dict | None = None
 
     def inject_fault(self, params: P4RuntimePartialWriteParams):
-        from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
-            INTENT_PATH,
-            copy_into_switch,
-        )
+        from nika.net_env.utils.kathara.p4_fabric import INTENT_PATH, copy_into_switch
 
         intent = load_intent(self.runtime)
         self._original_intent = copy.deepcopy(intent)
@@ -589,10 +592,7 @@ class P4RuntimePartialWrite(HostFailure):
         logger.info("Partial P4Runtime batch on %s: %s", params.host_name, codes)
 
     def recover_fault(self, params: P4RuntimePartialWriteParams) -> dict:
-        from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
-            INTENT_PATH,
-            copy_into_switch,
-        )
+        from nika.net_env.utils.kathara.p4_fabric import INTENT_PATH, copy_into_switch
 
         original = getattr(self, "_original_intent", None)
         if original is not None:
@@ -713,7 +713,9 @@ class P4TableResourceExhaustion(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import p4_runtime_probes as probes
+        from nika.failures.forwarding_encapsulation_policy import (
+            p4_runtime_probes as probes,
+        )
 
         return CustomProbes(
             baseline=probes.table_exhaustion_baseline, symptom=probes.table_exhaustion
@@ -825,7 +827,7 @@ class P4TableResourceExhaustion(HostFailure):
     def oracle_playbook(
         self, params: P4TableResourceExhaustionParams
     ) -> OraclePlaybook:
-        from nika.net_env.p4_dc_fabric.fabric_manager.apply import P4INFO_PATH
+        from nika.net_env.utils.kathara.p4_fabric import P4INFO_PATH
 
         switch = params.host_name
         capacity = lpm_capacity(declared_intent(self.net_env))

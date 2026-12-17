@@ -56,10 +56,17 @@ def serve_remote(
     import nika.execution.fault_inject
     import nika.mcp.submission  # noqa: F401
     from nika.config import state_dir
+    from nika.execution.monitoring_hooks import is_monitoring_hook_registered
     from nika.remote.config import ENV_REMOTE_TOKEN, daemon_token, remote_token
 
     app = create_remote_app(token=daemon_token())
     log = logging.getLogger("nika.remote")
+    if not is_monitoring_hook_registered():
+        log.warning(
+            "resource monitoring hook is not registered; call "
+            "ensure_monitoring_hooks_registered() before serve_remote() to "
+            "enable resource_metrics"
+        )
     log.info("daemon listening on http://%s:%s", host, port)
     if not remote_token():
         log.info(

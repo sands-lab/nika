@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
+from nika.net_env.native_types import BgpPeerQuery as BgpPeerQuery
 from nika.probes.exec import exec_or_empty, service_active
 from nika.probes.network import http_ok
 from nika.probes.results import build_lab_verify_result
@@ -15,6 +15,7 @@ from nika.probes.routing import (
     frr_ospf_full_router_ids,
     srl_bgp_established_peers,
 )
+from nika.utils.errors import NikaScenarioError
 
 if TYPE_CHECKING:
     from nika.net_env.base import NetworkEnvBase
@@ -127,14 +128,6 @@ def frr_bgp_established(
     return len(frr_bgp_established_peers(output)) >= min_neighbors
 
 
-@dataclass(frozen=True)
-class BgpPeerQuery:
-    """A router command and parser returning its Established BGP peer addresses."""
-
-    command: str
-    established_peers: Callable[[str], set[str]]
-
-
 FRR_BGP_PEERS = BgpPeerQuery(
     "vtysh -c 'show bgp summary json'", frr_bgp_established_peers
 )
@@ -213,8 +206,10 @@ def _runtime_validation_depth() -> Literal["light", "full"]:
         return "light"
 
 
-class LabVerifyTimeoutError(RuntimeError):
+class LabVerifyTimeoutError(NikaScenarioError, RuntimeError):
     """Lab readiness polling exhausted without a verified result."""
+
+    http_status = 500
 
     def __init__(
         self,
@@ -248,7 +243,7 @@ def verify_lab_with_retry(
     if full or _runtime_validation_depth() == "full":
         verify = net_env.verify_lab
     else:
-        verify = getattr(net_env, "startup_verify_lab", net_env.verify_lab)
+        verify = net_env.startup_verify_lab
     k3s_nodes = list(getattr(net_env, "kubernetes_nodes", []) or [])
     k3s_runtime = net_env.get_runtime() if k3s_nodes else None
     k3s_containers = {}

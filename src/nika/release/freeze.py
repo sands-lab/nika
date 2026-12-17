@@ -17,7 +17,6 @@ import yaml
 
 from nika.engine_protocol import API_VERSION
 from nika.net_env.utils.kathara.docker_files.docker_images import docker_image_ref
-from nika.release import catalog
 from nika.release.admission_receipt import AdmissionReceipt, validate_receipt
 from nika.release.catalog import (
     BENCHMARK_ID,
@@ -27,6 +26,19 @@ from nika.release.catalog import (
     SCORING,
     BenchmarkRelease,
     ReleaseError,
+    _benchmark_failures,
+    _check_contract_versions,
+    _mapping,
+    _normalize_split_meta,
+    _tools_for_cases,
+    _validate_release_splits,
+    _validate_version,
+    collect_images_for_cases,
+    collect_images_for_scenarios,
+    load_release_from_dir,
+    read_git_commit,
+    releases_dir,
+    verify_local_release_tasks,
 )
 from nika.release.load_config import (
     load_benchmark_yaml,
@@ -50,8 +62,7 @@ def write_release_manifest(
     engine: dict[str, Any] | None = None,
 ) -> None:
     normalized_splits = {
-        name: catalog._normalize_split_meta(meta, name=name)
-        for name, meta in splits.items()
+        name: _normalize_split_meta(meta, name=name) for name, meta in splits.items()
     }
     manifest: dict[str, Any] = {
         "id": BENCHMARK_ID,
@@ -67,9 +78,9 @@ def write_release_manifest(
     if engine is not None:
         manifest["engine"] = {
             "api": {"version": API_VERSION},
-            **catalog._mapping(engine, "engine"),
+            **_mapping(engine, "engine"),
         }
-        catalog._check_contract_versions(manifest, name=version)
+        _check_contract_versions(manifest, name=version)
     if resources:
         manifest["resources"] = resources
     (dest / RELEASE_MANIFEST_FILE).write_text(
@@ -140,7 +151,7 @@ def _freeze_manifest(
         engine=engine,
         defaults=DEFAULTS_V1,
         scoring=SCORING,
-        tools=catalog._tools_for_cases(cases),
+        tools=_tools_for_cases(cases),
         resources=RESOURCES_V1,
         images={"required": images},
     )
@@ -154,19 +165,17 @@ def freeze_release(
     engine: dict[str, Any] | None = None,
 ) -> BenchmarkRelease:
     """Create a minimal single-split (dev) release for tests / local experiments."""
-    catalog._validate_version(version)
+    _validate_version(version)
     raw = read_benchmark_document(source_cases)
     cases = materialize_cases(raw["cases"])
-    dest = out_dir or (catalog.releases_dir() / version)
+    dest = out_dir or (releases_dir() / version)
     with _stage_release(dest, mode=0o777) as staging:
         path = staging / "dev.yaml"
         write_cases_yaml(path, seed=raw.get("seed"), cases=cases)
         loaded = load_benchmark_yaml(path, release=version)
-        images = catalog.collect_images_for_scenarios(
-            {row["scenario"] for row in loaded}
-        )
+        images = collect_images_for_scenarios({row["scenario"] for row in loaded})
         _freeze_manifest(staging, version, {"dev": loaded}, images, engine)
-        release = catalog.load_release_from_dir(staging)
+        release = load_release_from_dir(staging)
     return replace(release, root=dest, cases_path=dest / "dev.yaml")
 
 
@@ -179,14 +188,14 @@ def freeze_split_release(
     admission_path: Path | None = None,
 ) -> BenchmarkRelease:
     """Freeze validated Dev/Test candidate files as an immutable release."""
-    catalog._validate_version(version)
+    _validate_version(version)
     source_dir = Path(source_dir)
     required = ("dev.yaml", "test.yaml")
     missing = [name for name in required if not (source_dir / name).is_file()]
     if missing:
         raise ReleaseError(f"Release candidate is missing files: {missing}")
-    git_state = catalog.read_git_commit()
-    dest = out_dir or (catalog.releases_dir() / version)
+    git_state = read_git_commit()
+    dest = out_dir or (releases_dir() / version)
     with _stage_release(dest, mode=0o700) as staging:
         for name in required:
             (staging / name).write_bytes(
@@ -196,9 +205,7 @@ def freeze_split_release(
         # Validate exactly the bytes we publish, independent of the candidate tree.
         dev = load_benchmark_yaml(staging / "dev.yaml", release=version)
         test = load_benchmark_yaml(staging / "test.yaml", release=version)
-        catalog._validate_release_splits(
-            dev, test, expected_failures=catalog._benchmark_failures()
-        )
+        _validate_release_splits(dev, test, expected_failures=_benchmark_failures())
 
         import docker
         from docker.errors import DockerException
@@ -208,7 +215,7 @@ def freeze_split_release(
             raw_receipt = receipt_path.read_bytes()
             receipt = AdmissionReceipt.model_validate_json(raw_receipt)
             rows = dev + test
-            required_images = catalog.collect_images_for_cases(rows)
+            required_images = collect_images_for_cases(rows)
             with closing(docker.from_env()) as client:
                 image_ids = {
                     ref: client.images.get(ref).id
@@ -229,9 +236,7 @@ def freeze_split_release(
         _freeze_manifest(
             staging, version, {"dev": dev, "test": test}, required_images, engine
         )
-        release = catalog.load_release_from_dir(staging)
-        catalog.verify_local_release_tasks(release)
-        catalog.verify_local_release_tasks(
-            catalog.load_release_from_dir(staging, split="test")
-        )
+        release = load_release_from_dir(staging)
+        verify_local_release_tasks(release)
+        verify_local_release_tasks(load_release_from_dir(staging, split="test"))
     return replace(release, root=dest, cases_path=dest / "dev.yaml")

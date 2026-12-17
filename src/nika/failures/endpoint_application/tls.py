@@ -15,7 +15,6 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from pydantic import BaseModel, Field, model_validator
 
-from nika.config import pkg_path
 from nika.failures.base import (
     CustomProbes,
     FailureDomain,
@@ -31,8 +30,19 @@ from nika.failures.support.oracle import (
     shell,
 )
 from nika.failures.support.recovery import FileSnapshot, checked_exec
-from nika.net_env.campus_lan.verify import web_server_dns_name
+from nika.net_env.net_env_pool import default_tls_ca_pem
 from nika.utils.logger import system_logger
+
+_WEB_SERVER_NODE = re.compile(r"web_server_(\d+)")
+
+
+def _default_web_server_dns_name(host: str) -> str:
+    """Default DNS zone name for indexed web servers (``web_server_2`` -> ``web2.local``)."""
+    match = _WEB_SERVER_NODE.fullmatch(host)
+    if match is None:
+        raise ValueError(f"{host!r} is not a valid indexed web server name")
+    return f"web{match.group(1)}.local"
+
 
 # 2 KiB object that every campus web server's application serves through nginx
 # on ports 80 and 443 (web.conf ``location /``), so probes stay cheap on every
@@ -243,13 +253,13 @@ class TlsCertificateExpiredParams(BaseModel):
     @model_validator(mode="after")
     def _derive_urls(self) -> TlsCertificateExpiredParams:
         if self.https_url is None or self.http_url is None:
-            name = web_server_dns_name(self.host_name)
+            name = _default_web_server_dns_name(self.host_name)
             self.https_url = self.https_url or f"https://{name}{PROBE_PATH}"
             self.http_url = self.http_url or f"http://{name}{PROBE_PATH}"
         if self.control_https_url is None:
             if self.control_host is None:
                 raise ValueError("control_host or control_https_url is required")
-            control = web_server_dns_name(self.control_host)
+            control = _default_web_server_dns_name(self.control_host)
             self.control_https_url = f"https://{control}{PROBE_PATH}"
         for field in ("https_url", "control_https_url"):
             # urlsplit rejects malformed IPv6 literals; .port rejects bad ports.
@@ -267,7 +277,7 @@ class TlsCertificateExpired(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import tls_probes as probes
+        from nika.failures.endpoint_application import tls_probes as probes
 
         return CustomProbes(baseline=probes.tls_baseline, symptom=probes.tls_expired)
 
@@ -275,8 +285,8 @@ class TlsCertificateExpired(HostFailure):
     description = "Web server presents an expired TLS certificate."
     symptom_desc = "HTTPS clients reject a web server's certificate."
     TAGS = ["web", "http"]
-    # The only scenario whose clients trust a CA that signs its web servers.
-    COMPATIBLE_COLUMNS = frozenset({"campus_lan"})
+    # Only scenarios whose clients trust a CA that signs their web servers.
+    required_scenario_capabilities = frozenset({"tls_web_server"})
     Params = TlsCertificateExpiredParams
     BENCHMARK_TARGETS = "canonical"
 
@@ -291,14 +301,10 @@ class TlsCertificateExpired(HostFailure):
         self._cert_snapshot: FileSnapshot | None = None
         self._injected_cert: str | None = None
 
-    @staticmethod
-    def _expired_cert(source: x509.Certificate, now: datetime) -> str:
-        ca = x509.load_pem_x509_certificate(
-            pkg_path("net_env/campus_lan/campus-ca.crt").read_bytes()
-        )
-        ca_key = serialization.load_pem_private_key(
-            pkg_path("net_env/campus_lan/campus-ca.key").read_bytes(), password=None
-        )
+    def _expired_cert(self, source: x509.Certificate, now: datetime) -> str:
+        cert_pem, key_pem = default_tls_ca_pem(getattr(self, "net_env", None))
+        ca = x509.load_pem_x509_certificate(cert_pem)
+        ca_key = serialization.load_pem_private_key(key_pem, password=None)
         end = now - timedelta(days=1)
         cert = reissue_certificate(
             source, ca, ca_key, not_before=end - timedelta(days=30), not_after=end

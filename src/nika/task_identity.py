@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import quote
 
 from nika.incident import row_failures
-from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+from nika.net_env.deploy_options import DEPLOY_KEYS
 from nika.traffic.profiles import TrafficProfile, normalize_traffic
 
 __all__ = [
@@ -46,7 +46,7 @@ _TRIAL_SUFFIX_RE = re.compile(r"^(.*)__t(\d+)$")
 # rpki is a flag handled separately by case keys and catalog entries.
 _CATALOG_DEPLOY_KEYS = (
     "topo_size",
-    *(key for key in ISP_DEPLOY_KEYS if key != "rpki"),
+    *(key for key in DEPLOY_KEYS if key != "rpki"),
 )
 
 
@@ -75,7 +75,7 @@ def _identity(row: dict[str, Any]) -> tuple[dict[str, Any], TrafficProfile | Non
         "topo_size": row.get("topo_size") or "",
         **{
             key: bool(row.get(key, False)) if key == "rpki" else row.get(key) or ""
-            for key in ISP_DEPLOY_KEYS
+            for key in DEPLOY_KEYS
         },
         # Only when set, so rows without telemetry keep their published identity.
         **({"telemetry": list(row["telemetry"])} if row.get("telemetry") else {}),
@@ -120,7 +120,7 @@ def benchmark_option_id(row: dict[str, Any]) -> str:
         ("scenario", row["scenario"]),
         ("topo_size", row.get("topo_size") or ""),
     ]
-    identity.extend((key, row[key]) for key in ISP_DEPLOY_KEYS if key in row)
+    identity.extend((key, row[key]) for key in DEPLOY_KEYS if key in row)
     if row.get("telemetry"):
         identity.append(("telemetry", ",".join(row["telemetry"])))
     profile = normalize_traffic(row.get("traffic"))

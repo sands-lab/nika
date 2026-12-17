@@ -7,17 +7,24 @@ from dataclasses import dataclass
 from typing import Literal
 
 from agent.runtime.contract import SUBMISSION_SERVER as SUBMISSION_SERVER
+from nika.platforms import (
+    Backend as Backend,
+)
+from nika.platforms import (
+    containerlab_router_servers,
+    default_device_profile,
+    get_platform,
+    platforms_for_backend,
+    require_platform,
+)
 from nika.telemetry import NETFLOW, PINGMESH, PROMETHEUS, SYSLOG
 
-Backend = Literal["kathara", "containerlab"]
 Role = Literal[
     "host", "routing", "switch", "telemetry", "task", "kubernetes", "observability"
 ]
 
 # Match complete declared tags, never deployment names.
 ROUTING_KEYWORDS = frozenset({"bgp", "ebgp", "ospf", "rip", "frr", "routing", "rpki"})
-IOSXR_KEYWORDS = frozenset({"iosxr", "xrd"})
-ROUTEROS_KEYWORDS = frozenset({"mikrotik", "routeros"})
 # P4/BMv2 only — OVS SDN scenarios use kathara_sdn_mcp_server.
 SWITCH_KEYWORDS = frozenset({"p4", "bmv2", "bloom", "mpls", "int", "counter"})
 SDN_KEYWORDS = frozenset({"sdn", "ovs", "openflow", "onos"})
@@ -61,37 +68,37 @@ MCP_SERVER_SPECS: dict[str, MCPServerSpec] = {
     # Kathara — specialised device APIs
     "kathara_frr_mcp_server": MCPServerSpec(
         name="kathara_frr_mcp_server",
-        backend="kathara",
+        backend=Backend.KATHARA,
         role="routing",
         module="nika.mcp.servers.kathara.frr_server",
     ),
     "kathara_iosxr_mcp_server": MCPServerSpec(
         name="kathara_iosxr_mcp_server",
-        backend="kathara",
+        backend=Backend.KATHARA,
         role="routing",
         module="nika.mcp.servers.kathara.iosxr_server",
     ),
     "kathara_routeros_mcp_server": MCPServerSpec(
         name="kathara_routeros_mcp_server",
-        backend="kathara",
+        backend=Backend.KATHARA,
         role="routing",
         module="nika.mcp.servers.kathara.routeros_server",
     ),
     "kathara_bmv2_mcp_server": MCPServerSpec(
         name="kathara_bmv2_mcp_server",
-        backend="kathara",
+        backend=Backend.KATHARA,
         role="switch",
         module="nika.mcp.servers.kathara.bmv2_server",
     ),
     "kathara_sdn_mcp_server": MCPServerSpec(
         name="kathara_sdn_mcp_server",
-        backend="kathara",
+        backend=Backend.KATHARA,
         role="switch",
         module="nika.mcp.servers.kathara.sdn_server",
     ),
     "kathara_telemetry_mcp_server": MCPServerSpec(
         name="kathara_telemetry_mcp_server",
-        backend="kathara",
+        backend=Backend.KATHARA,
         role="telemetry",
         module="nika.mcp.servers.kathara.telemetry_server",
     ),
@@ -116,30 +123,27 @@ MCP_SERVER_SPECS: dict[str, MCPServerSpec] = {
     # Host-side Kubernetes MCP (session kubeconfig → published API port)
     "k8s_mcp_server": MCPServerSpec(
         name="k8s_mcp_server",
-        backend="kathara",
+        backend=Backend.KATHARA,
         role="kubernetes",
         module="nika.mcp.k8s.server",
     ),
     # Containerlab — specialised device APIs
     "containerlab_srl_mcp_server": MCPServerSpec(
         name="containerlab_srl_mcp_server",
-        backend="containerlab",
+        backend=Backend.CONTAINERLAB,
         role="routing",
         module="nika.mcp.servers.containerlab.srl_server",
     ),
     "containerlab_sonic_mcp_server": MCPServerSpec(
         name="containerlab_sonic_mcp_server",
-        backend="containerlab",
+        backend=Backend.CONTAINERLAB,
         role="routing",
         module="nika.mcp.servers.containerlab.sonic_server",
     ),
 }
 
 # Vendor CLI server for each Containerlab router platform (``device_profile``).
-CONTAINERLAB_ROUTER_SERVERS: dict[str, str] = {
-    "nokia_srlinux": "containerlab_srl_mcp_server",
-    "sonic": "containerlab_sonic_mcp_server",
-}
+CONTAINERLAB_ROUTER_SERVERS: dict[str, str] = containerlab_router_servers()
 
 DIAGNOSIS_HOST_SERVER = "kathara_base_mcp_server"
 DIAGNOSIS_PACKET_CAPTURE_SERVER = "packet_capture_mcp_server"
@@ -200,19 +204,33 @@ def select_diagnosis_servers(
 
     if backend == "containerlab":
         if capabilities & (ROUTING_KEYWORDS | CONTAINERLAB_ROUTER_SERVERS.keys()):
-            platform = device_profile or (
-                "sonic" if "sonic" in capabilities else "nokia_srlinux"
+            platform = device_profile or next(
+                (
+                    p.profile
+                    for p in platforms_for_backend("containerlab")
+                    if not p.is_default_for_backend
+                    and (capabilities & p.capability_aliases)
+                ),
+                default_device_profile("containerlab"),
             )
             if router_server := CONTAINERLAB_ROUTER_SERVERS.get(platform):
                 servers.append(router_server)
     else:
         platforms = {device_profile} if device_profile else capabilities
-        if platforms & IOSXR_KEYWORDS:
-            servers.append("kathara_iosxr_mcp_server")
-        elif platforms & ROUTEROS_KEYWORDS:
-            servers.append("kathara_routeros_mcp_server")
+        matched_native = next(
+            (
+                p
+                for p in platforms_for_backend("kathara")
+                if p.native_kathara and (platforms & p.capability_aliases)
+            ),
+            None,
+        )
+        if matched_native is not None and matched_native.mcp_server is not None:
+            servers.append(matched_native.mcp_server)
         elif "rpki" in capabilities:
-            servers.append("kathara_frr_mcp_server")
+            frr_server = (get_platform("frr") or require_platform("frr")).mcp_server
+            if frr_server is not None:
+                servers.append(frr_server)
         if capabilities & SWITCH_KEYWORDS:
             servers.append("kathara_bmv2_mcp_server")
         if capabilities & SDN_KEYWORDS:

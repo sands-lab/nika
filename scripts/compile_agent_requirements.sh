@@ -18,7 +18,7 @@ constraints="$workdir/constraints.txt"
 
 export_flags=()
 if [ -f "$root/uv.lock" ]; then
-    export_flags+=(--frozen)
+    export_flags+=(--locked)
 fi
 
 uv export "${export_flags[@]}" --all-extras --no-hashes --no-emit-project --no-dev \

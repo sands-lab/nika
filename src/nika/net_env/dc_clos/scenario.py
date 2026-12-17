@@ -1,3 +1,14 @@
+from nika.net_env.capabilities import (
+    CAP_ARP_ACL_HOST,
+    CAP_BGP_AFI_ACTIVATION,
+    CAP_BGP_MD5_AUTH,
+    CAP_BGP_ORIGIN_HIJACK,
+    CAP_BGP_SESSION_POLICY,
+    CAP_FRR_RIB_FIB,
+    CAP_INDEPENDENT_CONTROL_WEB,
+    CAP_LINUX_PMTU,
+    CAP_PMTU_FRAG_FILTER,
+)
 from nika.net_env.scenario import BackendEnvBinding, NetEnvSpec
 
 SCENARIOS = (
@@ -7,7 +18,19 @@ SCENARIOS = (
         module="nika.net_env.dc_clos.lab",
         class_name="DCClos",
         coverage_major=True,
-        linux_pmtu=True,
+        capabilities=frozenset(
+            {
+                CAP_ARP_ACL_HOST,
+                CAP_BGP_AFI_ACTIVATION,
+                CAP_BGP_MD5_AUTH,
+                CAP_BGP_ORIGIN_HIJACK,
+                CAP_BGP_SESSION_POLICY,
+                CAP_FRR_RIB_FIB,
+                CAP_INDEPENDENT_CONTROL_WEB,
+                CAP_LINUX_PMTU,
+                CAP_PMTU_FRAG_FILTER,
+            }
+        ),
         vm_memory="8GiB",
         device_profiles={
             profile: BackendEnvBinding(

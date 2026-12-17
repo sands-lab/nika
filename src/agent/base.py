@@ -32,6 +32,7 @@ from agent.runtime.contract import ERROR_PREFIX, is_report_text
 from agent.runtime.task import current_task, workspace_dir
 from agent.utils.display import agent_output
 from agent.utils.loggers import MessageLogger
+from agent.utils.reports import max_steps_report as max_steps_report
 
 __all__ = [
     "DiagnosisAgent",
@@ -39,22 +40,6 @@ __all__ = [
     "print_phase",
     "run_submission_phase",
 ]
-
-
-def max_steps_report(logger: MessageLogger, *, max_steps: int, latest_text: str) -> str:
-    """Report for a phase that used its whole ``max_steps`` budget.
-
-    Returns the latest assistant text; with none, an ``ERROR:`` report so the
-    pipeline fails the same way for every agent.
-    """
-    logger.log("max_steps_reached", {"max_steps": max_steps})
-    text = (latest_text or "").strip()
-    if text:
-        return text
-    return (
-        f"{ERROR_PREFIX} {logger.phase} phase reached max_steps ({max_steps}) "
-        "without an assistant report"
-    )
 
 
 def print_phase(stream_output: bool, phase: str, message: str) -> None:

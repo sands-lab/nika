@@ -3,20 +3,38 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from nika.service.lab.runtime_ops import ExecSemanticOpsMixin
+from nika.platforms.spec import Backend
+from nika.runtime.semantic_ops import LabRuntimeSemanticMixin, SemanticOpsProtocol
+from nika.utils.errors import NikaContractError
+from nika.utils.errors import RuntimeCapabilityError as RuntimeCapabilityError
 
 if TYPE_CHECKING:
     from docker.models.containers import Container
 
 
-class RuntimeCapabilityError(RuntimeError):
-    """Raised when a runtime backend cannot provide a requested operation."""
+_LAB_API_FACTORY: Callable[[LabRuntime], Any] | None = None
+_SEMANTIC_OPS_FACTORY: Callable[[LabRuntime], SemanticOpsProtocol] | None = None
 
 
-class LabRuntime(ExecSemanticOpsMixin, ABC):
-    """Backend-neutral lab lifecycle, exec, and semantic observation APIs."""
+def register_lab_api_factory(factory: Callable[[LabRuntime], Any]) -> None:
+    """Register the factory backing :attr:`LabRuntime.lab_api`."""
+    global _LAB_API_FACTORY
+    _LAB_API_FACTORY = factory
+
+
+def register_semantic_ops_factory(
+    factory: Callable[[LabRuntime], SemanticOpsProtocol],
+) -> None:
+    """Register the composed semantic-operations adapter for :class:`LabRuntime`."""
+    global _SEMANTIC_OPS_FACTORY
+    _SEMANTIC_OPS_FACTORY = factory
+
+
+class LabRuntime(LabRuntimeSemanticMixin, ABC):
+    """Backend-neutral lab lifecycle, exec, and composed semantic observation APIs."""
 
     DEFAULT_CAPABILITIES = frozenset(
         {
@@ -40,8 +58,13 @@ class LabRuntime(ExecSemanticOpsMixin, ABC):
         }
     )
 
+    _lab_api_cache: tuple[Callable[[LabRuntime], Any], Any] | None = None
+    _semantic_ops_cache: (
+        tuple[Callable[[LabRuntime], SemanticOpsProtocol], SemanticOpsProtocol] | None
+    ) = None
+
     @property
-    def backend(self) -> str:
+    def backend(self) -> Backend | str:
         return type(self).__name__
 
     @property
@@ -49,11 +72,35 @@ class LabRuntime(ExecSemanticOpsMixin, ABC):
         return self.DEFAULT_CAPABILITIES
 
     @property
-    def lab_api(self):
+    def lab_api(self) -> Any:
         """Backend-neutral lab operations API (host, tc, nft, frr, …)."""
-        from nika.service.lab import lab_api_for_runtime
+        factory = _LAB_API_FACTORY
+        if factory is None:
+            raise NikaContractError(
+                "Lab API factory is not registered; import nika.service.lab first."
+            )
+        cached = self._lab_api_cache
+        if cached is not None and cached[0] is factory:
+            return cached[1]
+        api = factory(self)
+        self._lab_api_cache = (factory, api)
+        return api
 
-        return lab_api_for_runtime(self)
+    @property
+    def semantic_ops(self) -> SemanticOpsProtocol:
+        """Cached, statically typed semantic-operations adapter for this runtime."""
+        factory = _SEMANTIC_OPS_FACTORY
+        if factory is None:
+            raise NikaContractError(
+                "Runtime semantic-operations factory is not registered; "
+                "import nika.service.lab first."
+            )
+        cached = self._semantic_ops_cache
+        if cached is not None and cached[0] is factory:
+            return cached[1]
+        ops = factory(self)
+        self._semantic_ops_cache = (factory, ops)
+        return ops
 
     def has_capability(self, capability: str) -> bool:
         return capability in self.capabilities

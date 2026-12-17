@@ -3,7 +3,7 @@
 
 Downloads the official Topology Zoo archive, drops topologies that duplicate a
 vendored SNDlib topology or have more than ``MAX_ROUTERS`` routers, copies the rest unchanged to
-``src/nika/net_env/isp/topologies/<slug>.graphml`` and prints the
+``src/nika/topology/data/<slug>.graphml`` and prints the
 ``ZOO_TOPOLOGY_TIERS`` table for ``nika.topology.catalog``.
 
 Usage: uv run python scripts/import_topology_zoo.py [--archive PATH]

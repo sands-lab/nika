@@ -23,17 +23,18 @@ from nika.failures.rca.inventory import (
 from nika.failures.rca.materialize import offline_failure
 from nika.failures.registry import failure_classes, get_failure_class
 from nika.failures.support.benchmark_targets import NoValidTargetError
-from nika.failures.support.router_ops import unsupported_native_targets
 from nika.incident import HEALTHY_FAILURE
-from nika.net_env.isp.identity import ISP_OPTION_KEYS
+from nika.net_env.deploy_options import OPTION_KEYS
 from nika.net_env.net_env_pool import (
     list_all_net_envs,
     scenario_baseline_traffic,
     scenario_device_profile_sizes,
     scenario_device_profiles,
+    scenario_environment,
     scenario_fixed_topo_size,
 )
 from nika.net_env.scenario import NetEnvSpec
+from nika.platforms.fault_ops import unsupported_native_targets
 from nika.release.load_config import candidate_file_parts
 from nika.runtime.base import RuntimeCapabilityError
 from nika.task_identity import (
@@ -60,13 +61,13 @@ NATIVE_PROFILE_BENCHMARK_SIZE = "s"
 
 
 def _profile_fields(
-    topo_size: str, isp_options: dict[str, Any] | None
+    topo_size: str, deploy_options: dict[str, Any] | None
 ) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     if topo_size:
         fields["topo_size"] = topo_size
-    if isp_options:
-        fields.update(isp_options)
+    if deploy_options:
+        fields.update(deploy_options)
     return fields
 
 
@@ -117,10 +118,10 @@ def _deployments(
             yield size, options
 
 
-def _offline_kwargs(isp_options: dict[str, Any] | None) -> dict[str, Any]:
-    if not isp_options:
+def _offline_kwargs(deploy_options: dict[str, Any] | None) -> dict[str, Any]:
+    if not deploy_options:
         return {}
-    return {key: isp_options[key] for key in ISP_OPTION_KEYS if key in isp_options}
+    return {key: deploy_options[key] for key in OPTION_KEYS if key in deploy_options}
 
 
 def _document_sort_key(document: dict[str, Any]) -> tuple[str, ...]:
@@ -206,12 +207,12 @@ def _generated_batches(
         net_env = load_offline_net_env(scenario, size, **dict(options))
         snapshot_target_topology(net_env)
         inventory = TargetInventory(net_env)
-        for index, failure, isp_options in group:
+        for index, failure, deploy_options in group:
             cases, rejected = build_failure_cases(
                 failure=failure,
                 scenario=scenario,
                 topo_size=size,
-                isp_options=isp_options,
+                deploy_options=deploy_options,
                 inventory=inventory,
                 option_ids=option_ids,
             )
@@ -238,7 +239,7 @@ def build_failure_cases(
     failure: str,
     scenario: str,
     topo_size: str,
-    isp_options: dict[str, Any] | None,
+    deploy_options: dict[str, Any] | None,
     inventory: TargetInventory | None = None,
     option_ids: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -255,19 +256,19 @@ def build_failure_cases(
                 "topo_size": topo_size or None,
                 "inject": inject or {},
                 "error": str(error),
-                **(isp_options or {}),
+                **(deploy_options or {}),
             }
         )
 
     if inventory is None:
         inventory = TargetInventory(
-            load_offline_net_env(scenario, topo_size, **_offline_kwargs(isp_options))
+            load_offline_net_env(scenario, topo_size, **_offline_kwargs(deploy_options))
         )
     net_env = inventory.net_env
     failure_cls = get_failure_class(failure)
     if failure_cls is None:
         raise ValueError(f"Unknown failure: {failure}")
-    profile = _profile_fields(topo_size, isp_options)
+    profile = _profile_fields(topo_size, deploy_options)
     profile.update(
         traffic_field(failure_cls.TRAFFIC_PROFILE or net_env.BASELINE_TRAFFIC)
     )
@@ -276,7 +277,7 @@ def build_failure_cases(
             failure,
             scenario,
             topo_size,
-            isp_options=isp_options,
+            deploy_options=deploy_options,
             net_env=net_env,
         )
     except NoValidTargetError as exc:
@@ -307,7 +308,7 @@ def build_failure_cases(
                 failure,
                 inject,
                 topo_size,
-                isp_options=isp_options,
+                deploy_options=deploy_options,
                 inventory=inventory,
             )
         except UnsupportedNativeTargetError as exc:
@@ -366,9 +367,9 @@ def _healthy_specs(
     def _emit(
         scenario: str,
         topo_size: str,
-        isp_options: dict[str, Any] | None,
+        deploy_options: dict[str, Any] | None,
     ) -> tuple[str, str, dict[str, Any] | None] | None:
-        opts = dict(isp_options or {})
+        opts = dict(deploy_options or {})
         # Healthy cases run the environment baseline, as failure cases do.
         if "traffic" not in opts:
             opts.update(
@@ -395,18 +396,17 @@ def _healthy_specs(
         for case in document["failure"]["cases"]:
             topo_size = str(case.get("topo_size") or "")
             # A healthy variant per traffic profile the failures run with.
-            isp_options = {
-                key: case[key] for key in (*ISP_OPTION_KEYS, "traffic") if key in case
+            deploy_options = {
+                key: case[key] for key in (*OPTION_KEYS, "traffic") if key in case
             } or None
-            spec = _emit(scenario, topo_size, isp_options)
+            spec = _emit(scenario, topo_size, deploy_options)
             if spec is not None:
                 yield spec
 
 
 def _validated_specs(specs: Iterable[FailureCaseSpec]) -> Iterable[FailureCaseSpec]:
-    from nika.failures.support.router_ops import router_platform_has_provider
+    from nika.platforms.fault_ops import router_platform_has_provider
     from nika.workflows.benchmark.profile_validation import (
-        cell_environment,
         cell_key,
         validated_cells,
     )
@@ -418,7 +418,7 @@ def _validated_specs(specs: Iterable[FailureCaseSpec]) -> Iterable[FailureCaseSp
         if (
             profile is None
             or not router_platform_has_provider(profile)
-            or cell_key(cell_environment(scenario), profile, failure) in validated
+            or cell_key(scenario_environment(scenario), profile, failure) in validated
         ):
             yield spec
 

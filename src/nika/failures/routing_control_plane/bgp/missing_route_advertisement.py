@@ -21,7 +21,7 @@ from nika.failures.support.bgp import bgp_provider
 from nika.failures.support.frr import frr_config_command, frr_save_config
 from nika.failures.support.inject_resolve import resolve_victim_host_ip
 from nika.failures.support.oracle import OraclePlaybook
-from nika.failures.support.router_ops import router_fault_ops
+from nika.platforms.fault_ops import router_fault_ops
 from nika.runtime.base import RuntimeCapabilityError
 
 
@@ -66,7 +66,7 @@ class BGPMissingAdvertise(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import bgp_route_probes as probes
+        from nika.failures.routing_control_plane import bgp_route_probes as probes
 
         return CustomProbes(
             baseline=probes.advertisement_baseline,
@@ -125,11 +125,9 @@ class BGPMissingAdvertise(HostFailure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        from nika.net_env.isp.bgp.targets import advertisement_target
-
-        target = advertisement_target(cls, ctx)
-        if target is not None:
-            return target
+        isp = ctx.net_env.isp_bgp_capability()
+        if isp is not None:
+            return isp.advertisement_target(ctx, cls.required_protocols)
         advertise_pool = role_subset(ctx.router_pool, ctx.roles, "bgp_originators")
         return {
             "host_name": choice(
@@ -139,12 +137,61 @@ class BGPMissingAdvertise(HostFailure):
 
     @classmethod
     def benchmark_inject_options(cls, ctx, base):
-        from nika.net_env.isp.bgp.targets import advertisement_options
+        isp = ctx.net_env.isp_bgp_capability()
+        if isp is not None:
+            return isp.advertisement_options(ctx, base, cls.required_protocols)
+        return super().benchmark_inject_options(ctx, base)
 
-        rows = advertisement_options(cls, ctx, base)
-        if rows is None:
-            return super().benchmark_inject_options(ctx, base)
-        return rows
+    @classmethod
+    def enrich_benchmark_symptom_params(cls, ctx, params):
+        if params.get("symptom_host") and params.get("probe_dst_ip"):
+            return
+        router = params.get("host_name")
+        isp = ctx.net_env.isp_bgp_capability()
+        if not router or isp is None:
+            return
+        prefix = params.get("prefix") or isp.originated_prefix_for(router)
+        if not prefix:
+            return
+        for key, value in isp.bgp_prefix_symptom_targets(router, prefix).items():
+            params.setdefault(key, value)
+
+    @classmethod
+    def routing_validation_handler(cls):
+        from nika.net_env.experiment_spec import RoutingFailureCheck
+        from nika.net_env.routing_checks import (
+            FailureCheckHandler,
+            business_flows,
+            fault_contract,
+            ibgp_check_name,
+            next_ibgp_occurrence,
+        )
+
+        def _build(design, case, ctx):
+            failure, params = case["failure"], case["inject"]
+            occurrence = next_ibgp_occurrence(ctx, failure, params)
+            if occurrence is None:
+                return None
+            target = params["host_name"]
+            if not any(
+                o.device == target and o.prefix == params["prefix"]
+                for o in design.env.bgp_plan.originated
+            ):
+                raise ValueError(
+                    "Benchmark withdrawal must name an original owned prefix"
+                )
+            failed = business_flows(design.healthy, target)
+            return RoutingFailureCheck(
+                name=ibgp_check_name(failure, occurrence),
+                failure=failure,
+                params=params,
+                restore_nodes=(target,),
+                requirements=fault_contract(design.healthy, failed, set()),
+                expected_failed_ids=tuple(sorted(failed)),
+                unconstrained_ids=(),
+            )
+
+        return FailureCheckHandler(build=_build, bgp_modes=frozenset({"ibgp_rr"}))
 
     @staticmethod
     def validate_confusable_target(net_env, params):
@@ -170,12 +217,11 @@ class BGPMissingAdvertise(HostFailure):
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
-        from nika.net_env.isp.bgp.targets import advertising_routers
-
         host_name = inject.get("host_name")
         if not host_name:
             return
-        originators = advertising_routers(ctx)
+        isp = ctx.net_env.isp_bgp_capability()
+        originators = isp.advertising_routers() if isp is not None else None
         if originators is None:
             if not ctx.net_env.target_roles().get("bgp_originators"):
                 raise ValueError(
@@ -206,7 +252,9 @@ class BGPMissingAdvertise(HostFailure):
         )
 
     def _is_enterprise_branch(self) -> bool:
-        return (self.scenario_name or "").lower().startswith("enterprise_branch")
+        net_env = getattr(self, "net_env", None)
+        cap_fn = getattr(net_env, "branch_overlay_capability", None)
+        return callable(cap_fn) and cap_fn() is not None
 
     def inject_fault(self, params: BGPMissingAdvertiseParams):
         host = params.host_name

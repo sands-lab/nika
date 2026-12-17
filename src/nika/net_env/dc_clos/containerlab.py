@@ -15,7 +15,7 @@ from docker.utils import parse_bytes
 from nika.config import clab_workdir
 from nika.net_env.clos.design import TopoSize
 from nika.net_env.dc_clos.lab import DCClos
-from nika.net_env.isp.traffic.stubs import PlannedHost
+from nika.net_env.routing.igp.models import PlannedHost
 from nika.net_env.synthesis.netlab import run_netlab
 from nika.net_env.synthesis.netlab_kathara import FRR_MULTIPATH, kathara_topology
 from nika.net_env.synthesis.rendered import stored_configs
@@ -323,7 +323,9 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
             return super()._topology_segments()
         return self.get_topology()
 
-    def _prepare_runtime_files(self):
+    def prepare_runtime_files(self) -> None:
+        if self.topology_file is not None:
+            return
         if self.name is None:
             raise RuntimeError("Containerlab requires a lab name")
         self.runtime_workdir = clab_workdir(self.name)

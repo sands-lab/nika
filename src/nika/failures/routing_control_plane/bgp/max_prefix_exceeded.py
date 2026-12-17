@@ -10,10 +10,10 @@ from nika.failures.rca import node_resource
 from nika.failures.support import oracle
 from nika.failures.support.benchmark_targets import loaded_inventory
 from nika.failures.support.frr import FRR_SAVE_COMMAND, frr_config_command
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import native_fault_ops
+from nika.platforms.fault_ops import native_fault_ops
 from nika.runtime.base import RuntimeCapabilityError
 from nika.utils.parallel import bounded_parallel_map
+from nika.utils.polling import wait_until
 
 _FLOOD_PREFIX_BASE = "198.19"
 # Operator-style name for the de-aggregated more-specifics the peer advertises.
@@ -62,7 +62,7 @@ class BGPMaxPrefixExceeded(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import bgp_probes as probes
 
         return CustomProbes(
             baseline=probes.max_prefix_baseline, symptom=probes.max_prefix_cease
@@ -71,8 +71,8 @@ class BGPMaxPrefixExceeded(Failure):
     root_cause_name = "bgp_max_prefix_exceeded"
     description = "BGP maximum-prefix limit is exceeded on a session."
     TAGS = ["bgp", "isp"]
-    COMPATIBLE_COLUMNS = frozenset({"isp_abilene/ebgp", "isp_geant/ebgp"})
-    isp_protocol = {"igp": "ospf", "bgp_mode": "ebgp", "rpki": False}
+    required_scenario_capabilities = frozenset({"bgp_customer_max_prefix"})
+    required_protocols = {"igp": "ospf", "bgp_mode": "ebgp", "rpki": False}
     native_router_operations = frozenset(
         {
             "bgp_established_peers",
@@ -100,11 +100,39 @@ class BGPMaxPrefixExceeded(Failure):
     @classmethod
     def benchmark_inject_params(cls, ctx):
         """The session that carries the customer site's route (its only path)."""
-        from nika.net_env.isp.bgp.targets import customer_session_target
+        from nika.net_env.capabilities import require_isp_bgp
 
-        params = customer_session_target(cls, ctx)
+        params = require_isp_bgp(ctx.net_env).customer_session_target(
+            ctx, cls.required_protocols
+        )
         params["flood_count"] = "120"
         return params
+
+    @classmethod
+    def routing_validation_handler(cls):
+        from nika.net_env.experiment_spec import RoutingFailureCheck
+        from nika.net_env.routing_checks import FailureCheckHandler, max_prefix_impact
+
+        def _build(design, case, ctx):
+            params = case["inject"]
+            receiver = params["receiver_name"]
+            session = params["peer_name"], params["neighbor_ip"]
+            peers = ctx.max_prefix_sessions[receiver]
+            if session in peers:
+                return None
+            peers.add(session)
+            suffix = "" if len(peers) == 1 else str(len(peers))
+            return RoutingFailureCheck(
+                name=f"benchmark-max-prefix{suffix}-{receiver}",
+                failure=case["failure"],
+                params=params,
+                restore_nodes=(receiver, params["peer_name"]),
+                expected_failed_ids=max_prefix_impact(
+                    design.env.bgp_plan, design.healthy, ctx.selections, params
+                ),
+            )
+
+        return FailureCheckHandler(build=_build)
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
@@ -122,7 +150,7 @@ class BGPMaxPrefixExceeded(Failure):
 
     @classmethod
     def runs_on_device_profile(cls, device_profile: str) -> bool:
-        from nika.failures.support.router_ops import profile_fault_operations
+        from nika.platforms.fault_ops import profile_fault_operations
 
         if {"frr_shell", "bgp_asn"} <= profile_fault_operations(device_profile):
             return True
@@ -575,7 +603,7 @@ class BGPMaxPrefixExceeded(Failure):
         self, params: BGPMaxPrefixExceededParams
     ) -> oracle.OraclePlaybook:
         receiver, peer, neighbor_ip = self._resolve_session(params)
-        from nika.failures.support.router_ops import native_router_profile
+        from nika.platforms.fault_ops import native_router_profile
 
         if native_router_profile(self.net_env, receiver):
             return oracle.OraclePlaybook(

@@ -144,7 +144,7 @@ class CampusLan(NativeRouterEnv):
     def link_attachment_target(self, ctx, *, detach):
         if not detach:
             return None
-        from nika.failures.support.benchmark_targets import prefer_named
+        from nika.net_env.targets import prefer_named
 
         # LB backends are off the default ICMP probe path to web0.local.
         pool = list(ctx.servers.get("web") or ctx.roles.get("web") or [])
@@ -153,7 +153,7 @@ class CampusLan(NativeRouterEnv):
 
     def forwarding_probe_target(self, ctx, destination):
         # Replies from the web service cross the access switch port facing the PC.
-        from nika.failures.rca.inventory import (
+        from nika.topology.inventory import (
             iter_link_termination_points,
             parse_endpoint,
         )
@@ -173,7 +173,7 @@ class CampusLan(NativeRouterEnv):
         return None
 
     def path_mtu_egress(self, rng, routers, interfaces):
-        from nika.failures.support.benchmark_targets import first_iface
+        from nika.net_env.targets import first_iface
 
         preferred = [n for n in routers if "router_core" in n or "router_dist" in n]
         host = rng.choice(preferred or routers)
@@ -207,6 +207,25 @@ class CampusLan(NativeRouterEnv):
             control_plane_host="router_dist_1_1",
             peer_host="pc_2_1_1_1",
         )
+
+    @classmethod
+    def tls_ca_pem(cls) -> tuple[bytes, bytes]:
+        from nika.config import pkg_path
+
+        return (
+            pkg_path("net_env/campus_lan/campus-ca.crt").read_bytes(),
+            pkg_path("net_env/campus_lan/campus-ca.key").read_bytes(),
+        )
+
+    def web_tier_capability(self):
+        from nika.net_env.campus_lan.capabilities import CampusWebTierAdapter
+
+        return CampusWebTierAdapter()
+
+    def dhcp_capability(self):
+        from nika.net_env.campus_lan.capabilities import CampusDhcpAdapter
+
+        return CampusDhcpAdapter()
 
     def startup_verify_lab(self) -> dict:
         from nika.net_env.campus_lan.verify import verify_campus_lan_lab_startup

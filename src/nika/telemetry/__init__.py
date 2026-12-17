@@ -6,6 +6,13 @@ import ipaddress
 from collections.abc import Iterable
 from typing import Any
 
+from nika.topology.inventory import (
+    TELEMETRY_LINK_PREFIX as TELEMETRY_LINK_PREFIX,
+)
+from nika.topology.inventory import (
+    is_telemetry_link as is_telemetry_link,
+)
+
 IPFIX_PORT = 9995
 SYSLOG_PORT = 514
 NETFLOW = "netflow"
@@ -32,9 +39,6 @@ def is_service_ipv4(value: str, excluded_networks: tuple = ()) -> bool:
     )
 
 
-# Prefix of the Kathara links of the out-of-band management network shared by
-# every telemetry kind. Link names stay on the host; not a scenario link.
-TELEMETRY_LINK_PREFIX = "nika_telemetry_"
 # Names devices see: the VRF that holds each configured device's management
 # interface, and the directory of the telemetry configuration and start script.
 # Agents inspect devices, so these do not name the benchmark.
@@ -59,11 +63,6 @@ def telemetry_ready_timeout(plan: dict[str, Any]) -> float:
 def telemetry_link(name: str) -> str:
     """Kathara link between ``name`` and the management switch."""
     return f"{TELEMETRY_LINK_PREFIX}{name}"
-
-
-def is_telemetry_link(link: str) -> bool:
-    """Whether a Kathara link belongs to the management network, not the scenario."""
-    return link.startswith(TELEMETRY_LINK_PREFIX)
 
 
 def normalize_telemetry(value: str | Iterable[str] | None) -> tuple[str, ...]:

@@ -1,3 +1,7 @@
+from nika.net_env.capabilities import (
+    CAP_ARP_ACL_HOST,
+    CAP_INDEPENDENT_CONTROL_WEB,
+)
 from nika.net_env.scenario import NetEnvSpec
 
 SCENARIOS = (
@@ -8,6 +12,7 @@ SCENARIOS = (
         class_name="SDNL3Clos",
         family="sdn",
         coverage_major=True,
+        capabilities=frozenset({CAP_ARP_ACL_HOST, CAP_INDEPENDENT_CONTROL_WEB}),
         tags=("link", "sdn", "pc", "mac", "arp", "icmp", "http", "forwarding_device"),
         supported_backends=("kathara",),
         topo_size=["s", "m", "l"],

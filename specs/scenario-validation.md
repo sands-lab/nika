@@ -20,17 +20,17 @@ Base `isp_<topology>` scenarios and `min3clos` also build a design-time validati
 Follow these rules when adding or updating a scenario package under `src/nika/net_env/`:
 
 1. **Declare `SCENARIOS` in `scenario.py`**: Export a tuple of import-safe [`NetEnvSpec`](../src/nika/net_env/scenario.py) records without loading backend libraries. Duplicate IDs and invalid declarations fail [scenario discovery](../src/nika/net_env/net_env_pool.py); entries sort by `catalog_order`, then package and declaration order. Verify with [`tests/nika/net_env/test_scenario_discovery.py`](../tests/nika/net_env/test_scenario_discovery.py).
-2. **Set capability fields accurately on `NetEnvSpec`**: Declare `tags`, `supported_backends`, `backend_bindings`, `device_profiles`, `containerlab_device_profiles`, and `coverage_variants`. Set capability flags explicitly when applicable: `linux_pmtu` (column or tuple of columns supporting Linux ICMP Fragmentation Needed), `vm_memory` and `vm_cpus` (Firecracker VM sizing overrides), `fixed_cluster` (Kubernetes/LLM clusters whose Dev/Test split isolation separates faulted resources rather than network variants), `session_metadata_params` (`scenario_params` keys excluded from constructor kwargs on session rebuild), `heavy_lab`, `licensed_images`, `k8s_image_cache`, and `nominal_path_rtt_ms`.
-3. **Keep construction offline-safe**: Constructing a [`NetworkEnvBase`](../src/nika/net_env/base.py) subclass, reading its inventory, and resolving validation profiles must not contact Docker. Supply a nonempty lab name before session registration, call `require_lab()` when an operation requires a Kathara lab, and call `get_runtime()` inside lab checks to obtain the bound `LabRuntime`.
+2. **Set capability fields accurately on `NetEnvSpec`**: Declare `tags`, `supported_backends`, `backend_bindings`, `device_profiles`, `containerlab_device_profiles`, and `coverage_variants`. Declare scenario capabilities in `capabilities` (a `frozenset[str]` of constants from [`nika.net_env.capabilities`](../src/nika/net_env/capabilities.py), such as `CAP_LINUX_PMTU`, `CAP_K8S_IMAGE_CACHE`, `CAP_P4_GATEWAY`, or `CAP_BRANCH_OVERLAY`) and per-variant capabilities in `variant_capabilities` (`NetEnvSpec.effective_capabilities(config)` unions both). Declare scenario-local Dockerfiles in `image_dockerfiles` (mapping image references to Dockerfile paths relative to the `nika` package root, resolved with `pkg_path(...)`, such as `"net_env/isp/rpki/Dockerfile.routinator"`). Set operational fields when applicable: `vm_memory` and `vm_cpus` (Firecracker VM sizing overrides), `fixed_cluster` (Kubernetes/LLM clusters whose Dev/Test split isolation separates faulted resources rather than network variants), `session_metadata_params` (`scenario_params` keys excluded from constructor kwargs on session rebuild), `heavy_lab`, `licensed_images`, and `nominal_path_rtt_ms`. Scenarios with their own deployment rules override `resolve_task_options`, `resolve_start_options`, or `benchmark_variants`; labs expose capability adapters (`p4_gateway_capability`, `p4_fabric_capability`, `sdn_fabric_capability`, `branch_overlay_capability`, `isp_bgp_capability`, `web_tier_capability`, `k8s_cluster_capability`, `dhcp_capability`) and override `forwarding_frontend` or `cached_downloads` on `NetworkEnvBase`. Shared modules and concrete failures never import a concrete scenario package, scenario packages never import each other, and `net_env` never imports `failures` ([boundary test](../tests/ci/test_authoring_boundaries.py)).
+3. **Keep construction offline-safe and use standard lifecycle hooks**: Constructing a [`NetworkEnvBase`](../src/nika/net_env/base.py) subclass, reading its inventory, and resolving validation profiles must not contact Docker. Supply a nonempty lab name before session registration, call `require_lab()` when an operation requires a Kathara lab, and call `get_runtime()` inside lab checks to obtain the bound `LabRuntime`. Override the standard `NetworkEnvBase` lifecycle hooks instead of private helpers: `prepare_runtime_files()` (idempotent host-side file staging called before `lab_exists()` and `deploy()`), `on_deployed()` (post-deploy setup before readiness verification, such as client-host synchronization), and `startup_verify_lab()` (fast readiness check, defaulting to `verify_lab()`). Kubernetes scenarios inherit [`K8sLabBase`](../src/nika/net_env/utils/k8s_base.py) for k3s image caching and preloading.
 4. **Separate startup readiness from full verification**: Implement `startup_verify_lab()` for bounded startup readiness and `verify_lab()` for full behavioral intents, returning `build_lab_verify_result(scenario_name=..., verified=all(checks.values()), checks=checks, details=...)` with stable boolean `checks`. Keep topology-specific probe paths on the scenario via `default_probe_path` and `host_probe_path` (verified by [`tests/nika/validation/test_path_probes.py`](../tests/nika/validation/test_path_probes.py)).
 5. **Use `nika.probes` for low-level checks and batched collection**: Import probe helpers from [`nika.probes`](../src/nika/probes/__init__.py) and [`nika.probes.collection`](../src/nika/probes/collection.py) (`VerifyCommand`, `VerifyCollection`, `collect_verify_commands`).
-6. **Declare install-time images**: Set `DEFAULT_HOST_IMAGES` on the scenario class when the default lab uses a fixed host image set so the [installer](../src/nika/workflows/setup/images.py) discovers them without constructing a lab; leave empty to inspect the default deployment. Keep k3s workload images separate and verify against [`tests/nika/net_env/test_docker_images.py`](../tests/nika/net_env/test_docker_images.py).
+6. **Declare install-time images and local assets**: Set `DEFAULT_HOST_IMAGES` on the scenario class when the default lab uses a fixed host image set so the [installer](../src/nika/workflows/setup/images.py) discovers them without constructing a lab; leave empty to inspect the default deployment. Declare scenario-dedicated image repository prefixes safe to prune in `OWNED_IMAGE_REPO_PREFIXES`, declare scenario-local Dockerfiles in `NetEnvSpec.image_dockerfiles`, and keep scenario-specific assets (keys, daemon configs, client-host helpers) inside the scenario package. Keep k3s workload images on `K8sLabBase.K8S_WORKLOAD_IMAGES` and verify against [`tests/nika/net_env/test_docker_images.py`](../tests/nika/net_env/test_docker_images.py).
 
 ## Offline scenario construction
 
 The [Kathara runtime](../src/nika/runtime/kathara/runtime.py) acquires its manager only when starting a lab. [Startup](../src/nika/execution/env_start.py) queries the lab inventory even with a cached manager before creating session files or registering the lab so an unreachable Docker daemon leaves no session behind. Verify with [`tests/nika/workflows/test_env_start_cleanup.py`](../tests/nika/workflows/test_env_start_cleanup.py).
 
-For base ISP topologies on Kathara FRR, [offline routing validation](../src/nika/workflows/validation/benchmark_routing.py) derives the same routing plan, BGP plan, and stub assignments as the deployed environment without materializing a lab or copying startup files. Verify with [`tests/nika/validation/test_benchmark_routing.py`](../tests/nika/validation/test_benchmark_routing.py).
+For base ISP topologies on Kathara FRR, [offline routing validation](../src/nika/net_env/isp/validation/experiments.py) derives the same routing plan, BGP plan, and stub assignments as the deployed environment without materializing a lab or copying startup files. Verify with [`tests/nika/validation/test_benchmark_routing.py`](../tests/nika/validation/test_benchmark_routing.py).
 
 [Capacity checks](../src/nika/net_env/isp/capacity.py) may read only the node block of a packaged SNDlib topology, and GraphML counts reflect the retained connected component. [Full topology imports](../src/nika/topology/catalog.py) reject nonfinite numeric fields and isolate caller metadata edits from cached records. Verify with [`tests/nika/topology/test_sndlib_import.py`](../tests/nika/topology/test_sndlib_import.py).
 
@@ -101,13 +101,13 @@ The [capture manager](../src/nika/service/packet_capture/manager.py) returns a c
 
 | Scenario | Backend | Healthy intent | Batfish static validation | Runtime verifier |
 | --- | --- | --- | --- | --- |
-| `dc_clos` | Kathara | eBGP Clos fabric with DNS and HTTP services |  | [`dc_clos/verify.py`](../src/nika/net_env/dc_clos/verify.py) |
+| `dc_clos` | Kathara or Containerlab (`nokia_srlinux`, `sonic`) | eBGP Clos fabric with DNS and HTTP services |  | [`dc_clos/verify.py`](../src/nika/net_env/dc_clos/verify.py) |
 | `campus_lan` | Kathara | Multi-area OSPF campus with DHCP services |  | [`campus_lan/verify.py`](../src/nika/net_env/campus_lan/verify.py) |
 | `enterprise_branch` | Kathara | WireGuard and BGP overlay with VRF isolation |  | [`enterprise_branch/verify.py`](../src/nika/net_env/enterprise_branch/verify.py) |
 | `sdn_l3_clos` | Kathara | ONOS-controlled OVS L3 Clos and ECMP |  | [`sdn_l3_clos/verify.py`](../src/nika/net_env/sdn_l3_clos/verify.py) |
 | `p4_dc_fabric` | Kathara | P4Runtime-programmed Clos forwarding and ECMP |  | [`p4_dc_fabric/verify.py`](../src/nika/net_env/p4_dc_fabric/verify.py) |
 | `p4_dc_gateway` | Kathara | P4 gateway-spine-leaf service path and complete INT-MD telemetry |  | [`p4_dc_gateway/verify.py`](../src/nika/net_env/p4_dc_gateway/verify.py) |
-| `isp_<topology>` | Kathara or Containerlab | SNDlib or Topology Zoo IGP/BGP forwarding, adjacency, and policy | Kathara FRR; Containerlab SONiC | [`kathara/verify.py`](../src/nika/net_env/isp/kathara/verify.py), [FRR intents](../src/nika/net_env/isp/kathara/intents.py), [`containerlab/verify.py`](../src/nika/net_env/isp/containerlab/verify.py) |
+| `isp_<topology>` | Kathara or Containerlab | SNDlib or Topology Zoo IGP/BGP forwarding, adjacency, and policy | Kathara FRR; Containerlab SONiC | [`kathara/verify.py`](../src/nika/net_env/isp/kathara/verify.py), [FRR intents](../src/nika/net_env/frr_validation.py), [`containerlab/verify.py`](../src/nika/net_env/isp/containerlab/verify.py) |
 | `min3clos` | Containerlab | SR Linux or SONiC eBGP Clos client connectivity | SONiC | [`min3clos/verify.py`](../src/nika/net_env/min3clos/verify.py) |
 | `k8s_lab` | Kathara | BGP fat-tree and k3s Word application |  | [`k8s_lab/verify.py`](../src/nika/net_env/k8s_lab/verify.py) |
 | `llmd_lab` | Kathara | L2 k3s inference cluster and gateway API |  | [`llmd_lab/verify.py`](../src/nika/net_env/llmd_lab/verify.py) |
@@ -214,7 +214,7 @@ Programmable gateway-spine-leaf service fabric with P4Runtime control plane and 
 
 Offline [Containerlab ISP inventory](../src/nika/net_env/isp/containerlab/lab.py) derives nodes and physical links without Docker or management addressing, preserves agent-visible link order, keeps customer attachments in inventory even when omitted from the agent brief, and prefers a materialized topology file when present. Verify with [`tests/nika/net_env/test_lab_neutral_names.py`](../tests/nika/net_env/test_lab_neutral_names.py) and [`tests/nika/net_env/isp/test_isp_agent_brief.py`](../tests/nika/net_env/isp/test_isp_agent_brief.py).
 
-Each `isp_<topology>` deploys an SNDlib or Topology Zoo graph with IS-IS or OSPF, optional BGP, deterministic edge traffic attachments, and named RPKI/RTBH specials (`isp_abilene_ebgp_rpki`, `isp_geant_ebgp_rpki`, `isp_abilene_ebgp_rtbh`, `isp_dfn-bwin_ebgp_rtbh`). Startup and full verification share the same deployment inventory; full verification adds FIB and traffic coverage. The [FRR intent evaluator](../src/nika/net_env/isp/kathara/intents.py) consumes collected observations once per report, rejects empty sources before scheduling probes, and isolates malformed intents (verified by [`tests/nika/net_env/isp/test_isp_contract.py`](../tests/nika/net_env/isp/test_isp_contract.py)).
+Each `isp_<topology>` deploys an SNDlib or Topology Zoo graph with IS-IS or OSPF, optional BGP, deterministic edge traffic attachments, and named RPKI/RTBH specials (`isp_abilene_ebgp_rpki`, `isp_geant_ebgp_rpki`, `isp_abilene_ebgp_rtbh`, `isp_dfn-bwin_ebgp_rtbh`). Startup and full verification share the same deployment inventory; full verification adds FIB and traffic coverage. The [FRR intent evaluator](../src/nika/net_env/frr_validation.py) consumes collected observations once per report, rejects empty sources before scheduling probes, and isolates malformed intents (verified by [`tests/nika/net_env/isp/test_isp_contract.py`](../tests/nika/net_env/isp/test_isp_contract.py)).
 
 | Target | Measurement | Expected result |
 | --- | --- | --- |
@@ -240,31 +240,32 @@ Five-node SR Linux or SONiC eBGP Clos connecting two clients.
 
 ### `k8s_lab`
 
-Six-node k3s cluster over an FRR BGP fat-tree exposing the Word app via MetalLB ingress VIP.
+Scalable k3s cluster (`s`/`m`/`l`, default `m`, with 4/6/9 k3s nodes: `controller` plus 3/5/8 workers) over an FRR BGP fat-tree exposing the Word and Weather apps via a MetalLB ingress VIP.
 
 | Target | Measurement | Expected result |
 | --- | --- | --- |
-| Controller, five workers, client | Compare expected names with deployed nodes | Every node exists |
+| Controller, workers for the selected size, and `client` | Compare expected names with deployed nodes | Every node exists |
 | `controller` | `eth0` IPv4 address | `201.1.1.2` present |
-| Controller to `worker3`; client to controller | Three-packet ICMP ping | Three replies each |
-| Controller Kubernetes API | `kubectl get nodes --no-headers` | At least six `Ready` nodes |
+| `client` to `controller` (startup) and to every k3s node in `addresses` (full) | Three-packet ICMP ping (`client` to `controller`) and mesh ping (full) | All checked targets reply |
+| Controller Kubernetes API | `kubectl get nodes --no-headers` | `ready_nodes == len(addresses)` (4, 6, or 9 `Ready` nodes) |
+| `word-ns` and `weather-ns` namespaces | `kubectl get ns ... -o jsonpath={.status.phase}` | Both namespaces `Active` |
 | Ingress controller service | Load-balancer ingress IP | Begins with `101.` |
-| `leaf_1_1` | FRR BGP summary | At least one peer established |
-| Client to Word app | Request live ingress VIP `/word` | HTTP `200` |
+| Fabric BGP routers in `_FABRIC_BGP_PEERS` (full) | FRR BGP summary | Every planned fabric peer established |
+| `client` to Word and Weather apps | Request live ingress VIP `/word` and `/weather` | HTTP `200` for both |
 
 ### `llmd_lab`
 
-Six-node k3s L2 inference cluster with MetalLB, AgentGateway, and `llm-d` models endpoint.
+Scalable k3s L2 inference cluster (`s`/`m`/`l`, default `m`, with 4/6/9 k3s nodes: `controller` plus 3/5/8 workers) with MetalLB, AgentGateway, and the `llm-d` models endpoint.
 
 | Target | Measurement | Expected result |
 | --- | --- | --- |
-| Controller, five workers, client | Compare expected names with deployed nodes | Every node exists |
-| Controller and client | `eth0` IPv4 addresses | `200.0.0.1` and `200.0.0.7` present |
-| Client to controller | Three-packet ICMP ping | Three replies |
-| Controller Kubernetes API | `kubectl get nodes --no-headers` | At least six `Ready` nodes |
-| `metallb-system` and `agentgateway-system` | List pods | Both namespaces show `Running` |
+| Controller, workers for the selected size, and `client` | Compare expected names with deployed nodes | Every node exists |
+| `controller` and `client` | `eth0` IPv4 addresses | `200.0.0.1` present (startup); `200.0.0.7` on `client` (full) |
+| `client` to `controller` (startup) and to every k3s node in `addresses` (full) | Three-packet ICMP ping (`client` to `controller`) and mesh ping (full) | All checked targets reply |
+| Controller Kubernetes API | `kubectl get nodes --no-headers` | `ready_nodes == len(addresses)` (4, 6, or 9 `Ready` nodes) |
+| `metallb-system`, `agentgateway-system`, and `llm-d` | Namespace phase and pod status (`metallb-system` at startup; all three serving namespaces in full) | `llm-d` `Active` and serving pods `Running` / ready |
 | `llm-d` Gateway | `status.addresses[0].value` | Begins with `200.0.0.` |
-| Client to models API | Request live Gateway VIP `/v1/models` | HTTP `200` |
+| `client` to models API | Request live Gateway VIP `/v1/models` | HTTP `200` |
 
 ## Batfish static validation
 

@@ -9,8 +9,8 @@ from copy import deepcopy
 from typing import Any
 
 from nika.incident import is_healthy_case
-from nika.net_env.isp.identity import ISP_OPTION_KEYS, is_isp_base_topology
-from nika.net_env.net_env_pool import list_all_net_envs
+from nika.net_env.deploy_options import OPTION_KEYS
+from nika.net_env.net_env_pool import list_all_net_envs, scenario_selects_protocols
 from nika.task import task_definition
 from nika.task_identity import benchmark_option_id
 
@@ -27,7 +27,7 @@ def normalize_topo_scale(row: dict[str, Any]) -> str:
     return "fixed"
 
 
-def isp_profile_key(row: dict[str, Any]) -> tuple[str, str, bool]:
+def deployment_profile_key(row: dict[str, Any]) -> tuple[str, str, bool]:
     return (
         str(row.get("igp") or ""),
         str(row.get("bgp_mode") or ""),
@@ -46,11 +46,11 @@ def stack_profile_key(row: dict[str, Any]) -> tuple[str, str]:
 def deployment_environment_key(
     row: dict[str, Any],
 ) -> tuple[str, str, str, str, bool, str, str]:
-    """Identity of one benchmark deployment environment (includes ISP stack)."""
+    """Identity of one benchmark deployment environment (protocols and platform included)."""
     return (
         str(row.get("scenario") or ""),
         normalize_topo_scale(row),
-        *isp_profile_key(row),
+        *deployment_profile_key(row),
         *stack_profile_key(row),
     )
 
@@ -58,8 +58,10 @@ def deployment_environment_key(
 def pool_context_key(row: dict[str, Any]) -> tuple[Any, ...]:
     """Collapse key: one representative inject per deployment context."""
     scenario = str(row.get("scenario") or "")
-    # Keep the seed input stable. Only base ISP topologies vary by protocol.
-    protocol = isp_profile_key(row) if is_isp_base_topology(scenario) else ()
+    # Keep the seed input stable: only these scenarios vary by protocol.
+    protocol = (
+        deployment_profile_key(row) if scenario_selects_protocols(scenario) else ()
+    )
     return (
         row["failure"],
         scenario,
@@ -124,7 +126,7 @@ def row_to_case(row: dict[str, Any]) -> dict[str, Any]:
     if topo_size:
         case["topo_size"] = topo_size
     for key in (
-        *ISP_OPTION_KEYS,
+        *OPTION_KEYS,
         "telemetry",
         "traffic",
         "root_causes",

@@ -145,17 +145,18 @@ def build_provenance(
     *engine* is what ``describe`` reported for a release run. Without it (an
     ad-hoc task batch), the current NIKA's engine ran the trials in process.
     *pinned* holds the ``tag`` and ``image`` of a benchmark engine container.
-    *host_facts* supplies already-observed host facts so provenance recording
-    does not need to probe ``nika.remote.host_info`` directly.
+    *host_facts* supplies already-observed host facts (for example from
+    ``nika.remote.host_info.engine_host_info`` when running against a remote
+    daemon); otherwise provenance falls back to local host inspection.
     """
     if engine is None:
         engine_block = EngineProvenance(api=API_VERSION, commit=commit, dirty=dirty)
         if host_facts is not None:
             host: HostInfo | HostProvenance | Mapping[str, Any] | None = host_facts
         else:
-            from nika.remote.host_info import engine_host_info
+            from nika.runtime.shared.host_info import local_host_info
 
-            host = engine_host_info()
+            host = local_host_info()
     else:
         identity = dict(pinned or {})
         api = (

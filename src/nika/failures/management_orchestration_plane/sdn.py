@@ -45,24 +45,11 @@ from nika.failures.support.oracle import (
     onos,
     shell,
 )
-from nika.failures.support.polling import wait_until
 from nika.failures.support.recovery import checked_exec
-from nika.failures.support.sdn import (
-    switch_controller_state as _switch_controller_state,
-)
-from nika.net_env.sdn_l3_clos.fabric_manager import (
-    get_openflow_listen_ports,
-    set_openflow_listen_ports,
-)
-from nika.net_env.sdn_l3_clos.fabric_manager.apply import (
-    onos_batch_resilient,
-    onos_flow_snapshot,
-    onos_group_snapshot,
-    wait_for_of_sessions,
-    wait_for_onos,
-)
-from nika.net_env.sdn_l3_clos.topology_model import ClosFabricModel
+from nika.net_env.capabilities import SdnFabricCapability, require_sdn_fabric
+from nika.net_env.clos.design import ClosFabricModel
 from nika.utils.logger import system_logger
+from nika.utils.polling import wait_until
 
 logger = system_logger
 
@@ -80,23 +67,25 @@ __all__ = [
 ]
 
 
-def _saved_rest_policy(runtime) -> tuple[list[dict], list[dict]]:
+def _saved_rest_policy(
+    runtime, sdn: SdnFabricCapability
+) -> tuple[list[dict], list[dict]]:
     # ONOS rebuilds discovery rules; retain the authored REST policy.
     flows = [
         _flow_policy(flow)
-        for flow in onos_flow_snapshot(runtime).get("flows", [])
+        for flow in sdn.onos_flow_snapshot(runtime).get("flows", [])
         if flow.get("appId") == "org.onosproject.rest"
     ]
     groups = [
         {"deviceId": group["deviceId"], **_group_policy(group)}
-        for group in onos_group_snapshot(runtime).get("groups", [])
+        for group in sdn.onos_group_snapshot(runtime).get("groups", [])
         if group.get("appId") == "org.onosproject.rest"
     ]
     return flows, groups
 
 
-def _rest_policy_present(runtime, saved) -> bool:
-    current = _saved_rest_policy(runtime)
+def _rest_policy_present(runtime, sdn: SdnFabricCapability, saved) -> bool:
+    current = _saved_rest_policy(runtime, sdn)
     return all(
         {json.dumps(item, sort_keys=True) for item in wanted}.issubset(
             json.dumps(item, sort_keys=True) for item in actual
@@ -105,9 +94,9 @@ def _rest_policy_present(runtime, saved) -> bool:
     )
 
 
-def _restore_rest_policy(runtime, saved) -> bool:
+def _restore_rest_policy(runtime, sdn: SdnFabricCapability, saved) -> bool:
     flows, groups = saved
-    current_flows, current_groups = _saved_rest_policy(runtime)
+    current_flows, current_groups = _saved_rest_policy(runtime, sdn)
     for kind, wanted, current in (
         ("groups", groups, current_groups),
         ("flows", flows, current_flows),
@@ -124,9 +113,11 @@ def _restore_rest_policy(runtime, saved) -> bool:
             )
             operations.append(("POST", f"/onos/v1/{kind}/{item['deviceId']}", body))
         if operations:
-            onos_batch_resilient(runtime, operations, operation=f"recover {kind}")
+            sdn.onos_batch_resilient(runtime, operations, operation=f"recover {kind}")
 
-    return wait_until(lambda: _rest_policy_present(runtime, saved), 60, interval_s=2)
+    return wait_until(
+        lambda: _rest_policy_present(runtime, sdn, saved), 60, interval_s=2
+    )
 
 
 class SDNControllerCrashParams(BaseModel):
@@ -142,10 +133,13 @@ class SDNControllerCrash(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import sdn_probes as probes
-
         return CustomProbes(
-            baseline=probes.controller_serving, symptom=probes.controller_lost
+            baseline=lambda f, p: (
+                require_sdn_fabric(f.net_env).symptom_probes().controller_serving(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_sdn_fabric(f.net_env).symptom_probes().controller_lost(f, p)
+            ),
         )
 
     root_cause_name = "sdn_controller_crash"
@@ -159,20 +153,21 @@ class SDNControllerCrash(HostFailure):
         return _benchmark_controller(ctx)
 
     def inject_fault(self, params: SDNControllerCrashParams):
-        self._controller_switch_state = _switch_controller_state(
-            self.runtime, self.net_env
-        )
+        sdn = require_sdn_fabric(self.net_env)
+        self._controller_switch_state = sdn.switch_controller_state(self.runtime)
         self._controller_was_running = not self.verify_fault(params)["verified"]
         self._controller_policy = (
-            _saved_rest_policy(self.runtime)
+            _saved_rest_policy(self.runtime, sdn)
             if self._controller_was_running
             else ([], [])
         )
         self._controller_apps = (
-            _active_onos_apps(self.runtime) if self._controller_was_running else set()
+            _active_onos_apps(self.runtime, sdn)
+            if self._controller_was_running
+            else set()
         )
         self._controller_ports = (
-            get_openflow_listen_ports(self.runtime)
+            sdn.get_openflow_listen_ports(self.runtime)
             if self._controller_was_running
             else None
         )
@@ -239,22 +234,23 @@ class SDNControllerCrash(HostFailure):
                 self.verify_fault(params)["verified"],
                 {"host": host, "original_service_running": False},
             )
+        sdn = require_sdn_fabric(self.net_env)
         checked_exec(
             self.runtime,
             host,
             "cd /root/onos && if ! pgrep -f '[o]rg.apache.karaf.main.Main' >/dev/null 2>&1; then setsid /root/onos/bin/onos-service server >/tmp/onos-service.log 2>&1 < /dev/null & fi",
         )
 
-        if not wait_for_onos(self.runtime, timeout_sec=180, stable_checks=2):
+        if not sdn.wait_for_onos(self.runtime, timeout_sec=180, stable_checks=2):
             return build_verify_result(
                 self, False, {"host": host, "error": "controller_rest_unavailable"}
             )
-        if not _restore_onos_apps(self.runtime, self._controller_apps):
+        if not _restore_onos_apps(self.runtime, sdn, self._controller_apps):
             return build_verify_result(
                 self, False, {"host": host, "error": "controller_apps_not_restored"}
             )
         policy_restored = not any(self._controller_policy) or _rest_policy_present(
-            self.runtime, self._controller_policy
+            self.runtime, sdn, self._controller_policy
         )
         policy_error = None
         if not policy_restored:
@@ -266,16 +262,16 @@ class SDNControllerCrash(HostFailure):
             }
             try:
                 if self._controller_ports is not None:
-                    set_openflow_listen_ports(
+                    sdn.set_openflow_listen_ports(
                         self.runtime, sorted(target_ports | set(self._controller_ports))
                     )
-                if wait_for_of_sessions(
+                if sdn.wait_for_of_sessions(
                     self.runtime,
                     require_model(self.net_env, ClosFabricModel),
                     timeout_sec=120,
                 ):
                     policy_restored = _restore_rest_policy(
-                        self.runtime, self._controller_policy
+                        self.runtime, sdn, self._controller_policy
                     )
                 else:
                     policy_error = "controller_devices_not_discovered"
@@ -283,7 +279,7 @@ class SDNControllerCrash(HostFailure):
                 policy_error = str(exc)
         if self._controller_ports is not None:
             # Restore temporary listeners before any failed readback can return.
-            set_openflow_listen_ports(self.runtime, self._controller_ports)
+            sdn.set_openflow_listen_ports(self.runtime, self._controller_ports)
             refused_ports = {
                 int(previous["target"].rpartition(":")[2])
                 for previous in self._controller_switch_state.values()
@@ -294,7 +290,8 @@ class SDNControllerCrash(HostFailure):
             }
             if not wait_until(
                 lambda: (
-                    get_openflow_listen_ports(self.runtime) == self._controller_ports
+                    sdn.get_openflow_listen_ports(self.runtime)
+                    == self._controller_ports
                     and all(
                         not _tcp_listening(self.runtime, host, port)
                         for port in refused_ports
@@ -310,7 +307,7 @@ class SDNControllerCrash(HostFailure):
                 )
         # A restarted ONOS can briefly accept a previously mismatched switch.
         # Reset those sessions after restoring the original listeners.
-        current = _switch_controller_state(self.runtime, self.net_env)
+        current = sdn.switch_controller_state(self.runtime)
         for switch, previous in self._controller_switch_state.items():
             if (
                 previous["is_connected"] == "false"
@@ -324,7 +321,7 @@ class SDNControllerCrash(HostFailure):
                 )
 
         def connected():
-            state = _switch_controller_state(self.runtime, self.net_env)
+            state = sdn.switch_controller_state(self.runtime)
             return (
                 _tcp_listening(self.runtime, host, 8181)
                 and all(
@@ -394,10 +391,13 @@ class SouthboundPortBlock(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import sdn_probes as probes
-
         return CustomProbes(
-            baseline=probes.controller_serving, symptom=probes.controller_lost
+            baseline=lambda f, p: (
+                require_sdn_fabric(f.net_env).symptom_probes().controller_serving(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_sdn_fabric(f.net_env).symptom_probes().controller_lost(f, p)
+            ),
         )
 
     root_cause_name = "southbound_port_block"
@@ -413,9 +413,8 @@ class SouthboundPortBlock(HostFailure):
         return params
 
     def inject_fault(self, params: SouthboundPortBlockParams):
-        self._southbound_switch_state = _switch_controller_state(
-            self.runtime, self.net_env
-        )
+        sdn = require_sdn_fabric(self.net_env)
+        self._southbound_switch_state = sdn.switch_controller_state(self.runtime)
         self._southbound_recovery = NftDropRecovery()
         self._southbound_recovery.add(
             self.runtime,
@@ -475,7 +474,9 @@ class SouthboundPortBlock(HostFailure):
         if restored and originally_connected:
 
             def channels_restored():
-                state = _switch_controller_state(self.runtime, self.net_env)
+                state = require_sdn_fabric(self.net_env).switch_controller_state(
+                    self.runtime
+                )
                 return all(
                     state.get(name, {}).get("is_connected") == "true"
                     for name in originally_connected
@@ -538,10 +539,13 @@ class SouthboundPortMismatch(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import sdn_probes as probes
-
         return CustomProbes(
-            baseline=probes.controller_serving, symptom=probes.controller_lost
+            baseline=lambda f, p: (
+                require_sdn_fabric(f.net_env).symptom_probes().controller_serving(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_sdn_fabric(f.net_env).symptom_probes().controller_lost(f, p)
+            ),
         )
 
     root_cause_name = "southbound_port_mismatch"
@@ -564,7 +568,7 @@ class SouthboundPortMismatch(HostFailure):
     def _switch_targets_original(
         self, params: SouthboundPortMismatchParams
     ) -> tuple[dict[str, dict[str, str]], bool, bool]:
-        state = _switch_controller_state(self.runtime, self.net_env)
+        state = require_sdn_fabric(self.net_env).switch_controller_state(self.runtime)
         suffix = f":{params.original_port}"
         targeting = [s for s in state.values() if s["target"].endswith(suffix)]
         all_target_original = bool(state) and len(targeting) == len(state)
@@ -593,7 +597,7 @@ class SouthboundPortMismatch(HostFailure):
         would. OVS flushes all flows when a bridge is left with no controller,
         so the controller set never becomes empty.
         """
-        state = _switch_controller_state(self.runtime, self.net_env)
+        state = require_sdn_fabric(self.net_env).switch_controller_state(self.runtime)
         suffix = f":{params.original_port}"
         for switch, info in state.items():
             if info["is_connected"] != "true" or not info["target"].endswith(suffix):
@@ -610,11 +614,10 @@ class SouthboundPortMismatch(HostFailure):
     def inject_fault(self, params: SouthboundPortMismatchParams):
         if params.mismatched_port == params.original_port:
             raise ValueError("mismatched_port must differ from original_port")
-        self._original_switch_state = _switch_controller_state(
-            self.runtime, self.net_env
-        )
-        self._original_listen_ports = get_openflow_listen_ports(self.runtime)
-        set_openflow_listen_ports(self.runtime, [params.mismatched_port])
+        sdn = require_sdn_fabric(self.net_env)
+        self._original_switch_state = sdn.switch_controller_state(self.runtime)
+        self._original_listen_ports = sdn.get_openflow_listen_ports(self.runtime)
+        sdn.set_openflow_listen_ports(self.runtime, [params.mismatched_port])
         # ONOS restarts its listeners; wait until switches drop their sessions.
         if not self._wait_disconnected(params):
             self._reset_stale_switch_sessions(params)
@@ -685,15 +688,16 @@ class SouthboundPortMismatch(HostFailure):
         )
 
     def recover_fault(self, params: SouthboundPortMismatchParams) -> dict:
+        sdn = require_sdn_fabric(self.net_env)
         ports = getattr(self, "_original_listen_ports", None)
         if ports is None:
             return build_verify_result(self, False, {"error": "no_recovery_snapshot"})
-        set_openflow_listen_ports(self.runtime, ports)
+        sdn.set_openflow_listen_ports(self.runtime, ports)
 
         def connected():
-            state = _switch_controller_state(self.runtime, self.net_env)
+            state = sdn.switch_controller_state(self.runtime)
             return (
-                get_openflow_listen_ports(self.runtime) == ports
+                sdn.get_openflow_listen_ports(self.runtime) == ports
                 and all(
                     _tcp_listening(self.runtime, params.host_name, port)
                     for port in ports
@@ -718,7 +722,7 @@ class SouthboundPortMismatch(HostFailure):
         )
 
     def verify_fault(self, params: SouthboundPortMismatchParams) -> dict:
-        ports = get_openflow_listen_ports(self.runtime)
+        ports = require_sdn_fabric(self.net_env).get_openflow_listen_ports(self.runtime)
         config_mismatched = ports is not None and params.original_port not in ports
         original_listening = _tcp_listening(
             self.runtime, params.host_name, params.original_port
@@ -774,11 +778,15 @@ class SwitchDatapathIdConflict(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import sdn_probes as probes
-
         return CustomProbes(
-            baseline=probes.controller_serving,
-            symptom=probes.switch_controller_conflict,
+            baseline=lambda f, p: (
+                require_sdn_fabric(f.net_env).symptom_probes().controller_serving(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_sdn_fabric(f.net_env)
+                .symptom_probes()
+                .switch_controller_conflict(f, p)
+            ),
         )
 
     root_cause_name = "switch_datapath_id_conflict"
@@ -905,7 +913,9 @@ class SwitchDatapathIdConflict(HostFailure):
         deadline = time.monotonic() + _DISCONNECT_WAIT_SEC
         while True:
             running = _datapath_id(self.runtime, params.host_name)
-            state = _switch_controller_state(self.runtime, self.net_env)
+            state = require_sdn_fabric(self.net_env).switch_controller_state(
+                self.runtime
+            )
             restored = (
                 bool(original)
                 and running == original

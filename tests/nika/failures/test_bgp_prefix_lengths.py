@@ -3,7 +3,7 @@
 import pytest
 
 from nika.failures.routing_control_plane.bgp_prefix import import_prefix_ranges
-from nika.net_env.utils.routeros.parse import routeros_filter_rules
+from nika.platforms.routeros.parse import routeros_filter_rules
 
 pytestmark = pytest.mark.unit
 

@@ -24,10 +24,10 @@ pytestmark = pytest.mark.contract
 def test_failover_pair_selects_the_same_branch_and_independent_provider(profile):
     options = {"device_profile": profile}
     params = resolve_multi_inject_params(
-        FAILURES, "enterprise_branch", "s", seed=42, isp_options=options
+        FAILURES, "enterprise_branch", "s", seed=42, deploy_options=options
     )
     assert params == resolve_multi_inject_params(
-        FAILURES, "enterprise_branch", "s", seed=42, isp_options=options
+        FAILURES, "enterprise_branch", "s", seed=42, deploy_options=options
     )
     env = load_offline_net_env("enterprise_branch", "s", **options)
     key, link = params[KEY], params["link_down"]
@@ -46,7 +46,7 @@ def test_failover_pair_selects_the_same_branch_and_independent_provider(profile)
     ) == link_containing_endpoint(env, key["host_name"], primary_wan)
     for name in FAILURES:
         validate_benchmark_case(
-            "enterprise_branch", name, params[name], "s", isp_options=options
+            "enterprise_branch", name, params[name], "s", deploy_options=options
         )
     definition = next(
         row

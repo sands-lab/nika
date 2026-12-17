@@ -147,6 +147,8 @@ def test_python_api_requires_explicit_valid_selection(monkeypatch, tmp_path):
             nika.run(task, config=config, n_trials=invalid)
     with pytest.raises(ValueError, match="task_ids"):
         nika.run(task, config=config, task_ids=[])
+    with pytest.raises(ValueError, match="Task"):
+        nika.run([], config=config)
     assert not launches
     assert (
         nika.run(task, config=config, n_trials=2, task_ids=[task.task_id])

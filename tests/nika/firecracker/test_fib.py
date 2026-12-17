@@ -82,7 +82,7 @@ def test_fib_capture_only_reads_supported_routers(linux_router):
     from types import SimpleNamespace
 
     from nika.firecracker.fib import handle_session_fib
-    from nika.net_env.isp.fib import LINUX_FIB_COMMAND
+    from nika.net_env.routing.fib import LINUX_FIB_COMMAND
     from nika.runtime.spec import NodeIdentity, NodeRole
 
     nodes = {

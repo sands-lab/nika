@@ -3,10 +3,10 @@
 import pytest
 
 from nika.failures.rca.inventory import load_offline_net_env
-from nika.net_env.isp.igp.plan import active_igp_links
+from nika.net_env.isp.validation.experiments import build_benchmark_isp_experiment
 from nika.net_env.net_env_pool import get_net_env_instance
+from nika.net_env.routing.igp.plan import active_igp_links
 from nika.net_env.synthesis.requirements import resolve_routing_requirements
-from nika.workflows.validation.benchmark_routing import build_benchmark_isp_experiment
 from tests.nika.validation.routing_profiles import BENCHMARK_PROFILES, benchmark_design
 
 NATIVE = {

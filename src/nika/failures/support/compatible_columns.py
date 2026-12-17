@@ -1,19 +1,22 @@
-"""Coverage-column sets shared by several failures' ``COMPATIBLE_COLUMNS``."""
+"""Coverage-column sets derived from declared scenario capabilities."""
 
 from __future__ import annotations
 
-from nika.net_env.net_env_pool import list_all_net_envs
+from nika.net_env.capabilities import CAP_LINUX_PMTU
+from nika.net_env.net_env_pool import (
+    coverage_columns,
+    effective_capabilities,
+    list_all_net_envs,
+)
 
 
 def _linux_pmtu_columns() -> frozenset[str]:
     """Coverage columns where Linux IP forwarding can emit ICMP Fragmentation Needed."""
-    columns: set[str] = set()
-    for name, spec in list_all_net_envs().items():
-        if spec.linux_pmtu is True:
-            columns.add(name)
-        elif spec.linux_pmtu:
-            columns.update(f"{name}/{variant}" for variant in spec.linux_pmtu)
-    return frozenset(columns)
+    return frozenset(
+        col
+        for col in coverage_columns()
+        if CAP_LINUX_PMTU in effective_capabilities(col)
+    )
 
 
 def _non_k8s_host_columns() -> frozenset[str]:

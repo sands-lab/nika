@@ -185,6 +185,11 @@
       "default": false,
       "title": "Enable Skills",
       "type": "boolean"
+    },
+    "contract_version": {
+      "default": 1,
+      "title": "Contract Version",
+      "type": "integer"
     }
   },
   "required": [

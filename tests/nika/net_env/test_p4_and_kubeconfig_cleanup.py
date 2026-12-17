@@ -63,7 +63,7 @@ def test_arbitration_failure_closes_stream_and_channel(monkeypatch):
 @pytest.mark.parametrize("failure", ["source", "compile", "json", "p4info", None])
 def test_pipeline_staging_ownership(monkeypatch, tmp_path, failure):
     from nika.failures.support import p4_runtime
-    from nika.net_env.p4_dc_fabric.fabric_manager import apply
+    from nika.net_env.utils.kathara import p4_fabric
 
     source = tmp_path / "source.p4"
     source.write_bytes(b"program")
@@ -93,9 +93,9 @@ def test_pipeline_staging_ownership(monkeypatch, tmp_path, failure):
 
     runtime = Mock()
     runtime.exec.side_effect = remove
-    monkeypatch.setattr(apply, "copy_into_switch", copy_in)
-    monkeypatch.setattr(apply, "copy_from_switch", Mock(return_value=b"compiled"))
-    monkeypatch.setattr(apply, "compile_pipeline_on_switch", compile_on_switch)
+    monkeypatch.setattr(p4_fabric, "copy_into_switch", copy_in)
+    monkeypatch.setattr(p4_fabric, "copy_from_switch", Mock(return_value=b"compiled"))
+    monkeypatch.setattr(p4_fabric, "compile_pipeline_on_switch", compile_on_switch)
     if failure:
         with pytest.raises(RuntimeError, match=failure):
             p4_runtime.load_blackhole_pipeline(runtime, "switch", source)

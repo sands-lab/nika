@@ -496,3 +496,34 @@ def test_ensure_cached_retries_transient_quay_tls_internal_error(
         path = cache.ensure_cached(image)
     assert attempts == 2
     assert cache._tar_is_complete(path, image)
+
+
+@pytest.mark.unit
+def test_helm_concurrent_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import Mock
+
+    from nika.net_env.llmd_lab import lab
+
+    data = io.BytesIO()
+    arch = lab._HELM_ARCHITECTURE
+    with tarfile.open(fileobj=data, mode="w:gz") as archive:
+        entry = tarfile.TarInfo(f"linux-{arch}/helm")
+        entry.size = 4
+        archive.addfile(entry, io.BytesIO(b"helm"))
+    payload = data.getvalue()
+    monkeypatch.setattr(lab, "cache_dir", lambda: tmp_path)
+    monkeypatch.setitem(
+        lab._HELM_ARCHIVE_SHA256, arch, hashlib.sha256(payload).hexdigest()
+    )
+    download = Mock(side_effect=lambda *a, **kw: io.BytesIO(payload))
+    monkeypatch.setattr(lab.urllib.request, "urlopen", download)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        paths = list(pool.map(lambda _: lab._ensure_helm_binary(), range(4)))
+    download.assert_called_once()
+    assert len(set(paths)) == 1
+    assert paths[0].read_bytes() == b"helm"
+    assert paths[0].stat().st_mode & 0o777 == 0o755

@@ -153,9 +153,6 @@ class K8sTrafficPods(NetworkEnvBase):
     ``controller``.
     """
 
-    def _prepare_runtime_files(self) -> None:
-        raise NotImplementedError
-
     def sync_client_hosts(self) -> None:
         raise NotImplementedError
 
@@ -205,7 +202,7 @@ class K8sTrafficPods(NetworkEnvBase):
         )
 
         if self.runtime_workdir is None:
-            self._prepare_runtime_files()
+            self.prepare_runtime_files()
         if self.runtime_workdir is None:
             raise RuntimeError("Missing Kubernetes runtime directory")
         write_host_kubeconfig(

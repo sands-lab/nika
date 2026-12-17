@@ -85,7 +85,7 @@ class DNSLookupLatency(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import dns_probes as probes
+        from nika.failures.support import dns_probes as probes
 
         return CustomProbes(
             baseline=probes.dns_baseline, symptom=probes.dns_lookup_slow
@@ -112,7 +112,7 @@ class DNSLookupLatency(HostFailure):
             "delay_ms": "1000",
         }
 
-    def __init__(self, scenario_name: str = "dc_clos", **kwargs):
+    def __init__(self, scenario_name: str | None = None, **kwargs):
         super().__init__(scenario_name, **kwargs)
 
     def inject_fault(self, params: DNSLookupLatencyParams):

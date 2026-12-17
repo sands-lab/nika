@@ -1,27 +1,20 @@
 """Use the shared specification/analysis/execution workflow for packet fabrics."""
 
 import json
-from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from typing import Literal
 
 from nika.failures.rca.inventory import load_offline_net_env
-from nika.failures.support.polling import wait_until
-from nika.net_env import p4_dc_fabric, p4_dc_gateway
 from nika.net_env.clos.requirements import communication_contract
 from nika.net_env.contract import TrafficSelector, ValidationReport
-from nika.net_env.isp.kathara.intents import verify_isp_contract
-from nika.net_env.p4_dc_fabric.topology_model import ClosFabricModel as P4Clos
-from nika.net_env.p4_dc_gateway.topology_model import GatewayFabricModel
-from nika.net_env.sdn_l3_clos.topology_model import ClosFabricModel as OpenFlowClos
+from nika.net_env.experiment_spec import ScenarioExperiment, ScenarioIncident
+from nika.net_env.frr_validation import verify_frr_contract
 from nika.net_env.utils.endpoint_network import restore_endpoint_network
+from nika.utils.polling import wait_until
 from nika.validation.dispatcher import VerifierDispatcher
-from nika.validation.netkat.adapters import (
-    endpoints_from_model,
-    openflow_network,
-    p4runtime_network,
-)
+from nika.validation.netkat.adapters import endpoints_from_model
+from nika.validation.netkat.frontend import ForwardingFrontend
 from nika.validation.netkat.p4 import compile_forwarding_slice
 from nika.validation.netkat.verifier import NetKatVerifier, write_snapshot
 from nika.workflows.validation.impact import matches_counterexample
@@ -29,36 +22,13 @@ from nika.workflows.validation.scenario_build import (
     configuration_manifest,
     validation_session,
 )
-from nika.workflows.validation.scenario_spec import ScenarioExperiment, ScenarioIncident
 
 
-def _frontend(env):
-    from nika.net_env.p4_dc_fabric.fabric_manager.intent import build_forwarding_intent
-    from nika.net_env.p4_dc_gateway.control import build_gateway_intent
-    from nika.net_env.sdn_l3_clos.fabric_manager.forwarding_rules import (
-        build_forwarding_rules,
-    )
-
-    # Dispatch on the actual topology capability, never the registered scenario name.
-    frontends = {
-        OpenFlowClos: (build_forwarding_rules, openflow_network, None),
-        P4Clos: (
-            build_forwarding_intent,
-            p4runtime_network,
-            Path(p4_dc_fabric.__file__).parent / "fabric.p4",
-        ),
-        GatewayFabricModel: (
-            build_gateway_intent,
-            p4runtime_network,
-            Path(p4_dc_gateway.__file__).parent / "gateway.p4",
-        ),
-    }
-    model = getattr(env, "model", None)
-    if type(model) not in frontends:
-        raise ValueError(
-            "No supported packet-forwarding frontend for this topology model"
-        )
-    return model, frontends[type(model)]
+def _frontend(env) -> ForwardingFrontend:
+    frontend = env.forwarding_frontend()
+    if frontend is None:
+        raise ValueError("No supported packet-forwarding frontend for this environment")
+    return frontend
 
 
 def build_forwarding_experiment(
@@ -66,7 +36,7 @@ def build_forwarding_experiment(
 ):
     """Declare endpoint communication independently of generated forwarding rules."""
     env = load_offline_net_env(scenario, topo_size=topo_size)
-    model, _ = _frontend(env)
+    model = _frontend(env).model
     healthy = communication_contract(model, scenario=scenario, topo_size=topo_size)
     endpoints = endpoints_from_model(model)
     target = next(iter(endpoints))
@@ -230,84 +200,13 @@ def _counterexample(
     return ep, expected_ids, mutated
 
 
-@contextmanager
-def _withdraw_p4(backend, ep):
-    from nika.failures.support.p4runtime_writes import p4runtime_write
-    from nika.net_env.p4_dc_fabric.fabric_manager.apply import run_manager
-
-    result = p4runtime_write(
-        backend,
-        ep.switch,
-        [{"type": "DELETE", "lpm": {"prefix": f"{ep.address}/32"}}],
-    )
-    if not result.get("ok"):
-        raise RuntimeError("Native LPM withdrawal failed")
-    try:
-        yield
-    finally:
-        if not run_manager(backend, "apply", "--switch", ep.switch).get("ok"):
-            raise RuntimeError("Native LPM restoration failed")
-
-
-@contextmanager
-def _drop_openflow(backend, ep, mutated, timeout):
-    from nika.net_env.sdn_l3_clos.fabric_manager.apply import (
-        install_onos_flow_body,
-        onos_batch_resilient,
-        onos_json,
-    )
-
-    # Controller-owned rules survive ONOS reconciliation during a
-    # complete predicate scan, including larger topology sizes.
-    body = install_onos_flow_body(mutated["flows"][-1], {})
-    if body is None:
-        raise ValueError("Cannot encode the declared OpenFlow counterexample")
-    flow_path = f"/onos/v1/flows/{body['deviceId']}"
-    onos_batch_resilient(
-        backend,
-        [("POST", flow_path, body)],
-        operation="counterexample install",
-    )
-    installed = []
-
-    def counterexample_ready():
-        installed[:] = [
-            f
-            for f in onos_json(backend, flow_path).get("flows", [])
-            if f.get("priority") == body["priority"]
-            and any(
-                c.get("type") == "IPV4_DST" and c.get("ip") == f"{ep.address}/32"
-                for c in f.get("selector", {}).get("criteria", [])
-            )
-            # ONOS serializes an empty drop treatment as NOACTION.
-            and all(
-                instruction.get("type") == "NOACTION"
-                for instruction in f.get("treatment", {}).get("instructions", [])
-            )
-            and f.get("state") == "ADDED"
-        ]
-        return len(installed) == 1
-
-    if not wait_until(counterexample_ready, timeout):
-        raise RuntimeError("ONOS did not install the declared counterexample")
-    flow_id = installed[0]["id"]
-    try:
-        yield
-    finally:
-        onos_batch_resilient(
-            backend,
-            [("DELETE", f"{flow_path}/{flow_id}", None)],
-            operation="counterexample restore",
-        )
-
-
 def _exercise_runtime(spec, output, backend, env, change, expected_ids, summary):
     def observe(name, contract):
         coverage = None
 
         def ready():
             nonlocal coverage
-            report = verify_isp_contract(backend, contract=contract, plan=None)
+            report = verify_frr_contract(backend, contract=contract, plan=None)
             report.write(output / f"runtime-{name}.json")
             if not _accepted(report):
                 return False
@@ -320,7 +219,7 @@ def _exercise_runtime(spec, output, backend, env, change, expected_ids, summary)
 
     observe("healthy", spec.healthy)
     with change:
-        observed = verify_isp_contract(backend, contract=spec.healthy, plan=None)
+        observed = verify_frr_contract(backend, contract=spec.healthy, plan=None)
         observed.write(output / "runtime-missing-endpoint-route.json")
         if not matches_counterexample(observed, expected_ids):
             raise RuntimeError(
@@ -361,10 +260,11 @@ def validate_forwarding_design(spec: ScenarioExperiment, output, *, runtime=Fals
     (output / "original-spec.json").write_text(spec.model_dump_json(indent=2) + "\n")
     _check_spec(spec, runtime)
     env = load_offline_net_env(spec.scenario, topo_size=spec.topo_size or "")
-    model, (generator, adapter, program) = _frontend(env)
-    candidate = generator(model)
+    frontend = _frontend(env)
+    model, program = frontend.model, frontend.program
+    candidate = frontend.build_candidate(model)
     (output / "candidate.json").write_text(json.dumps(candidate, indent=2) + "\n")
-    network = adapter(model, candidate)
+    network = frontend.network(model, candidate)
     if program:
         compiled = compile_forwarding_slice(program, output / "p4")
         network.metadata["compiled_forwarding_slice"] = compiled
@@ -411,7 +311,7 @@ def validate_forwarding_design(spec: ScenarioExperiment, output, *, runtime=Fals
     negative = analyze(
         "missing-endpoint-route",
         spec.healthy,
-        adapter(model, mutated),
+        frontend.network(model, mutated),
         require=False,
     )
     if not matches_counterexample(negative, expected_ids):
@@ -424,10 +324,8 @@ def validate_forwarding_design(spec: ScenarioExperiment, output, *, runtime=Fals
     }
     if runtime:
         with validation_session(spec, output) as (_, _, backend):
-            change = (
-                _withdraw_p4(backend, ep)
-                if program
-                else _drop_openflow(backend, ep, mutated, spec.convergence_timeout_sec)
+            change = frontend.lose_route(
+                backend, ep, mutated, spec.convergence_timeout_sec
             )
             _exercise_runtime(spec, output, backend, env, change, expected_ids, summary)
     summary.update(

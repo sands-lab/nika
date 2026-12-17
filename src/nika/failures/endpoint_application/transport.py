@@ -31,8 +31,6 @@ from nika.failures.endpoint_application.transport_helpers import (
 from nika.failures.support.benchmark_targets import (
     endpoint_target,
     prefer_named,
-    require_model,
-    workload_client,
 )
 from nika.failures.support.cpu_quota_helpers import (
     container_commands,
@@ -48,7 +46,7 @@ from nika.failures.support.oracle import (
 from nika.failures.support.perf_constants import (
     SENDER_THROUGHPUT_MAX_RATIO as _THROUGHPUT_MAX_RATIO,
 )
-from nika.net_env.clos.design import ClosFabricModel
+from nika.net_env.capabilities import ManagedArchiveCatalog, optional_web_tier
 from nika.probes.network import (
     http_download_stats,
     median_float,
@@ -117,7 +115,7 @@ class SenderResourceContention(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import perf_probes as probes
+        from nika.failures.endpoint_application import transport_probes as probes
 
         return CustomProbes(
             baseline=probes.sender_baseline, symptom=probes.sender_contention
@@ -151,41 +149,16 @@ class SenderResourceContention(HostFailure):
     def benchmark_inject_params(cls, ctx):
         # Prefer real HTTP servers over client pools that some scenarios label "web".
         web_pool = list(ctx.servers.get("web") or ctx.roles.get("web") or [])
+        web_tier = ctx.net_env.web_tier_capability()
+        target = (
+            web_tier.sender_contention_target(ctx, web_pool)
+            if web_tier is not None
+            else None
+        )
+        if target is not None:
+            return target
         host = prefer_named(web_pool, ctx.web0, ctx.host0)
-        client, address, port = None, None, ""
-        if ctx.scenario in {"enterprise_branch", "campus_lan"}:
-            if ctx.scenario == "enterprise_branch":
-                preferred, address = "hq_srv", "10.0.20.2"
-            else:
-                # The campus server already runs its ordinary web service on :80.
-                preferred, address, port = "web_server_0", "10.200.0.3", ":8080"
-            if preferred in web_pool:
-                host = preferred
-            client = workload_client(ctx, BULK_DOWNLOAD)
-        elif ctx.scenario == "llmd_lab":
-            host = prefer_named(web_pool, "web", ctx.host0)
-            client = "client" if "client" in ctx.host_pool else ctx.host0
-            address = "200.0.0.8"
-        elif ctx.scenario in {"dc_clos", "p4_dc_fabric", "sdn_l3_clos"}:
-            model = getattr(ctx.net_env, "model", None)
-            if isinstance(model, ClosFabricModel) and (webs := model.web_endpoints()):
-                web = ctx.rng.choice(webs)
-                host, address = web.name, web.ip
-                client = ctx.rng.choice(
-                    [c for c in model.client_endpoints() if c.leaf_id != web.leaf_id]
-                ).name
-        if address is None or client is None:
-            return {"host_name": host, "duration": "3600"}
-        return {
-            "host_name": host,
-            "client_host": client,
-            "dst_ip": address,
-            "small_url": f"http://{address}{port}/small.bin",
-            "large_url": f"http://{address}{port}/large.bin",
-            "cpu_quota": "0.05",
-            "stress_cpus": "16",
-            "duration": "3600",
-        }
+        return {"host_name": host, "duration": "3600"}
 
     def __init__(self, scenario_name: str | None, **kwargs):
         super().__init__(scenario_name, **kwargs)
@@ -208,40 +181,11 @@ class SenderResourceContention(HostFailure):
     def _with_scenario_endpoints(
         self, params: SenderResourceContentionParams
     ) -> SenderResourceContentionParams:
-        """Fill client/URL defaults for Clos fabrics when cases omit them."""
-        scenario = self.scenario_name or ""
-        if scenario not in {"dc_clos", "p4_dc_fabric", "sdn_l3_clos"}:
+        """Fill client/URL defaults via the scenario's web tier when cases omit them."""
+        web_tier = optional_web_tier(getattr(self, "net_env", None))
+        if web_tier is None:
             return params
-        model = getattr(self.net_env, "model", None)
-        if model is None:
-            return params
-        webs = list(getattr(model, "web_endpoints", lambda: [])())
-        clients = list(getattr(model, "client_endpoints", lambda: [])())
-        if not webs:
-            return params
-        web = next((w for w in webs if w.name == params.host_name), webs[0])
-        client = next(
-            (c for c in clients if getattr(c, "leaf_id", None) != web.leaf_id),
-            clients[0] if clients else None,
-        )
-        updates: dict[str, object] = {}
-        if params.host_name != web.name:
-            updates["host_name"] = web.name
-        endpoints = {"client_host", "small_url", "dst_ip"}
-        if not endpoints.issubset(params.model_fields_set) or not params.client_host:
-            if client is not None:
-                updates["client_host"] = client.name
-            updates["dst_ip"] = web.ip
-            updates["small_url"] = f"http://{web.ip}/small.bin"
-            updates["large_url"] = f"http://{web.ip}/large.bin"
-        if not updates:
-            return params
-        resolved = params.model_copy(update=updates)
-        # Changing the target on a later parse must recompute derived URLs.
-        resolved.model_fields_set.difference_update(
-            updates.keys() - params.model_fields_set
-        )
-        return resolved
+        return web_tier.fill_sender_endpoints(params)
 
     def _ensure_http_objects(self, params: SenderResourceContentionParams) -> None:
         """Create objects and run a CPU-sensitive HTTP server on the URL port."""
@@ -498,10 +442,6 @@ class SenderResourceContention(HostFailure):
 # Failure: receiver resource contention
 # ==================================================================
 
-_CAMPUS_CATALOG_URL = "https://web0.local/packages/catalog.txt"
-_CAMPUS_CATALOG_PATH = "/tmp/catalog.txt"
-_CAMPUS_CATALOG_BYTES = 64 * 1024 * 1024
-
 
 class ReceiverResourceContentionParams(BaseModel):
     """Parameters for injecting a receiver resource contention fault."""
@@ -519,7 +459,7 @@ class ReceiverResourceContentionParams(BaseModel):
         default=8,
         ge=2,
         le=16,
-        description="Concurrent local gzip archive workers on campus_lan.",
+        description="Concurrent local gzip archive workers on scenarios with a managed archive catalog.",
     )
     peer_host: str = Field(
         default="web",
@@ -538,7 +478,7 @@ class ReceiverResourceContention(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import perf_probes as probes
+        from nika.failures.endpoint_application import transport_probes as probes
 
         return CustomProbes(
             baseline=probes.receiver_baseline, symptom=probes.receiver_contention
@@ -567,19 +507,14 @@ class ReceiverResourceContention(HostFailure):
     def benchmark_inject_params(cls, ctx):
         params = endpoint_target(ctx)
         params["duration"] = "3600"
-        if ctx.scenario == "dc_clos":
-            _, service, _ = require_model(ctx.net_env, ClosFabricModel).probe_endpoints(
-                params.get("host_name")
-            )
-            params["peer_host"] = service.name
-            params["large_url"] = f"http://{service.ip}/large.bin"
-            params["stress_cpus"] = "4"
-        elif ctx.scenario == "campus_lan":
-            params["peer_host"] = "web_server_0"
-            params["large_url"] = _CAMPUS_CATALOG_URL
-        elif ctx.scenario == "p4_dc_fabric":
-            params["stress_cpus"] = "16"
+        web_tier = ctx.net_env.web_tier_capability()
+        if web_tier is not None:
+            params = web_tier.receiver_contention_target(ctx, params)
         return params
+
+    def _archive_catalog(self) -> ManagedArchiveCatalog | None:
+        web_tier = optional_web_tier(getattr(self, "net_env", None))
+        return web_tier.managed_archive_catalog if web_tier is not None else None
 
     def __init__(self, scenario_name: str | None, **kwargs):
         super().__init__(scenario_name, **kwargs)
@@ -634,8 +569,9 @@ class ReceiverResourceContention(HostFailure):
     def _resolve_large_url(self, params: ReceiverResourceContentionParams) -> str:
         if params.large_url:
             return params.large_url
-        if self.scenario_name == "campus_lan":
-            return _CAMPUS_CATALOG_URL
+        catalog = self._archive_catalog()
+        if catalog is not None:
+            return catalog.url
         from nika.net_env.net_env_pool import get_probe_path
 
         path = get_probe_path(self.scenario_name or "", net_env=self.net_env)
@@ -658,7 +594,7 @@ class ReceiverResourceContention(HostFailure):
         self, params: ReceiverResourceContentionParams
     ) -> str:
         url = self._resolve_large_url(params)
-        if self.scenario_name == "campus_lan":
+        if self._archive_catalog() is not None:
             # The scenario owns its repository, certificate trust, and payload.
             self._large_url = url
             return url
@@ -695,7 +631,7 @@ class ReceiverResourceContention(HostFailure):
         throughputs: list[float] = []
         times: list[float] = []
         self._last_downloads = []
-        campus = self.scenario_name == "campus_lan"
+        catalog = self._archive_catalog()
         host = host or params.host_name
         for _ in range(trials):
             stats = http_download_stats(
@@ -703,20 +639,20 @@ class ReceiverResourceContention(HostFailure):
                 host,
                 url,
                 max_time_sec=max_time_sec,
-                output_path=_CAMPUS_CATALOG_PATH if campus else "/dev/null",
-                compressed=campus,
+                output_path=catalog.output_path if catalog is not None else "/dev/null",
+                compressed=catalog is not None,
             )
             sample = asdict(stats)
             self._last_downloads.append(sample)
-            if campus:
+            if catalog is not None:
                 decoded = self.runtime.exec(
-                    host, f"stat -c %s {_CAMPUS_CATALOG_PATH} 2>/dev/null"
+                    host, f"stat -c %s {catalog.output_path} 2>/dev/null"
                 ).strip()
                 sample["decoded_bytes"] = int(decoded) if decoded.isdigit() else None
                 if (
                     not stats.ok
                     or stats.exit_code != 0
-                    or sample["decoded_bytes"] != _CAMPUS_CATALOG_BYTES
+                    or sample["decoded_bytes"] != catalog.expected_bytes
                 ):
                     return None, None
             if stats.ok and stats.throughput_bps is not None and stats.time_total_s:
@@ -725,8 +661,8 @@ class ReceiverResourceContention(HostFailure):
         return median_float(throughputs), median_float(times)
 
     def inject_fault(self, params: ReceiverResourceContentionParams):
-        campus = self.scenario_name == "campus_lan"
-        if campus:
+        managed = self._archive_catalog() is not None
+        if managed:
             status = self._archive_job(params.host_name, "status")
             if status.get("pid"):
                 raise RuntimeError("Archive job is already running on the receiver")
@@ -743,7 +679,7 @@ class ReceiverResourceContention(HostFailure):
         self._baseline_throughput_bps = bps
         self._baseline_time_s = time_s
 
-        if campus:
+        if managed:
             self._control_baseline_bps, _ = self._median_large_stats(
                 params, url, max_time_sec=120, host=self._control_host(params)
             )
@@ -798,7 +734,7 @@ class ReceiverResourceContention(HostFailure):
 
     def verify_fault(self, params: ReceiverResourceContentionParams) -> dict:
         """Verify the archive batch is running on the receiver."""
-        if self.scenario_name == "campus_lan":
+        if self._archive_catalog() is not None:
             status = self._archive_job(params.host_name, "status")
             return build_verify_result(
                 self,
@@ -842,7 +778,7 @@ class ReceiverResourceContention(HostFailure):
         )
 
     def recover_fault(self, params: ReceiverResourceContentionParams) -> dict:
-        if self.scenario_name == "campus_lan":
+        if self._archive_catalog() is not None:
             if self._archive_pid is None:
                 return {"verified": False, "details": {"error": "no_owned_archive_job"}}
             stopped = self._archive_job(

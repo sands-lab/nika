@@ -6,9 +6,10 @@ import logging
 import time
 
 from nika.run_config.schema import BenchmarkSettings
+from nika.utils.errors import NikaEngineError
 
 
-class EndpointUnavailable(RuntimeError):
+class EndpointUnavailable(NikaEngineError, RuntimeError):
     pass
 
 

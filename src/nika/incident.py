@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-HEALTHY_FAILURE = "healthy"
+from nika.utils.session_artifacts import HEALTHY_FAILURE
 
 __all__ = [
     "HEALTHY_FAILURE",

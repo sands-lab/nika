@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nika.config import resolve_results_root
-from nika.evaluator.result_log import (
+from nika.evaluation.result_log import (
     EVAL_METRICS_FILENAME,
     GROUND_TRUTH_FILENAME,
     session_failure_domain,

@@ -14,11 +14,10 @@ from nika.failures.base import (
 )
 from nika.failures.support.benchmark_targets import attached_end_hosts, choice
 from nika.failures.support.oracle import Check, OraclePlaybook, routeros
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import native_fault_ops, native_router_profile
-from nika.net_env.isp.identity import list_isp_base_scenarios
-from nika.net_env.utils.routeros.parse import routeros_terse_rows
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
+from nika.platforms.routeros.parse import routeros_terse_rows
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 _SESSION_SECTION = "=== ESTABLISHED BGP SESSIONS ==="
 
@@ -81,21 +80,14 @@ class BGPAddressFamilyNotActivated(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import bgp_afi_probes as probes
+        from nika.failures.routing_control_plane import bgp_afi_probes as probes
 
         return CustomProbes(
             baseline=probes.ipv4_family_baseline, symptom=probes.ipv4_family_missing
         )
 
     TAGS = ["bgp"]
-    COMPATIBLE_COLUMNS = frozenset(
-        {"dc_clos", "enterprise_branch"}
-        | {
-            f"{scenario}/{mode}"
-            for scenario in list_isp_base_scenarios()
-            for mode in ("ebgp", "ibgp_rr")
-        }
-    )
+    required_scenario_capabilities = frozenset({"bgp_afi_activation"})
     supported_backends = ("kathara",)
     native_router_operations = frozenset(
         {
@@ -111,7 +103,7 @@ class BGPAddressFamilyNotActivated(HostFailure):
 
     @classmethod
     def is_compatible(cls, target, device_profile=None, *, backend=None):
-        from nika.failures.support.router_ops import router_platform_has_provider
+        from nika.platforms.fault_ops import router_platform_has_provider
 
         return (
             device_profile is not None

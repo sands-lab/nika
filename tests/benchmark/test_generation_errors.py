@@ -18,7 +18,7 @@ def _build(monkeypatch, error):
 
     monkeypatch.setattr(generate, "enumerate_inject_params", enumerate_targets)
     return generate.build_failure_cases(
-        failure="link_down", scenario="dc_clos", topo_size="s", isp_options=None
+        failure="link_down", scenario="dc_clos", topo_size="s", deploy_options=None
     )
 
 
@@ -38,21 +38,21 @@ def test_generator_errors_propagate(monkeypatch):
 
 def test_pmtu_combination_selects_eligible_native_deployment_targets():
     from nika.failures.rca.inventory import load_offline_net_env
-    from nika.failures.support.router_ops import native_router_profile
+    from nika.platforms.fault_ops import native_router_profile
 
     failures = ["mtu_mismatch", "icmp_frag_needed_filter_misconfiguration"]
     options = {"device_profile": "iosxr"}
     env = load_offline_net_env("campus_lan", "s", **options)
     for seed in range(10):
         injects = resolve_multi_inject_params(
-            failures, "campus_lan", "s", seed=seed, isp_options=options
+            failures, "campus_lan", "s", seed=seed, deploy_options=options
         )
         host = injects["mtu_mismatch"]["host_name"]
         assert native_router_profile(env, host) != "iosxr"
         assert injects[failures[1]]["host_name"] == host
         for name, inject in injects.items():
             validate_benchmark_case(
-                "campus_lan", name, inject, "s", isp_options=options, net_env=env
+                "campus_lan", name, inject, "s", deploy_options=options, net_env=env
             )
 
 
@@ -61,7 +61,7 @@ def test_shared_deployment_matches_fresh_failure_generation(monkeypatch):
     specs = [(failure, "dc_clos", "s", None) for failure in failures]
     fresh = [
         generate.build_failure_cases(
-            failure=failure, scenario="dc_clos", topo_size="s", isp_options=None
+            failure=failure, scenario="dc_clos", topo_size="s", deploy_options=None
         )
         for failure in failures
     ]

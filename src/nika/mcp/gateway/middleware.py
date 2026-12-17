@@ -214,6 +214,7 @@ class PhaseGateMiddleware:
                     node_roles=entry.node_roles,
                     collector_nodes=entry.collector_nodes,
                     native_cli_nodes=entry.native_cli_nodes,
+                    node_capabilities=entry.node_capabilities,
                 )
                 allowed, reason = decision.allowed, decision.reason
                 hint = decision.hint

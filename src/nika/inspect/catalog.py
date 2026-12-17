@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import shutil
 from collections import defaultdict
 from pathlib import Path
@@ -24,7 +23,6 @@ from nika.inspect.store import (
     ANNOTATIONS_FILENAME,
     ARTIFACT_FILES,
     _rca_match,
-    _session_key,
     detail_session_dir,
     is_session_running,
     llm_request_stats,
@@ -39,6 +37,15 @@ from nika.utils.session_artifacts import (
     is_job_run_dir,
     iter_session_dirs,
     normalize_session_status,
+)
+from nika.utils.session_resolve import (
+    AmbiguousSessionError as AmbiguousSessionError,
+)
+from nika.utils.session_resolve import (
+    find_session_dir as _find_session_dir,
+)
+from nika.utils.session_resolve import (
+    find_session_dirs as _find_session_dirs,
 )
 
 __all__ = [
@@ -78,10 +85,6 @@ __all__ = [
 RAW_EXTENSIONS = (".json", ".jsonl", ".txt", ".log", ".md")
 # Larger files are cut at this size (whole lines for JSONL / text).
 RAW_MAX_BYTES = 16 * 1024 * 1024
-
-
-class AmbiguousSessionError(ValueError):
-    """A bare session id matches more than one session directory."""
 
 
 def _benchmark_run_key(summary: SessionSummary) -> str:
@@ -135,58 +138,16 @@ def aggregate_benchmark_runs(
 def find_session_dir(
     session_id: str, *, results_root: Path | None = None
 ) -> Path | None:
-    root = Path(results_root or resolve_results_root()).absolute()
-    return find_session_dirs([session_id], results_root=root, skip_ambiguous=False).get(
-        session_id
-    )
+    return _find_session_dir(session_id, results_root=results_root)
 
 
 def find_session_dirs(
     keys: list[str], *, results_root: Path, skip_ambiguous: bool
 ) -> dict[str, Path]:
     """Resolve direct keys first, then scan once for all missing or bare IDs."""
-    root = results_root.absolute()
-    found: dict[str, Path] = {}
-    pending: dict[str, list[Path]] = {}
-    for key in dict.fromkeys(keys):
-        raw = str(key or "").strip()
-        if not raw or Path(raw).is_absolute() or ".." in Path(raw).parts:
-            continue
-        # Keep symlink names under the selected root in the session key.
-        path = root / raw
-        try:
-            if (path / RUN_FILENAME).is_file() and not is_job_run_dir(path):
-                found[key] = path
-                continue
-        except OSError as exc:
-            # A stored session ID need not fit in a filename.
-            if exc.errno != errno.ENAMETOOLONG:
-                raise
-        pending[key] = []
-
-    if not pending:
-        return found
-    for path in iter_session_dirs(root):
-        run = read_document(path / RUN_FILENAME) or {}
-        for alias in {
-            str(run.get("session_id") or path.name),
-            path.name,
-            _session_key(path, root),
-        }:
-            if alias in pending:
-                pending[alias].append(path)
-    for key, matches in pending.items():
-        if not matches:
-            continue
-        named = [d for d in matches if d.name == key]
-        if len(matches) == 1 or len(named) == 1:
-            found[key] = (named or matches)[0]
-        elif not skip_ambiguous:
-            choices = ", ".join(sorted(_session_key(d, root) for d in matches))
-            raise AmbiguousSessionError(
-                f"Session id {key!r} matches several sessions ({choices}); use the session key"
-            )
-    return {key: found[key] for key in keys if key in found}
+    return _find_session_dirs(
+        keys, results_root=results_root, skip_ambiguous=skip_ambiguous
+    )
 
 
 def delete_session_result(session_dir: Path, *, results_root: Path) -> Path:

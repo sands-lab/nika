@@ -72,7 +72,7 @@ echo NIKA_WG_RESUMED
 
 
 def load_key_pairs(path: Path | None = None) -> list[tuple[str, str]]:
-    keys_path = path or pkg_path("net_env/utils/kathara/wireguard/keys.txt")
+    keys_path = path or pkg_path("net_env/enterprise_branch/keys.txt")
     pairs: list[tuple[str, str]] = []
     for line in keys_path.read_text(encoding="utf-8").splitlines():
         line = line.strip()

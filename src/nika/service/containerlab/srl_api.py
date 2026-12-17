@@ -6,14 +6,31 @@ import ipaddress
 import json
 import re
 
+from nika.platforms.srlinux.common import (
+    srl_bgp_prefix_paths as srl_bgp_prefix_paths,
+)
+from nika.platforms.srlinux.common import (
+    srl_e1_name as srl_e1_name,
+)
+from nika.platforms.srlinux.common import (
+    srl_instance as srl_instance,
+)
+from nika.platforms.srlinux.common import (
+    srl_json as srl_json,
+)
+from nika.platforms.srlinux.common import (
+    srl_linux_intf as srl_linux_intf,
+)
+from nika.platforms.srlinux.common import (
+    srl_subif as srl_subif,
+)
+from nika.runtime.shared.shell import router_cli_argument
 from nika.service.lab.protocols import CommandExecutor
-from nika.service.shell import router_cli_argument
 
 BGP_ACL_DESCRIPTION = "cpm-protect"
 BGP_EXPORT_POLICY = "CLOS01-OUT"
 BGP_EXPORT_PREFIX_SET = "CLOS01-OUT-PFX"
 STATIC_NHG = "static-nhg-1"
-_ETH_RE = re.compile(r"^eth(\d+)$")
 # Transport port fields matched against TCP/179, in drop-entry order.
 _BGP_ACL_PORTS = ("destination-port", "source-port")
 _CPM_IPV4_ENTRY_RE = re.compile(
@@ -31,116 +48,6 @@ _SRL_OSPF_INTERFACE_RE = re.compile(
 
 def _is_data(subinterface: str) -> bool:
     return subinterface.startswith("ethernet-")
-
-
-# Containerlab maps SRL YANG interfaces to Linux veth names in the netns.
-_SRL_SUBIF_TO_LINUX: dict[str, str] = {
-    "ethernet-1/1.0": "e1-1",
-    "ethernet-1/2.0": "e1-2",
-}
-
-
-def srl_e1_name(iface_name: str) -> str:
-    """Map plan ``ethN`` → Containerlab endpoint ``e1-{N+1}``."""
-    match = _ETH_RE.match(iface_name)
-    if not match:
-        raise ValueError(f"Expected ethN interface name, got {iface_name!r}.")
-    return f"e1-{int(match.group(1)) + 1}"
-
-
-def srl_linux_intf(name: str) -> str:
-    """Linux port device in an SRL container's default netns for *name*.
-
-    Accepts SRL names (``ethernet-1/2``, ``ethernet-1/2.0``), Containerlab
-    endpoint names (``e1-2``, ``e1-2.0``), and NIKA plan names (``eth1``);
-    all map to ``e1-2``. Other names (``mgmt0``, ``any``) pass through.
-    """
-    name = name.strip()
-    if name in _SRL_SUBIF_TO_LINUX:
-        return _SRL_SUBIF_TO_LINUX[name]
-    if name.startswith("ethernet-1/"):
-        return name.replace("ethernet-1/", "e1-").split(".")[0]
-    if _ETH_RE.match(name):
-        return srl_e1_name(name)
-    return name.split(".")[0]
-
-
-def srl_subif(name: str) -> str:
-    """Map a plan, Containerlab, or NOS interface name to an SR Linux subinterface."""
-    base, _, index = name.partition(".")
-    port = srl_linux_intf(base)
-    if port.startswith("e1-"):
-        return port.replace("e1-", "ethernet-1/", 1) + "." + (index or "0")
-    return name if "." in name else name + ".0"
-
-
-def srl_json(output: str) -> dict:
-    """Decode SR Linux JSON and remove YANG module prefixes from object keys."""
-
-    def unqualified(value):
-        if isinstance(value, dict):
-            return {k.split(":")[-1]: unqualified(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [unqualified(v) for v in value]
-        return value
-
-    result = (
-        unqualified(json.loads(output)) if output.lstrip().startswith("{") else None
-    )
-    if not isinstance(result, dict):
-        raise ValueError(f"SR Linux did not return JSON: {output[:200]}")
-    return result
-
-
-def srl_instance(output: str, protocol: str) -> dict:
-    """Read the single configured protocol instance in network-instance default."""
-    data = srl_json(output)
-    ni = next(n for n in data["network-instance"] if n["name"] == "default")
-    instances = ni["protocols"][protocol]["instance"]
-    if len(instances) != 1:
-        raise ValueError(f"Expected one SR Linux {protocol} instance")
-    return instances[0]
-
-
-def srl_bgp_prefix_paths(output: str, prefix: str) -> list[dict]:
-    """Normalize IPv4 local-RIB paths and their referenced attribute sets."""
-    data = srl_json(output)
-    ni = next(n for n in data["network-instance"] if n["name"] == "default")
-    rib = ni["bgp-rib"]
-    attrs = {str(a["index"]): a for a in rib.get("attr-sets", {}).get("attr-set", [])}
-    routes = [
-        route
-        for family in rib.get("afi-safi", [])
-        if family["afi-safi-name"].split(":")[-1] == "ipv4-unicast"
-        for route in family.get("ipv4-unicast", {})
-        .get("local-rib", {})
-        .get("route", [])
-    ]
-    paths = []
-    for route in routes:
-        if route["prefix"] != prefix:
-            continue
-        attr = attrs[str(route["attr-id"])]
-        segments = sorted(
-            attr.get("as-path", {}).get("segment", []),
-            key=lambda row: row["as-path-index"],
-        )
-        tokens = []
-        for segment in segments:
-            members = " ".join(str(n) for n in segment.get("member", []))
-            tokens.append(
-                members if segment["type"] == "as-sequence" else "{" + members + "}"
-            )
-        paths.append(
-            {
-                "aspath": " ".join(tokens),
-                "best": bool(route.get("best-route")),
-                "nexthops": [attr["next-hop"]] if attr.get("next-hop") else [],
-                "originator": attr.get("originator-id"),
-                "peer_router_id": None,
-            }
-        )
-    return paths
 
 
 class SRLAPIMixin(CommandExecutor):
@@ -199,7 +106,7 @@ class SRLAPIMixin(CommandExecutor):
         """Save each peer's running configuration and refresh the saved-file metadata."""
         import time
 
-        from nika.runtime.shared.config_files import rewrite_saved_config_files
+        from nika.platforms.exec_helpers import rewrite_saved_config_files
         from nika.utils.parallel import bounded_parallel_map
 
         def save(node):

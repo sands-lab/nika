@@ -202,8 +202,8 @@ def test_mixed_platform_runtime_report_keeps_each_row(monkeypatch):
 
     from nika.net_env import native_routers
     from nika.net_env.contract import ValidationReport, ValidationResult
+    from nika.net_env.experiment_spec import ScenarioExperiment
     from nika.net_env.synthesis.requirements import resolve_routing_requirements
-    from nika.workflows.validation.scenario_spec import ScenarioExperiment
 
     spec = ScenarioExperiment.model_validate_json(
         (
@@ -258,8 +258,8 @@ def test_mixed_platform_runtime_report_keeps_each_row(monkeypatch):
 def test_failure_providers_follow_the_router_profile():
     from types import SimpleNamespace
 
-    from nika.failures.support.router_ops import native_fault_ops, router_fault_ops
-    from nika.net_env.utils.routeros.fault_ops import RouterOsFaultOps
+    from nika.platforms.fault_ops import native_fault_ops, router_fault_ops
+    from nika.platforms.routeros.fault_ops import RouterOsFaultOps
     from nika.runtime.base import RuntimeCapabilityError
 
     def failure(profile):

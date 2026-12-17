@@ -6,6 +6,7 @@ from ipaddress import IPv4Network
 from typing import Any, Literal
 
 from nika.net_env.contract import NetworkEntity, ValidationIntent
+from nika.utils.errors import NikaValidationError
 
 _AdjacencyKind = Literal["bgp_adjacency", "ospf_adjacency", "isis_adjacency"]
 _ADJACENCY_KINDS: dict[str, _AdjacencyKind] = {
@@ -29,7 +30,7 @@ class BatfishQuestion:
     purpose: str
 
 
-class UnsupportedIntentError(ValueError):
+class UnsupportedIntentError(NikaValidationError, ValueError):
     pass
 
 

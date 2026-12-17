@@ -8,7 +8,7 @@ import pytest
 
 from nika.failures.registry import get_failure_class
 from nika.net_env.isp.bgp import compile_bgp_plan
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
+from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
 from nika.service.kathara import KatharaFRRAPI
 from nika.service.kathara.base_api import KatharaBaseAPI
 from tests.support.integration_base import IntegrationTestCase
@@ -20,7 +20,7 @@ ENV_ARGS: list[str] = []
 
 
 def _rtbh_roles(topology: str) -> dict[str, str]:
-    isp_plan = compile_isp_plan(IspConfig(topology=topology, igp="ospf"))
+    isp_plan = compile_routing_plan(IgpConfig(topology=topology, igp="ospf"))
     bgp = compile_bgp_plan(isp_plan, "ebgp", rtbh=True)
     assert bgp is not None and bgp.inventory.get("rtbh")
     inv = bgp.inventory

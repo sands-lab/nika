@@ -29,7 +29,7 @@ from nika.utils.logger import bind_session_dir, elapsed_ms, log_error_event, log
 from nika.utils.session import AgentRecord, Session
 
 if TYPE_CHECKING:
-    from nika.evaluator.report_mapper import ReportMapper
+    from nika.evaluation.report_mapper import ReportMapper
     from nika.run_config.schema import AgentSubmissionSettings
 
 
@@ -66,7 +66,7 @@ def start_agent(
     """Run the engine's task or, for an existing session, the session's own prompt."""
     from nika.benchmark_engine import benchmark_engine
     from nika.benchmark_engine.client import EngineClient
-    from nika.evaluator.report_mapper import ReportMapper
+    from nika.evaluation.report_mapper import ReportMapper
     from nika.run_config.loader import get_run_config
     from nika.run_config.schema import AgentSubmissionSettings
 

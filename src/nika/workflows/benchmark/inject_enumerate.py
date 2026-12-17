@@ -21,7 +21,7 @@ def enumerate_inject_params(
     scenario: str,
     topo_size: str = "",
     *,
-    isp_options: dict[str, str] | None = None,
+    deploy_options: dict[str, str] | None = None,
     net_env=None,
 ) -> list[dict[str, str]]:
     """Return legal target variants while retaining canonical auxiliary knobs."""
@@ -30,9 +30,9 @@ def enumerate_inject_params(
         scenario,
         topo_size,
         seed=DEFAULT_SEED,
-        isp_options=isp_options,
+        deploy_options=deploy_options,
         inventory=TargetInventory.from_deployment(
-            scenario, topo_size, isp_options=isp_options, net_env=net_env
+            scenario, topo_size, deploy_options=deploy_options, net_env=net_env
         ),
     )
     failure_cls = _benchmark_failure_class(failure)

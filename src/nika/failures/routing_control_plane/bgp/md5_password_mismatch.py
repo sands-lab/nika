@@ -1,5 +1,4 @@
 import ipaddress
-import json
 import re
 
 from pydantic import BaseModel, Field
@@ -16,16 +15,13 @@ from nika.failures.routing_control_plane.bgp_oracle import (
 )
 from nika.failures.support import oracle
 from nika.failures.support.benchmark_targets import choice
-from nika.failures.support.bgp import bgp_neighbors_by_instance, wait_for_peers
-from nika.failures.support.frr import frr_config_command, frr_save_config
-from nika.failures.support.router_ops import (
-    native_fault_ops,
-    native_router_profile,
-    srl_api,
+from nika.failures.support.bgp import wait_for_peers
+from nika.platforms import (
+    node_platform,
+    platform_fault_ops,
 )
-from nika.net_env.isp.inject_targets import business_originated
+from nika.platforms.srlinux.common import srl_json
 from nika.runtime.base import RuntimeCapabilityError
-from nika.service.containerlab.srl_api import srl_json
 
 # Read password presence without disclosing RouterOS's sensitive key value.
 _ORACLE_ROS_PASSWORDS = (
@@ -88,7 +84,7 @@ class BGPMd5PasswordMismatch(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import bgp_md5_probes as probes
+        from nika.failures.routing_control_plane.bgp import md5_probes as probes
 
         return CustomProbes(
             baseline=probes.md5_baseline, symptom=probes.md5_paths_withdrawn
@@ -102,16 +98,7 @@ class BGPMd5PasswordMismatch(HostFailure):
     symptom_desc = "A routing session fails and withdraws the paths learned through it."
     effect_protocol = "bgp"
     TAGS = ["bgp"]
-    COMPATIBLE_COLUMNS = frozenset(
-        {
-            "dc_clos",
-            "enterprise_branch",
-            "isp_abilene/ebgp",
-            "isp_abilene/ibgp_rr",
-            "isp_dfn-bwin/ebgp",
-            "isp_dfn-bwin/ibgp_rr",
-        }
-    )
+    required_scenario_capabilities = frozenset({"bgp_md5_auth"})
     supported_backends = ("kathara", "containerlab")
     native_router_operations = frozenset(
         {
@@ -129,11 +116,12 @@ class BGPMd5PasswordMismatch(HostFailure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        plan = getattr(ctx.net_env, "bgp_plan", None)
+        isp = ctx.net_env.isp_bgp_capability()
         originators = sorted(
             {
-                item["device"]
-                for item in business_originated(getattr(plan, "inventory", {}))
+                str(item["device"])
+                for item in (isp.business_originated() if isp is not None else ())
+                if item.get("device")
             }
         )
         return {"host_name": choice(ctx.rng, originators, ctx.router0)}
@@ -145,124 +133,35 @@ class BGPMd5PasswordMismatch(HostFailure):
         require_node_capability(
             ctx, cls.root_cause_name, inject.get("host_name"), "bgp"
         )
-        plan = getattr(ctx.net_env, "bgp_plan", None)
-        if plan is not None and inject.get("host_name") not in {
-            item["device"] for item in business_originated(plan.inventory)
+        isp = ctx.net_env.isp_bgp_capability()
+        if isp is not None and inject.get("host_name") not in {
+            item["device"] for item in isp.business_originated()
         }:
             raise ValueError(
                 f"{cls.root_cause_name} needs a router with a declared BGP prefix"
             )
 
     def _established(self, host: str) -> set[str]:
-        ops = native_fault_ops(self, host, "bgp_established_peers")
-        if ops is not None:
-            return ops.bgp_established_peers()
-        if self.lab_backend == "containerlab":
-            return {
-                peer
-                for peer, row in srl_api(self.runtime).srl_bgp_neighbors(host).items()
-                if row["state"] == "established"
-            }
-        data = json.loads(self.runtime.exec(host, "vtysh -c 'show bgp neighbors json'"))
-        return {
-            peer
-            for peer, state in data.items()
-            if isinstance(state, dict) and state.get("bgpState") == "Established"
-        }
+        return platform_fault_ops(
+            self, host, "bgp_established_peers"
+        ).bgp_established_peers()
 
     def _check_tcp_md5(self, host: str) -> None:
-        if (self.lab_backend == "containerlab") and native_router_profile(
-            self.net_env, host
-        ) is None:
-            return
-        if native_fault_ops(self, host, "set_bgp_password") is not None:
-            return
-        import shlex
-
-        # Exercise setsockopt in the router's network namespace before mutation.
-        script = (
-            "import socket,struct; s=socket.socket(); "
-            "addr=struct.pack('HH4s8s',socket.AF_INET,0,socket.inet_aton('127.0.0.2'),b'\\0'*8); "
-            "s.setsockopt(socket.IPPROTO_TCP,14,addr+b'\\0'*112+"
-            "struct.pack('BBHi',0,0,4,0)+b'q83z'+b'\\0'*76); print('TCP_MD5SIG_OK')"
-        )
-        output = self.runtime.exec(host, f"python3 -c {shlex.quote(script)}")
-        if "TCP_MD5SIG_OK" not in output:
-            raise RuntimeCapabilityError(
-                f"TCP_MD5SIG is unavailable on {host!r}: {output}"
-            )
+        platform_fault_ops(self, host, "set_bgp_password").check_tcp_md5_support()
 
     def _password_configured(self, host: str, peer: str) -> bool:
-        ops = native_fault_ops(self, host, "bgp_password_configured")
-        if ops is not None:
-            return ops.bgp_password_configured(peer)
-        if self.lab_backend == "containerlab":
-            config = srl_api(self.runtime).srl_exec_cli(
-                host, "info flat from running network-instance default protocols bgp"
-            )
-            return peer in _oracle_password_peers(config)
-        config = self.runtime.exec(host, "vtysh -c 'show running-config'")
-        return bool(
-            re.search(rf"^ neighbor {re.escape(peer)} password .+$", config, re.M)
-        )
+        return platform_fault_ops(
+            self, host, "bgp_password_configured"
+        ).bgp_password_configured(peer)
 
     def _set_password(self, host: str, peer: str, password: str | None) -> None:
-        ops = native_fault_ops(self, host, "set_bgp_password")
-        if ops is not None:
-            ops.set_bgp_password(peer, password)
-        elif (self.lab_backend == "containerlab") and native_router_profile(
-            self.net_env, host
-        ) is None:
-            path = f"/network-instance default protocols bgp neighbor {peer} authentication"
-            srl_api(self.runtime).srl_configure(
-                host,
-                f"{path} password {password}"
-                if password
-                else f"delete {path} password",
-            )
-            self._reset(host, peer)
-            return
-        else:
-            config = self.runtime.exec(host, "vtysh -c 'show running-config'")
-            block = next(
-                (
-                    b
-                    for b, peers in bgp_neighbors_by_instance(config).items()
-                    if peer in peers and " vrf " not in b
-                ),
-                None,
-            )
-            if block is None:
-                raise RuntimeCapabilityError(
-                    f"No default-instance BGP neighbor {peer!r} on {host!r}."
-                )
-            command = (
-                f"neighbor {peer} password {password}"
-                if password is not None
-                else f"no neighbor {peer} password"
-            )
-            output = self.runtime.exec(host, frr_config_command(block, command))
-            if "%" in output or "Error" in output:
-                raise RuntimeCapabilityError(
-                    f"BGP password command failed on {host!r}: {output}"
-                )
-            frr_save_config(self.runtime, host)
+        platform_fault_ops(self, host, "set_bgp_password").set_bgp_password(
+            peer, password
+        )
         self._reset(host, peer)
 
     def _reset(self, host: str, peer: str) -> None:
-        ops = native_fault_ops(self, host, "reset_bgp_session")
-        if ops is not None:
-            ops.reset_bgp_session(peer)
-        elif (self.lab_backend == "containerlab") and native_router_profile(
-            self.net_env, host
-        ) is None:
-            srl_api(self.runtime).srl_exec_cli(
-                host,
-                f"tools network-instance default protocols bgp neighbor {peer} reset-peer",
-            )
-            return
-        else:
-            self.runtime.exec(host, f"vtysh -c 'clear bgp {peer}'")
+        platform_fault_ops(self, host, "reset_bgp_session").reset_bgp_session(peer)
 
     def select_neighbor(self, params: BGPMd5PasswordMismatchParams) -> str:
         """Select an established IPv4 neighbor before baseline or injection."""
@@ -392,9 +291,7 @@ class BGPMd5PasswordMismatch(HostFailure):
             )
 
         for peer in peers:
-            if (
-                getattr(self.net_env, "backend", None) == "containerlab"
-            ) and native_router_profile(self.net_env, peer) is None:
+            if node_platform(self.net_env, peer).profile == "nokia_srlinux":
                 steps.extend(
                     [
                         oracle.srl(

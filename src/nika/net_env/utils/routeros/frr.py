@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from ipaddress import IPv4Interface
 
-from nika.net_env.native_routers import NativeConversion
+from nika.net_env.native_types import NativeConversion
 from nika.net_env.utils.frr_sketch import parse_frr, parse_startup
 from nika.net_env.utils.routeros.common import bridged_interface
 from nika.net_env.utils.routeros.render import (

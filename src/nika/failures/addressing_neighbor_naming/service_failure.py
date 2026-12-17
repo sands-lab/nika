@@ -81,7 +81,7 @@ class DNSServiceDown(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import dns_probes as probes
+        from nika.failures.support import dns_probes as probes
 
         return CustomProbes(
             baseline=probes.dns_baseline, symptom=probes.dns_name_unresolvable
@@ -177,7 +177,7 @@ class DHCPServiceDown(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import dhcp_probes as probes
+        from nika.failures.support import dhcp_probes as probes
 
         return CustomProbes(
             baseline=probes.dhcp_offer_baseline, symptom=probes.dhcp_unleased
@@ -209,7 +209,12 @@ class DHCPServiceDown(HostFailure):
         self.runtime.renew_dhcp_leases(self.runtime.list_dhcp_client_nodes())
 
     def recover_fault(self, params: DHCPServiceDownParams) -> dict:
-        return recover_dhcp(self, params.host_name, service=params.service_name)
+        return recover_dhcp(
+            self,
+            params.host_name,
+            snapshot=getattr(self, "_dhcp_recovery", None),
+            service=params.service_name,
+        )
 
     def verify_fault(self, params: DHCPServiceDownParams) -> dict:
         """Verify DHCP server process is not running."""

@@ -10,14 +10,11 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from nika.benchmark_engine.protocol import EngineError, TaskInfo, TrialRequest
+from nika.engine_protocol import EngineError, TaskInfo, TrialRequest
 from nika.incident import is_healthy_case, row_failures
-from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+from nika.net_env.deploy_options import DEPLOY_KEYS
 from nika.release.catalog import release_task_rows as release_task_rows
 from nika.release.resource_class import resource_class_for_row
-from nika.task_identity import (
-    index_rows_by_task_id as index_rows_by_task_id,
-)
 from nika.task_identity import (
     task_id_for_row,
     task_label,
@@ -67,11 +64,7 @@ class ResolvedTask(BaseModel):
             "failure": row["failure"],
             "topo_size": row.get("topo_size") or "",
             "inject": dict(row["inject"]),
-            **{
-                key: row[key]
-                for key in ISP_DEPLOY_KEYS
-                if row.get(key) not in (None, "")
-            },
+            **{key: row[key] for key in DEPLOY_KEYS if row.get(key) not in (None, "")},
             **telemetry_field(row.get("telemetry")),
             **traffic_field(row.get("traffic")),
         }

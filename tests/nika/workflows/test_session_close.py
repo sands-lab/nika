@@ -592,7 +592,7 @@ def test_wipe_removes_orphaned_holders_without_kathara() -> None:
 def test_remote_bulk_and_single_close_never_clean_local_only_sandboxes(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """P0.6: remote close must filter/validate mirrors before sandbox cleanup."""
+    """Remote close must filter and validate mirrors before sandbox cleanup."""
     store = SessionStore(tmp_path / "sessions", tmp_path / "sessions.db")
     monkeypatch.setattr(
         "nika.execution.session_close.SessionStore", lambda *args, **kwargs: store

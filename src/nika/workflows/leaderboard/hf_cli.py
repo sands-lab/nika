@@ -6,8 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from nika.utils.errors import NikaLeaderboardError
 
-class HuggingFaceCliError(RuntimeError):
+
+class HuggingFaceCliError(NikaLeaderboardError, RuntimeError):
     """Failed to talk to the Hugging Face Hub."""
 
 

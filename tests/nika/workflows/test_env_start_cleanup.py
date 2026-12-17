@@ -390,7 +390,7 @@ def test_registration_failure_only_removes_new_lab_directory(
     def prepare():
         env.runtime_workdir = config.clab_workdir(env.name)
 
-    env._ensure_runtime_files.side_effect = prepare
+    env.prepare_runtime_files.side_effect = prepare
     store = SessionStore(tmp_path / "sessions", tmp_path / "index.db")
     with (
         patch("nika.remote.config.is_remote_enabled", return_value=False),
@@ -466,12 +466,14 @@ def test_startup_cleanup_releases_session_only_after_teardown(tmp_path, leftover
 def test_resource_monitoring_missing_dependency_is_best_effort(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import sys
-
+    from nika.execution import monitoring_hooks
     from nika.execution.env_start import _start_resource_monitoring
 
+    def _boom() -> bool:
+        raise RuntimeError("exporter unavailable")
+
     session = MagicMock()
-    monkeypatch.setitem(sys.modules, "nika.metrics.stack", None)
+    monkeypatch.setattr(monitoring_hooks, "_start_monitoring", _boom)
     with patch("nika.execution.env_start.log_error_event") as log_err:
         _start_resource_monitoring(session, "sid-missing-metrics")
 

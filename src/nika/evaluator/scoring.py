@@ -19,13 +19,16 @@ from nika.evaluator.score_status import zero_scores
 from nika.evaluator.submissions import DetectionSubmission, RootCauseSubmission
 from nika.failures.rca import RootCause
 from nika.failures.rca.models import FaultResource, ResourceKind
+from nika.utils.errors import NikaError
 
 # The ``scoring.id`` of release manifests this scorer implements.
 SCORING_ID = "rule-based"
 
 
-class GradingError(Exception):
+class GradingError(NikaError):
     """Ground truth or scorer failed; trial should be ``grading_error``."""
+
+    http_status = 500
 
 
 def parse_is_anomaly(value: object) -> bool | None:

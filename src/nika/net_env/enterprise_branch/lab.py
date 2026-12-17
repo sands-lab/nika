@@ -740,7 +740,7 @@ class EnterpriseBranch(NativeRouterEnv):
 
     def wireguard_failover_targets(self) -> list[tuple[str, str, str, str]]:
         """Standby peers on an independent provider, paired with the primary WAN."""
-        from nika.failures.rca.inventory import (
+        from nika.topology.inventory import (
             iter_link_termination_points,
             parse_endpoint,
         )
@@ -795,6 +795,20 @@ class EnterpriseBranch(NativeRouterEnv):
             control_plane_host="br1_edge",
             peer_host="hq_corp_pc",
         )
+
+    def branch_overlay_capability(self):
+        from nika.net_env.enterprise_branch.capabilities import (
+            EnterpriseBranchOverlayAdapter,
+        )
+
+        return EnterpriseBranchOverlayAdapter(self)
+
+    def web_tier_capability(self):
+        from nika.net_env.enterprise_branch.capabilities import (
+            EnterpriseBranchWebTierAdapter,
+        )
+
+        return EnterpriseBranchWebTierAdapter(self)
 
     def startup_verify_lab(self) -> dict:
         from nika.net_env.enterprise_branch.verify import (

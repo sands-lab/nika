@@ -13,13 +13,8 @@ from nika.failures.routing_control_plane.bgp_oracle import (
     oracle_bgp_peers,
 )
 from nika.failures.support import oracle
-from nika.failures.support.bgp import (
-    bgp_neighbors_by_instance,
-    declared_ebgp,
-    wait_for_peers,
-)
-from nika.failures.support.frr import frr_config_command, frr_save_config
-from nika.failures.support.router_ops import native_fault_ops
+from nika.failures.support.bgp import declared_ebgp, wait_for_peers
+from nika.platforms import native_fault_ops, platform_fault_ops
 from nika.runtime.base import RuntimeCapabilityError
 
 GTSM_HOPS = 1
@@ -50,7 +45,7 @@ class BGPTtlSecurityMismatch(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import bgp_probes as probes
 
         return CustomProbes(baseline=probes.bgp_baseline, symptom=probes.bgp_some_lost)
 
@@ -61,7 +56,7 @@ class BGPTtlSecurityMismatch(HostFailure):
     TAGS = ["bgp"]
     # Route-reflector ISP labs peer over iBGP, where directly connected peers
     # keep their sessions, so the router may lose none of its routes.
-    isp_protocol = {"igp": "ospf", "bgp_mode": "ebgp", "rpki": False}
+    required_protocols = {"igp": "ospf", "bgp_mode": "ebgp", "rpki": False}
     supported_backends = None
     native_router_operations = frozenset(
         {
@@ -69,6 +64,7 @@ class BGPTtlSecurityMismatch(HostFailure):
             "bgp_established_peers",
             "ipv4_addresses",
             "bgp_ttl_security_enabled",
+            "bgp_ttl_secured_neighbors",
             "save_config",
             "restore_config",
             "reset_bgp",
@@ -92,45 +88,6 @@ class BGPTtlSecurityMismatch(HostFailure):
         if not host or declared_ebgp(ctx.net_env, host) is False:
             raise ValueError(f"{cls.root_cause_name} needs a router with eBGP sessions")
 
-    def _neighbors(self, host: str) -> dict[str, list[str]]:
-        return bgp_neighbors_by_instance(
-            self.runtime.exec(host, "vtysh -c 'show running-config' 2>/dev/null")
-        )
-
-    def _apply(self, host: str, *, enable: bool) -> None:
-        prefix = "" if enable else "no "
-        for block, neighbors in self._neighbors(host).items():
-            self.runtime.exec(
-                host,
-                frr_config_command(
-                    block,
-                    *(
-                        f"{prefix}neighbor {neighbor} ttl-security hops {GTSM_HOPS}"
-                        for neighbor in neighbors
-                    ),
-                ),
-            )
-        frr_save_config(self.runtime, host)
-        # Sessions that are already up keep running until they reset.
-        self.runtime.exec(
-            host,
-            "vtysh -c 'clear bgp *' -c 'clear bgp vrf all *' >/dev/null 2>&1",
-        )
-
-    def _secured(self, host: str) -> tuple[list[str], list[str]]:
-        config = self.runtime.exec(host, "vtysh -c 'show running-config' 2>/dev/null")
-        neighbors = sorted(
-            {n for group in bgp_neighbors_by_instance(config).values() for n in group}
-        )
-        secured = sorted(
-            set(
-                re.findall(
-                    rf"^\s+neighbor (\S+) ttl-security hops {GTSM_HOPS}$", config, re.M
-                )
-            )
-        )
-        return neighbors, secured
-
     def _established(self, host: str) -> set[str]:
         from nika.probes.routing import bgp_neighbors
 
@@ -148,37 +105,20 @@ class BGPTtlSecurityMismatch(HostFailure):
             raise RuntimeCapabilityError(
                 "BGP TTL security needs an established session."
             )
-        ops = native_fault_ops(self, params.host_name, "enable_bgp_ttl_security")
-        if ops is not None:
+        ops = platform_fault_ops(self, params.host_name, "enable_bgp_ttl_security")
+        if not ops.supports("disable_bgp_ttl_security"):
             self._saved_config = ops.save_config()
-            ops.enable_bgp_ttl_security()
-            return
-        if not self._neighbors(params.host_name):
-            raise RuntimeCapabilityError(
-                f"{type(self).__name__}: {params.host_name!r} has no BGP neighbors."
-            )
-        self._apply(params.host_name, enable=True)
+        ops.enable_bgp_ttl_security()
         self.logger.info(
             f"Injected BGP TTL security (hops {GTSM_HOPS}) on {params.host_name}."
         )
 
     def verify_fault(self, params: BGPTtlSecurityMismatchParams) -> dict:
-        ops = native_fault_ops(self, params.host_name, "bgp_ttl_security_enabled")
-        if ops is not None:
-            return build_verify_result(
-                self,
-                ops.bgp_ttl_security_enabled(),
-                {"host": params.host_name, "profile": ops.profile},
-            )
-        neighbors, secured = self._secured(params.host_name)
+        ops = platform_fault_ops(self, params.host_name, "bgp_ttl_security_enabled")
         return build_verify_result(
             self,
-            bool(neighbors) and set(neighbors) <= set(secured),
-            {
-                "host": params.host_name,
-                "neighbors": neighbors,
-                "ttl_security": secured,
-            },
+            ops.bgp_ttl_security_enabled(),
+            {"host": params.host_name, "profile": ops.profile},
         )
 
     def oracle_playbook(
@@ -245,25 +185,22 @@ class BGPTtlSecurityMismatch(HostFailure):
         baseline = getattr(self, "_healthy_peers", None)
         if not baseline:
             return {"verified": False, "details": {"error": "no_healthy_baseline"}}
-        ops = native_fault_ops(self, params.host_name, "restore_config")
-        if ops is not None:
-            saved = getattr(self, "_saved_config", None)
-            if saved:
-                ops.restore_config(saved)
-            reset = native_fault_ops(self, params.host_name, "reset_bgp")
-            if reset is not None:
-                reset.reset_bgp()
-            restored = bool(saved) and wait_for_peers(
-                self._established, params.host_name, baseline
-            )
+        ops = platform_fault_ops(self, params.host_name, "bgp_ttl_secured_neighbors")
+        if ops.supports("disable_bgp_ttl_security"):
+            ops.disable_bgp_ttl_security()
+            restored = wait_for_peers(self._established, params.host_name, baseline)
             return {
-                "verified": restored and not ops.bgp_ttl_security_enabled(),
+                "verified": restored and not ops.bgp_ttl_secured_neighbors(),
                 "details": {"host": params.host_name},
             }
-        self._apply(params.host_name, enable=False)
-        restored = wait_for_peers(self._established, params.host_name, baseline)
-        neighbors, secured = self._secured(params.host_name)
+        saved = getattr(self, "_saved_config", None)
+        if saved:
+            ops.restore_config(saved)
+        ops.reset_bgp()
+        restored = bool(saved) and wait_for_peers(
+            self._established, params.host_name, baseline
+        )
         return {
-            "verified": restored and not secured,
-            "details": {"host": params.host_name, "neighbors": neighbors},
+            "verified": restored and not ops.bgp_ttl_secured_neighbors(),
+            "details": {"host": params.host_name},
         }

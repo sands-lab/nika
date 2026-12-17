@@ -41,6 +41,7 @@ from nika.benchmark_engine.fence import (
 )
 from nika.engine_protocol import API_VERSION
 from nika.remote.protocol import EngineStartRequest, EngineStartResponse
+from nika.utils.errors import NikaEngineError
 
 logger = logging.getLogger("nika.remote")
 
@@ -67,12 +68,16 @@ _RESERVED = (
 )
 
 
-class EngineNotFound(LookupError):
+class EngineNotFound(NikaEngineError, LookupError):
     """No running engine has this ID on this lab host."""
 
+    http_status = 404
 
-class EngineConflictError(RuntimeError):
+
+class EngineConflictError(NikaEngineError, RuntimeError):
     """A staging directory is still draining from another stopping engine."""
+
+    http_status = 409
 
 
 def _normalize_path(path: Path) -> Path:

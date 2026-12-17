@@ -1,24 +1,15 @@
 """Trial ownership across startup, scheduled execution, and grading."""
 
-import ast
 import json
 import os
 import subprocess
 import sys
-from importlib.util import resolve_name
-from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 import pytest
 
 from nika import config
 from nika.engine_protocol import AgentTask, TrialHandle, TrialRequest
-from nika.net_env.isp.traffic.models import (
-    TrafficFlow,
-    TrafficInterval,
-    TrafficMatrixSeries,
-)
-from nika.net_env.isp.traffic.od import series_to_od_dicts
 from nika.utils.lifecycle import LifecycleTrace
 from nika.utils.session_store import launcher_nonce
 from nika.workflows.benchmark import attempt
@@ -63,48 +54,6 @@ assert 'nika.run_config' not in sys.modules
         env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
         timeout=20,
     )
-
-
-def test_no_deferred_return_import(subtests):
-    """Include local imports and type guards when checking dependency direction."""
-    for source, forbidden in (
-        ("nika.config", "nika.run_config"),
-        ("nika.utils.session_artifacts", "nika.utils.session_store"),
-        ("nika.net_env.isp.traffic.models", "nika.net_env.isp.traffic.od"),
-        ("nika.workflows.benchmark.attempt", "nika.workflows.eval.session"),
-        ("nika.workflows.benchmark.trial_record", "nika.workflows.eval.session"),
-        ("nika.workflows.eval.session", "nika.workflows.benchmark.trials"),
-    ):
-        with subtests.test(source=source, forbidden=forbidden):
-            imports = _source_imports(source)
-            assert not any(
-                name == forbidden or name.startswith(forbidden + ".")
-                for name in imports
-            )
-
-
-def _source_imports(source):
-    path = config.REPO_ROOT / "src" / Path(*source.split(".")).with_suffix(".py")
-    imports = set()
-    for node in ast.walk(ast.parse(path.read_text())):
-        if isinstance(node, ast.Import):
-            imports.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            module = resolve_name(
-                "." * node.level + (node.module or ""), source.rpartition(".")[0]
-            )
-            imports.add(module)
-            imports.update(f"{module}.{alias.name}" for alias in node.names)
-    return imports
-
-
-def test_od_conversion_keeps_both_entry_points():
-    flows = (TrafficFlow("A", "B", 2), TrafficFlow("B", "B", 9))
-    series = TrafficMatrixSeries("test", "demands", (TrafficInterval(0, 5, flows),))
-    assert series.to_od_dicts(scale=2) == [{"pc_a": {"pc_b": 4}}]
-    assert series_to_od_dicts(series, device_by_node={"A": "x", "B": "y"}) == [
-        {"pc_x": {"pc_y": 2}}
-    ]
 
 
 def test_registration_collision_restores_nonce(tmp_path):

@@ -25,7 +25,7 @@ from nika.run_config.providers import (
 )
 
 if TYPE_CHECKING:
-    from agent.runtime.task import DiagnosisAgent
+    import agent as agent_pkg
     from nika.execution.schedule import SessionScheduler
     from nika.remote.schedule import RemoteSessionScheduler
 
@@ -44,7 +44,7 @@ class AgentSpec(builtin_metadata.AgentMetadata):
             return provider
         return self.credential_family
 
-    def load_class(self) -> type[DiagnosisAgent]:
+    def load_class(self) -> type[agent_pkg.DiagnosisAgent]:
         """Import the agent class in this process (host-run agents only)."""
         module_name, _, attr = self.class_path.partition(":")
         try:
@@ -95,7 +95,7 @@ def get_agent_spec(agent_type: str) -> AgentSpec:
 
 
 class _NativePipeline(AgentPipeline):
-    def __init__(self, agent: DiagnosisAgent, task_description: str):
+    def __init__(self, agent: agent_pkg.DiagnosisAgent, task_description: str):
         self.agent = agent
         self.description = self.prompt = task_description
 
@@ -129,7 +129,7 @@ class _NativePipeline(AgentPipeline):
 
 
 def run_agent(
-    agent: DiagnosisAgent,
+    agent: agent_pkg.DiagnosisAgent,
     task_description: str,
     *,
     timeout_sec: int,
@@ -157,7 +157,7 @@ def create_agent(
     reasoning_effort: str | None = None,
     max_tokens: int | None = None,
     stream_output: bool = True,
-) -> DiagnosisAgent:
+) -> agent_pkg.DiagnosisAgent:
     """Instantiate a host-run agent (``template=None``) in this process."""
     spec = get_agent_spec(agent_type)
     if spec.template is not None:

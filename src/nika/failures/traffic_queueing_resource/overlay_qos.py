@@ -21,14 +21,9 @@ from nika.failures.support.oracle import (
     router_cli,
     shell,
 )
-from nika.failures.support.router_ops import native_fault_ops, native_router_profile
-from nika.failures.support.wireguard import require_branch
-from nika.net_env.enterprise_branch.topology import (
-    overlay_qos_for,
-    routeros_rate,
-    tc_rate,
-)
+from nika.net_env.capabilities import CAP_BRANCH_OVERLAY, require_branch_overlay
 from nika.net_env.native_routers import platform_rate_limit_kbps
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
 from nika.traffic.workload import REALTIME_BULK_CONTENTION
 
 
@@ -98,17 +93,24 @@ class OverlayQosEfUndersized(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import custom as probes
-
         return CustomProbes(
-            baseline=probes.overlay_ef_baseline, symptom=probes.overlay_ef_undersized
+            baseline=lambda f, p: (
+                require_branch_overlay(f.net_env)
+                .symptom_probes()
+                .overlay_ef_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_branch_overlay(f.net_env)
+                .symptom_probes()
+                .overlay_ef_undersized(f, p)
+            ),
         )
 
     symptom_desc = (
         "The br1 video call loses packets and gains jitter while pings remain healthy."
     )
     TAGS = ["vpn"]
-    COMPATIBLE_COLUMNS = frozenset({"enterprise_branch"})
+    required_scenario_capabilities = frozenset({CAP_BRANCH_OVERLAY})
     supported_backends = ("kathara",)
     native_router_operations = frozenset({"set_queue_bandwidth", "queue_state"})
     Params = OverlayQosEfUndersizedParams
@@ -146,7 +148,7 @@ class OverlayQosEfUndersized(HostFailure):
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
-        if ctx.scenario != "enterprise_branch" or not any(
+        if ctx.net_env.branch_overlay_capability() is None or not any(
             all(inject.get(key) == value for key, value in _params(target).items())
             for target in _targets(cls, ctx.net_env)
         ):
@@ -158,7 +160,7 @@ class OverlayQosEfUndersized(HostFailure):
         cap = platform_rate_limit_kbps(
             native_router_profile(self.net_env, params.host_name)
         )
-        return overlay_qos_for(require_branch(self.net_env).topo_size or "s", cap)
+        return require_branch_overlay(self.net_env).overlay_qos(cap)
 
     def queue_state(self, params, queue="ef"):
         ops = native_fault_ops(self, params.host_name, "queue_state")
@@ -177,11 +179,12 @@ class OverlayQosEfUndersized(HostFailure):
             ops.set_queue_bandwidth(f"{params.intf_name}-ef", rate, ceil)
             return
         # Preserve the healthy token bucket and the existing classifier/leaf queue.
+        branch = require_branch_overlay(self.net_env)
         bucket = self.qos(params).rate_kbit * 1250 // 1000
         self.runtime.exec(
             params.host_name,
             f"tc class change dev {params.intf_name} parent 1:1 classid 1:10 "
-            f"htb rate {tc_rate(rate)} ceil {tc_rate(ceil)} "
+            f"htb rate {branch.tc_rate(rate)} ceil {branch.tc_rate(ceil)} "
             f"burst {bucket} cburst {bucket} prio 1",
         )
 
@@ -197,12 +200,11 @@ class OverlayQosEfUndersized(HostFailure):
         )
 
     def recover_fault(self, params):
-        from nika.validation.symptom.custom import overlay_ef_baseline
-
+        branch = require_branch_overlay(self.net_env)
         qos = self.qos(params)
         self._set_bandwidth(params, qos.ef_kbit, qos.rate_kbit)
         state = self.queue_state(params)
-        healthy, traffic = overlay_ef_baseline(self, params)
+        healthy, traffic = branch.symptom_probes().overlay_ef_baseline(self, params)
         return {
             "verified": healthy
             and state["rate_kbps"] == qos.ef_kbit
@@ -211,6 +213,7 @@ class OverlayQosEfUndersized(HostFailure):
         }
 
     def oracle_playbook(self, params):
+        branch = require_branch_overlay(self.net_env)
         iface, host = params.intf_name, params.host_name
         rate = max(1, self.qos(params).ef_kbit // 10)
 
@@ -221,14 +224,14 @@ class OverlayQosEfUndersized(HostFailure):
             return len(readings) >= 2 and int(readings[-1]) > int(readings[0])
 
         if native_router_profile(self.net_env, host) == "routeros":
-            from nika.net_env.utils.routeros.parse import routeros_terse_rows
+            from nika.platforms.routeros.parse import routeros_terse_rows
 
             def low_rate(output):
                 return any(
                     row.get("name") == f"{iface}-ef"
                     and row.get("limit-at")
                     == row.get("max-limit")
-                    == routeros_rate(rate)
+                    == branch.routeros_rate(rate)
                     for row in routeros_terse_rows(output)
                 )
         else:

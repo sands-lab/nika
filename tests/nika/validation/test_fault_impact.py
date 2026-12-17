@@ -115,8 +115,8 @@ def test_static_scope_does_not_claim_runtime_only_fault_coverage():
 def test_modeled_withdrawal_and_native_ecmp_use_original_fault_bounds(
     tmp_path, netcomplete_image, batfish_verifier
 ):
+    from nika.net_env.experiment_spec import ScenarioExperiment
     from nika.workflows.validation.scenario import validate_scenario_design
-    from nika.workflows.validation.scenario_spec import ScenarioExperiment
     from tests.support.scenario_validation import assert_scenario_acceptance
 
     specimen = (

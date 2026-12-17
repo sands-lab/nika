@@ -27,13 +27,14 @@ from nika.failures.support.ospf_config import (
     frr_binding_views,
     ospf_area_bindings,
 )
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import (
+from nika.failures.support.srlinux import srl_api
+from nika.platforms.fault_ops import (
     native_fault_ops,
     native_router_profile,
-    srl_api,
+    platform_fault_ops,
 )
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 
 def _frr_binding(kind: str, binding: str, area: str) -> tuple[str, str]:
@@ -65,7 +66,7 @@ class OSPFNeighborMissing(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import ospf_probes as probes
 
         return CustomProbes(baseline=probes.ospf_baseline, symptom=probes.ospf_one_lost)
 
@@ -146,13 +147,15 @@ class OSPFNeighborMissing(HostFailure):
         host = params.host_name
         if self._uses_srl(host):
             self._srl_health = ospf_health(self, host)
-            neighbors = srl_api(self.runtime).srl_ospf_neighbors(host)
+            neighbors = platform_fault_ops(
+                self, host, "ospf_neighbors"
+            ).ospf_neighbors()
             interface = next(
                 (
-                    n["iface"]
+                    n.interface
                     for n in neighbors
-                    if n["state"].lower().startswith("full")
-                    and sum(r["iface"] == n["iface"] for r in neighbors) == 1
+                    if n.state.lower().startswith("full")
+                    and sum(r.interface == n.interface for r in neighbors) == 1
                 ),
                 None,
             )

@@ -15,20 +15,19 @@ Choose a domain below to see its failure IDs, parameters, expected symptoms and 
 
 ## Domain boundaries
 
-| Domain | Boundary | Registered failures | Failure tasks in the working pool |
-| --- | --- | ---: | ---: |
-| [Link & Interface](../../specs/failure-reference.md#link--interface) | Link attachment, interface state, flapping, packet corruption, and capacity bottlenecks. | 6 | 24,506 |
-| [Routing & Control Plane](../../specs/failure-reference.md#routing--control-plane) | BGP, OSPF, and IS-IS route computation, advertisements, adjacency, and routing-daemon availability. | 22 | 15,234 |
-| [Forwarding, Encapsulation & Policy](../../specs/failure-reference.md#forwarding-encapsulation--policy) | ACLs, static forwarding, RIB/FIB consistency, SDN rules, P4 pipelines, MTU behavior, WireGuard and Kubernetes VXLAN encapsulation, and Kubernetes NetworkPolicy. | 29 | 10,444 |
-| [Service Networking](../../specs/failure-reference.md#service-networking) | Kubernetes ClusterIP forwarding, Service port mapping, Service selector matching, Ingress class selection and rate limits, and load-balancer operation and address advertisement. | 11 | 89 |
-| [Management & Orchestration Plane](../../specs/failure-reference.md#management--orchestration-plane) | Kubernetes API-server reachability, Kubernetes Deployment replica counts and readiness probes, node taints, SDN controller availability, controller southbound management channels, and switch identity at the controller. | 9 | 85 |
-| [Addressing, Neighbor & Naming](../../specs/failure-reference.md#addressing-neighbor--naming) | IP and MAC assignment, ARP, DHCP, DNS data, DNS reachability, and name resolution. | 13 | 2,660 |
-| [Endpoint & Application](../../specs/failure-reference.md#endpoint--application) | Endpoint resource contention, application delay, and server TLS certificate validity. | 3 | 456 |
-| [Traffic, Queueing & Resource](../../specs/failure-reference.md#traffic-queueing--resource) | Offered load, queueing, and end-host resource constraints. | 4 | 184 |
-| [Security](../../specs/failure-reference.md#security) | Attacks, spoofing, and poisoning. | 7 | 4,139 |
-| **Total** |  | **104** | **57,797** |
+| Domain | Boundary |
+| --- | --- |
+| [Link & Interface](../../specs/failure-reference.md#link--interface) | Link attachment, interface state, flapping, packet corruption, and capacity bottlenecks. |
+| [Routing & Control Plane](../../specs/failure-reference.md#routing--control-plane) | BGP, OSPF, and IS-IS route computation, advertisements, adjacency, and routing-daemon availability. |
+| [Forwarding, Encapsulation & Policy](../../specs/failure-reference.md#forwarding-encapsulation--policy) | ACLs, static forwarding, RIB/FIB consistency, SDN rules, P4 pipelines, MTU behavior, WireGuard and Kubernetes VXLAN encapsulation, and Kubernetes NetworkPolicy. |
+| [Service Networking](../../specs/failure-reference.md#service-networking) | Kubernetes ClusterIP forwarding, Service port mapping, Service selector matching, Ingress class selection and rate limits, and load-balancer operation and address advertisement. |
+| [Management & Orchestration Plane](../../specs/failure-reference.md#management--orchestration-plane) | Kubernetes API-server reachability, Kubernetes Deployment replica counts and readiness probes, node taints, SDN controller availability, controller southbound management channels, and switch identity at the controller. |
+| [Addressing, Neighbor & Naming](../../specs/failure-reference.md#addressing-neighbor--naming) | IP and MAC assignment, ARP, DHCP, DNS data, DNS reachability, and name resolution. |
+| [Endpoint & Application](../../specs/failure-reference.md#endpoint--application) | Endpoint resource contention, application delay, and server TLS certificate validity. |
+| [Traffic, Queueing & Resource](../../specs/failure-reference.md#traffic-queueing--resource) | Offered load, queueing, and end-host resource constraints. |
+| [Security](../../specs/failure-reference.md#security) | Attacks, spoofing, and poisoning. |
 
-The [candidate pool](../../benchmark/working/pool/) also contains 323 healthy controls. The [working matrix](../benchmarks/benchmark-configuration.md#working-matrix) selects a smaller set of tasks.
+Run `uv run nika failure list` for the current failure catalog, or check the generated [coverage matrix](../../specs/generated/coverage-matrix.md) for environment compatibility and release coverage. The [candidate pool](../../benchmark/working/pool/) also includes healthy controls; the [working matrix](../benchmarks/benchmark-configuration.md#working-matrix) selects a smaller runnable subset.
 
 ## Router platforms
 

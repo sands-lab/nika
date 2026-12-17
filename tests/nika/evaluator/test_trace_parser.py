@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from nika.agents.sandbox.model_calls import ModelCallLog
-from nika.evaluator.trace_parser import AgentTraceParser
+from nika.evaluation.trace_parser import AgentTraceParser
 
 pytestmark = pytest.mark.unit
 

@@ -14,9 +14,10 @@ from nika.service.lab.checked_exec import checked_exec
 from nika.service.packet_capture.limits import clamp_inspect_limit, default_limits
 from nika.service.packet_capture.models import InspectView
 from nika.service.packet_capture.protocol_fields import extract_protocol_fields
+from nika.utils.errors import NikaRuntimeError
 
 
-class TsharkNotFoundError(RuntimeError):
+class TsharkNotFoundError(NikaRuntimeError, RuntimeError):
     """Raised when a lab node has no tshark binary available."""
 
 

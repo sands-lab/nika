@@ -33,19 +33,16 @@ from nika.failures.support.oracle import (
     srl_cli,
     vtysh,
 )
-from nika.failures.support.polling import wait_until
 from nika.failures.support.recovery import FileSnapshot, checked_exec
-from nika.failures.support.router_ops import (
-    native_fault_ops,
-    native_router_profile,
-    srl_api,
-)
+from nika.failures.support.srlinux import srl_api
 from nika.net_env.utils.kathara.frr_origin import (
     BGP_ORIGIN_IFACE,
     ENSURE_BGP_ORIGIN_IFACE_CMD,
 )
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
 from nika.runtime.base import RuntimeCapabilityError
 from nika.service.containerlab.srl_api import srl_bgp_prefix_paths, srl_json
+from nika.utils.polling import wait_until
 
 # ==================================================================
 # Failure: BGP hijacking failure.
@@ -164,7 +161,7 @@ class BGPHijacking(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import bgp_route_probes as probes
+        from nika.failures.security import bgp_probes as probes
 
         return CustomProbes(
             baseline=probes.hijack_baseline, symptom=probes.hijack_attracts
@@ -182,12 +179,7 @@ class BGPHijacking(HostFailure):
             "bgp_networks",
         }
     )
-    INCOMPATIBLE_SCENARIOS = {
-        "min3clos": "The fabric's eBGP sessions have no route policies, so peers "
-        "accept no BGP routes and an originated prefix never leaves the router.",
-        "routeros_simple_bgp": "The injector reads and edits the FRR BGP "
-        "configuration, which RouterOS routers do not have.",
-    }
+    required_scenario_capabilities = frozenset({"bgp_origin_hijack"})
     supported_backends = ("kathara", "containerlab")
     BENCHMARK_TARGET_ROLE = "access_routers"
 
@@ -198,7 +190,71 @@ class BGPHijacking(HostFailure):
         targets = _scenario_targets(ctx.net_env)
         if targets:
             return _target_params(ctx.rng.choice(targets))
+        isp = ctx.net_env.isp_bgp_capability()
+        if isp is not None:
+            host, prefix = isp.hijack_speaker_and_prefix()
+            return {"host_name": host, "target_network": prefix}
         return access_router_victim(ctx)
+
+    @classmethod
+    def enrich_benchmark_symptom_params(cls, ctx, params):
+        if params.get("symptom_host") and params.get("probe_dst_ip"):
+            return
+        router = params.get("host_name")
+        isp = ctx.net_env.isp_bgp_capability()
+        if not router or isp is None:
+            return
+        prefix = params.get("target_network") or "198.18.0.0/24"
+        for key, value in isp.bgp_prefix_symptom_targets(router, prefix).items():
+            params.setdefault(key, value)
+
+    @classmethod
+    def routing_validation_handler(cls):
+        from ipaddress import IPv4Network
+
+        from nika.net_env.experiment_spec import RoutingFailureCheck
+        from nika.net_env.routing_checks import (
+            FailureCheckHandler,
+            fault_contract,
+            hijack_impact,
+            hijack_origin_probes,
+            ibgp_check_name,
+            next_ibgp_occurrence,
+        )
+        from nika.net_env.utils.kathara.frr_origin import BGP_ORIGIN_IFACE
+
+        def _build(design, case, ctx):
+            failure, params = case["failure"], case["inject"]
+            occurrence = next_ibgp_occurrence(ctx, failure, params)
+            if occurrence is None:
+                return None
+            target = params["host_name"]
+            prefix = str(IPv4Network(params["target_network"]))
+            failed, uncertain = hijack_impact(design, params, prefix)
+            return RoutingFailureCheck(
+                name=ibgp_check_name(failure, occurrence),
+                failure=failure,
+                params=params,
+                restore_nodes=(target,),
+                requirements=fault_contract(
+                    design.healthy, failed, uncertain, invert=True
+                ),
+                expected_failed_ids=tuple(sorted(failed)),
+                unconstrained_ids=tuple(sorted(uncertain)),
+                recovery_commands={
+                    target: (
+                        f"vtysh -c 'configure terminal' -c 'interface {BGP_ORIGIN_IFACE}' -c 'no ip address {prefix}' -c 'end'",
+                        f"ip route del local {prefix} dev {BGP_ORIGIN_IFACE} table local 2>/dev/null || true",
+                        f"ip addr del {prefix} dev {BGP_ORIGIN_IFACE} 2>/dev/null || true",
+                    )
+                },
+            )
+
+        return FailureCheckHandler(
+            build=_build,
+            bgp_modes=frozenset({"ibgp_rr"}),
+            extra_probes=hijack_origin_probes,
+        )
 
     @classmethod
     def benchmark_inject_options(cls, ctx, base):

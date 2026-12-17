@@ -55,7 +55,7 @@ class DHCPMissingSubnet(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import dhcp_probes as probes
+        from nika.failures.support import dhcp_probes as probes
 
         return CustomProbes(
             baseline=probes.dhcp_offer_baseline, symptom=probes.dhcp_unleased
@@ -88,7 +88,9 @@ class DHCPMissingSubnet(HostFailure):
         self.runtime.renew_dhcp_leases(self.runtime.list_dhcp_client_nodes())
 
     def recover_fault(self, params: DHCPMissingSubnetParams) -> dict:
-        return recover_dhcp(self, params.host_name)
+        return recover_dhcp(
+            self, params.host_name, snapshot=getattr(self, "_dhcp_recovery", None)
+        )
 
     def verify_fault(self, params: DHCPMissingSubnetParams) -> dict:
         """Verify the deleted subnet is absent from dhcpd.conf."""

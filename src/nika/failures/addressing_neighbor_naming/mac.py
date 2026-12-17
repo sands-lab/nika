@@ -75,7 +75,7 @@ class MacAddressConflict(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import addressing_probes as probes
+        from nika.failures.addressing_neighbor_naming import addressing_probes as probes
 
         return CustomProbes(
             baseline=probes.mac_conflict_baseline, symptom=probes.mac_conflict

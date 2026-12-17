@@ -29,10 +29,10 @@ from nika.failures.support.oracle import (
     srl_cli,
     vtysh,
 )
-from nika.failures.support.polling import wait_until
 from nika.failures.support.recovery import route_lines
-from nika.failures.support.router_ops import native_fault_ops
+from nika.platforms.fault_ops import native_fault_ops
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 
 class StaticBlackHoleParams(BaseModel):
@@ -116,7 +116,7 @@ class StaticBlackHole(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import path_probes as probes
+        from nika.failures.forwarding_encapsulation_policy import path_probes as probes
 
         return CustomProbes(
             baseline=probes.blackhole_baseline, symptom=probes.blackhole_dropped
@@ -143,7 +143,7 @@ class StaticBlackHole(HostFailure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        return access_router_victim(ctx)
+        return access_router_victim(ctx, prefer_bgp_originator=True)
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
@@ -453,7 +453,7 @@ class StaticBlackHole(HostFailure):
             f"A locally configured static blackhole route on {host} overrides "
             "the learned route to a remote prefix and silently drops that traffic."
         )
-        from nika.failures.support.router_ops import native_router_profile
+        from nika.platforms.fault_ops import native_router_profile
 
         profile = native_router_profile(self.net_env, host)
         if profile in {"sonic", "routeros", "iosxr"}:

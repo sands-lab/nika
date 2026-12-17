@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from nika.failures.support.p4_gateway import ternary_miss_row
 from nika.net_env.net_env_pool import list_all_net_envs
 from nika.net_env.p4_dc_gateway.control import build_gateway_intent
+from nika.net_env.p4_dc_gateway.fault_writes import ternary_miss_row
 from nika.net_env.p4_dc_gateway.topology_model import (
     CLIENT_ACCESS_MTU,
     CONN_TABLE_CAPACITY,

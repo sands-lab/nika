@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from nika.incident import is_healthy_case
-from nika.net_env.isp.capacity import isp_containerlab_node_count
+from nika.net_env.net_env_pool import scenario_containerlab_router_count
 from nika.release.candidate_context import (
     deployment_environment_key,
     failure_domain_for,
@@ -94,10 +94,10 @@ def compute_gain(candidate: dict[str, Any], state: CoverageState) -> int:
 
 
 def _containerlab_size_score(candidate: dict[str, Any]) -> int:
-    """Prefer fewer routers when choosing Containerlab ISP variants."""
+    """Prefer fewer routers when choosing Containerlab variants."""
     if str(candidate.get("backend") or "") != "containerlab":
         return 0
-    nodes = isp_containerlab_node_count(str(candidate.get("scenario") or ""))
+    nodes = scenario_containerlab_router_count(str(candidate.get("scenario") or ""))
     return 0 if nodes is None else nodes
 
 

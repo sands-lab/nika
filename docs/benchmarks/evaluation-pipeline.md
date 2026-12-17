@@ -42,7 +42,18 @@ For one model, replace `mappers` and `min_agreement` with `provider` and `model`
 
 ## When a trial counts
 
-Check the trial's `run.json`. If setup failed or the outcome is `endpoint_failed` or `infra_failed`, [resume the run](benchmark-configuration.md#release-runs-and-retries). For completed trials, check the [score status](root-cause-evaluation.md#trial-score_status). A missing answer normally scores zero. A missing grade can be recovered from the saved trial.
+Check `outcome` and `score_status` in the trial's `run.json`. A trial with a valid submission (and a clean schedule, when scheduled) counts as `success` and is graded by the engine.
+
+- **Counted against the agent (`agent_failed`):** once the trial is ready, `nika.jsonl` records `agent_start`, and `messages.jsonl` shows real model or tool activity (or a frozen diagnosis), a trial without a valid submission counts as `agent_failed`, scores zero as `no_submission`, and is skipped by `--resume` when:
+  - The agent finishes without writing a valid submission.
+  - The agent CLI exits with a nonzero non-signal code (for sandboxed runners, only when the runner also reported an exception).
+  - The agent hits `max_steps` without producing an assistant report.
+  - The agent produces no output or a whitespace-only report.
+  - The agent exhausts `agent.timeout_sec` or `--case-timeout` outside a model-dominated wait.
+  - The model rejects the context as too long (excluding a `max_tokens` misconfiguration where requested output tokens alone fill the context window).
+- **Retried on `--resume` (`endpoint_failed`, `infra_failed`, or incomplete):** setup or schedule failures, model endpoint errors (including timeouts while waiting on a model call that took at least 80% of agent wall time), sandbox disconnects or worker crashes, `max_tokens` misconfigurations, and empty reports with no model or tool activity in `messages.jsonl`. These stay ungraded and are cleaned and retried when you [resume the run](benchmark-configuration.md#release-runs-and-retries).
+
+See [trial outcomes and worker exits](../operations/cli-reference.md#trial-timeouts-and-worker-exits) and [trial `score_status`](root-cause-evaluation.md#trial-score_status) for recovery actions, and [counted agent failures](../../specs/benchmark-contracts.md#counted-agent-failures) for the full precedence rules. A missing grade on a finished trial can be recovered from the saved trial.
 
 ```shell
 uv run nika eval summary --result_dir results/my-run

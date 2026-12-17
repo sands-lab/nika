@@ -18,19 +18,26 @@ from nika.execution.fault_inject import (
     prepare_failure,
 )
 from nika.failures.link_interface.link import LinkFailure, LinkFailureParams
-from nika.failures.support.polling import wait_until
-from nika.net_env.isp.kathara.intents import verify_isp_contract
+from nika.net_env.experiment_spec import (
+    ENV_ROUTING_MODELS,
+    RoutingFailureCheck,
+    ScenarioExperiment,
+    ScenarioIncident,
+)
+from nika.net_env.frr_validation import verify_frr_contract
 from nika.net_env.native_routers import (
-    native_platform,
     native_validation,
     require_native_validation,
     verify_native_router_contract,
 )
 from nika.net_env.net_env_pool import get_net_env_instance
+from nika.net_env.routing.igp.models import RoutingPlan
 from nika.net_env.synthesis.completion import complete_routing
 from nika.net_env.synthesis.parameters import RoutingParameters
 from nika.net_env.synthesis.requirements import resolve_routing_requirements
+from nika.platforms import all_platforms, require_platform
 from nika.utils.logger import system_logger
+from nika.utils.polling import wait_until
 from nika.validation.batfish.kathara import build_kathara_snapshot
 from nika.validation.batfish.service import batfish_service
 from nika.validation.batfish.verifier import BatfishVerifier
@@ -41,12 +48,6 @@ from nika.workflows.validation.scenario_build import (
     save_candidate_configs,
     validation_session,
 )
-from nika.workflows.validation.scenario_spec import (
-    ENV_ROUTING_MODELS,
-    RoutingFailureCheck,
-    ScenarioExperiment,
-    ScenarioIncident,
-)
 
 if TYPE_CHECKING:
     from nika.net_env.base import NetworkEnvBase
@@ -56,9 +57,11 @@ if TYPE_CHECKING:
     from nika.utils.session import Session
     from nika.workflows.validation.method_comparison import MethodComparison
 
-_SRL = {"srl-bgp", "srl-isp"}
-_XR = {"iosxr-bgp", "iosxr-isp"}
-_VENDOR = _XR | {"routeros-bgp", "routeros-isp"}
+_SRL = require_platform("nokia_srlinux").routing_models
+_XR = require_platform("iosxr").routing_models
+_VENDOR = frozenset().union(
+    *(p.routing_models for p in all_platforms() if p.native_kathara)
+)
 # XR commits and configuration replacement can take a minute on a loaded host.
 NATIVE_CONFIG_TIMEOUT_SEC = 300
 
@@ -131,7 +134,7 @@ def _runtime_verifier(
             )
 
         return verify_iosxr_contract if model in _XR else verify_routeros_contract
-    return None if model == "sonic" else verify_isp_contract
+    return None if model == "sonic" else verify_frr_contract
 
 
 def _check_requirements(
@@ -209,9 +212,9 @@ def _check_requirements(
 def _snapshot_builder(model: str, env, syntax: str | None):
     """Bind the snapshot exporter to the syntax Batfish actually reads."""
     if model in {"srl-isp", "routeros-isp", "frr-isis"}:
-        from nika.validation.batfish.snapshot import build_isp_render_snapshot
+        from nika.validation.batfish.snapshot import build_plan_render_snapshot
 
-        return partial(build_isp_render_snapshot, env, device=syntax)
+        return partial(build_plan_render_snapshot, env, device=syntax)
     if model in {"srl-bgp", "routeros-bgp"}:
         from nika.validation.batfish.snapshot import build_lab_render_snapshot
 
@@ -565,13 +568,13 @@ def _registered_fault(
     native_srl = candidate.spec.routing_model in _SRL
     nodes = () if native_srl else failure.restore_nodes
     originals = {n: candidate.configs[n] for n in nodes if n not in native_routers}
-    from nika.failures.support.router_ops import RouterFaultOps
+    from nika.platforms.fault_ops import RouterFaultOps
 
     native = {}
     for node in nodes:
         if node not in native_routers:
             continue
-        provider = native_platform(native_routers[node]).fault_ops
+        provider = require_platform(native_routers[node]).fault_ops_factory
         ops = provider(backend, node) if provider is not None else None
         if not isinstance(ops, RouterFaultOps):
             raise ValueError(f"No router configuration provider for {node}")
@@ -709,12 +712,10 @@ class _RuntimeChecks:
         env = self.candidate.env
         model = self.candidate.spec.routing_model
         if model in _VENDOR:
-            from nika.net_env.isp.kathara.vendor import IspVendor
-            from nika.net_env.simple_bgp import SimpleBGP
-
-            if not isinstance(env, (SimpleBGP, IspVendor)):
+            routers = getattr(env, "BGP_ROUTERS", None)
+            if not routers:
                 raise ValueError("Route inspection requires a native BGP deployment")
-            node = next(iter(env.BGP_ROUTERS))
+            node = next(iter(routers))
         else:
             node = next(iter(env.routers or ()), None)
         if node is not None and not isinstance(node, str):
@@ -819,11 +820,9 @@ def _validate_runtime(candidate: _Candidate, summary: dict, compare_methods: boo
             comparison = MethodComparison(candidate.env, backend, candidate.output)
         plan = None
         if spec.routing_model in {"srl-isp", "iosxr-isp", "routeros-isp"}:
-            from nika.net_env.isp.environment import IspEnvironment
-
-            if not isinstance(candidate.env, IspEnvironment):
-                raise ValueError("ISP runtime checks require an ISP design")
-            plan = candidate.env.plan
+            plan = getattr(candidate.env, "plan", None)
+            if not isinstance(plan, RoutingPlan):
+                raise ValueError("These runtime checks require a routing plan")
         if candidate.verify is None:
             raise ValueError(f"No runtime verifier for {spec.routing_model}")
         verify = partial(candidate.verify, backend, plan=plan)

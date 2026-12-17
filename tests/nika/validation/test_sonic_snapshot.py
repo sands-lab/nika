@@ -139,8 +139,8 @@ def test_unmodeled_protocol_adjacency_is_unsupported(tmp_path):
 
 
 def test_sonic_experiments_reject_unbound_capabilities(tmp_path):
+    from nika.net_env.experiment_spec import ScenarioExperiment
     from nika.workflows.validation.scenario import validate_scenario_design
-    from nika.workflows.validation.scenario_spec import ScenarioExperiment
 
     sonic = _isp("ospf", "none")
     assert sonic.batfish_snapshot(sonic.get_validation_contract(), tmp_path / "sonic")
@@ -175,7 +175,7 @@ def test_sonic_experiments_reject_unbound_capabilities(tmp_path):
 
 @pytest.mark.parametrize("mode", ["none", "ibgp_rr"])
 def test_sonic_isis_controls_edit_the_deployed_frr_before_projection(mode):
-    from nika.workflows.validation.benchmark_routing import (
+    from nika.net_env.isp.validation.experiments import (
         build_benchmark_isp_experiment,
     )
 
@@ -199,8 +199,8 @@ def test_sonic_isis_controls_edit_the_deployed_frr_before_projection(mode):
 
 
 def test_sonic_clos_uses_the_declared_uplink_and_fabric_requirements():
+    from nika.net_env.dc_clos.experiment import build_routing_clos_experiment
     from nika.net_env.net_env_pool import get_net_env_instance
-    from nika.workflows.validation.clos import build_routing_clos_experiment
 
     spec = build_routing_clos_experiment(device_profile="sonic")
     assert spec.routing_model == "sonic"

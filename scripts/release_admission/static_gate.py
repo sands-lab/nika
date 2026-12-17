@@ -27,17 +27,12 @@ from scripts.release_admission.provenance import evidence_digest
 
 def design_spec(env, row):
     from nika.net_env.clos.design import ClosFabricModel
-    from nika.workflows.validation.benchmark_routing import (
+    from nika.net_env.dc_clos.experiment import build_routing_clos_experiment
+    from nika.net_env.isp.validation.experiments import (
         build_benchmark_isp_experiment,
     )
-    from nika.workflows.validation.clos import build_routing_clos_experiment
     from nika.workflows.validation.direct_bgp import build_direct_bgp_experiment
-    from nika.workflows.validation.forwarding import (
-        GatewayFabricModel,
-        OpenFlowClos,
-        P4Clos,
-        build_forwarding_experiment,
-    )
+    from nika.workflows.validation.forwarding import build_forwarding_experiment
 
     scenario = row["scenario"]
     if is_isp_scenario(scenario):
@@ -61,7 +56,7 @@ def design_spec(env, row):
             )
         )
     model = getattr(env, "model", None)
-    if type(model) in {OpenFlowClos, P4Clos, GatewayFabricModel}:
+    if env.forwarding_frontend() is not None:
         return build_forwarding_experiment(scenario, topo_size=env.topo_size)
     if isinstance(model, ClosFabricModel) and getattr(env, "routing_design", None):
         return build_routing_clos_experiment(
@@ -117,14 +112,14 @@ def committed_checks(env, row, directory):
 
     contract = env.get_validation_contract()
     if contract and getattr(env, "igp", None) == "isis" and env.device_profile == "frr":
-        from nika.validation.batfish.snapshot import build_isp_render_snapshot
+        from nika.validation.batfish.snapshot import build_plan_render_snapshot
         from nika.workflows.validation.netlab import render_design_for_analysis
 
         spec = design_spec(env, row)
         configs, device = render_design_for_analysis(
             spec, env, None, directory / "analysis-netlab"
         )
-        snapshot = build_isp_render_snapshot(
+        snapshot = build_plan_render_snapshot(
             env, contract, directory, configs=configs, device=device
         )
         ensure_batfish_service()

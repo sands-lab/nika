@@ -38,7 +38,9 @@ class ContainerlabNetworkEnv(NetworkEnvBase):
     def topology_template(self) -> Path:
         return self.lab_dir / f"{self.LAB_NAME}.clab.yml.tmpl"
 
-    def _prepare_runtime_files(self) -> None:
+    def prepare_runtime_files(self) -> None:
+        if self.topology_file is not None:
+            return
         lab_name = self.name
         if not lab_name:
             raise ValueError("Lab name is required before deploy.")

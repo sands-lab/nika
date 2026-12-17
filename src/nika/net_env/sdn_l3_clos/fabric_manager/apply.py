@@ -15,28 +15,17 @@ from nika.net_env.sdn_l3_clos.fabric_manager.forwarding_rules import (
     build_forwarding_rules,
 )
 from nika.net_env.sdn_l3_clos.fabric_manager.openflow import (
-    _is_bare_output_port_token as _is_bare_output_port_token,
-)
-from nika.net_env.sdn_l3_clos.fabric_manager.openflow import (
-    _is_skippable_unsupported_flow as _is_skippable_unsupported_flow,
-)
-from nika.net_env.sdn_l3_clos.fabric_manager.openflow import (
-    _parse_actions as _parse_actions,
-)
-from nika.net_env.sdn_l3_clos.fabric_manager.openflow import (
-    _parse_match as _parse_match,
-)
-from nika.net_env.sdn_l3_clos.fabric_manager.openflow import (
-    _resolve_ofport as _resolve_ofport,
+    _is_skippable_unsupported_flow,
+    _parse_actions,
+    _parse_match,
 )
 from nika.net_env.sdn_l3_clos.topology_model import (
     ONOS_OF_PORT,
-    ONOS_OOB_IP,
-    ONOS_REST_PORT,
     ClosFabricModel,
     dpid_for_leaf,
     dpid_for_spine,
 )
+from nika.net_env.utils.kathara.onos import ONOS_OOB_IP, ONOS_REST_PORT
 from nika.runtime.base import LabRuntime
 from nika.utils.logger import system_logger
 from nika.utils.parallel import bounded_parallel_map
@@ -638,7 +627,7 @@ def _clear_rest_flows_groups(runtime: LabRuntime, device_ids: list[str]) -> None
             )
 
 
-def _install_onos_group_body(
+def install_onos_group_body(
     group: dict[str, Any], port_map: dict[str, str]
 ) -> dict[str, Any]:
     buckets = []
@@ -714,7 +703,7 @@ def apply_forwarding(runtime: LabRuntime, model: ClosFabricModel) -> dict[str, A
     group_ops: list[tuple[str, str, dict[str, Any] | None]] = []
     for group in rules["groups"]:
         try:
-            body = _install_onos_group_body(group, port_maps[group["switch"]])
+            body = install_onos_group_body(group, port_maps[group["switch"]])
             group_ops.append(("POST", f"/onos/v1/groups/{group['device_id']}", body))
         except Exception as exc:
             raise RuntimeError(

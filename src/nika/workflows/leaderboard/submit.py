@@ -18,6 +18,7 @@ from nika.release.hf_remote import (
     remote_trajectories_relpath,
 )
 from nika.release.official import ReleaseSource
+from nika.utils.errors import NikaLeaderboardError
 from nika.workflows.leaderboard import github_cli as gh
 from nika.workflows.leaderboard import hf_cli as hf
 from nika.workflows.leaderboard.hf_model import HfModelError, resolve_hf_model
@@ -53,7 +54,7 @@ from nika.workflows.leaderboard.validate_trajectories import (
 _RULES_NOTICE = f"By submitting, the authors accept the [submission rules]({GUIDE_URL}#submission-rules)."
 
 
-class LeaderboardSubmitError(RuntimeError):
+class LeaderboardSubmitError(NikaLeaderboardError, RuntimeError):
     """Failed to submit a leaderboard package to GitHub and/or Hugging Face."""
 
 

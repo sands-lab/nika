@@ -3,21 +3,21 @@
 from __future__ import annotations
 
 from nika.net_env.isp.identity import is_isp_scenario
-from nika.net_env.isp.igp import IspPlan
-from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
+from nika.net_env.isp.traffic_stubs import IspTrafficAttachment
+from nika.net_env.routing.igp import RoutingPlan
 
 
 class KatharaIspValidation:
     deployment_configs: dict[str, str]
     device_profile: str
-    plan: IspPlan
+    plan: RoutingPlan
     traffic: IspTrafficAttachment
 
     def batfish_snapshot(self, contract, root, *, runtime=None, expectations=None):
         if not is_isp_scenario(contract.scenario):
             return None
         from nika.validation.batfish.snapshot import (
-            build_isp_snapshot,
+            build_plan_snapshot,
             normalize_frr_for_batfish,
         )
 
@@ -36,7 +36,7 @@ class KatharaIspValidation:
                     return None
                 # FRR's ``write memory`` format differs from the rendered file.
                 configs[node.device_name] = normalize_frr_for_batfish(str(content))
-        return build_isp_snapshot(
+        return build_plan_snapshot(
             root=root,
             contract=contract,
             plan=self.plan,
@@ -49,6 +49,6 @@ class KatharaIspValidation:
     def fault_contract_report(self, runtime, contract):
         if not is_isp_scenario(contract.scenario):
             return None
-        from nika.net_env.isp.kathara.intents import verify_isp_contract
+        from nika.net_env.frr_validation import verify_frr_contract
 
-        return verify_isp_contract(runtime, contract=contract, plan=self.plan)
+        return verify_frr_contract(runtime, contract=contract, plan=self.plan)

@@ -26,6 +26,7 @@ from nika.benchmark_engine.container import (
 from nika.benchmark_engine.protocol import TaskInfo
 from nika.config import sessions_dir
 from nika.evaluator.validity import FAULT_ABSENT_AT_CLEANUP, detect_trial_validity
+from nika.execution.presence import DURING_AGENT_DELAY_SEC
 from nika.mcp.gateway.tool_log import is_tool_timeout
 from nika.release.catalog import load_release
 from nika.runtime.factory import runtime_for_session
@@ -349,9 +350,21 @@ def _assert_trial(
         if event.get("event") == "fault_presence_recheck"
     ]
     if native or run["engine"]["release_version"] != "0.1.0":
-        assert {"post_inject", "during_agent", "before_cleanup"} <= {
-            check["phase"] for check in presence
-        }
+        phases = {check["phase"] for check in presence}
+        assert {"post_inject", "before_cleanup"} <= phases, presence
+        assert phases <= {"post_inject", "during_agent", "before_cleanup"}, presence
+        # Per specs/benchmark-contracts.md, during_agent runs 2s after
+        # agent-ready and is skipped if stop_trial arrives first.
+        agent_end = next(
+            (e for e in events if e.get("event") == "agent_end"),
+            None,
+        )
+        if (
+            agent_end
+            and float(agent_end.get("duration_ms") or 0)
+            >= (DURING_AGENT_DELAY_SEC + 1.0) * 1000
+        ):
+            assert "during_agent" in phases, presence
         assert all(
             check["result"] == ("present" if anomalous else "not_applicable")
             for check in presence

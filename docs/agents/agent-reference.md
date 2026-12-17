@@ -26,7 +26,7 @@ Use this reference to compare providers, configure limits and interpret the reco
 | `cli.dsh` | DeepSeek Harness `dsh --profile headless`, two phases | Sandbox, `shell` template | Shared skills under `.agents/skills/` + `AGENTS.md` |
 | `sdk.codex_sdk` | `openai-codex`, two threads | Sandbox, `shell` template | Shared Codex skills |
 | `sdk.claude_sdk` | `claude-agent-sdk`, two sessions | Sandbox, `shell` template | Shared Claude skills |
-| `community.sade` | Claude Agent SDK with a 15-skill library | Sandbox, `shell` template | SADE library |
+| `community.sade` | Claude Agent SDK with a built-in skill library | Sandbox, `shell` template | SADE library |
 
 The [shared skill library](agent-skills.md) starts empty. [SADE](community/sade.md) includes its own library. Two deterministic agents read the ground truth and run in the NIKA process. Use `mock` to test the pipeline and [`oracle`](../benchmarks/oracle-solver.md) to check task solvability. Exclude both from model comparisons.
 
@@ -149,17 +149,18 @@ For Claude agents, NIKA strips the trailing `/v1` before the Anthropic client ap
 
 ## Reasoning effort
 
-The built-in harnesses below default to `medium`. SADE and added agents receive the value configured with `-e` or `agent.reasoning_effort`, which can be unset. NIKA records the effective value in the session, benchmark `run.json` and leaderboard package identity.
+The built-in harnesses below default to `medium`. Accepted configuration levels for `-e` and `agent.reasoning_effort` are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`. SADE and added agents receive the configured value, which can be unset. NIKA records the effective value in the session, benchmark `run.json`, and leaderboard package identity.
 
 | Harness | Reasoning effort |
 | --- | --- |
-| `byo.langgraph`, `byo.autogen`, `cli.codex`, `sdk.codex_sdk` | `none`, `minimal`, `low`, `medium`, `high` or `xhigh` |
-| `byo.mcp_agent` | `none`, `low`, `medium` or `high` |
-| `cli.claude`, `sdk.claude_sdk` | Claude Code `--effort` maps `minimal` to `low`. |
-| `cli.opencode` | OpenCode `--variant` maps `xhigh` to `max`. |
-| `cli.dsh` | DeepSeek Harness supports `low`, `high` and `max`. NIKA maps `medium` to `high`. |
+| `byo.langgraph`, `byo.autogen` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
+| `cli.codex`, `sdk.codex_sdk` | `none`, `minimal`, `low`, `medium`, `high`, or `xhigh` |
+| `byo.mcp_agent` | `none`, `low`, `medium`, or `high` |
+| `cli.claude`, `sdk.claude_sdk` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; Claude Code `--effort` maps `minimal` to `low`. |
+| `cli.opencode` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; OpenCode `--variant` maps `xhigh` to `max`. |
+| `cli.dsh` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; DeepSeek Harness supports `low`, `high`, and `max`, mapping `minimal` to `low`, `medium` to `high`, and `xhigh` to `max`. |
 
-For Claude Code, OpenCode and DeepSeek Harness, `none` omits the setting. With `custom`, `byo.langgraph` sends `reasoning_effort` only for `low`, `medium` and `high`. With `deepseek`, `byo.langgraph` and `byo.mcp_agent` omit the setting.
+For Claude Code, OpenCode, and DeepSeek Harness, `none` omits the setting. With `custom`, `byo.langgraph` sends `reasoning_effort` only for `low`, `medium`, and `high`. With `deepseek`, `byo.langgraph` and `byo.mcp_agent` omit the setting.
 
 ## Sandbox credentials and dependencies
 

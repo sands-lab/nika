@@ -11,16 +11,16 @@ from dataclasses import replace
 from ipaddress import IPv4Network
 from typing import Any
 
-from nika.net_env.isp.bgp.config import EBGP_BASE_ASN
-from nika.net_env.isp.bgp.errors import BgpConfigError
-from nika.net_env.isp.bgp.plan import (
+from nika.net_env.routing.bgp.config import EBGP_BASE_ASN
+from nika.net_env.routing.bgp.errors import BgpConfigError
+from nika.net_env.routing.bgp.plan import (
     BgpNodePlan,
     BgpOriginatedPrefix,
     BgpPlan,
     BgpSession,
-    _build_plan,
-    _ebgp_topology,
     as_reachable,
+    build_plan,
+    ebgp_topology,
 )
 
 PROFILE_NAME = "isp_rtbh"
@@ -57,7 +57,7 @@ def apply_rtbh_profile(plan: BgpPlan) -> BgpPlan:
                 topology=plan.topology_name,
             )
 
-    members, ebgp_by_local, as_adj = _ebgp_topology(plan, asn_of)
+    members, ebgp_by_local, as_adj = ebgp_topology(plan, asn_of)
 
     origin_rows = sorted(
         (
@@ -121,7 +121,7 @@ def apply_rtbh_profile(plan: BgpPlan) -> BgpPlan:
             )
         )
 
-    return _build_plan(
+    return build_plan(
         mode="ebgp",
         topology_name=plan.topology_name,
         nodes=nodes,

@@ -70,7 +70,7 @@ def test_build_ospf_failure_effect_from_declared_failure_metadata() -> None:
     failure = SimpleNamespace(
         root_cause_name="ospf_area_misconfiguration",
         effect_protocol="ospf",
-        _resolved_params=SimpleNamespace(host_name="r1"),
+        resolved_params=SimpleNamespace(host_name="r1"),
     )
     effect = build_failure_effect_contract(failure, _contract())
     assert effect.supported is True
@@ -128,7 +128,7 @@ def test_reachability_effect_only_targets_prefix_destinations() -> None:
     failure = SimpleNamespace(
         root_cause_name="bgp_missing_route_advertisement",
         effect_property="reachability",
-        _resolved_params=SimpleNamespace(host_name="r2"),
+        resolved_params=SimpleNamespace(host_name="r2"),
     )
     effect = build_failure_effect_contract(failure, contract)
     assert effect.supported is True
@@ -146,7 +146,7 @@ def test_compare_effect_requires_static_and_runtime_agreement() -> None:
         SimpleNamespace(
             root_cause_name="ospf_area_misconfiguration",
             effect_protocol="ospf",
-            _resolved_params=SimpleNamespace(host_name="r1"),
+            resolved_params=SimpleNamespace(host_name="r1"),
         ),
         contract,
     )

@@ -39,7 +39,7 @@ MULTI_CASES = [
 @pytest.mark.usefixtures("docker_daemon")
 class TestMultiFaultInjectWorkflow(IntegrationTestCase):
     @pytest.mark.parametrize(
-        ("scenario", "topo_size", "failures", "isp_options"),
+        ("scenario", "topo_size", "failures", "deploy_options"),
         MULTI_CASES,
     )
     def test_inject_verify_ground_truth(
@@ -47,23 +47,23 @@ class TestMultiFaultInjectWorkflow(IntegrationTestCase):
         scenario: str,
         topo_size: str,
         failures: list[str],
-        isp_options: dict[str, str] | None,
+        deploy_options: dict[str, str] | None,
     ) -> None:
         params = resolve_multi_inject_params(
             failures,
             scenario,
             topo_size,
             seed=42,
-            isp_options=isp_options,
+            deploy_options=deploy_options,
         )
         env_args = ["-s", topo_size] if topo_size else []
-        if isp_options:
+        if deploy_options:
             env_args.extend(
                 [
                     "--igp",
-                    isp_options["igp"],
+                    deploy_options["igp"],
                     "--bgp-mode",
-                    isp_options["bgp_mode"],
+                    deploy_options["bgp_mode"],
                 ]
             )
         session_id = None

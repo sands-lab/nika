@@ -355,7 +355,7 @@ def test_prepare_and_prune_cover_all_local_builds(deployed_images) -> None:
         ), name
 
     assert (
-        set(di.NIKA_IMAGE_DOCKERFILES)
+        set(di.all_image_dockerfiles())
         <= deployed_images
         <= set(owned_images(deployed_images))
     )
@@ -396,3 +396,19 @@ def test_install_keeps_tagged_engines_and_local_builds(monkeypatch):
     monkeypatch.setattr(images, "docker_client", lambda: docker)
     assert images._prune_stale_images([BASE]) == []
     docker.images.remove.assert_not_called()
+
+
+def test_cold_import_resolves_scenario_routinator_dockerfile() -> None:
+    """Importing docker_images without net_env_pool must still find nika/routinator."""
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys; "
+        "from nika.net_env.utils.kathara.docker_files import docker_images as di; "
+        "assert 'nika.net_env.net_env_pool' not in sys.modules; "
+        "img = di.nika_image('routinator'); "
+        "assert img in di.all_image_dockerfiles(), di.all_image_dockerfiles(); "
+        "assert di._dockerfile_for_image(img).is_file()"
+    )
+    subprocess.run([sys.executable, "-c", probe], check=True)

@@ -22,11 +22,7 @@ uv run nika inspect
 
 ![NIKA Inspect showing an agent's tool calls and router output](../../assets/images/nika-inspect-timeline.png)
 
-Use the session ID from your run to write [root-cause metrics](../benchmarks/root-cause-evaluation.md) to `eval_metrics.json` in the session directory.
-
-```shell
-uv run nika eval metrics --session_id <session_id>
-```
+The run writes [root-cause metrics](../benchmarks/root-cause-evaluation.md) to `eval_metrics.json` in the session directory automatically. Use `uv run nika eval metrics --session_id <session_id>` only when you want to regrade and overwrite a closed session's saved metrics.
 
 ---
 

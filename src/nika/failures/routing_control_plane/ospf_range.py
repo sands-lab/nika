@@ -14,7 +14,7 @@ from nika.failures.support.benchmark_targets import NoValidTargetError
 from nika.failures.support.frr import frr_config_command, frr_save_config
 from nika.failures.support.ospf_config import ospf_block
 from nika.failures.support.ospf_topology import ospf_area_branches
-from nika.failures.support.router_ops import native_fault_ops, native_router_profile
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
 from nika.runtime.base import RuntimeCapabilityError
 
 
@@ -44,7 +44,7 @@ class OspfAreaRangeSuppression(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import ospf_range_probes as probes
+        from nika.failures.routing_control_plane import ospf_range_probes as probes
 
         return CustomProbes(
             baseline=probes.area_range_baseline, symptom=probes.area_range_suppressed
@@ -52,7 +52,7 @@ class OspfAreaRangeSuppression(HostFailure):
 
     effect_protocol = "ospf"
     TAGS = ["ospf"]
-    COMPATIBLE_COLUMNS = frozenset({"campus_lan"})
+    required_scenario_capabilities = frozenset({"ospf_multi_area"})
     supported_backends = ("kathara",)
     BENCHMARK_TARGETS = "canonical"
     Params = OspfAreaRangeSuppressionParams
@@ -89,7 +89,7 @@ class OspfAreaRangeSuppression(HostFailure):
     def oracle_playbook(
         self, params: OspfAreaRangeSuppressionParams
     ) -> oracle.OraclePlaybook:
-        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+        from nika.platforms.routeros.parse import routeros_terse_rows
 
         host = params.host_name
         branch = self.branch(params)
@@ -243,7 +243,9 @@ class OspfAreaRangeSuppression(HostFailure):
             frr_save_config(self.runtime, host)
 
     def inject_fault(self, params):
-        from nika.validation.symptom.ospf_range_probes import area_range_baseline
+        from nika.failures.routing_control_plane.ospf_range_probes import (
+            area_range_baseline,
+        )
 
         branch = self.branch(params)
         if self._ranges(params.host_name, branch["area"]):
@@ -275,7 +277,9 @@ class OspfAreaRangeSuppression(HostFailure):
         )
 
     def recover_fault(self, params):
-        from nika.validation.symptom.ospf_range_probes import area_range_restored
+        from nika.failures.routing_control_plane.ospf_range_probes import (
+            area_range_restored,
+        )
 
         branch = self.branch(params)
         self._set_ranges(

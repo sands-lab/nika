@@ -15,15 +15,15 @@ from nika.engine_protocol import (
     Scores,
     TrialHandle,
 )
-from nika.evaluator.llm_judge import LLMJudge
-from nika.evaluator.result_log import (
+from nika.evaluation.llm_judge import LLMJudge
+from nika.evaluation.result_log import (
     EVAL_METRICS_FILENAME,
     MESSAGES_FILENAME,
     SUBMISSION_FILENAME,
 )
+from nika.evaluation.trace_parser import AgentTraceParser
 from nika.evaluator.score_status import is_infra_error_evidence
 from nika.evaluator.scoring import SCORING_ID, GradingError
-from nika.evaluator.trace_parser import AgentTraceParser
 from nika.evaluator.validity import detect_trial_validity
 from nika.execution.grading import (
     generic_eval,

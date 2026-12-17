@@ -37,10 +37,7 @@ BASE_IMAGE = nika_image("base")
 NGINX_IMAGE = nika_image("nginx")
 
 OOB_NETWORK = "172.31.0.0/16"
-ONOS_OOB_IP = "172.31.0.100"
-FABRIC_MGR_OOB_IP = "172.31.0.101"
 ONOS_OF_PORT = 6653
-ONOS_REST_PORT = 8181
 
 
 def dpid_for_leaf(leaf_id: int) -> str:

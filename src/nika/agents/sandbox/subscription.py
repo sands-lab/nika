@@ -33,9 +33,6 @@ def codex_login_home() -> Path:
     return runtime_dir() / "codex"
 
 
-# Earlier NIKA versions kept the login here; it is used while
-# codex_login_home() has none, so older checkouts can keep sharing it.
-_LEGACY_CODEX_LOGIN_HOME = Path.home() / ".local" / "state" / "nika" / "codex"
 # Where Codex sends model calls for ChatGPT logins.
 CHATGPT_CODEX_URL = "https://chatgpt.com/backend-api/codex"
 SUBSCRIPTION_DOCS = "docs/operations/agent-sandbox.md#subscriptions"
@@ -66,8 +63,6 @@ class CodexLogin:
         """The login in *home* (:func:`codex_login_home`), or None without one."""
         if home is None:
             home = codex_login_home()
-            if not (home / "auth.json").exists():
-                home = _LEGACY_CODEX_LOGIN_HOME
         path = home / "auth.json"
         try:
             return cls(path)

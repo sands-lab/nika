@@ -14,11 +14,9 @@ from nika.net_env.clos.requirements import communication_contract
 from nika.net_env.clos.targets import ClosTargets
 from nika.net_env.sdn_l3_clos.topology_model import (
     BASE_IMAGE,
-    FABRIC_MGR_OOB_IP,
     NGINX_IMAGE,
     ONOS_IMAGE,
     ONOS_OF_PORT,
-    ONOS_OOB_IP,
     SWITCH_IMAGE,
     VIRTUAL_ROUTER_MAC,
     ClosFabricModel,
@@ -28,6 +26,7 @@ from nika.net_env.sdn_l3_clos.topology_model import (
     dpid_for_spine,
     gateway_ip,
 )
+from nika.net_env.utils.kathara.onos import FABRIC_MGR_OOB_IP, ONOS_OOB_IP
 from nika.net_env.utils.rack_workload import (
     bulk_downloads,
     client_processes,
@@ -419,6 +418,11 @@ class SDNL3Clos(ClosTargets[ClosFabricModel], NetworkEnvBase):
             peer_host=peer.name if peer else None,
         )
 
+    def forwarding_frontend(self):
+        from nika.net_env.sdn_l3_clos.forwarding import openflow_frontend
+
+        return openflow_frontend(self.model)
+
     def startup_verify_lab(self) -> dict:
         from nika.net_env.sdn_l3_clos.verify import verify_sdn_l3_clos_lab_startup
 
@@ -427,6 +431,16 @@ class SDNL3Clos(ClosTargets[ClosFabricModel], NetworkEnvBase):
             scenario_name=self.LAB_NAME,
             model=self.model,
         )
+
+    def sdn_fabric_capability(self):
+        from nika.net_env.sdn_l3_clos.capabilities import SdnFabricAdapter
+
+        return SdnFabricAdapter(self)
+
+    def web_tier_capability(self):
+        from nika.net_env.clos.targets import ClosWebTierAdapter
+
+        return ClosWebTierAdapter(self.model)
 
     def verify_lab(self) -> dict:
         from nika.net_env.sdn_l3_clos.verify import verify_sdn_l3_clos_lab

@@ -279,43 +279,6 @@ class CliIntegrationMixin(IntegrationMixin):
 CliIntegrationTestCase = CliIntegrationMixin
 
 
-class PerTestEnvMixin(IntegrationMixin):
-    """Start a fresh lab per test; bind operations to NIKA_SESSION_ID."""
-
-    SCENARIO: ClassVar[str]
-    ENV_RUN_ARGS: ClassVar[list[str]] = []
-
-    session_id: str
-    _prev_nika_session_id: str | None
-
-    @pytest.fixture(autouse=True)
-    def _per_test_env(self):
-        self.session_id = self._start_env(self.SCENARIO, self.ENV_RUN_ARGS)
-        self._prev_nika_session_id = os.environ.get(SESSION_ID_ENV)
-        os.environ[SESSION_ID_ENV] = self.session_id
-        try:
-            self._assert_session_ready(self.session_id, self.SCENARIO)
-            yield
-        finally:
-            # Close even when setup asserts fail (pytest skips post-yield teardown).
-            if getattr(self, "session_id", None):
-                self._close_session(self.session_id)
-            if getattr(self, "_prev_nika_session_id", None) is None:
-                os.environ.pop(SESSION_ID_ENV, None)
-            else:
-                os.environ[SESSION_ID_ENV] = self._prev_nika_session_id
-
-    def _scenario_kwargs(self, session_id: str | None = None) -> dict:
-        return super()._scenario_kwargs(session_id or self.session_id)
-
-    def _failure(self, cls_):
-        return super()._failure(cls_, self.session_id)
-
-    @property
-    def lab_name(self) -> str:
-        return self._session_row(self.session_id)["lab_name"]
-
-
 class SharedSessionMixin(IntegrationMixin):
     """Start one lab for the whole test class; optionally inject a failure up front."""
 

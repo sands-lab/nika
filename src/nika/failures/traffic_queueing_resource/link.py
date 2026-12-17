@@ -16,12 +16,10 @@ from nika.failures.rca.inventory import (
     resolve_default_intf,
 )
 from nika.failures.rca.models import UnresolvedRootCauseError
-from nika.failures.support.benchmark_targets import require_model
 from nika.failures.support.oracle import Check, OraclePlaybook, ping, shell
-from nika.failures.support.p4_gateway import require_gateway_model
 from nika.failures.support.tbf import tbf_shape
-from nika.net_env.clos.design import ClosFabricModel
-from nika.net_env.p4_dc_fabric.topology_model import (
+from nika.net_env.capabilities import CAP_P4_INCAST_FABRIC
+from nika.net_env.utils.kathara.p4_fabric import (
     ENDPOINT_PORT_BURST,
     ENDPOINT_PORT_RATE,
     ENDPOINT_QUEUE_LIMIT,
@@ -158,7 +156,7 @@ class IncastTrafficNetworkLimitation(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import queueing_probes as probes
+        from nika.failures.traffic_queueing_resource import queueing_probes as probes
 
         return CustomProbes(
             baseline=probes.incast_baseline, symptom=probes.incast_queueing
@@ -171,7 +169,7 @@ class IncastTrafficNetworkLimitation(Failure):
     )
     TAGS = ["http"]
     # Scenarios whose business workload carries a partition/aggregate fan-in.
-    COMPATIBLE_COLUMNS = frozenset({"p4_dc_gateway", "p4_dc_fabric"})
+    required_scenario_capabilities = frozenset({CAP_P4_INCAST_FABRIC})
     SYMPTOM_WORKLOAD = FAN_IN_BURSTS
 
     Params = IncastTrafficNetworkLimitationParams
@@ -185,35 +183,22 @@ class IncastTrafficNetworkLimitation(Failure):
     def benchmark_inject_params(cls, ctx):
         # The receiver is the node the scenario workload fans in to; the
         # observer probes it across the fabric from another leaf.
-        scenario, net_env = ctx.scenario, ctx.net_env
+        net_env = ctx.net_env
         params: dict[str, str] = {}
         workload = net_env.business_workload()
         receivers = workload.targets(FAN_IN_BURSTS) if workload else []
         receiver = receivers[0][0] if receivers else ctx.web0 or ctx.host0
-        if scenario == "p4_dc_fabric":
-            model = require_model(net_env, ClosFabricModel)
-            victim = next(w for w in model.web_endpoints() if w.name == receiver)
-            observer = next(
-                c for c in model.client_endpoints() if c.leaf_id != victim.leaf_id
-            )
-            params.update(
-                host_name=victim.name,
-                probe_dst_ip=victim.ip,
-                observer_device=observer.name,
-            )
-        elif scenario == "p4_dc_gateway":
-            model = require_gateway_model(net_env)
-            victim = next(s for s in model.services if s.name == receiver)
-            params.update(
-                host_name=victim.name,
-                probe_dst_ip=victim.ip,
-                observer_device=model.clients[0].name,
-            )
+        fab = net_env.p4_fabric_capability()
+        gw = net_env.p4_gateway_capability()
+        if fab is not None:
+            params.update(fab.incast_target(receiver))
+        elif gw is not None:
+            params.update(gw.incast_target(receiver))
         else:
             params["host_name"] = receiver
         return params
 
-    def __init__(self, scenario_name: str = "dc_clos", **kwargs):
+    def __init__(self, scenario_name: str | None = None, **kwargs):
         super().__init__(scenario_name, **kwargs)
         self.scenario_name = scenario_name
 

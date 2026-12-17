@@ -18,12 +18,13 @@ from typing import Any
 from urllib.parse import urlparse
 
 from nika.benchmark_engine.client import EngineClient
-from nika.benchmark_engine.protocol import (
+from nika.engine_protocol import (
     AgentEndpoints,
     EngineError,
     GatewayRequest,
     TrialHandle,
     TrialRequest,
+    TrialStopStatus,
 )
 from nika.remote.client import LAB_HOST_OPENER, RemoteClient, RemoteError
 from nika.remote.config import REMOTE_TOKEN_HEADER
@@ -127,7 +128,7 @@ class LabHostEngineClient(EngineClient):
             self.pull_trial_files(handle)
 
     def stop_engine_trial(
-        self, handle: TrialHandle, *, status: str = "finished"
+        self, handle: TrialHandle, *, status: TrialStopStatus = "finished"
     ) -> None:
         super().stop_engine_trial(handle, status=status)
         try:

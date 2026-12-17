@@ -11,7 +11,7 @@ import yaml
 
 from nika.failures.rca.models import FaultResource
 from nika.incident import HEALTHY_FAILURE
-from nika.net_env.isp.identity import ISP_OPTION_KEYS
+from nika.net_env.deploy_options import OPTION_KEYS
 from nika.task import Task, resolve_incident, task_definition, validate_inject_values
 from nika.task_identity import (
     benchmark_option_id,
@@ -186,7 +186,7 @@ def _task_rows(path: Path, document: dict, release: str | None) -> list[dict[str
 
 
 # Deploy fields a candidate case or healthy variant may set.
-_VARIANT_META = frozenset(("topo_size", *ISP_OPTION_KEYS, "telemetry", "traffic"))
+_VARIANT_META = frozenset(("topo_size", *OPTION_KEYS, "telemetry", "traffic"))
 _CASE_META = _VARIANT_META | {"inject", "root_causes"}
 _PARALLEL_CATALOG_BYTES = 2 * 1024 * 1024
 

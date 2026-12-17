@@ -8,10 +8,10 @@ from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 from pathlib import Path
 from typing import NamedTuple
 
-from nika.net_env.isp.bgp.policy import BgpPolicyTerm
-from nika.net_env.isp.routeros import filter_rule
+from nika.net_env.routing.bgp.policy import BgpPolicyTerm
 from nika.net_env.synthesis.netlab import export_rules, run_netlab
 from nika.net_env.synthesis.parameters import BgpExport, RoutingParameters
+from nika.net_env.utils.routeros.render import filter_rule
 
 
 class _Router(NamedTuple):
@@ -67,7 +67,7 @@ def _direct_exports(
 def _direct_node(
     router: _Router, render: str, business: list[str], export: BgpExport | None
 ) -> dict:
-    from nika.net_env.iosxr_simple_bgp.lab import IMAGE as IOSXR_IMAGE
+    from nika.net_env.utils.iosxr.common import IMAGE as IOSXR_IMAGE
     from nika.net_env.utils.routeros.common import IMAGE as ROUTEROS_IMAGE
 
     node: dict = {

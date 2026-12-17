@@ -46,7 +46,9 @@ class Telemetry:
     def query(self, name: str, **args) -> list[dict]:
         # Each probe runs on a fresh loop, so it needs its own client and tools.
         async def invoke() -> list[dict]:
-            client = MultiServerMCPClient(connections=self.config)
+            client = MultiServerMCPClient(
+                connections=self.config, handle_tool_errors=False
+            )
             tools = {t.name: t for t in await client.get_tools()}
             assert name in tools
             return self.parse_rows(name, await tools[name].ainvoke(args))

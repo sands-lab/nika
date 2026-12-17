@@ -248,32 +248,13 @@ class Session:
         *,
         result_dir: str | Path | None = None,
     ) -> Path:
-        results_root = resolve_results_root(result_dir)
-        direct = results_root / session_id
-        if (direct / RUN_FILENAME).exists():
-            return direct
-        # The index knows ``session_dir`` for trial ids with a ``__r<hash>``
-        # store suffix; check it before walking the whole results tree.
-        row = self.store.index.get_row(session_id)
-        if row and row.get("session_dir"):
-            indexed = Path(row["session_dir"])
-            if (indexed / RUN_FILENAME).exists() and (
-                result_dir is None or indexed.is_relative_to(results_root)
-            ):
-                return indexed
-        for session_dir in iter_session_dirs(results_root):
-            if session_dir.name == session_id:
-                return session_dir
-            # Copied benchmark runs have no local index and keep the original
-            # session ID (including its result-root suffix) in run.json.
-            if session_dir.parent.name == "trials":
-                try:
-                    meta = json.loads((session_dir / RUN_FILENAME).read_text("utf-8"))
-                except (OSError, ValueError):
-                    continue
-                if isinstance(meta, dict) and meta.get("session_id") == session_id:
-                    return session_dir
-        return direct
+        from nika.utils.session_resolve import find_closed_session_dir
+
+        return find_closed_session_dir(
+            session_id,
+            result_dir=result_dir,
+            store=self.store,
+        )
 
     def _apply_session_meta(self, session_meta: dict) -> None:
         for key, value in session_meta.items():

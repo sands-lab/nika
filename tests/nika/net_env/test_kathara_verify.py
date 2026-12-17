@@ -317,7 +317,7 @@ class FakeRuntime:
             return "123"
         if command in {"systemctl is-active named", "systemctl is-active apache2"}:
             return "active"
-        if command == "pgrep -x simple_switch":
+        if command == "pgrep -x simple_switch_g":
             return "123"
         if command == "pgrep -x python3":
             return "456"

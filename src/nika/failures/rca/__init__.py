@@ -13,6 +13,7 @@ from nika.failures.rca.models import (
     link_resource,
     node_resource,
     resource_from_id,
+    validate_root_cause_choices,
 )
 
 __all__ = [
@@ -28,4 +29,5 @@ __all__ = [
     "link_resource",
     "node_resource",
     "resource_from_id",
+    "validate_root_cause_choices",
 ]

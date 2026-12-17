@@ -9,7 +9,7 @@ from nika.execution.env_start import start_net_env
 from nika.execution.session_close import close_session
 from nika.net_env.contract import ValidationReport
 from nika.net_env.isp.kathara.lab import Isp
-from nika.validation.batfish.snapshot import build_isp_snapshot
+from nika.validation.batfish.snapshot import build_plan_snapshot
 from nika.validation.batfish.verifier import BatfishVerifier
 
 pytestmark = [
@@ -25,7 +25,7 @@ def _verify(
     root: Path,
     configs: dict[str, str] | None = None,
 ):
-    snapshot = build_isp_snapshot(
+    snapshot = build_plan_snapshot(
         root=root,
         contract=env.validation_contract,
         plan=env.plan,
@@ -38,8 +38,8 @@ def _verify(
 def test_routing_workflow_rejects_unsupported_required_analysis(
     tmp_path, batfish_verifier
 ):
+    from nika.net_env.experiment_spec import ScenarioExperiment
     from nika.workflows.validation.scenario import validate_scenario_design
-    from nika.workflows.validation.scenario_spec import ScenarioExperiment
 
     env = Isp(topo="abilene", igp="ospf", bgp_mode="none")
     # The RPKI design marker declares semantics outside this snapshot's
@@ -77,7 +77,7 @@ def test_routing_workflow_rejects_unsupported_required_analysis(
 def test_live_batfish_node_name_with_reserved_location_prefix(
     tmp_path, batfish_verifier, isp_catalog
 ):
-    from nika.workflows.validation.benchmark_routing import (
+    from nika.net_env.isp.validation.experiments import (
         build_benchmark_isp_experiment,
     )
 
@@ -91,7 +91,7 @@ def test_live_batfish_node_name_with_reserved_location_prefix(
         if i.property == "reachability" and i.source.name.startswith("internet")
     )
     contract = original.model_copy(update={"intents": (intent,)})
-    snapshot = build_isp_snapshot(
+    snapshot = build_plan_snapshot(
         root=tmp_path,
         contract=contract,
         plan=env.plan,

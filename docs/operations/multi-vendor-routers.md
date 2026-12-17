@@ -37,7 +37,7 @@ Each cell shows how much of the environment runs on that vendor's routers:
 
 | Environment | Cisco IOS XR | MikroTik RouterOS | Nokia SR Linux | SONiC |
 | --- | :---: | :---: | :---: | :---: |
-| Data center Clos | 🟡 | 🟡 | ➖ | ➖ |
+| Data center Clos | 🟡 | 🟡 | ✅ | ✅ |
 | Campus LAN | 🟡 | 🟡 | ➖ | ➖ |
 | Enterprise branch WAN | 🟡 | 🟡 | ➖ | ➖ |
 | ISP backbone (SNDlib graphs) | ✅ | ✅ | ✅ | ✅ |
@@ -84,12 +84,13 @@ Pass `--device-profile` when you start an environment. NIKA starts a session as 
 
 ```shell
 uv run nika env run dc_clos -s s --device-profile routeros
+uv run nika env run dc_clos -s s --backend containerlab --device-profile sonic
 uv run nika env run campus_lan -s s --device-profile iosxr
 uv run nika env run min3clos --device-profile sonic
 uv run nika env run isp_abilene --device-profile nokia_srlinux --backend containerlab
 ```
 
-The agent needs no extra setup. NIKA picks the diagnosis tool that matches the session's device profile: `iosxr_exec` for IOS XR, `routeros_exec` for RouterOS, and the SR Linux or SONiC command tools on Containerlab. On IOS XR and RouterOS routers, the agent runs router commands only through these tools, because the container's shell is not the router: RouterOS runs as a VM inside its container, and the XRd container's Linux shell does not show the router's configuration or forwarding state. NIKA denies `exec_shell` on these routers, and the denial names the tool to use instead. See [MCP servers](../agents/mcp-servers.md) for the tools. Benchmark tasks record their device profile and run the same way.
+The agent needs no extra setup. NIKA picks the diagnosis tool that matches the session's device profile: `iosxr_exec` for IOS XR, `routeros_exec` for RouterOS, and the SR Linux or SONiC command tools on Containerlab. On IOS XR and RouterOS routers, the agent runs router commands only through these tools, because the container's shell is not the router: RouterOS runs as a VM inside its container, and the XRd container's Linux shell does not show the router's configuration or forwarding state. NIKA denies `exec_shell`, `curl_web_test`, `iperf_test`, and `active_tcp_probe` on these routers, and the denial names the router CLI tool to use instead. See [MCP servers](../agents/mcp-servers.md) for the tools. Benchmark tasks record their device profile and run the same way.
 
 ---
 
@@ -153,10 +154,10 @@ A **platform module** is a Python file that tells NIKA how to work with one vend
 
 Use the [RouterOS module](../../src/nika/net_env/utils/routeros/platform.py) as the template. Then connect it to the rest of NIKA:
 
-1. **Register the module** in [`native_routers.py`](../../src/nika/net_env/native_routers.py).
-2. **Choose the roles it replaces.** Each environment declares which router roles may run the profile, and at which sizes, in `NATIVE_PROFILE_ROLES` and `NATIVE_PROFILE_SIZES`. Add the profile to the environment's `device_profiles` in its `scenario.py`, as in [`dc_clos`](../../src/nika/net_env/dc_clos/scenario.py). The ISP environments need two more changes, because they validate the profile name and accept only `iosxr` and `routeros` on Kathará today: add the profile and its backend pair to [`profiles.py`](../../src/nika/net_env/isp/profiles.py), and extend the [ISP vendor environment](../../src/nika/net_env/isp/kathara/vendor.py) to build your router. Skip the ISP environments for a first version.
-3. **Extend the readiness checks.** Environments check the routers at startup with queries chosen per profile, and use the FRR query for any profile they do not name. In [`dc_clos`](../../src/nika/net_env/dc_clos/lab.py), `_bgp_peers` selects the IOS XR and RouterOS BGP queries, so add your router's query there and in each environment that checks BGP or OSPF. Without it, NIKA runs FRR commands on your router and startup never succeeds.
-4. **Give the agent a tool** for the vendor CLI. Add the tool to the [MCP server registry](../../src/nika/mcp/registry.py) and extend `select_diagnosis_servers` there, which recognizes only the `iosxr` and `routeros` profiles on Kathará today, so your profile's tool is attached to the session.
+1. **Register the platform and module.** Add the `DeviceProfile` enum value in [`platforms/spec.py`](../../src/nika/platforms/spec.py), add a `RouterPlatform` entry in [`platforms/registry.py`](../../src/nika/platforms/registry.py) declaring `native_kathara`, image, sizing, MCP, CLI, and `fault_ops_factory`, and return `PLATFORM` from [`native_routers.py`](../../src/nika/net_env/native_routers.py).
+2. **Choose the roles it replaces.** Declare the profile in each environment's `scenario.py` (as in [`dc_clos`](../../src/nika/net_env/dc_clos/scenario.py)) along with its supported roles and sizes. For ISP environments, also extend the [ISP vendor builder](../../src/nika/net_env/isp/kathara/vendor.py). Skip the ISP environments for a first version.
+3. **Extend the readiness checks.** Add your router's BGP and OSPF health queries to each environment that checks routing at startup, as in [`dc_clos`](../../src/nika/net_env/dc_clos/lab.py). Without a profile-specific query, NIKA falls back to FRR commands and startup fails.
+4. **Give the agent a tool** for the vendor CLI in the [MCP server registry](../../src/nika/mcp/registry.py) so sessions using your profile attach the matching diagnosis server.
 
 Failure operations are optional. Failures that need an operation your module does not implement are not generated for your router, so a first version can start with none.
 
@@ -164,10 +165,10 @@ Failure operations are optional. Failures that need an operation your module doe
 
 A Containerlab router does not use a platform module, because each Containerlab environment renders and deploys its own nodes. Use the [SONiC integration](../../src/nika/net_env/utils/sonic/) as the template:
 
-* Add the profile and its Containerlab backend pair to [`profiles.py`](../../src/nika/net_env/isp/profiles.py), and list it in `containerlab_device_profiles` in the [`min3clos` declaration](../../src/nika/net_env/min3clos/scenario.py).
-* Teach each environment that should run it to render the vendor's nodes and configuration: the [ISP Containerlab environment](../../src/nika/net_env/isp/containerlab/lab.py) and [`min3clos`](../../src/nika/net_env/min3clos/lab.py).
-* Map the profile to its agent tool in `CONTAINERLAB_ROUTER_SERVERS` in the [MCP server registry](../../src/nika/mcp/registry.py).
-* Optionally expose `FAULT_OPS` from the vendor's module in [`utils/`](../../src/nika/net_env/utils/) and register it in `_CONTAINERLAB_PLATFORMS` in [`router_ops.py`](../../src/nika/failures/support/router_ops.py) for failure operations.
+* Add the profile and its Containerlab backend entry in [`platforms/registry.py`](../../src/nika/platforms/registry.py), and declare it in `NetEnvSpec.containerlab_device_profiles` for each supporting environment (for example [`dc_clos`](../../src/nika/net_env/dc_clos/scenario.py), [`min3clos`](../../src/nika/net_env/min3clos/scenario.py), and the [ISP scenarios](../../src/nika/net_env/isp/scenario.py)).
+* Teach each environment that should run it to render the vendor's nodes and configuration: [`dc_clos`](../../src/nika/net_env/dc_clos/containerlab.py), the [ISP Containerlab environment](../../src/nika/net_env/isp/containerlab/lab.py), and [`min3clos`](../../src/nika/net_env/min3clos/lab.py).
+* Map the profile to its agent tool in the [MCP server registry](../../src/nika/mcp/registry.py).
+* Optionally set `fault_ops_factory` on the `RouterPlatform` entry in [`platforms/registry.py`](../../src/nika/platforms/registry.py) with a provider under `src/nika/platforms/<profile>/fault_ops`.
 
 [Create benchmark tasks](../development/creating-benchmark-tasks.md) covers how failures declare the operations they need.
 
@@ -181,9 +182,9 @@ uv run nika env run <environment> --device-profile <yours>
 
 To validate failures end to end, `validate-profiles` needs three things, or it lists no cells for your profile or cannot complete:
 
-* **A failure-operations provider.** The `fault_ops` field of a Kathará platform module, or an entry for a Containerlab router in `_CONTAINERLAB_PLATFORMS` in [`router_ops.py`](../../src/nika/failures/support/router_ops.py) that points to the module's `FAULT_OPS`.
-* **The vendor image tag.** An `IMAGE` constant in `nika/net_env/utils/<profile>/common.py`, as in the [RouterOS module](../../src/nika/net_env/utils/routeros/common.py), which validation records with each result. For a Containerlab router, the same file also defines `ROUTER_MEMORY_MIB`, the memory one router needs in MiB. Task generation reads it to decide which ISP graphs fit, and generation fails without it.
-* **Tasks for the profile in the benchmark pool.** Regenerate the pool with `uv run nika benchmark generate` after the environments declare your profile. For a Containerlab router, first add the profile to `CONTAINERLAB_ALTERNATE_PROFILES` in [`generate.py`](../../src/nika/workflows/benchmark/generate.py), which holds only `sonic` today.
+* **A failure-operations provider.** Set `fault_ops_factory` on the `RouterPlatform` entry in [`platforms/registry.py`](../../src/nika/platforms/registry.py), with the provider under `src/nika/platforms/<profile>/fault_ops`.
+* **The vendor image tag.** Define the vendor image tag (and, for Containerlab routers, per-router memory sizing used by ISP task generation) in `src/nika/platforms/<profile>/common.py`, as in the [RouterOS](../../src/nika/platforms/routeros/common.py) and [SONiC](../../src/nika/platforms/sonic/common.py) modules.
+* **Tasks for the profile in the benchmark pool.** Declare the profile in `NetEnvSpec.containerlab_device_profiles` (for Containerlab) or `NetEnvSpec.device_profiles` (for Kathará), then regenerate the pool with `uv run nika benchmark generate`.
 
 Confirm that the cells exist, then run them:
 

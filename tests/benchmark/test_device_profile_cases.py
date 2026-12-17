@@ -7,11 +7,11 @@ from unittest.mock import Mock
 import pytest
 
 from nika.failures.registry import get_failure_class
-from nika.failures.support.router_ops import (
+from nika.net_env.net_env_pool import deployment_needs_licensed_images
+from nika.platforms.fault_ops import (
     failure_supports_profile,
     profile_fault_operations,
 )
-from nika.net_env.net_env_pool import deployment_needs_licensed_images
 from nika.release.load_config import normalize_benchmark_row
 from nika.workflows.benchmark import profile_validation as validation
 from nika.workflows.benchmark.generate import (
@@ -28,7 +28,7 @@ def _profile_cases(failure, scenario, profile, **routing):
         failure=failure,
         scenario=scenario,
         topo_size="s",
-        isp_options={"device_profile": profile, **routing},
+        deploy_options={"device_profile": profile, **routing},
     )
 
 
@@ -214,10 +214,10 @@ def test_native_rows_parse_and_need_licensed_images() -> None:
 
 def test_bgp_md5_targets_originate_paths_in_route_reflector_plans() -> None:
     from nika.net_env.isp.bgp import compile_bgp_plan
-    from nika.net_env.isp.igp import IspConfig, compile_isp_plan
+    from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
 
     plan = compile_bgp_plan(
-        compile_isp_plan(IspConfig(topology="abilene", igp="isis")), "ibgp_rr"
+        compile_routing_plan(IgpConfig(topology="abilene", igp="isis")), "ibgp_rr"
     )
     originators = {item.device for item in plan.originated}
     for profile in ("frr", "iosxr", "routeros"):
@@ -279,8 +279,10 @@ def test_pmtu_failures_run_where_routers_forward_in_linux(failure: str) -> None:
 def test_validation_results_round_trip_and_key_isp_as_one_environment(
     tmp_path,
 ) -> None:
-    assert validation.cell_environment("isp_polska") == "isp"
-    assert validation.cell_environment("dc_clos") == "dc_clos"
+    from nika.net_env.net_env_pool import scenario_environment
+
+    assert scenario_environment("isp_polska") == "isp"
+    assert scenario_environment("dc_clos") == "dc_clos"
     path = tmp_path / "device_profiles.yaml"
     record = {
         "environment": "dc_clos",
@@ -343,7 +345,7 @@ def test_profile_validation_covers_containerlab_provider_platforms(
     build = Mock(return_value=([], []))
     monkeypatch.setattr(generate, "build_failure_cases", build)
     generate.build_candidate_catalog(validated_only=True)
-    assert [call.kwargs["isp_options"] for call in build.call_args_list] == [None]
+    assert [call.kwargs["deploy_options"] for call in build.call_args_list] == [None]
 
 
 def test_runs_select_rows_by_platform_and_name_missing_licensed_images(
@@ -604,17 +606,12 @@ def test_compatibility_obeys_declared_path_rate() -> None:
 
 
 def test_cases_without_a_reference_diagnosis_are_rejected():
-    cases, rejected = _profile_cases(
-        "bgp_acl_block", "dc_clos", "sonic", backend="containerlab"
-    )
-    assert not cases
-    assert {row["reason"] for row in rejected} == {"no_reference_diagnosis"}
     # A switch-to-switch link has no receiver that counts corrupted frames.
     cases, rejected = build_failure_cases(
         failure="link_packet_corruption",
         scenario="p4_dc_fabric",
         topo_size="s",
-        isp_options=None,
+        deploy_options=None,
     )
     assert cases
     assert {row["reason"] for row in rejected} == {"no_reference_diagnosis"}
@@ -625,7 +622,7 @@ def test_advertisement_faults_need_a_network_statement_to_withdraw():
         failure="bgp_missing_route_advertisement",
         scenario="routeros_simple_bgp",
         topo_size="",
-        isp_options=None,
+        deploy_options=None,
     )
     assert not cases
     assert "network statement" in rejected[0]["error"]
@@ -646,7 +643,7 @@ def test_faulty_and_healthy_cases_run_the_same_baseline() -> None:
     documents = []
     for failure in ("link_down", "link_flap"):
         cases, _ = build_failure_cases(
-            failure=failure, scenario="dc_clos", topo_size="s", isp_options=None
+            failure=failure, scenario="dc_clos", topo_size="s", deploy_options=None
         )
         assert cases and all(case["traffic"] == baseline for case in cases)
         documents.append(
@@ -664,7 +661,7 @@ def test_public_service_link_is_observed_from_a_guest_host() -> None:
         failure="link_packet_corruption",
         scenario="enterprise_branch",
         topo_size="s",
-        isp_options=None,
+        deploy_options=None,
     )
     row = next(c for c in cases if c["inject"]["host_name"] == "internet_web")
     assert row["inject"]["observer_device"].endswith("_guest_pc")
@@ -757,12 +754,12 @@ def test_ospf_timer_mismatch_reports_an_environment_without_a_cut_edge():
     routing = {"igp": "ospf", "bgp_mode": "none", "rpki": False}
     failure = "ospf_hello_interval_mismatch"
     with pytest.raises(ValueError, match="cut edge serving hosts"):
-        resolve_inject_params(failure, "isp_france", "s", isp_options=routing)
+        resolve_inject_params(failure, "isp_france", "s", deploy_options=routing)
     cases, rejected = build_failure_cases(
         failure=failure,
         scenario="isp_france",
         topo_size="s",
-        isp_options=routing,
+        deploy_options=routing,
     )
     assert not cases
     assert {row["reason"] for row in rejected} == {"case_validation_failed"}

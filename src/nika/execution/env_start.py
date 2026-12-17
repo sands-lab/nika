@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Iterable
 from contextlib import suppress
@@ -11,24 +12,28 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from nika.execution.env_options import resolve_isp_kwargs as resolve_isp_kwargs
-from nika.failures.support.polling import wait_until
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+import nika.service.lab  # noqa: F401 - register LabRuntime lab_api and semantic ops
 from nika.net_env.contract import (
     VALIDATION_CONTRACT_FILENAME,
     VALIDATION_RESULTS_FILENAME,
     ValidationReport,
 )
-from nika.net_env.isp.identity import recorded_topology, topology_kwargs
+from nika.net_env.deploy_options import DeployOptions
 from nika.net_env.net_env_pool import (
     get_net_env_instance,
     resolve_scenario_backend,
     resolve_scenario_id,
     resolve_scenario_topo_size,
     scenario_fixed_topo_size,
-    scenario_uses_k8s_image_cache,
+    scenario_topology,
+    topology_size_kwargs,
 )
+from nika.net_env.net_env_pool import resolve_start_options as resolve_start_options
 from nika.net_env.probe_intent import PROBE_INTENT_METADATA_KEY
 from nika.net_env.verify import LabVerifyTimeoutError, verify_lab_with_retry
+from nika.platforms.spec import Backend, DeviceProfile
 from nika.run_config.loader import get_run_config
 from nika.telemetry import (
     PINGMESH,
@@ -55,6 +60,7 @@ from nika.utils.logger import (
     log_warning_event,
     refresh_logger,
 )
+from nika.utils.polling import wait_until
 from nika.utils.session import Session
 from nika.utils.session_id import make_session_id
 from nika.utils.session_log_summaries import (
@@ -70,15 +76,91 @@ if TYPE_CHECKING:
     from nika.net_env.base import NetworkEnvBase
 
 
+class StartEnvOptions(BaseModel):
+    """Typed request for starting a network environment and session."""
+
+    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
+
+    scenario: str
+    topo_size: str | None = None
+    redeploy: bool = True
+    instance_tag: str | None = None
+    session_tag: str | None = None
+    result_dir: str | Path | None = None
+    session_id: str | None = None
+    session_dir: str | Path | None = None
+    deploy: DeployOptions = Field(default_factory=DeployOptions)
+    static_validation: bool | None = None
+    routing_parameters: dict[str, Any] | None = None
+    routing_model: str | None = None
+    routing_configs: dict[str, str] | None = None
+    telemetry: tuple[str, ...] = ()
+    traffic: TrafficProfile | dict[str, Any] | str | None = None
+    defer_background_traffic: bool = False
+    defer_business_traffic: bool = False
+    agent_session_id: str | None = None
+
+    @field_validator("result_dir", "session_dir", mode="before")
+    @classmethod
+    def _coerce_path(cls, value: Any) -> Any:
+        if isinstance(value, os.PathLike):
+            return os.fspath(value)
+        return value
+
+    def to_start_kwargs(self) -> dict[str, Any]:
+        """Keyword arguments matching :func:`start_net_env`."""
+        return {
+            "redeploy": self.redeploy,
+            "instance_tag": self.instance_tag,
+            "session_tag": self.session_tag,
+            "result_dir": self.result_dir,
+            "session_id": self.session_id,
+            "session_dir": self.session_dir,
+            **self.deploy.to_start_kwargs(),
+            "static_validation": self.static_validation,
+            "routing_parameters": self.routing_parameters,
+            "routing_model": self.routing_model,
+            "routing_configs": self.routing_configs,
+            "telemetry": self.telemetry or None,
+            "traffic": self.traffic,
+            "defer_background_traffic": self.defer_background_traffic,
+            "defer_business_traffic": self.defer_business_traffic,
+            "agent_session_id": self.agent_session_id,
+        }
+
+    def to_remote_kwargs(
+        self,
+        *,
+        static_validation: bool,
+        telemetry: list[str],
+        traffic: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Keyword arguments matching :func:`nika.remote.workflows.remote_start_net_env`."""
+        return {
+            "redeploy": self.redeploy,
+            "instance_tag": self.instance_tag,
+            "session_tag": self.session_tag,
+            "result_dir": self.result_dir,
+            "session_id": self.session_id,
+            "session_dir": self.session_dir,
+            **self.deploy.to_start_kwargs(),
+            "static_validation": static_validation,
+            "telemetry": telemetry,
+            "traffic": traffic,
+            "defer_background_traffic": self.defer_background_traffic,
+            "defer_business_traffic": self.defer_business_traffic,
+        }
+
+
 def _start_resource_monitoring(session: Session, session_id: str) -> None:
     """Attribute this lab's containers in Prometheus when observability is on.
 
     Monitoring is best effort: a failing exporter must not fail the deploy.
     """
-    try:
-        from nika.metrics.stack import start_monitoring
+    from nika.execution.monitoring_hooks import start_monitoring_hook
 
-        if not start_monitoring():
+    try:
+        if not start_monitoring_hook():
             return
     except Exception as exc:  # noqa: BLE001 - monitoring is optional
         log_error_event(
@@ -145,17 +227,17 @@ def start_net_env(
     redeploy: bool = True,
     instance_tag: str | None = None,
     session_tag: str | None = None,
-    result_dir: str | None = None,
+    result_dir: str | Path | None = None,
     session_id: str | None = None,
-    session_dir: str | None = None,
+    session_dir: str | Path | None = None,
     topo: str | None = None,
     igp: str | None = None,
     metric_strategy: str | None = None,
     constant_metric: int | None = None,
     bgp_mode: str | None = None,
     rpki: bool | None = None,
-    backend: str | None = None,
-    device_profile: str | None = None,
+    backend: Backend | str | None = None,
+    device_profile: DeviceProfile | str | None = None,
     static_validation: bool | None = None,
     routing_parameters: dict | None = None,
     routing_model: str | None = None,
@@ -171,14 +253,65 @@ def start_net_env(
     ``traffic`` adds a background traffic profile (:mod:`nika.traffic.profiles`)
     on top of the scenario's business workload.
     """
+    return start_net_env_with_options(
+        StartEnvOptions(
+            scenario=scenario,
+            topo_size=topo_size,
+            redeploy=redeploy,
+            instance_tag=instance_tag,
+            session_tag=session_tag,
+            result_dir=result_dir,
+            session_id=session_id,
+            session_dir=session_dir,
+            deploy=DeployOptions(
+                topo=topo,
+                igp=igp,
+                metric_strategy=metric_strategy,
+                constant_metric=constant_metric,
+                bgp_mode=bgp_mode,
+                rpki=rpki,
+                backend=backend,
+                device_profile=device_profile,
+            ),
+            static_validation=static_validation,
+            routing_parameters=routing_parameters,
+            routing_model=routing_model,
+            routing_configs=routing_configs,
+            telemetry=tuple(telemetry) if telemetry is not None else (),
+            traffic=traffic,
+            defer_background_traffic=defer_background_traffic,
+            defer_business_traffic=defer_business_traffic,
+            agent_session_id=agent_session_id,
+        )
+    )
+
+
+def start_net_env_with_options(start: StartEnvOptions) -> str:
+    """Deploy the lab described by ``start`` and create a new runtime session."""
     from nika.remote.config import is_remote_enabled
 
+    scenario = start.scenario
+    topo_size = start.topo_size
+    redeploy = start.redeploy
+    instance_tag = start.instance_tag
+    session_tag = start.session_tag
+    result_dir = start.result_dir
+    session_id = start.session_id
+    session_dir = start.session_dir
+    deploy = start.deploy
+    routing_parameters = start.routing_parameters
+    routing_model = start.routing_model
+    routing_configs = start.routing_configs
+    defer_background_traffic = start.defer_background_traffic
+    defer_business_traffic = start.defer_business_traffic
+    agent_session_id = start.agent_session_id
+
     canonical = resolve_scenario_id(scenario)
-    telemetry_kinds = normalize_telemetry(telemetry)
-    traffic_profile = normalize_traffic(traffic)
+    telemetry_kinds = normalize_telemetry(start.telemetry or None)
+    traffic_profile = normalize_traffic(start.traffic)
     static_validation_enabled = (
-        static_validation
-        if static_validation is not None
+        start.static_validation
+        if start.static_validation is not None
         else get_run_config().nika.static_validation.enabled
     )
 
@@ -196,46 +329,22 @@ def start_net_env(
         return remote_start_net_env(
             scenario,
             topo_size,
-            redeploy=redeploy,
-            instance_tag=instance_tag,
-            session_tag=session_tag,
-            result_dir=result_dir,
-            session_id=session_id,
-            session_dir=session_dir,
-            topo=topo,
-            igp=igp,
-            metric_strategy=metric_strategy,
-            constant_metric=constant_metric,
-            bgp_mode=bgp_mode,
-            rpki=rpki,
-            device_profile=device_profile,
-            backend=backend,
-            static_validation=static_validation_enabled,
-            telemetry=list(telemetry_kinds),
-            traffic=traffic_profile.case_value() if traffic_profile else None,
-            defer_background_traffic=defer_background_traffic,
-            defer_business_traffic=defer_business_traffic,
+            **start.to_remote_kwargs(
+                static_validation=static_validation_enabled,
+                telemetry=list(telemetry_kinds),
+                traffic=traffic_profile.case_value() if traffic_profile else None,
+            ),
         )
 
     size = resolve_scenario_topo_size(canonical, topo_size)
-    # Fixed ISP scenarios still record s/m/l metadata for session/sampling.
+    # Scenarios of a catalog topology still record s/m/l metadata for session/sampling.
     recorded_size = size if size is not None else scenario_fixed_topo_size(canonical)
 
-    options = resolve_isp_kwargs(
-        canonical,
-        topo=topo,
-        igp=igp,
-        metric_strategy=metric_strategy,
-        constant_metric=constant_metric,
-        bgp_mode=bgp_mode,
-        rpki=rpki,
-        device_profile=device_profile,
-        backend=backend,
-    )
+    options = resolve_start_options(canonical, **deploy.to_start_kwargs())
     resolved_backend = resolve_scenario_backend(
         canonical,
-        backend=backend,
-        default_when_ambiguous="kathara",
+        backend=str(deploy.backend) if deploy.backend is not None else None,
+        default_when_ambiguous=Backend.KATHARA,
     )
     if routing_parameters is not None:
         from nika.net_env.synthesis.parameters import RoutingParameters
@@ -265,7 +374,7 @@ def start_net_env(
         session_tag=session_tag, suffix=suffix
     )
     net_env_kwargs: dict = {"lab_name": lab_name, **options}
-    net_env_kwargs.update(topology_kwargs(canonical, size))
+    net_env_kwargs.update(topology_size_kwargs(canonical, size))
     net_env = get_net_env_instance(
         canonical, backend=resolved_backend, **net_env_kwargs
     )
@@ -339,8 +448,8 @@ class _Deployment:
         self,
         lab_name: str,
         options: dict,
-        result_dir: str | None,
-        session_dir: str | None,
+        result_dir: str | Path | None,
+        session_dir: str | Path | None,
     ) -> None:
         env, canonical = self.env, self.canonical
         telemetry, traffic = self.telemetry, self.traffic
@@ -358,13 +467,7 @@ class _Deployment:
             # even when an earlier deployment already connected.
             env.get_runtime().list_nodes()
             env.load_machines()
-            # k8s_lab / llmd_lab create runtime/kathara/<lab>/ before deploy so the
-            # path is recorded in session metadata and cleaned up on close.
-            prepare_runtime = getattr(env, "_prepare_runtime_files", None)
-            if callable(prepare_runtime):
-                prepare_runtime()
-        if self.backend == "containerlab":
-            env._ensure_runtime_files()
+        env.prepare_runtime_files()
         spec = env.get_lab_spec()
         env.metadata["topology_counts"] = {
             "node_count": len(spec.nodes)
@@ -378,9 +481,10 @@ class _Deployment:
             env.metadata["telemetry"] = apply_telemetry(env, telemetry)
 
         scenario_params: dict = {"lab_name": lab_name, "backend": self.backend}
-        scenario_params.update(
-            recorded_topology(canonical, self.size, getattr(env, "topo", None))
-        )
+        if self.size is not None:
+            scenario_params["topo_size"] = self.size
+        if scenario_topology(canonical) is not None:
+            scenario_params["topo"] = getattr(env, "topo", None)
         scenario_params.update(options)
         probe_intent = env.probe_intent()
         if probe_intent is not None:
@@ -523,15 +627,9 @@ class _Deployment:
 
     def deploy(self, redeploy: bool) -> bool:
         """Return whether the existing lab and its background traffic were reused."""
-        env, scenario, session_id = self.env, self.scenario, self.session_id
-        canonical = self.canonical
+        env = self.env
         lab_exists = env.lab_exists()
         lab_reused = lab_exists and not redeploy
-        needs_k8s_cache = scenario_uses_k8s_image_cache(canonical)
-        if needs_k8s_cache:
-            from nika.net_env.utils.k8s_workload_cache import cache_scenario
-
-            cache_scenario(canonical)
         if redeploy or not lab_exists:
             # When run config selects a sandbox agent, prepare its sandbox
             # template alongside lab images (not at per-case agent start). A
@@ -555,28 +653,7 @@ class _Deployment:
                 env.undeploy()
             env.deploy()
 
-        for hook, event, description in (
-            ("preload_workload_images", "env_preload_failed", "Workload image preload"),
-            ("sync_client_hosts", "env_sync_hosts_failed", "Client hosts sync"),
-        ):
-            run = getattr(env, hook, None)
-            if run is None:
-                continue
-            try:
-                run()
-            except Exception as exc:
-                log_error_event(
-                    event,
-                    f"{description} failed for {scenario} ({env.name}): {exc}",
-                    scenario=scenario,
-                    session_id=session_id,
-                    lab_name=env.name,
-                    error=str(exc),
-                    error_type=type(exc).__name__,
-                )
-                # The k3s controller waits for the image import signal.
-                if hook == "preload_workload_images" and needs_k8s_cache:
-                    raise
+        env.on_deployed()
         return lab_reused
 
     def verify(self) -> None:

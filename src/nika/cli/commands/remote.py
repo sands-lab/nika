@@ -22,8 +22,12 @@ def remote_serve(
     ),
 ) -> None:
     """Run the lab-host remote daemon (env/failure/session/MCP)."""
+    from nika.agents.sandbox.backend import ensure_sandbox_hooks_registered
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
     from nika.remote.server import serve_remote
 
+    ensure_sandbox_hooks_registered()
+    ensure_monitoring_hooks_registered()
     typer.echo(f"Starting NIKA Remote on http://{host}:{port}")
     serve_remote(host=host, port=port)
 

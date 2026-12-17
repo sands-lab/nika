@@ -6,14 +6,13 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
 
-from nika.net_env.isp.identity import is_isp_named_special
-from nika.net_env.net_env_pool import load_net_env_class
-from nika.net_env.synthesis.configuration import NETLAB_SCRIPT_DIR, RouterConfigs
-from nika.net_env.synthesis.parameters import RoutingParameters
-from nika.workflows.validation.scenario_spec import (
+from nika.net_env.experiment_spec import (
     ENV_ROUTING_MODELS,
     ScenarioExperiment,
 )
+from nika.net_env.net_env_pool import load_net_env_class, scenario_fixes_protocols
+from nika.net_env.synthesis.configuration import NETLAB_SCRIPT_DIR, RouterConfigs
+from nika.net_env.synthesis.parameters import RoutingParameters
 
 _REBUILD = "Rebuild with validate_scenario_design using the original spec."
 
@@ -69,7 +68,7 @@ def scenario_start_kwargs(
     options = spec.deployment.model_dump(exclude_none=True)
     if spec.routing_model in ENV_ROUTING_MODELS:
         options["routing_model"] = spec.routing_model
-    if is_isp_named_special(spec.scenario):
+    if scenario_fixes_protocols(spec.scenario):
         # These constructors retain their registered protocol stack.
         for key in ("igp", "bgp_mode", "rpki", "device_profile"):
             options.pop(key, None)
@@ -97,10 +96,12 @@ def validation_session(
     from nika.agents.sandbox.backend import ensure_sandbox_hooks_registered
     from nika.execution.env_start import start_net_env
     from nika.execution.session_close import close_session
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
     from nika.runtime.factory import runtime_for_session
     from nika.utils.session import Session
 
     ensure_sandbox_hooks_registered()
+    ensure_monitoring_hooks_registered()
 
     kind = "forwarding" if spec.routing_model == "netkat" else "routing"
     session_id = f"{kind}-spec-{uuid4().hex[:12]}"

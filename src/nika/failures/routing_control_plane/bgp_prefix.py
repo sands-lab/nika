@@ -16,11 +16,14 @@ from nika.failures.base import (
 )
 from nika.failures.support import oracle
 from nika.failures.support.benchmark_targets import attached_end_hosts, choice
-from nika.failures.support.frr import frr_config_command, frr_save_config
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import native_fault_ops, native_router_profile
 from nika.net_env.native_routers import router_sketches
+from nika.platforms import (
+    native_fault_ops,
+    native_router_profile,
+    platform_fault_ops,
+)
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 
 def import_prefix_ranges(config: str) -> dict[str, tuple[str, int]]:
@@ -109,7 +112,7 @@ class BGPPrefixListLengthMismatch(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import bgp_prefix_probes as probes
+        from nika.failures.routing_control_plane import bgp_prefix_probes as probes
 
         return CustomProbes(
             baseline=probes.prefix_length_baseline,
@@ -118,7 +121,7 @@ class BGPPrefixListLengthMismatch(HostFailure):
 
     effect_protocol = "bgp"
     TAGS = ["bgp"]
-    COMPATIBLE_COLUMNS = frozenset({"enterprise_branch"})
+    required_scenario_capabilities = frozenset({"bgp_prefix_list"})
     supported_backends = ("kathara",)
     native_router_operations = frozenset(
         {
@@ -160,12 +163,9 @@ class BGPPrefixListLengthMismatch(HostFailure):
             )
 
     def _filters(self, host):
-        ops = native_fault_ops(self, host, "bgp_import_prefix_ranges")
-        if ops:
-            return ops.bgp_import_prefix_ranges()
-        return import_prefix_ranges(
-            self.runtime.exec(host, oracle.vtysh("show running-config"))
-        )
+        return platform_fault_ops(
+            self, host, "bgp_import_prefix_ranges"
+        ).bgp_import_prefix_ranges()
 
     def _state(self, host):
         ops = native_fault_ops(self, host, "bgp_established_peers")
@@ -182,31 +182,9 @@ class BGPPrefixListLengthMismatch(HostFailure):
         )
 
     def _set_range(self, host, name, prefix, length):
-        ops = native_fault_ops(self, host, "set_bgp_import_prefix_range")
-        if ops:
-            ops.set_bgp_import_prefix_range(name, prefix, length)
-            return
-        config = self.runtime.exec(host, oracle.vtysh("show running-config"))
-        entry = re.search(
-            rf"^ip prefix-list {re.escape(name)} seq (\d+) permit {re.escape(prefix)}(?: le \d+)?$",
-            config,
-            re.M,
-        )
-        if not entry:
-            raise RuntimeCapabilityError(f"Import filter {name!r} is absent on {host}")
-        suffix = (
-            f" le {length}" if length > ipaddress.ip_network(prefix).prefixlen else ""
-        )
-        result = self.runtime.exec(
-            host,
-            frr_config_command(
-                f"ip prefix-list {name} seq {entry[1]} permit {prefix}{suffix}"
-            ),
-        )
-        if "%" in result:
-            raise RuntimeError(f"FRR rejected the prefix-list update: {result}")
-        frr_save_config(self.runtime, host)
-        self.runtime.exec(host, oracle.vtysh("clear bgp * soft in"))
+        platform_fault_ops(
+            self, host, "set_bgp_import_prefix_range"
+        ).set_bgp_import_prefix_range(name, prefix, length)
 
     def inject_fault(self, params: BGPPrefixListLengthMismatchParams):
         host = params.host_name
@@ -265,7 +243,7 @@ class BGPPrefixListLengthMismatch(HostFailure):
         host = params.host_name
         profile = native_router_profile(self.net_env, host)
         if profile == "routeros":
-            from nika.net_env.utils.routeros.parse import (
+            from nika.platforms.routeros.parse import (
                 routeros_filter_rules,
                 routeros_terse_rows,
             )

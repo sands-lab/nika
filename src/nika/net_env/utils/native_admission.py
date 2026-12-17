@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from nika.utils.errors import NikaScenarioError
+
 GIB = 1024**3
 
 
-class NativeLabMemoryError(RuntimeError):
+class NativeLabMemoryError(NikaScenarioError, RuntimeError):
     """The host currently lacks the estimated capacity for a native lab."""
+
+    http_status = 500
 
 
 def native_lab_memory(*, routers: int, per_router: int, hosts: int) -> int:

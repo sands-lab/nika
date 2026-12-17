@@ -8,8 +8,7 @@ import shlex
 from typing import Literal
 
 from nika.runtime.base import LabRuntime
-from nika.service.lab.reachability import PingReachabilityMixin
-from nika.service.shell import (
+from nika.runtime.shared.shell import (
     ShellResolver,
     curl_web_test_command,
     iperf_arguments,
@@ -18,6 +17,7 @@ from nika.service.shell import (
     validate_curl_times,
     validate_iperf_duration,
 )
+from nika.service.lab.reachability import PingReachabilityMixin
 
 
 class ContainerlabBaseAPI(PingReachabilityMixin):

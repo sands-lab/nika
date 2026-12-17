@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 from nika.runtime.shared.execution import EXEC_TIMEOUT_MARKER
 from nika.service.lab.protocols import CommandExecutor
+from nika.utils.errors import NikaRuntimeError
 
 KUBECONFIG_PATH: str = "/etc/rancher/k3s/k3s.yaml"
 DEFAULT_SERVICE_CIDR: str = "10.43.0.0/16"
@@ -38,7 +39,7 @@ def _as_int(value: str, default: int = 0) -> int:
         return default
 
 
-class K8sCommandError(RuntimeError):
+class K8sCommandError(NikaRuntimeError, RuntimeError):
     """Raised when a ``kubectl`` invocation fails or returns unusable output."""
 
 

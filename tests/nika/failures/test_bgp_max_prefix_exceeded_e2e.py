@@ -9,8 +9,8 @@ import pytest
 
 from nika.failures.registry import get_failure_class
 from nika.net_env.isp.bgp import compile_bgp_plan
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
-from nika.net_env.isp.inject_targets import isp_inject_params
+from nika.net_env.isp.inject_targets import customer_route_session
+from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
 from nika.service.kathara import KatharaFRRAPI
 from tests.nika.failures.bgp_agent import BgpAgentCase
 from tests.nika.workflows.integration import pipeline_case
@@ -29,14 +29,14 @@ ENV_ARGS = ["--igp", "ospf", "--bgp-mode", "ebgp"]
 
 
 def _inject_params(topology: str = "abilene") -> dict[str, str]:
-    isp_plan = compile_isp_plan(IspConfig(topology=topology, igp="ospf"))
+    isp_plan = compile_routing_plan(IgpConfig(topology=topology, igp="ospf"))
     bgp = compile_bgp_plan(isp_plan, "ebgp")
     assert bgp is not None
-    return isp_inject_params(FAILURE, isp_plan.inventory, bgp.inventory)
+    return customer_route_session(bgp.inventory)
 
 
 def _abilene_nodes() -> frozenset[str]:
-    isp_plan = compile_isp_plan(IspConfig(topology="abilene", igp="ospf"))
+    isp_plan = compile_routing_plan(IgpConfig(topology="abilene", igp="ospf"))
     routers = sorted(str(n["device"]) for n in isp_plan.inventory["nodes"])
     # Edge stubs are always attached for ISP Kathara labs.
     stubs = [f"pc_{r}" for r in routers]

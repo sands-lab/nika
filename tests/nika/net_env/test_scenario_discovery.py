@@ -62,7 +62,7 @@ assert not {"Kathara", "docker", "nika.workflows"}.intersection(sys.modules)
 def test_session_metadata_params_dropped_from_rebuilt_kwargs():
     from nika.runtime.factory import net_env_kwargs_for_session
 
-    isp_kwargs = net_env_kwargs_for_session(
+    deploy_options = net_env_kwargs_for_session(
         {
             "scenario_name": "isp_abilene",
             "scenario_params": {
@@ -74,7 +74,7 @@ def test_session_metadata_params_dropped_from_rebuilt_kwargs():
             },
         }
     )
-    assert isp_kwargs == {"igp": "ospf"}
+    assert deploy_options == {"igp": "ospf"}
 
     clos_kwargs = net_env_kwargs_for_session(
         {
@@ -93,7 +93,9 @@ def test_scenario_metadata_and_bindings_are_consistent():
     """Check declarations without importing backend packages or constructing labs."""
     from nika.net_env.net_env_pool import (
         list_all_net_envs,
+        resolve_scenario_topo_size,
         scenario_default_topo_size,
+        scenario_device_profile_sizes,
         scenario_requires_topo_size,
     )
     from nika.net_env.scenario import BackendEnvBinding
@@ -148,6 +150,25 @@ def test_scenario_metadata_and_bindings_are_consistent():
                     if isinstance(node, ast.ClassDef)
                 }
             assert binding.class_name in classes[module], (name, binding)
+
+        variant_sizes = spec.topo_size if scenario_requires_topo_size(name) else [None]
+        for variant_size in variant_sizes:
+            assert resolve_scenario_topo_size(name, variant_size) == variant_size
+            native = [
+                profile
+                for profile in spec.device_profiles or {}
+                if not (allowed := scenario_device_profile_sizes(name, profile))
+                or variant_size in allowed
+            ]
+            variants = list(spec.benchmark_variants(None, native))
+            assert variants, (name, variant_size)
+            for options in variants:
+                backend = (options or {}).get("backend", spec.supported_backends[0])
+                assert backend in spec.supported_backends, (name, variant_size, options)
+                expected_binding = (spec.backend_bindings or {}).get(
+                    backend, BackendEnvBinding(spec.module, spec.class_name)
+                )
+                assert spec.binding_for(backend) == expected_binding
 
 
 def test_documented_office_pair_from_cold_discovery_to_verification(tmp_path):

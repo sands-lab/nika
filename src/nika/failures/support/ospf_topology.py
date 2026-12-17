@@ -21,8 +21,8 @@ def ospf_router_links(net_env) -> list[tuple[tuple[str, str], tuple[str, str]]]:
     plan = getattr(net_env, "plan", None)
     active = None
     if plan is not None:
-        from nika.net_env.isp.igp.ifaces import srl_e1_name
-        from nika.net_env.isp.igp.plan import active_igp_links
+        from nika.net_env.routing.igp.ifaces import srl_e1_name
+        from nika.net_env.routing.igp.plan import active_igp_links
 
         if plan.igp != "ospf":
             return []

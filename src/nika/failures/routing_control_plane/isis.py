@@ -10,7 +10,6 @@ from nika.failures.base import (
     HostFailure,
     build_verify_result,
 )
-from nika.failures.support.frr import frr_config_command, frr_save_config
 from nika.failures.support.oracle import (
     Check,
     OraclePlaybook,
@@ -19,27 +18,27 @@ from nika.failures.support.oracle import (
     srl_cli,
     vtysh,
 )
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import (
-    native_fault_ops,
+from nika.platforms import (
     native_router_profile,
-    srl_api,
+    node_platform,
+    platform_fault_ops,
 )
-from nika.net_env.isp.identity import list_isp_base_scenarios
-from nika.net_env.utils.iosxr.fault_ops.isis import (
+from nika.platforms.frr.common import (
+    parse_frr_isis_hello_authentication as _hello_authentication,
+)
+from nika.platforms.iosxr.fault_ops.isis import (
     parse_iosxr_isis_hello_authentication,
     parse_iosxr_isis_level,
     parse_iosxr_isis_metric_style,
 )
-from nika.net_env.utils.sonic.fault_ops import (
-    parse_frr_isis_hello_authentication as _hello_authentication,
+from nika.platforms.srlinux.common import srl_instance
+from nika.platforms.srlinux.fault_ops import (
+    parse_srl_isis_hello_authentication as _srl_authentication,
 )
 from nika.runtime.base import RuntimeCapabilityError
-from nika.service.containerlab.srl_api import srl_instance, srl_linux_intf
+from nika.utils.polling import wait_until
 
-_ISIS_ROUTER_RE = re.compile(r"^router isis (\S+)\s*$", re.MULTILINE)
 _METRIC_STYLE_RE = re.compile(r"^\s*metric-style (\S+)\s*$", re.MULTILINE)
-_IS_TYPE_RE = re.compile(r"^\s*is-type (\S+)\s*$", re.MULTILINE)
 _NARROW = "narrow"
 _WIDE = "wide"
 _LEVEL1 = "level-1"
@@ -52,11 +51,6 @@ def _isis_block(config: str) -> str:
     return match.group(0) if match else ""
 
 
-def _isis_process(config: str) -> str | None:
-    match = _ISIS_ROUTER_RE.search(config)
-    return match[1] if match else None
-
-
 def _metric_style(config: str) -> str | None:
     block = _isis_block(config)
     if not block:
@@ -64,34 +58,6 @@ def _metric_style(config: str) -> str | None:
     # FRR omits its default wide metric style from running-config.
     match = _METRIC_STYLE_RE.search(block)
     return match[1] if match else _WIDE
-
-
-def _is_type(config: str) -> str | None:
-    match = _IS_TYPE_RE.search(_isis_block(config))
-    return match[1] if match else None
-
-
-def _srl_authentication(instance: dict) -> dict[str, str]:
-    circuits = {}
-    for interface in instance.get("interface", []):
-        if interface.get("passive", False):
-            continue
-        auth = {
-            **instance.get("authentication", {}),
-            **interface.get("authentication", {}),
-        }
-        mode = auth.get("key", {}).get("crypto-algorithm") or (
-            "keychain" if auth.get("keychain") else None
-        )
-        hello = auth.get("hello-authentication", {})
-        circuits[srl_linux_intf(interface["interface-name"])] = (
-            "md5"
-            if mode == "hmac-md5"
-            and hello.get("generate")
-            and hello.get("check-received") == "strict"
-            else (mode or "none")
-        )
-    return circuits
 
 
 def _local_routing(failure, host: str) -> tuple[list[dict], set[str]] | None:
@@ -141,7 +107,7 @@ def _routing_restored(failure, host: str, baseline: dict[str, set]) -> bool:
 def _isis_oracle(failure, host, setting):
     """Read the target and its peers to distinguish IS-IS configuration faults."""
     from nika.failures.support.routing_state import facing_interfaces
-    from nika.net_env.utils.routeros.parse import routeros_terse_rows
+    from nika.platforms.routeros.parse import routeros_terse_rows
 
     peers = sorted(facing_interfaces(failure, host))
     if not peers:
@@ -269,7 +235,7 @@ class _IsisMismatch(Failure):
     symptom_class = "control_plane"
     effect_protocol = "isis"
     TAGS = ["isis"]
-    isp_protocol = {"igp": "isis", "bgp_mode": "none", "rpki": False}
+    required_protocols = {"igp": "isis", "bgp_mode": "none", "rpki": False}
     _setting: str
 
     @classmethod
@@ -303,19 +269,6 @@ class _IsisModeMismatch(_IsisMismatch):
 
     def _set_mode(self, host: str, value: str, /) -> None:
         raise NotImplementedError
-
-    def _set_frr_mode(self, host: str, value: str) -> None:
-        config = self.runtime.exec(host, "vtysh -c 'show running-config' 2>/dev/null")
-        process = _isis_process(config)
-        if not process:
-            raise RuntimeCapabilityError(
-                f"{type(self).__name__}: IS-IS is not running on {host!r}."
-            )
-        self.runtime.exec(
-            host,
-            frr_config_command(f"router isis {process}", f"{self._command} {value}"),
-        )
-        frr_save_config(self.runtime, host)
 
     def inject_fault(self, params):
         host = params.host_name
@@ -377,7 +330,7 @@ class IsisMetricStyleMismatch(HostFailure, _IsisModeMismatch):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import isis_probes as probes
 
         return CustomProbes(
             baseline=probes.isis_stub_baseline, symptom=probes.isis_stubs_withdrawn
@@ -396,18 +349,17 @@ class IsisMetricStyleMismatch(HostFailure, _IsisModeMismatch):
     _injected = _NARROW
 
     def _set_mode(self, host: str, style: str) -> None:
-        ops = native_fault_ops(self, host, "set_isis_metric_style")
-        if ops is not None:
-            ops.set_isis_metric_style(style)
-            return
-        self._set_frr_mode(host, style)
+        platform_fault_ops(self, host, "set_isis_metric_style").set_isis_metric_style(
+            style
+        )
 
     def _mode(self, host: str) -> str | None:
-        ops = native_fault_ops(self, host, "isis_metric_style")
-        if ops is not None:
-            return ops.isis_metric_style()
-        config = self.runtime.exec(host, "vtysh -c 'show running-config' 2>/dev/null")
-        return _metric_style(config)
+        try:
+            return platform_fault_ops(
+                self, host, "isis_metric_style"
+            ).isis_metric_style()
+        except RuntimeCapabilityError:
+            return None
 
     def _check_mode(self, host: str, current: str | None) -> None:
         if current != _WIDE:
@@ -440,7 +392,7 @@ class IsisCircuitLevelMismatch(HostFailure, _IsisModeMismatch):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import isis_probes as probes
 
         return CustomProbes(
             baseline=probes.isis_stub_baseline, symptom=probes.isis_adj_and_stubs_lost
@@ -458,68 +410,21 @@ class IsisCircuitLevelMismatch(HostFailure, _IsisModeMismatch):
     _injected = _LEVEL1
 
     def _set_mode(self, host: str, level: str) -> None:
-        ops = native_fault_ops(self, host, "set_isis_level")
-        if ops is not None:
-            ops.set_isis_level(level)
-            return
-        if getattr(self.net_env, "backend", None) == "containerlab":
-            instance = srl_api(self.runtime).srl_protocol_instance(
-                host, "isis", state=False
-            )
-            mode = {_LEVEL1: "L1", _LEVEL2: "L2", "level-1-2": "L1L2"}[level]
-            base = (
-                f"/network-instance default protocols isis instance {instance['name']}"
-            )
-            old_number = 2 if level == _LEVEL1 else 1
-            paths = [
-                base,
-                *(
-                    f"{base} interface {i['interface-name']}"
-                    for i in instance["interface"]
-                    if any(
-                        row["level-number"] == old_number for row in i.get("level", [])
-                    )
-                ),
-            ]
-            commands = [f"delete {path} level {old_number}" for path in paths]
-            if level == _LEVEL1:
-                flat = srl_api(self.runtime).srl_exec_cli(
-                    host, f"info flat from running {base}"
-                )
-                self._srl_level_config = [
-                    line.removeprefix("set ")
-                    for line in flat.splitlines()
-                    if line.startswith("set /") and " level 2 " in line
-                ]
-                commands.extend(
-                    line.replace(" level 2 ", " level 1 ")
-                    for line in self._srl_level_config
-                )
-            else:
-                commands.extend(self._srl_level_config)
-            srl_api(self.runtime).srl_configure(
-                host,
-                *commands,
-                f"{base} level-capability {mode}",
-            )
-            return
-        self._set_frr_mode(host, level)
+        ops = platform_fault_ops(self, host, "set_isis_level")
+        saved = getattr(self, "_isis_saved_level_config", None)
+        captured = ops.set_isis_level(level, saved_config=saved)
+        if captured:
+            self._isis_saved_level_config = captured
 
     def _mode(self, host: str) -> str | None:
-        ops = native_fault_ops(self, host, "isis_level")
-        if ops is not None:
-            return ops.isis_level()
-        if getattr(self.net_env, "backend", None) == "containerlab":
-            instance = srl_api(self.runtime).srl_protocol_instance(host, "isis")
-            return {"L1": _LEVEL1, "L2": _LEVEL2, "L1L2": "level-1-2"}.get(
-                instance["level-capability"]
-            )
-        config = self.runtime.exec(host, "vtysh -c 'show running-config' 2>/dev/null")
-        return _is_type(config)
+        try:
+            return platform_fault_ops(self, host, "isis_level").isis_level()
+        except RuntimeCapabilityError:
+            return None
 
     def _check_mode(self, host: str, current: str | None) -> None:
         if (
-            getattr(self.net_env, "backend", None) == "containerlab"
+            node_platform(self.net_env, host).profile == "nokia_srlinux"
             and current != _LEVEL2
         ):
             raise RuntimeCapabilityError(
@@ -554,7 +459,7 @@ class IsisAuthenticationMismatch(HostFailure, _IsisMismatch):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import isis_probes as probes
 
         return CustomProbes(
             baseline=probes.isis_authentication_baseline,
@@ -564,9 +469,7 @@ class IsisAuthenticationMismatch(HostFailure, _IsisMismatch):
     root_cause_name = "isis_authentication_mismatch"
     CONFUSABLE_WITH = ("isis_circuit_level_mismatch",)
     description = "IS-IS hello authentication is inconsistent with neighboring routers."
-    COMPATIBLE_COLUMNS = frozenset(
-        f"{scenario}/isis" for scenario in list_isp_base_scenarios()
-    )
+    required_scenario_capabilities = frozenset({"isis_auth"})
     supported_backends = ("kathara", "containerlab")
     native_router_operations = frozenset(
         {"isis_hello_authentication", "set_isis_hello_password"}
@@ -584,53 +487,14 @@ class IsisAuthenticationMismatch(HostFailure, _IsisMismatch):
     _setting = "auth"
 
     def _authentication(self, host: str) -> dict[str, str]:
-        ops = native_fault_ops(self, host, "isis_hello_authentication")
-        if ops is not None:
-            return ops.isis_hello_authentication()
-        if getattr(self.net_env, "backend", None) == "containerlab":
-            return _srl_authentication(
-                srl_api(self.runtime).srl_protocol_instance(host, "isis", state=False)
-            )
-        config = self.runtime.exec(host, "vtysh -c 'show running-config' 2>/dev/null")
-        return _hello_authentication(config)
+        return platform_fault_ops(
+            self, host, "isis_hello_authentication"
+        ).isis_hello_authentication()
 
     def _set_password(self, host: str, password: str | None) -> None:
-        ops = native_fault_ops(self, host, "set_isis_hello_password")
-        if ops is not None:
-            ops.set_isis_hello_password(password)
-            return
-        if getattr(self.net_env, "backend", None) == "containerlab":
-            instance = srl_api(self.runtime).srl_protocol_instance(
-                host, "isis", state=False
-            )
-            commands = []
-            for interface in instance["interface"]:
-                if interface.get("passive", False):
-                    continue
-                path = f"/network-instance default protocols isis instance {instance['name']} interface {interface['interface-name']} authentication"
-                commands.extend(
-                    [
-                        f"{path} key crypto-algorithm hmac-md5",
-                        f"{path} key auth-password {password}",
-                        f"{path} hello-authentication generate true",
-                        f"{path} hello-authentication check-received strict",
-                    ]
-                    if password
-                    else [f"delete {path}"]
-                )
-            srl_api(self.runtime).srl_configure(host, *commands)
-            return
-        lines = []
-        for interface in self._authentication(host):
-            lines.extend(
-                [
-                    f"interface {interface}",
-                    f"isis password md5 {password}" if password else "no isis password",
-                    "exit",
-                ]
-            )
-        self.runtime.exec(host, frr_config_command(*lines))
-        frr_save_config(self.runtime, host)
+        platform_fault_ops(
+            self, host, "set_isis_hello_password"
+        ).set_isis_hello_password(password)
 
     def inject_fault(self, params: IsisAuthenticationMismatchParams):
         from nika.failures.support.routing_state import facing_interfaces

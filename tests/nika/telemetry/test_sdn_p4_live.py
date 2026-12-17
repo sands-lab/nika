@@ -241,7 +241,9 @@ class TestP4GatewayTelemetryYamlLive(_YamlTelemetryLive):
                 assert "kathara_telemetry_mcp_server" in config
 
                 async def _wait_traces() -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     assert "int_query_telemetry" in tools
                     deadline = time.monotonic() + 90

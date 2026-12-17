@@ -47,8 +47,8 @@ def test_benchmark_targets_the_native_platform_when_available(profile):
     from types import SimpleNamespace
 
     from nika.failures.routing_control_plane.ospf_stub import OspfStubAreaMismatch
-    from nika.failures.support.router_ops import native_router_profile
     from nika.net_env.campus_lan.lab import CampusLan
+    from nika.platforms.fault_ops import native_router_profile
 
     env = CampusLan(topo_size="s", device_profile=profile)
     ctx = SimpleNamespace(net_env=env, rng=random.Random(1))

@@ -5,44 +5,52 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from nika.failures.forwarding_encapsulation_policy.p4_runtime import _BLACKHOLE_P4
 from nika.mcp.registry import select_diagnosis_servers
 from nika.net_env.net_env_pool import list_all_net_envs
-from nika.net_env.p4_dc_fabric.fabric_manager import apply as p4_apply
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
-    _COMPILE_OK,
-    compile_pipeline_cmd,
-    compile_pipeline_on_switch,
-)
 from nika.net_env.p4_dc_fabric.fabric_manager.intent import (
     build_forwarding_intent,
 )
 from nika.net_env.p4_dc_fabric.topology_model import (
-    SWITCH_IMAGE,
     VIRTUAL_ROUTER_MAC,
     build_clos_fabric_model,
 )
 from nika.net_env.p4_dc_gateway import apply as gateway_apply
+from nika.net_env.utils.kathara import p4_fabric
+from nika.net_env.utils.kathara.p4_fabric import (
+    _COMPILE_OK,
+    SWITCH_IMAGE,
+    compile_pipeline_cmd,
+    compile_pipeline_on_switch,
+)
 from tests.support.prerequisites import docker_image_available
 
 
 @pytest.mark.unit
-def test_wait_for_grpc_queries_every_switch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_wait_for_grpc_matches_the_name_linux_keeps() -> None:
+    """``pgrep -x`` sees 15 characters of a name and only warns about longer ones."""
     model = build_clos_fabric_model("s")
     seen: list[str] = []
+    stopped: set[str] = set()
 
-    def fake_exec(_runtime, name: str, _cmd: str, timeout: float = 10.0) -> str:
+    def pgrep(name: str, command: str, **_kwargs) -> str:
         seen.append(name)
-        return "1"
+        if len(command.removeprefix("pgrep -x ")) > 15:
+            return "pgrep: pattern that searches for process name longer than 15 characters will result in zero matches"
+        running = command == "pgrep -x simple_switch_g" and name not in stopped
+        return "1" if running else ""
 
-    monkeypatch.setattr(p4_apply, "switch_exec", fake_exec)
-    p4_apply.wait_for_switch_grpc(object(), model, timeout_sec=5)
+    runtime: Any = SimpleNamespace(exec=pgrep)
+    p4_fabric.wait_for_switch_grpc(runtime, model, timeout_sec=5)
     assert sorted(seen) == sorted(model.fabric_switches())
+    stopped.add("leaf_1")
+    with pytest.raises(RuntimeError, match="leaf_1"):
+        p4_fabric.wait_for_switch_grpc(runtime, model, timeout_sec=0.1)
 
 
 @pytest.mark.unit
@@ -117,10 +125,8 @@ def test_p4rt_exec_is_live_only() -> None:
 
 @pytest.mark.unit
 def test_compile_pipeline_on_switch_requires_ok_marker(monkeypatch) -> None:
-    from nika.net_env.p4_dc_fabric.fabric_manager import apply as apply_mod
-
     monkeypatch.setattr(
-        apply_mod,
+        p4_fabric,
         "switch_exec",
         lambda runtime, host, cmd, timeout=60.0: (
             "cp: '/tmp/blackhole.p4' and '/tmp/blackhole.p4' are the same file"

@@ -55,9 +55,6 @@ from nika.workflows.benchmark.release_plan import (
     verified_release_tasks,
 )
 from nika.workflows.benchmark.run_settings import (
-    BenchmarkOptions as BenchmarkOptions,
-)
-from nika.workflows.benchmark.run_settings import (
     build_job_metadata,
     build_run_identity,
     write_job_metadata,
@@ -496,8 +493,10 @@ def run_benchmark_trials(
     # Quiet MCP/httpx before lab deploy and agent work (default CLI UX).
     quiet_third_party_logging()
     from nika.agents.sandbox.backend import ensure_sandbox_hooks_registered
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
 
     ensure_sandbox_hooks_registered()
+    ensure_monitoring_hooks_registered()
 
     if sum(source is not None for source in (benchmark_file, tasks, all_trials)) != 1:
         raise ValueError("Provide exactly one benchmark file, task list or trial grid")

@@ -11,12 +11,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, get_args, get_type_hints
 
-from agent.runtime.contract import ENV_WORKSPACE, TASK_FILENAME, is_text_map
+from agent.runtime.contract import (
+    CONTRACT_VERSION,
+    ENV_WORKSPACE,
+    TASK_FILENAME,
+    is_text_map,
+)
 
 if TYPE_CHECKING:
     from typing import Unpack
-
-    from agent.base import DiagnosisAgent as DiagnosisAgent
 
 
 class AgentSettings(TypedDict):
@@ -31,9 +34,9 @@ class AgentSettings(TypedDict):
     stream_output: bool
 
 
-def instantiate_agent(
-    agent_class: type[DiagnosisAgent], **settings: Unpack[AgentSettings]
-) -> DiagnosisAgent:
+def instantiate_agent[AgentT](
+    agent_class: type[AgentT], **settings: Unpack[AgentSettings]
+) -> AgentT:
     """Give the constructor only the run settings it declares."""
     remaining = dict(settings)
     args = []
@@ -121,6 +124,7 @@ class Task:
     # 0 disables the MCP read timeout.
     mcp_read_timeout_sec: float = 120.0
     enable_skills: bool = False
+    contract_version: int = CONTRACT_VERSION
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2, ensure_ascii=False)

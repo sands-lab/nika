@@ -11,13 +11,14 @@ from collections.abc import Collection
 from typing import Any, Literal
 from urllib.parse import quote, urljoin
 
-from nika.engine_protocol import AgentAccess
+from nika.engine_protocol import AgentAccess, require_supported
 from nika.remote.config import (
     REMOTE_TOKEN_HEADER,
     RemoteConfig,
     load_remote_config,
 )
 from nika.remote.protocol import (
+    SUPPORTED_REMOTE_API_VERSIONS,
     EngineStartRequest,
     EngineStartResponse,
     EnvStartRequest,
@@ -35,14 +36,22 @@ from nika.remote.protocol import (
     SessionRebindResponse,
     SessionVerifyRequest,
 )
+from nika.utils.errors import NikaRemoteError
 
 
-class RemoteError(RuntimeError):
+class RemoteError(NikaRemoteError, RuntimeError):
     """Raised when the remote daemon returns an error or is unreachable."""
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        error_type: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.error_type = error_type
 
 
 class RemoteTimeoutError(RemoteError):
@@ -136,9 +145,12 @@ class RemoteClient:
                 return json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
+            error_type: str | None = None
             try:
                 payload = json.loads(detail)
                 message = payload.get("error") or detail
+                raw_type = payload.get("error_type")
+                error_type = str(raw_type) if raw_type else None
             except json.JSONDecodeError:
                 message = detail or str(exc)
             if exc.code == 401:
@@ -150,6 +162,7 @@ class RemoteClient:
             raise RemoteError(
                 f"Remote {method} {path} failed ({exc.code}): {message}",
                 status=exc.code,
+                error_type=error_type,
             ) from exc
         except (OSError, http.client.HTTPException) as exc:
             # Includes a connection lost after the request was sent.
@@ -160,9 +173,13 @@ class RemoteClient:
             ) from exc
 
     def health(self) -> HealthResponse:
-        return HealthResponse.model_validate(
+        response = HealthResponse.model_validate(
             self._request("GET", "/health", timeout=10.0)
         )
+        require_supported(
+            "NIKA Remote API", response.api_version, SUPPORTED_REMOTE_API_VERSIONS
+        )
+        return response
 
     def schedule_operation(
         self, session_id: str, operation: str, *, body: dict[str, Any] | None = None

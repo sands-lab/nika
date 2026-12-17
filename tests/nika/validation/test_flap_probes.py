@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from nika.failures.support.path_probes import direct_peer_probe
 from nika.runtime.spec import LabSpec, LinkSpec, NodeIdentity, NodeRole
-from nika.validation.symptom.path_probes import direct_peer_probe
 
 pytestmark = pytest.mark.unit
 
@@ -49,11 +49,11 @@ def test_flap_peer_requires_a_kernel_probe_path(
 
 
 def test_ovs_flap_requires_bursts_on_one_flow_from_affected_rack():
-    from nika.failures.registry import create_failure
-    from nika.validation.symptom.flap_probes import (
+    from nika.failures.link_interface.flap_probes import (
         evaluate_link_flap_symptom,
         flap_baseline,
     )
+    from nika.failures.registry import create_failure
 
     problem = create_failure(["link_flap"], "sdn_l3_clos", topo_size="s", offline=True)
     params = problem.resolve_params(
@@ -85,7 +85,7 @@ def test_ovs_flap_requires_bursts_on_one_flow_from_affected_rack():
 
 
 def test_routeros_flap_counts_native_timeouts_across_intermediate_summaries():
-    from nika.validation.symptom.flap_probes import _echo_train
+    from nika.failures.link_interface.flap_probes import _echo_train
 
     def exec_in_lab(node, command, *, timeout):
         assert "/ping 10.0.0.1 interface=ether2" in command

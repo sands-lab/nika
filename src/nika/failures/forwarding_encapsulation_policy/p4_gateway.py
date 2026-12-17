@@ -20,7 +20,6 @@ from nika.failures.support.benchmark_targets import (
     resolve_path_mtu_target,
 )
 from nika.failures.support.compatible_columns import (
-    LINUX_PMTU_COLUMNS,
     LINUX_PMTU_PLATFORMS,
 )
 from nika.failures.support.nft_recovery import NftDropRecovery
@@ -35,30 +34,19 @@ from nika.failures.support.oracle import (
     iptables_rule,
     shell,
 )
-from nika.failures.support.p4_gateway import (
-    read_table,
-    require_gateway_model,
-    set_icmp_frag_needed_filter,
-    set_int_mtu,
-    ternary_miss_row,
-)
 from nika.failures.support.p4_oracle import (
     bmv2_ports,
     table_read,
 )
-from nika.failures.support.p4runtime_writes import p4runtime_write, require_ok
-from nika.failures.support.router_ops import native_fault_ops, native_router_profile
-from nika.net_env.p4_dc_gateway.targets import (
-    gateway_model,
-    p4_gateway_port_target,
-    p4_port_options,
-)
+from nika.net_env.capabilities import require_p4_gateway
+from nika.net_env.utils.kathara.p4runtime_writes import p4runtime_write, require_ok
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
 from nika.runtime.base import LabRuntime
 
 
 def _read_switch(runtime: LabRuntime, switch: str) -> dict | None:
     """P4Runtime view of one switch from the controller, or ``None``."""
-    from nika.net_env.p4_dc_fabric.fabric_manager.apply import run_manager
+    from nika.net_env.utils.kathara.p4_fabric import run_manager
 
     try:
         payload = run_manager(runtime, "read", "--switch", switch, timeout=60)
@@ -129,7 +117,7 @@ class IcmpFragNeededFilterMisconfiguration(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import icmp_probes as probes
+        from nika.failures.forwarding_encapsulation_policy import icmp_probes as probes
 
         return CustomProbes(
             baseline=probes.frag_needed_baseline, symptom=probes.frag_needed_filtered
@@ -150,7 +138,7 @@ class IcmpFragNeededFilterMisconfiguration(HostFailure):
             "restore_config",
         }
     )
-    COMPATIBLE_COLUMNS = LINUX_PMTU_COLUMNS | {"p4_dc_gateway"}
+    required_scenario_capabilities = frozenset({"pmtu_frag_filter"})
     COMPATIBLE_PLATFORMS = LINUX_PMTU_PLATFORMS
     Params = IcmpFragNeededFilterMisconfigurationParams
     BENCHMARK_TARGETS = "canonical"
@@ -158,9 +146,9 @@ class IcmpFragNeededFilterMisconfiguration(HostFailure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        model = gateway_model(ctx.net_env)
-        if model is not None:
-            return {"host_name": ctx.rng.choice(model.gateways)}
+        gw = ctx.net_env.p4_gateway_capability()
+        if gw is not None:
+            return {"host_name": ctx.rng.choice(gw.model.gateways)}
         # Linux / FRR path: drop Frag Needed on an intermediate router.
         mtu_target = resolve_path_mtu_target(
             ctx.net_env, ctx.rng, list(ctx.router_pool), ctx.backend
@@ -197,8 +185,9 @@ class IcmpFragNeededFilterMisconfiguration(HostFailure):
         name = params.host_name
         if name.startswith("gateway_"):
             return True
-        scenario = getattr(self, "scenario_name", None) or ""
-        return scenario == "p4_dc_gateway"
+        net_env = getattr(self, "net_env", None)
+        cap_fn = getattr(net_env, "p4_gateway_capability", None)
+        return callable(cap_fn) and cap_fn() is not None
 
     def inject_fault(self, params: IcmpFragNeededFilterMisconfigurationParams):
         if self._uses_p4_filter(params):
@@ -208,7 +197,9 @@ class IcmpFragNeededFilterMisconfiguration(HostFailure):
             self._original_icmp_acl = list(
                 (observed.get("runtime_config") or {}).get("icmp_acl") or []
             )
-            self._result = set_icmp_frag_needed_filter(self.runtime, params.host_name)
+            self._result = require_p4_gateway(self.net_env).set_icmp_frag_needed_filter(
+                self.runtime, params.host_name
+            )
             return
         ops = native_fault_ops(self, params.host_name, "block_icmp_frag_needed")
         if ops is not None:
@@ -313,7 +304,7 @@ class IcmpFragNeededFilterMisconfiguration(HostFailure):
             "never learn the smaller path MTU and large DF packets are black-holed."
         )
         if self._uses_p4_filter(params):
-            model = require_gateway_model(self.net_env)
+            model = require_p4_gateway(self.net_env).model
             client = model.client_on_gateway(host)
             service = model.services[0]
             return OraclePlaybook(
@@ -341,7 +332,7 @@ class IcmpFragNeededFilterMisconfiguration(HostFailure):
                 ],
             )
         if native_router_profile(self.net_env, host) == "iosxr":
-            from nika.net_env.utils.iosxr.fault_ops import FRAG_FILTER_ACL
+            from nika.platforms.iosxr.fault_ops import FRAG_FILTER_ACL
 
             return OraclePlaybook(
                 finding=finding,
@@ -409,7 +400,7 @@ class P4TcamEntryCorruptionParams(BaseModel):
     control_source: str = Field(description="Client used for the healthy control flow.")
 
 
-def _tcam_row(intent: dict, params: P4TcamEntryCorruptionParams) -> dict:
+def _tcam_row(net_env, intent: dict, params: P4TcamEntryCorruptionParams) -> dict:
     """The intended prefix, selector group, and changed device mask for the target."""
     switch = intent["switches"][params.host_name]
     target = ipaddress.IPv4Address(params.target_ip)
@@ -425,7 +416,9 @@ def _tcam_row(intent: dict, params: P4TcamEntryCorruptionParams) -> dict:
         key=lambda e: ipaddress.IPv4Network(e["prefix"], strict=False).prefixlen,
     )
     others = [str(item["ip"]) for item in intent["endpoints"]]
-    _, mask = ternary_miss_row(entry["prefix"], params.target_ip, others)
+    _, mask = require_p4_gateway(net_env).ternary_miss_row(
+        entry["prefix"], params.target_ip, others
+    )
     return {
         "prefix": entry["prefix"],
         "group_id": int(entry["group_id"]),
@@ -433,10 +426,10 @@ def _tcam_row(intent: dict, params: P4TcamEntryCorruptionParams) -> dict:
     }
 
 
-def tcam_row(runtime: LabRuntime, params: P4TcamEntryCorruptionParams) -> dict:
-    from nika.net_env.p4_dc_fabric.fabric_manager.apply import load_intent
+def tcam_row(net_env, runtime: LabRuntime, params: P4TcamEntryCorruptionParams) -> dict:
+    from nika.net_env.utils.kathara.p4_fabric import load_intent
 
-    return _tcam_row(load_intent(runtime), params)
+    return _tcam_row(net_env, load_intent(runtime), params)
 
 
 class P4TcamEntryCorruption(HostFailure):
@@ -452,26 +445,30 @@ class P4TcamEntryCorruption(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import p4_gateway_probes as probes
-
         return CustomProbes(
-            baseline=probes.tcam_drop_baseline, symptom=probes.tcam_drop
+            baseline=lambda f, p: (
+                require_p4_gateway(f.net_env).symptom_probes().tcam_drop_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_p4_gateway(f.net_env).symptom_probes().tcam_drop(f, p)
+            ),
         )
 
     root_cause_name = "p4_tcam_entry_corruption"
     description = "A ternary forwarding route has an incorrect match mask."
     symptom_desc = "One destination loses its route on a switch whose table differs from controller intent."
     TAGS = ["p4_runtime", "telemetry", "flow_tracking"]
-    COMPATIBLE_COLUMNS = frozenset({"p4_dc_gateway"})
+    required_scenario_capabilities = frozenset({"p4_gateway"})
     supported_backends = ("kathara",)
     Params = P4TcamEntryCorruptionParams
     BENCHMARK_TARGETS = "canonical"
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        model = gateway_model(ctx.net_env)
-        if model is None:
+        gw = ctx.net_env.p4_gateway_capability()
+        if gw is None:
             return {"host_name": ctx.host0}
+        model = gw.model
         rng = ctx.rng
         service = rng.choice(model.services)
         target = rng.choice(model.gateways + model.spines)
@@ -487,7 +484,8 @@ class P4TcamEntryCorruption(HostFailure):
         return {"host_name": target, "target_ip": service.ip, "control_source": control}
 
     def _write_row(self, params: P4TcamEntryCorruptionParams, *, corrupt: bool) -> None:
-        row = tcam_row(self.runtime, params)
+        gw = require_p4_gateway(self.net_env)
+        row = tcam_row(self.net_env, self.runtime, params)
         network = ipaddress.IPv4Network(row["prefix"])
         original = {"prefix": row["prefix"], "group_id": row["group_id"]}
         changed = {
@@ -498,7 +496,7 @@ class P4TcamEntryCorruption(HostFailure):
         before, after = (original, changed) if corrupt else (changed, original)
         # A match key cannot be modified in place. Recovery also handles a
         # failed insertion after the original row was deleted.
-        entries = read_table(self.runtime, params.host_name, "ipv4_lpm")
+        entries = gw.read_table(self.runtime, params.host_name, "ipv4_lpm")
         if entries is None:
             raise RuntimeError("Cannot read the route table before updating its mask")
         expected = [
@@ -527,12 +525,13 @@ class P4TcamEntryCorruption(HostFailure):
     def _verify_row(
         self, params: P4TcamEntryCorruptionParams, *, corrupt: bool
     ) -> dict:
-        row = tcam_row(self.runtime, params)
+        gw = require_p4_gateway(self.net_env)
+        row = tcam_row(self.net_env, self.runtime, params)
         network = ipaddress.IPv4Network(row["prefix"])
         normal = [int(network.network_address), int(network.netmask)]
         changed = [normal[0], int(ipaddress.IPv4Address(row["mask"]))]
         wanted, absent = (changed, normal) if corrupt else (normal, changed)
-        entries = read_table(self.runtime, params.host_name, "ipv4_lpm")
+        entries = gw.read_table(self.runtime, params.host_name, "ipv4_lpm")
         verified = (
             entries is not None
             and any(
@@ -564,7 +563,7 @@ class P4TcamEntryCorruption(HostFailure):
 
     def oracle_playbook(self, params: P4TcamEntryCorruptionParams) -> OraclePlaybook:
         switch, target = params.host_name, params.target_ip
-        model = require_gateway_model(self.net_env)
+        model = require_p4_gateway(self.net_env).model
         on_gateway = switch in model.gateways
         sources = (
             [model.client_on_gateway(switch).name]
@@ -597,7 +596,7 @@ class P4TcamEntryCorruption(HostFailure):
             declared_intent,
         )
 
-        row = _tcam_row(declared_intent(self.net_env), params)
+        row = _tcam_row(self.net_env, declared_intent(self.net_env), params)
         expected = [
             int(ipaddress.IPv4Network(row["prefix"]).network_address),
             int(ipaddress.IPv4Address(row["mask"])),
@@ -653,10 +652,15 @@ class IntInsufficientMtuHeadroom(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import p4_gateway_probes as probes
-
         return CustomProbes(
-            baseline=probes.int_headroom_baseline, symptom=probes.int_headroom
+            baseline=lambda f, p: (
+                require_p4_gateway(f.net_env)
+                .symptom_probes()
+                .int_headroom_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_p4_gateway(f.net_env).symptom_probes().int_headroom(f, p)
+            ),
         )
 
     root_cause_name = "int_insufficient_mtu_headroom"
@@ -667,20 +671,22 @@ class IntInsufficientMtuHeadroom(Failure):
         "metadata and with the M flag set."
     )
     TAGS = ["p4_runtime", "int", "telemetry", "http"]
-    COMPATIBLE_COLUMNS = frozenset({"p4_dc_gateway"})
+    required_scenario_capabilities = frozenset({"p4_gateway"})
     Params = IntInsufficientMtuHeadroomParams
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        params = p4_gateway_port_target(ctx, gateways_only=True)
-        if params is None:
+        gw = ctx.net_env.p4_gateway_capability()
+        if gw is None:
             return {"host_name": ctx.host0}
+        params = gw.port_target(ctx, gateways_only=True)
         params["int_mtu"] = "1480"
         return params
 
     @classmethod
     def benchmark_inject_options(cls, ctx, base):
-        return p4_port_options(ctx, base, gateways_only=True)
+        gw = ctx.net_env.p4_gateway_capability()
+        return gw.port_options(ctx, base, gateways_only=True) if gw is not None else []
 
     def root_cause_resources(self, params: IntInsufficientMtuHeadroomParams):
         return [interface_resource(params.host_name, params.intf_name)]
@@ -691,12 +697,16 @@ class IntInsufficientMtuHeadroom(Failure):
         )
         if self._original_int_mtu is None:
             raise RuntimeError("Cannot read the INT MTU before injection")
-        set_int_mtu(self.runtime, params.host_name, params.bmv2_port, params.int_mtu)
+        require_p4_gateway(self.net_env).set_int_mtu(
+            self.runtime, params.host_name, params.bmv2_port, params.int_mtu
+        )
 
     def recover_fault(self, params: IntInsufficientMtuHeadroomParams) -> dict:
         original = getattr(self, "_original_int_mtu", None)
         if original is not None:
-            set_int_mtu(self.runtime, params.host_name, params.bmv2_port, original)
+            require_p4_gateway(self.net_env).set_int_mtu(
+                self.runtime, params.host_name, params.bmv2_port, original
+            )
         observed = read_runtime_config_value(
             self.runtime, params.host_name, "int_mtu_config", params.bmv2_port
         )

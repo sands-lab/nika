@@ -7,13 +7,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from shlex import join, quote
 
-from nika.net_env.utils.iosxr.common import (
-    container_interface as iosxr_container_interface,
-)
-from nika.net_env.utils.sonic.common import container_iface
+from nika.platforms import get_platform, platform_for_capabilities
 from nika.runtime.base import LabRuntime
 from nika.service.containerlab.sonic_api import uses_sonic_router
-from nika.service.containerlab.srl_api import srl_linux_intf
 from nika.service.packet_capture.artifact import (
     remote_meta_path,
     validate_capture_id,
@@ -24,7 +20,6 @@ from nika.service.packet_capture.models import (
     CaptureMeta,
 )
 
-_SONIC_PORT = re.compile(r"Ethernet\d+")
 _START_POLLS = 50
 
 
@@ -70,17 +65,26 @@ def capture_device(runtime: LabRuntime, device: str, interface: str) -> str:
     name = interface.strip()
     net_env = getattr(runtime, "_net_env", None)
     identity = getattr(net_env, "machine_identities", {}).get(device)
-    if identity is not None and "routeros" in identity.capabilities:
-        from nika.net_env.utils.routeros.common import routeros_container_interface
-
-        name = routeros_container_interface(net_env, device, name) or name
-    elif identity is not None and "iosxr" in identity.capabilities:
-        name = iosxr_container_interface(name) or name
+    platform = (
+        platform_for_capabilities(identity.capabilities)
+        if identity is not None
+        else None
+    )
+    if (
+        platform is not None
+        and platform.native_kathara
+        and platform.capture_interface is not None
+    ):
+        name = platform.capture_interface(net_env, device, name) or name
     if runtime.backend == "containerlab":
+        clab_profile: str | None = None
         if runtime.uses_srl_router(device):
-            name = srl_linux_intf(name)
-        elif _SONIC_PORT.fullmatch(name) and uses_sonic_router(runtime, device):
-            name = container_iface(name)
+            clab_profile = "nokia_srlinux"
+        elif uses_sonic_router(runtime, device):
+            clab_profile = "sonic"
+        clab_platform = get_platform(clab_profile)
+        if clab_platform is not None and clab_platform.capture_interface is not None:
+            name = clab_platform.capture_interface(net_env, device, name) or name
     if name == "any":
         return name
     quoted = quote(f"/sys/class/net/{name}")

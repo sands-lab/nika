@@ -1,6 +1,6 @@
 """Catalog of vendored ISP topologies (SNDlib and Topology Zoo).
 
-Every topology is one file under ``net_env/isp/topologies``: ``<name>.xml`` for
+Every topology is one file under ``nika/topology/data``: ``<name>.xml`` for
 SNDlib XML and ``<name>.graphml`` for Topology Zoo GraphML.
 """
 
@@ -377,7 +377,7 @@ _ZOO_SUFFIX = ".graphml"
 
 def topology_data_root() -> Path:
     """Return the directory that holds the vendored topology files."""
-    return Path(__file__).resolve().parents[1] / "net_env" / "isp" / "topologies"
+    return Path(__file__).resolve().parent / "data"
 
 
 def topology_path(name: str) -> Path:

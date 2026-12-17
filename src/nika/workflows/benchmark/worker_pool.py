@@ -170,8 +170,10 @@ class TrialWorkers:
 
 def _ensure_sandbox_hooks() -> None:
     from nika.agents.sandbox.backend import ensure_sandbox_hooks_registered
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
 
     ensure_sandbox_hooks_registered()
+    ensure_monitoring_hooks_registered()
 
 
 def cleanup_benchmark_interrupt(

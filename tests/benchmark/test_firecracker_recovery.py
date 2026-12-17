@@ -14,6 +14,58 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize("module", [vmm, trial])
+def test_child_rollback_includes_log_exit(module, tmp_path):
+    stream = MagicMock()
+    stream.__exit__.side_effect = OSError("log flush")
+    with (
+        patch.object(module, "open", create=True, return_value=stream),
+        patch.object(module.subprocess, "Popen") as popen,
+        patch.object(module, "terminate_and_reap") as reap,
+        pytest.raises(OSError, match="log flush"),
+    ):
+        if module is vmm:
+            vmm.Firecracker(tmp_path, "fake").start()
+        else:
+            trial._start_page_server(tmp_path, tmp_path / "sock", tmp_path / "memory")
+    reap.assert_called_once_with(popen.return_value)
+
+
+@pytest.mark.parametrize("module", [vmm, trial])
+@pytest.mark.parametrize("log_failure", [False, True])
+def test_startup_unconfirmed_exit_preserves_identity(module, tmp_path, log_failure):
+    from pathlib import Path
+
+    proc = Mock(pid=42)
+    proc.poll.return_value = None
+    proc.wait.side_effect = subprocess.TimeoutExpired("child", 5)
+    vm = vmm.Firecracker(tmp_path, "fake")
+    pid = vm.pid_file if module is vmm else tmp_path / "uffd.pid"
+    stream = MagicMock()
+    if log_failure:
+        stream.__exit__.side_effect = OSError("flush failed")
+
+    with (
+        patch.object(module, "open", create=True, return_value=stream),
+        patch.object(module.subprocess, "Popen", return_value=proc),
+        patch.object(vmm, "_process_start", return_value="birth"),
+        patch.object(module.time, "monotonic", side_effect=[0, 11]),
+        patch.object(Path, "unlink", autospec=True) as unlink,
+        pytest.raises(
+            OSError if log_failure else vmm.VmmError,
+            match="flush failed" if log_failure else "did not start",
+        ) as raised,
+    ):
+        if module is vmm:
+            vm.start()
+        else:
+            trial._start_page_server(tmp_path, tmp_path / "sock", tmp_path / "mem")
+    assert [c.kwargs["timeout"] for c in proc.wait.call_args_list] == [1, 5]
+    assert all(c.args[0] != pid for c in unlink.call_args_list)
+    assert json.loads(pid.read_text())["pid"] == 42
+    assert "unconfirmed" in raised.value.__notes__[0]
+
+
+@pytest.mark.parametrize("module", [vmm, trial])
 @pytest.mark.parametrize("failure", ["publish", "log", "timeout"])
 def test_unconfirmed_child_prevents_trial_removal(module, tmp_path, failure):
     lab = trial.TrialLab({}, trial_key="x", owner="test")

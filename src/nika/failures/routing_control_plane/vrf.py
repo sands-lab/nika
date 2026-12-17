@@ -17,16 +17,13 @@ from nika.failures.base import (
 )
 from nika.failures.support.frr import frr_config_command, frr_save_config
 from nika.failures.support.oracle import Check, OraclePlaybook, routeros, shell, vtysh
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import native_fault_ops, native_router_profile
-from nika.failures.support.wireguard import require_branch
-from nika.failures.support.wireguard import site_lan as _site_lan
-from nika.net_env.enterprise_branch.addressing import lan_edge_ip, lan_host_ip
-from nika.net_env.enterprise_branch.topology import OVERLAY_ROLES, PUBLIC_SERVICE_IP
-from nika.net_env.utils.routeros.parse import routeros_terse_rows
+from nika.net_env.capabilities import CAP_BRANCH_OVERLAY, require_branch_overlay
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
+from nika.platforms.routeros.parse import routeros_terse_rows
 from nika.probes.network import ping_stats
 from nika.probes.routing import frr_bgp_established_peers
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 
 def _frr_imports(config: str, vrf: str) -> set[str]:
@@ -92,15 +89,22 @@ class VrfRouteTargetMismatch(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import vrf_probes as probes
-
         return CustomProbes(
-            baseline=probes.vrf_import_baseline, symptom=probes.vrf_import_routes_lost
+            baseline=lambda f, p: (
+                require_branch_overlay(f.net_env)
+                .symptom_probes()
+                .vrf_import_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_branch_overlay(f.net_env)
+                .symptom_probes()
+                .vrf_import_routes_lost(f, p)
+            ),
         )
 
     effect_protocol = "bgp"
     TAGS = ["bgp"]
-    COMPATIBLE_COLUMNS = frozenset({"enterprise_branch"})
+    required_scenario_capabilities = frozenset({CAP_BRANCH_OVERLAY})
     supported_backends = ("kathara",)
     native_router_operations = frozenset(
         {
@@ -120,10 +124,10 @@ class VrfRouteTargetMismatch(HostFailure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        branch = require_branch(ctx.net_env)
+        branch = require_branch_overlay(ctx.net_env)
         targets = sorted(
             edge.name
-            for edge in branch._edges.values()
+            for edge in branch.edges.values()
             if not branch.spec.sites[edge.site].is_hub
             and native_router_profile(ctx.net_env, edge.name) in {None, "routeros"}
         )
@@ -140,7 +144,9 @@ class VrfRouteTargetMismatch(HostFailure):
             "routeros",
         }:
             raise ValueError("VRF import mismatch needs an FRR or RouterOS Site Edge")
-        _site_lan(ctx.net_env, host, inject.get("vrf_name", "vrf_corp"))
+        require_branch_overlay(ctx.net_env).site_lan(
+            host, inject.get("vrf_name", "vrf_corp")
+        )
 
     def _require_target(self, params):
         if native_router_profile(self.net_env, params.host_name) not in {
@@ -150,11 +156,13 @@ class VrfRouteTargetMismatch(HostFailure):
             raise RuntimeCapabilityError(
                 "VRF import mismatch requires an FRR or RouterOS Site Edge."
             )
-        _site_lan(self.net_env, params.host_name, params.vrf_name)
+        require_branch_overlay(self.net_env).site_lan(params.host_name, params.vrf_name)
 
     def _import_sources(self, params):
         if native_router_profile(self.net_env, params.host_name) == "routeros":
-            site, _, _ = _site_lan(self.net_env, params.host_name, params.vrf_name)
+            site, _, _ = require_branch_overlay(self.net_env).site_lan(
+                params.host_name, params.vrf_name
+            )
             return f"{site.asn}:1", f"{site.asn}:2"
         return "default", "vrf_guest"
 
@@ -173,7 +181,9 @@ class VrfRouteTargetMismatch(HostFailure):
             ops.set_vpn_import_targets(params.vrf_name, imports)
             return
         current = self._imports(params)
-        site, _, _ = _site_lan(self.net_env, params.host_name, params.vrf_name)
+        site, _, _ = require_branch_overlay(self.net_env).site_lan(
+            params.host_name, params.vrf_name
+        )
         output = self.runtime.exec(
             params.host_name,
             frr_config_command(
@@ -189,11 +199,10 @@ class VrfRouteTargetMismatch(HostFailure):
         frr_save_config(self.runtime, params.host_name)
 
     def probe_paths(self, params):
-        site, lan, _ = _site_lan(self.net_env, params.host_name, params.vrf_name)
+        branch = require_branch_overlay(self.net_env)
+        site, lan, _ = branch.site_lan(params.host_name, params.vrf_name)
         remote = next(
-            s
-            for s in require_branch(self.net_env).spec.sites.values()
-            if s.name != site.name and s.is_hub
+            s for s in branch.spec.sites.values() if s.name != site.name and s.is_hub
         )
         destination = next(
             candidate for candidate in remote.lans if candidate.role == "server"
@@ -202,17 +211,20 @@ class VrfRouteTargetMismatch(HostFailure):
         paths = {
             "remote": (
                 lan.host_name,
-                str(lan_host_ip(remote.site_id, destination.role).ip),
+                str(branch.lan_host_ip(remote.site_id, destination.role).ip),
             ),
-            "gateway": (lan.host_name, str(lan_edge_ip(site.site_id, lan.role).ip)),
-            "guest": (guest.host_name, PUBLIC_SERVICE_IP),
+            "gateway": (
+                lan.host_name,
+                str(branch.lan_edge_ip(site.site_id, lan.role).ip),
+            ),
+            "guest": (guest.host_name, branch.public_service_ip),
         }
         for other in site.lans:
-            if other.role in OVERLAY_ROLES and other != lan:
+            if other.role in branch.overlay_roles and other != lan:
                 paths[other.vrf] = (other.host_name, paths["remote"][1])
                 paths[f"local_{other.vrf}"] = (
                     lan.host_name,
-                    str(lan_host_ip(site.site_id, other.role).ip),
+                    str(branch.lan_host_ip(site.site_id, other.role).ip),
                 )
         return paths
 
@@ -224,7 +236,9 @@ class VrfRouteTargetMismatch(HostFailure):
 
     def routing_readings(self, params) -> _RoutingReadings:
         ops = native_fault_ops(self, params.host_name, "vrf_routes")
-        _, _, edge = _site_lan(self.net_env, params.host_name, params.vrf_name)
+        _, _, edge = require_branch_overlay(self.net_env).site_lan(
+            params.host_name, params.vrf_name
+        )
         if ops is None:
             output = self.runtime.exec(
                 params.host_name,
@@ -307,7 +321,9 @@ class VrfRouteTargetMismatch(HostFailure):
         )
 
     def oracle_playbook(self, params):
-        _, lan, _ = _site_lan(self.net_env, params.host_name, params.vrf_name)
+        _, lan, _ = require_branch_overlay(self.net_env).site_lan(
+            params.host_name, params.vrf_name
+        )
         remote = self.probe_paths(params)["remote"][1]
         prefix = remote.rsplit(".", 1)[0] + ".0/24"
 

@@ -3,15 +3,15 @@
 from ipaddress import IPv4Interface
 
 from nika.net_env.contract import ValidationContract, ValidationIntent
-from nika.net_env.net_env_pool import get_net_env_instance
-from nika.net_env.synthesis.changes import DesignChange
-from nika.net_env.synthesis.completion import BgpFabricCompletion
-from nika.workflows.validation.scenario_spec import (
+from nika.net_env.experiment_spec import (
     RoutingMutation,
     RoutingRuntimeMutation,
     ScenarioExperiment,
     ScenarioIncident,
 )
+from nika.net_env.net_env_pool import get_net_env_instance
+from nika.net_env.synthesis.changes import DesignChange
+from nika.net_env.synthesis.completion import BgpFabricCompletion
 
 
 def build_direct_bgp_experiment(scenario, *, routing_model):

@@ -14,10 +14,10 @@ from nika.net_env.clos.design import (
     gateway_ip,
     rack_prefix,
 )
-from nika.net_env.clos.frr_lab import ClosFrrLabMixin
 from nika.net_env.clos.requirements import communication_contract
 from nika.net_env.clos.targets import ClosTargets
 from nika.net_env.dc_clos.design import router_asns, routing_links
+from nika.net_env.dc_clos.frr_lab import ClosFrrLabMixin
 from nika.net_env.synthesis.design import RoutingDesign
 from nika.net_env.utils.download_object import download_object_commands
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
@@ -256,7 +256,7 @@ class DCClos(ClosTargets, ClosFrrLabMixin):
 
     def forwarding_probe_target(self, ctx, destination):
         """Choose a spine egress toward a web server and a client on another leaf."""
-        from nika.failures.rca.inventory import (
+        from nika.topology.inventory import (
             iter_link_termination_points,
             parse_endpoint,
         )
@@ -306,11 +306,11 @@ class DCClos(ClosTargets, ClosFrrLabMixin):
 
     def path_mtu_egress(self, rng, routers, interfaces):
         # A web-facing leaf port carries its endpoint traffic even under ECMP.
-        from nika.failures.rca.inventory import (
+        from nika.net_env.targets import NoValidTargetError
+        from nika.topology.inventory import (
             iter_link_termination_points,
             parse_endpoint,
         )
-        from nika.failures.support.benchmark_targets import NoValidTargetError
 
         web_hosts = set((self.servers or {}).get("web") or [])
         attachments = []
@@ -325,7 +325,7 @@ class DCClos(ClosTargets, ClosFrrLabMixin):
         return rng.choice(sorted(attachments))
 
     def bgp_hijack_targets(self):
-        from nika.net_env.isp.bgp.hijack import HijackTarget
+        from nika.net_env.routing.bgp.hijack import HijackTarget
 
         targets = []
         for victim in self.model.web_endpoints()[1:]:
@@ -344,6 +344,15 @@ class DCClos(ClosTargets, ClosFrrLabMixin):
                 )
             )
         return targets
+
+    def web_tier_capability(self):
+        from nika.net_env.clos.targets import ClosWebTierAdapter
+
+        return ClosWebTierAdapter(
+            self.model,
+            receiver_stress_cpus="4",
+            receiver_uses_probe_peer=True,
+        )
 
     def router_roles(self):
         return {"spine": list(self.model.spines), "leaf": list(self.model.leaves)}

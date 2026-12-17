@@ -14,29 +14,59 @@ import re
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
-
-HarnessKind = Literal["claude", "codex", "langgraph", "unknown"]
-
-LANGGRAPH_EVENT_TYPES = frozenset(
-    {
-        "llm_start",
-        "llm_end",
-        "llm_end_error",
-        "llm_retry",
-        "tool_start",
-        "tool_end",
-        "tool_error",
-        "agent_start",
-        "agent_done",
-        "agent_error",
-        "diagnosis_frozen",
-        "prompt",
-        "mcp_config",
-    }
-)
+from typing import Any
 
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+MODEL_CALLS_FILENAME = "model_calls.jsonl"
+TOOL_CALLS_FILENAME = "tool_calls.jsonl"
+
+EXEC_TIMEOUT_MARKER = "[TIMEOUT]"
+DEVICE_READ_TIMEOUT_MARKER = "NIKA_DEVICE_READ_TIMEOUT"
+DEVICE_READ_TIMEOUT_MESSAGE = (
+    f"{EXEC_TIMEOUT_MARKER} Device command exceeded its ten-second timeout"
+)
+_EXEC_TIMEOUT_OUTPUT = re.compile(
+    rf"^[ \t]*{re.escape(EXEC_TIMEOUT_MARKER)} Command "
+    r"(?:timed out\b|'[\s\S]*?' on '[^'\n]*' exceeded "
+    r"\d+(?:\.\d+)?(?:e[+-]?\d+)?s\.[ \t\r]*$)",
+    re.MULTILINE,
+)
+
+
+def is_timeout_output(output: str) -> bool:
+    """Recognize a timeout message emitted by the runtime."""
+    return bool(_EXEC_TIMEOUT_OUTPUT.search(output)) or any(
+        line.strip() in {DEVICE_READ_TIMEOUT_MARKER, DEVICE_READ_TIMEOUT_MESSAGE}
+        for line in output.splitlines()
+    )
+
+
+def is_tool_timeout(output: Any) -> bool:
+    """Recognize runtime timeout output in MCP results and trace records."""
+    if isinstance(output, list):
+        return any(
+            is_tool_timeout(block.get("text"))
+            for block in output
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+    if isinstance(output, dict):
+        if isinstance(output.get("content"), list):
+            return is_tool_timeout(output["content"])
+        return output.get("error") == "tool_execution_error" and is_tool_timeout(
+            output.get("details")
+        )
+    if not isinstance(output, str):
+        return False
+    output = output.strip()
+    if output.startswith("{"):
+        try:
+            value = json.loads(output)
+        except ValueError:
+            pass
+        else:
+            return is_tool_timeout(value) if isinstance(value, dict) else False
+    return is_timeout_output(output)
 
 
 def finite_number(value: str | float) -> float:
@@ -215,27 +245,7 @@ def codex_item(entry: dict[str, Any]) -> dict[str, Any] | None:
     return item if isinstance(item, dict) else None
 
 
-def event_harness(entry: dict[str, Any]) -> HarnessKind:
-    """Identify which harness family produced ``entry``."""
-    if claude_event(entry) is not None:
-        return "claude"
-    if codex_event(entry) is not None:
-        return "codex"
-    if event_name(entry) in LANGGRAPH_EVENT_TYPES:
-        return "langgraph"
-    return "unknown"
-
-
 # --- Claude stream-json helpers --------------------------------------------
-
-
-def claude_event_type(entry: dict[str, Any]) -> str | None:
-    """Return ``claude_event.type`` when present as a string."""
-    claude = claude_event(entry)
-    if claude is None:
-        return None
-    kind = claude.get("type")
-    return kind if isinstance(kind, str) else None
 
 
 def claude_message(entry: dict[str, Any]) -> dict[str, Any] | None:

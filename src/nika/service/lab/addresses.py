@@ -8,9 +8,6 @@ from contextlib import closing
 from typing import Any
 
 from nika.telemetry import (
-    TELEMETRY_SUBNET as TELEMETRY_SUBNET,
-)
-from nika.telemetry import (
     is_service_ipv4 as is_service_ipv4,
 )
 

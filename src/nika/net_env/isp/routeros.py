@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from ipaddress import IPv4Network
 
-from nika.net_env.isp.bgp.plan import BgpNodePlan, BgpPlan
-from nika.net_env.isp.bgp.policy import business_prefixes
-from nika.net_env.isp.igp.frr import isis_net_from_router_id
-from nika.net_env.isp.igp.plan import IspPlan, PlannedNode, active_igp_links
+from nika.net_env.routing.bgp.plan import BgpNodePlan, BgpPlan
+from nika.net_env.routing.bgp.policy import business_prefixes
+from nika.net_env.routing.igp.plan import PlannedNode, RoutingPlan, active_igp_links
 from nika.net_env.utils.routeros.common import MAX_DATA_INTERFACES, routeros_interface
+from nika.net_env.utils.routeros.render import filter_rule, isis_identity
 
 __all__ = ["render_routeros_isp", "routeros_interface", "routeros_isp_readiness"]
 
@@ -18,7 +18,7 @@ SUPPORTED_IGPS = ("ospf", "isis")
 
 
 def render_routeros_isp(
-    plan: IspPlan, bgp_plan: BgpPlan | None = None
+    plan: RoutingPlan, bgp_plan: BgpPlan | None = None
 ) -> dict[str, str]:
     """Return device-name to startup script, preserving the planned route graph."""
     if plan.igp not in SUPPORTED_IGPS:
@@ -92,12 +92,6 @@ def _render_ospf(node: PlannedNode) -> list[str]:
     return lines
 
 
-def isis_identity(router_id: str) -> tuple[str, str]:
-    """Return the (area, system-id) pair of the FRR NET for ``router_id``."""
-    parts = isis_net_from_router_id(router_id).split(".")
-    return ".".join(parts[:2]), ".".join(parts[2:5])
-
-
 def _render_isis(node: PlannedNode) -> list[str]:
     # Match FRR: one level-2 domain, wide metrics, point-to-point backbone
     # circuits, and passive loopback, edge and AS-boundary interfaces.
@@ -119,10 +113,6 @@ def _render_isis(node: PlannedNode) -> list[str]:
             f"interfaces={name} levels=l2 {circuit}"
         )
     return lines
-
-
-def filter_rule(chain: str, rule: str) -> str:
-    return f'/routing filter rule add chain={chain} rule="{rule}"'
 
 
 def _business_filters(plan: BgpPlan) -> list[str]:
@@ -221,7 +211,7 @@ def _bgp_route_count(prefix: str, *, exact: bool) -> str:
 
 
 def routeros_isp_readiness(
-    runtime, plan: IspPlan, bgp_plan: BgpPlan | None = None, *, full: bool = False
+    runtime, plan: RoutingPlan, bgp_plan: BgpPlan | None = None, *, full: bool = False
 ) -> dict[str, bool]:
     """Return RouterOS checks that the shared ISP contract does not express.
 
@@ -236,7 +226,7 @@ def routeros_isp_readiness(
         CONFIG_LOG_COMMAND,
         routeros_config_applied,
     )
-    from nika.net_env.utils.routeros.parse import routeros_terse_rows
+    from nika.platforms.routeros.parse import routeros_terse_rows
     from nika.probes.collection import VerifyCommand, collect_verify_commands
     from nika.service.lab.routeros_api import CLI_COMMAND
 

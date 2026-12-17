@@ -8,6 +8,7 @@ import random
 import re
 import shlex
 from pathlib import Path
+from typing import Any
 
 from nika.failures.support.oracle import (
     Check,
@@ -19,6 +20,7 @@ from nika.failures.support.oracle import (
     shell,
 )
 from nika.failures.support.p4_oracle import summary_regex
+from nika.failures.support.p4_runtime import lpm_prefix, other_group_id
 
 _BLACKHOLE_P4 = Path(__file__).with_name("blackhole.p4")
 CONTROLLER = "fabric_mgr"
@@ -31,16 +33,11 @@ def declared_intent(net_env) -> dict:
     Playbooks target their steps from it so they build without a running lab;
     the controller writes the same deterministic intent at startup.
     """
-    from nika.net_env.p4_dc_fabric.fabric_manager.intent import (
-        build_forwarding_intent,
-    )
-    from nika.net_env.p4_dc_gateway.control import build_gateway_intent
-    from nika.net_env.p4_dc_gateway.topology_model import GatewayFabricModel
-
-    model = net_env.model
-    if isinstance(model, GatewayFabricModel):
-        return build_gateway_intent(model)
-    return build_forwarding_intent(model)
+    if (gw := net_env.p4_gateway_capability()) is not None:
+        return gw.build_intent()
+    if (fab := net_env.p4_fabric_capability()) is not None:
+        return fab.build_intent()
+    raise ValueError(f"{type(net_env).__name__} provides no P4 intent capability")
 
 
 # The checks below match single JSON objects in the text, so they hold on both
@@ -113,7 +110,7 @@ _FORWARDING_VIEW = (
 
 def switch_state(switch: str, purpose: str, *checks: Check) -> OracleStep:
     """Evidence from the live members, groups, and routes of one switch."""
-    from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER
+    from nika.net_env.utils.kathara.p4_fabric import MANAGER
     from nika.service.kathara.bmv2_api import LOCK_FILE
 
     return shell(
@@ -244,3 +241,72 @@ def _host_route_filler(intent: dict, switch: str, count: int) -> list[str]:
     usable = [h for h in range(1, pool.num_addresses - 1) if h & 0xFF not in (0, 255)]
     hosts = random.Random(f"{switch}:{pool}").sample(usable, min(count, len(usable)))
     return [f"{pool.network_address + h}/32" for h in sorted(hosts)]
+
+
+def probe_victim_ip(intent: dict[str, Any]) -> str:
+    """Return the cross-rack web IP used by the default Clos P4 fabric probe path."""
+    from nika.net_env.clos.design import build_clos_fabric_model
+
+    topo_size = intent.get("topo_size", "s")
+    model = build_clos_fabric_model(topo_size)
+    observer = model.client_endpoints()[0]
+    victim = next(
+        web for web in model.web_endpoints() if web.leaf_id != observer.leaf_id
+    )
+    return victim.ip
+
+
+def lpm_prefix_for_dst(intent: dict[str, Any], switch: str, dst_ip: str) -> str | None:
+    """Return the longest programmed LPM prefix on ``switch`` that covers ``dst_ip``."""
+    addr = ipaddress.ip_address(dst_ip)
+    entries = intent["switches"][switch].get("ipv4_lpm") or []
+    best: str | None = None
+    best_len = -1
+    for entry in entries:
+        network = ipaddress.ip_network(str(entry["prefix"]), strict=False)
+        if addr in network and int(network.prefixlen) > best_len:
+            best = str(entry["prefix"])
+            best_len = int(network.prefixlen)
+    return best
+
+
+def wrong_local_group_id(
+    intent: dict[str, Any], switch: str, prefix: str
+) -> int | None:
+    """Pick a local-host ActionSelector group that misroutes traffic off the rack."""
+    entries = intent["switches"][switch].get("ipv4_lpm") or []
+    for entry in entries:
+        if str(entry["prefix"]) != prefix and entry.get("kind") == "local_host":
+            return int(entry["group_id"])
+    return other_group_id(intent, switch, prefix)
+
+
+def fabric_table_entry_prefix(
+    intent: dict[str, Any],
+    switch: str,
+    net_env: Any,
+    dst_ip: str | None = None,
+) -> str | None:
+    """Resolve the LPM prefix for table-entry faults on supported P4 fabrics."""
+    fab = (
+        net_env.p4_fabric_capability()
+        if hasattr(net_env, "p4_fabric_capability")
+        else None
+    )
+    if fab is not None:
+        return fab.table_entry_prefix(intent, switch, dst_ip)
+    return lpm_prefix(intent, switch)
+
+
+def fabric_misconfig_group_id(
+    intent: dict[str, Any], switch: str, prefix: str, net_env: Any
+) -> int | None:
+    """Resolve a wrong ActionSelector group for table-entry misconfig faults."""
+    fab = (
+        net_env.p4_fabric_capability()
+        if hasattr(net_env, "p4_fabric_capability")
+        else None
+    )
+    if fab is not None:
+        return fab.misconfig_group_id(intent, switch, prefix)
+    return other_group_id(intent, switch, prefix)

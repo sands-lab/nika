@@ -20,6 +20,11 @@ from nika.run_config.providers import (
     validate_provider_name,
 )
 
+ProviderName = Literal["openai", "anthropic", "deepseek", "custom"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+K8sAccessMode = Literal["auto", "mcp", "kubectl_only"]
+_SANDBOX_MEMORY_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgt]?)(?:i?b)?\s*$")
+
 
 class RemoteSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -111,12 +116,29 @@ class SandboxSettings(BaseModel):
     offline_sdk_wheels: bool = True
     upstream_proxy: str | None = None
 
+    @field_validator("memory")
+    @classmethod
+    def _memory_format(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        match = _SANDBOX_MEMORY_RE.fullmatch(value.lower())
+        if not match or float(match.group(1)) <= 0:
+            raise ValueError(
+                f"nika.sandbox.memory must look like '4g' or '512m', got {value!r}"
+            )
+        return value.strip()
+
 
 class JudgeSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: str = "openai"
+    provider: ProviderName = "openai"
     model: str = "gpt-5-mini"
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _normalize_provider(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
 
 
 class K8sSettings(BaseModel):
@@ -126,17 +148,15 @@ class K8sSettings(BaseModel):
 
     # auto|mcp: register k8s_mcp_server for agents
     # kubectl_only: power-user host kubectl; skip k8s MCP registration
-    access: str = "auto"
+    access: K8sAccessMode = "auto"
     apiserver: str | None = None
 
-    @field_validator("access")
+    @field_validator("access", mode="before")
     @classmethod
-    def _access_mode(cls, value: str) -> str:
-        normalized = (value or "auto").strip().lower()
-        allowed = {"auto", "mcp", "kubectl_only"}
-        if normalized not in allowed:
-            raise ValueError(f"nika.k8s.access must be one of {sorted(allowed)}")
-        return normalized
+    def _access_mode(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "auto"
+        return value.strip().lower() if isinstance(value, str) else value
 
 
 class LabSettings(BaseModel):
@@ -388,7 +408,7 @@ class AgentSubmissionSettings(BaseModel):
     ``model`` ...) or several (``mappers``).
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     mode: Literal["structured", "unstructured"] = "structured"
     provider: Literal["openai", "anthropic", "deepseek", "custom"] | None = None
@@ -469,10 +489,10 @@ class AgentSubmissionSettings(BaseModel):
 
 
 class AgentSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     type: str = "byo.langgraph"
-    provider: str = "openai"
+    provider: ProviderName = "openai"
     model: str | None = None
     # Inference endpoint for provider=custom; other providers ignore it.
     # OpenAI-style API root, usually ending in /v1 (http://host:8000/v1).
@@ -486,7 +506,23 @@ class AgentSettings(BaseModel):
     enable_skills: bool = True
     # Consecutive submit() validation failures before a final rejection (0 = unlimited).
     submit_reject_limit: int = 5
-    reasoning_effort: str | None = None
+    reasoning_effort: ReasoningEffort | None = None
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _normalize_provider(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("reasoning_effort", mode="before")
+    @classmethod
+    def _normalize_reasoning_effort(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            return normalized or None
+        return value
+
     # Output-token cap per model response. Not applied by Codex agents or SADE.
     max_tokens: int = 8192
     # Sampling. None = do not send, so the server applies the model's own

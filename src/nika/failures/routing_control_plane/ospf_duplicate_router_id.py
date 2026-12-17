@@ -1,5 +1,4 @@
 import ipaddress
-import json
 import re
 from dataclasses import replace
 
@@ -16,24 +15,18 @@ from nika.failures.support.ospf_config import (
     ospf_block,
 )
 from nika.failures.support.ospf_topology import ospf_area_peers, ospf_router_links
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import (
+from nika.platforms.fault_ops import (
     native_fault_ops,
     native_router_profile,
+    platform_fault_ops,
     profile_routes_with_frr,
-    srl_api,
 )
+from nika.platforms.registry import node_platform
 from nika.runtime.base import RuntimeCapabilityError
 from nika.service.containerlab.srl_api import srl_instance
+from nika.utils.polling import wait_until
 
 _ROUTER_ID_LINE_RE = r"^[[:space:]]*(ospf )?router-id "
-
-
-def _ospf_router_id(raw_json: str) -> str | None:
-    try:
-        return json.loads(raw_json).get("routerId")
-    except (ValueError, AttributeError):
-        return None
 
 
 class OSPFDuplicateRouterIdParams(BaseModel):
@@ -66,7 +59,7 @@ class OSPFDuplicateRouterId(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import ospf_probes as probes
 
         return CustomProbes(
             baseline=probes.ospf_stub_baseline, symptom=probes.ospf_stubs_withdrawn
@@ -282,28 +275,17 @@ class OSPFDuplicateRouterId(Failure):
         )
 
     def _router_id(self, host: str) -> str | None:
-        ops = native_fault_ops(self, host, "ospf_router_id")
-        if ops is not None:
-            return ops.ospf_router_id()
-        if getattr(self.net_env, "backend", None) == "containerlab":
-            return srl_api(self.runtime).srl_protocol_instance(host, "ospf")[
-                "router-id"
-            ]
-        return _ospf_router_id(
-            self.runtime.exec(host, "vtysh -c 'show ip ospf json' 2>/dev/null")
-        )
+        return platform_fault_ops(self, host, "ospf_router_id").ospf_router_id()
 
     def _set_router_id(self, host: str, router_id: str | None) -> None:
         """Apply ``router_id`` (``None``: derive it) to ospfd and frr.conf."""
-        if (
-            getattr(self.net_env, "backend", None) == "containerlab"
-        ) and native_router_profile(self.net_env, host) is None:
-            instance = srl_api(self.runtime).srl_protocol_instance(
-                host, "ospf", state=False
-            )
-            srl_api(self.runtime).srl_configure(
-                host,
-                f"/network-instance default protocols ospf instance {instance['name']} router-id {router_id}",
+        if node_platform(self.net_env, host).profile == "nokia_srlinux":
+            if router_id is None:
+                raise RuntimeCapabilityError(
+                    f"SR Linux OSPF router-id on {host!r} cannot be cleared to None."
+                )
+            platform_fault_ops(self, host, "set_ospf_router_id").set_ospf_router_id(
+                router_id
             )
             return
         line = f"ospf router-id {router_id}" if router_id else "no ospf router-id"

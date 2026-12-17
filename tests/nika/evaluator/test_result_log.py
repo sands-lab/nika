@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from nika.evaluator.result_log import session_failure_domain, summary_csv_row
+from nika.evaluation.result_log import session_failure_domain, summary_csv_row
 
 pytestmark = pytest.mark.unit
 

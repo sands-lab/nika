@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from nika.failures.support.router_ops import RouterFaultOps, router_fault_ops
 from nika.net_env.net_env_pool import get_net_env_instance
+from nika.platforms.fault_ops import RouterFaultOps, router_fault_ops
 from nika.runtime.base import RuntimeCapabilityError
 
 pytestmark = pytest.mark.unit
@@ -50,10 +50,12 @@ def test_unimplemented_operation_is_a_capability_error() -> None:
 
 @pytest.mark.parametrize("profile", ["iosxr", "routeros"])
 def test_ospf_route_reads_reject_timeouts(profile):
-    from nika.net_env.native_routers import native_platform
+    from nika.platforms.registry import require_platform
 
     runtime = SimpleNamespace(exec=lambda *args, **kwargs: "[TIMEOUT] command expired")
-    ops = native_platform(profile).fault_ops(runtime, "r1")
+    factory = require_platform(profile).fault_ops_factory
+    assert factory is not None
+    ops = factory(runtime, "r1")
     with pytest.raises(RuntimeError, match="r1"):
         ops.ospf_routes()
 
@@ -73,7 +75,7 @@ def test_routeros_ospf_template_identity_and_isolation(
 ):
     from pathlib import Path
 
-    from nika.net_env.utils.routeros.fault_ops import RouterOsFaultOps
+    from nika.platforms.routeros.fault_ops import RouterOsFaultOps
 
     # RouterOS 7.21.5 output, including find IDs and terse rows, recorded in a lab.
     terse = (
@@ -122,7 +124,7 @@ def test_routeros_ospf_template_identity_and_isolation(
 
 
 def test_routeros_full_neighbor_matches_exact_port():
-    from nika.net_env.utils.routeros.fault_ops import RouterOsFaultOps
+    from nika.platforms.routeros.fault_ops import RouterOsFaultOps
 
     rows = "0 state=Full interface=ether20%main address=10.0.0.9\n"
     ops = RouterOsFaultOps(SimpleNamespace(exec=lambda *a, **k: rows), "r1")
@@ -131,7 +133,7 @@ def test_routeros_full_neighbor_matches_exact_port():
 
 
 def test_iosxr_empty_bgp_entry_is_withdrawn():
-    from nika.net_env.utils.iosxr.fault_ops import IosxrFaultOps
+    from nika.platforms.iosxr.fault_ops import IosxrFaultOps
 
     # XRd 26.2.1 retains this header after withdrawing the last path.
     output = (
@@ -152,7 +154,7 @@ def test_iosxr_empty_bgp_entry_is_withdrawn():
     ],
 )
 def test_iosxr_reads_ip_mtu_instead_of_frame_mtu(output, expected):
-    from nika.net_env.utils.iosxr.fault_ops import IosxrFaultOps
+    from nika.platforms.iosxr.fault_ops import IosxrFaultOps
 
     ops = IosxrFaultOps(SimpleNamespace(exec=lambda *a, **k: output), "r1")
     assert ops.interface_mtu("eth3") == expected
@@ -167,8 +169,8 @@ def test_ospf_recovery_retries_transient_observation_errors(monkeypatch, failure
     from nika.failures.registry import get_failure_class
     from nika.failures.routing_control_plane import ospf_neighbor
     from nika.failures.support import ospf
-    from nika.failures.support.polling import wait_until
-    from nika.failures.support.router_ops import OspfNeighbor
+    from nika.platforms.fault_ops import OspfNeighbor
+    from nika.utils.polling import wait_until
 
     monkeypatch.setattr(
         ospf_neighbor if failure == "ospf_neighbor_missing" else ospf,
@@ -218,7 +220,7 @@ def test_routeros_cli_separates_empty_tables_from_silent_ssh_failure(
 ):
     import subprocess
 
-    from nika.net_env.utils.routeros import fault_ops
+    from nika.platforms.routeros import fault_ops
 
     monkeypatch.setattr(fault_ops, "CLI_COMMAND", f"exit {status}")
 
@@ -245,6 +247,7 @@ def test_sonic_containerlab_dispatch_uses_frr_for_fault_state():
     from nika.failures.routing_control_plane.bgp.md5_password_mismatch import (
         BGPMd5PasswordMismatch,
     )
+    from nika.failures.routing_control_plane.bgp.md5_probes import _received_prefixes
     from nika.failures.routing_control_plane.isis import (
         IsisAuthenticationMismatch,
         IsisCircuitLevelMismatch,
@@ -255,7 +258,6 @@ def test_sonic_containerlab_dispatch_uses_frr_for_fault_state():
     from nika.failures.support.oracle import router_cli
     from nika.failures.support.ospf import ospf_health
     from nika.failures.support.routing_state import isis_routes, ospf_routes
-    from nika.validation.symptom.bgp_md5_probes import _received_prefixes
 
     replies = {
         "show bgp summary json": {
@@ -397,3 +399,115 @@ def test_xr_mtu_recovery_preserves_explicit_configuration(monkeypatch, configure
     assert router.save_config() == before
     assert failure.recover_fault(params)["verified"]
     assert router.save_config() == before
+
+
+def test_bgp_ttl_security_partial_recovery_fails_and_full_removal_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Partial GTSM removal on FRR must fail recovery; full removal must pass."""
+    import json
+
+    from nika.failures.routing_control_plane.bgp import ttl_security_mismatch as mod
+    from nika.failures.routing_control_plane.bgp.ttl_security_mismatch import (
+        BGPTtlSecurityMismatch,
+        BGPTtlSecurityMismatchParams,
+    )
+    from nika.platforms.frr import FrrFaultOps
+    from nika.platforms.srlinux import SrLinuxFaultOps
+
+    state = {
+        "running_config": (
+            "router bgp 65001\n"
+            " neighbor 10.0.0.2 remote-as 65002\n"
+            " neighbor 10.0.0.2 ttl-security hops 1\n"
+            " neighbor 10.0.0.3 remote-as 65003\n"
+            "!\n"
+        )
+    }
+
+    def execute(node: str, command: str, **kwargs):
+        assert node == "r1"
+        if "show running-config" in command:
+            return state["running_config"]
+        if "show bgp neighbors json" in command:
+            return json.dumps(
+                {
+                    "10.0.0.2": {"bgpState": "Established"},
+                    "10.0.0.3": {"bgpState": "Established"},
+                }
+            )
+        return ""
+
+    runtime = SimpleNamespace(exec=execute)
+    net_env = SimpleNamespace(
+        backend="kathara",
+        machine_identities={"r1": SimpleNamespace(capabilities=("frr", "bgp"))},
+    )
+    failure = BGPTtlSecurityMismatch()
+    failure.net_env = net_env
+    failure.runtime = runtime
+    failure._healthy_peers = {"10.0.0.2", "10.0.0.3"}
+
+    ops = FrrFaultOps(runtime, "r1")
+    assert ops.bgp_ttl_security_enabled() is False
+    assert ops.bgp_ttl_secured_neighbors() == {"10.0.0.2"}
+
+    monkeypatch.setattr(mod, "wait_for_peers", lambda _est, _host, _base: True)
+    monkeypatch.setattr(failure, "_established", lambda _host: {"10.0.0.2", "10.0.0.3"})
+
+    params = BGPTtlSecurityMismatchParams(host_name="r1")
+    partial = failure.recover_fault(params)
+    assert partial["verified"] is False
+
+    state["running_config"] = (
+        "router bgp 65001\n"
+        " neighbor 10.0.0.2 remote-as 65002\n"
+        " neighbor 10.0.0.3 remote-as 65003\n"
+        "!\n"
+    )
+    assert ops.bgp_ttl_secured_neighbors() == set()
+    full = failure.recover_fault(params)
+    assert full["verified"] is True
+
+    SrLinuxFaultOps(SimpleNamespace(), "leaf1").check_tcp_md5_support()
+
+
+def test_srlinux_set_isis_level_is_stateless_across_provider_instances() -> None:
+    """Two fresh SrLinuxFaultOps instances round-trip level-2 statements via saved_config."""
+    from unittest.mock import Mock
+
+    from nika.platforms.srlinux import SrLinuxFaultOps
+
+    api = Mock()
+    api.srl_protocol_instance.side_effect = [
+        {
+            "name": "default",
+            "interface": [
+                {"interface-name": "ethernet-1/1.0", "level": [{"level-number": 2}]}
+            ],
+        },
+        {
+            "name": "default",
+            "interface": [
+                {"interface-name": "ethernet-1/1.0", "level": [{"level-number": 1}]}
+            ],
+        },
+    ]
+    api.srl_exec_cli.return_value = (
+        "set / network-instance default protocols isis instance default "
+        "interface ethernet-1/1.0 level 2 metric 10\n"
+    )
+    runtime = SimpleNamespace(lab_api=api)
+
+    saved = SrLinuxFaultOps(runtime, "leaf1").set_isis_level("level-1")
+    assert saved == (
+        "/ network-instance default protocols isis instance default "
+        "interface ethernet-1/1.0 level 2 metric 10",
+    )
+    restored_saved = SrLinuxFaultOps(runtime, "leaf1").set_isis_level(
+        "level-2-only", saved_config=saved
+    )
+    assert restored_saved == ()
+    restore_cmds = api.srl_configure.call_args_list[-1].args[1:]
+    assert saved[0] in restore_cmds
+    assert restore_cmds[-1].endswith("level-capability L2")

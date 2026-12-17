@@ -4,7 +4,7 @@ import pytest
 
 from nika.execution.fault_inject import inject_failure
 from nika.execution.presence import bound_injected_failure
-from nika.failures.support.polling import wait_until
+from nika.utils.polling import wait_until
 from nika.validation.symptom import evaluate_symptom
 from nika.validation.symptom.custom import evaluate_custom_baseline
 from nika.workflows.benchmark.inject_resolve import resolve_inject_params

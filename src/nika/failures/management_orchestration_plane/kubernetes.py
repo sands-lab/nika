@@ -87,7 +87,7 @@ class WorkerApiServerPartition(NodeFilterK8sFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import k8s_probes as probes
+        from nika.failures.management_orchestration_plane import k8s_probes as probes
 
         return CustomProbes(
             baseline=probes.worker_partition_baseline, symptom=probes.worker_partition
@@ -391,7 +391,7 @@ class DeploymentReplicasZero(K8sFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import k8s_probes as probes
+        from nika.failures.management_orchestration_plane import k8s_probes as probes
 
         return CustomProbes(
             baseline=probes.replicas_zero_baseline, symptom=probes.replicas_zero_broken
@@ -472,7 +472,7 @@ class DeploymentReplicasZero(K8sFailure):
         return self.poll_verify(check)
 
     def recover_fault(self, params: DeploymentReplicasZeroParams) -> dict:
-        from nika.validation.symptom.k8s_probes import target_port_baseline
+        from nika.failures.support.kubernetes.probes import target_port_baseline
 
         original = getattr(self, "_original", None)
         k8s = self.runtime.lab_api
@@ -528,7 +528,7 @@ class NodeNoExecuteTaint(K8sFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import k8s_probes as probes
+        from nika.failures.management_orchestration_plane import k8s_probes as probes
 
         return CustomProbes(
             baseline=probes.noexecute_taint_baseline,
@@ -657,7 +657,7 @@ class NodeNoExecuteTaint(K8sFailure):
         return self.poll_verify(check)
 
     def recover_fault(self, params: NodeNoExecuteTaintParams) -> dict:
-        from nika.validation.symptom.k8s_probes import target_port_baseline
+        from nika.failures.support.kubernetes.probes import target_port_baseline
 
         k8s = self.runtime.lab_api
         control = self.control_node(params)
@@ -702,14 +702,14 @@ class ReadinessProbeMisconfig(K8sFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import k8s_probes as probes
+        from nika.failures.management_orchestration_plane import k8s_probes as probes
 
         return CustomProbes(
             baseline=probes.readiness_baseline, symptom=probes.readiness_broken
         )
 
     TAGS: ClassVar[list[str]] = ["kubernetes", "k3s"]
-    COMPATIBLE_COLUMNS = frozenset({"k8s_lab", "llmd_lab"})
+    required_scenario_capabilities = frozenset({"k8s_cluster"})
     Params = ReadinessProbeMisconfigParams
     BENCHMARK_TARGETS = "canonical"
     RECORDED_ATTRS = (*K8sFailure.RECORDED_ATTRS, "deployment_ref", "service_ref")

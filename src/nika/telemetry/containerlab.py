@@ -28,6 +28,7 @@ from typing import Any
 import yaml
 
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
+from nika.platforms import platform_for_containerlab_kind
 from nika.runtime.spec import NodeRole
 from nika.telemetry import (
     CONFIG_DIR,
@@ -52,7 +53,6 @@ from nika.utils.parallel import bounded_parallel_map
 _E1 = re.compile(r"^e1-(\d+)$")
 SRL_EXPORTER = f"{CONFIG_DIR}/srl_exporter.py"
 SRL_EXPORTER_PORT = 9100
-_SRL_KINDS = frozenset({"nokia_srlinux", "srl_nokia", "srl"})
 # Containerlab connects every node that has a management network on eth0.
 CLAB_MGMT_IFACE = "eth0"
 IPFIX_DIR = f"{netflow.FLOW_DIR}/ipfix"
@@ -81,8 +81,11 @@ def _srl_devices(nodes: dict, links: list[dict]) -> dict[str, dict]:
     ports: dict[str, set[int]] = {}
     for name, cfg in nodes.items():
         kind = str((cfg or {}).get("kind") or "")
-        if name != TELEMETRY_COLLECTOR and (
-            kind in _SRL_KINDS or kind.endswith("srlinux")
+        platform = platform_for_containerlab_kind(kind)
+        if (
+            name != TELEMETRY_COLLECTOR
+            and platform is not None
+            and platform.profile == "nokia_srlinux"
         ):
             ports[name] = set()
     if not ports:
@@ -197,8 +200,11 @@ def _add_sonic(
 ) -> None:
     for name in sorted(nodes):
         cfg = nodes[name] or {}
-        if name == TELEMETRY_COLLECTOR or not sonic.is_sonic_kind(
-            str(cfg.get("kind") or "")
+        platform = platform_for_containerlab_kind(str(cfg.get("kind") or ""))
+        if (
+            name == TELEMETRY_COLLECTOR
+            or platform is None
+            or platform.profile != "sonic"
         ):
             continue
         probe = ""

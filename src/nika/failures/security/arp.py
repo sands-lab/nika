@@ -86,14 +86,15 @@ class ArpCachePoisoning(HostFailure):
     @classmethod
     def benchmark_inject_params(cls, ctx):
         params = endpoint_target(ctx, l2_endpoint=True)
-        if ctx.scenario == "llmd_lab":
-            # Star L2 lab has no default route; poison the HTTP peer.
-            params["target_ip"] = "200.0.0.8"
+        k8s = ctx.net_env.k8s_cluster_capability()
+        target_ip = k8s.default_arp_target_ip() if k8s is not None else None
+        if target_ip:
+            params["target_ip"] = target_ip
         return params
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
-        if ctx.canonical == "llmd_lab" and inject.get("target_ip"):
+        if inject.get("target_ip"):
             path = ctx.net_env.default_probe_path(topo_size=ctx.topo_size)
             if (
                 path

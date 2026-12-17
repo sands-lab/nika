@@ -548,13 +548,22 @@ def test_engine_gateway_reuses_the_forwarded_port():
 
 
 def test_gateway_route_follows_the_sandbox_runtime() -> None:
+    from nika.agents.sandbox.backend import backend_class
     from nika.firecracker.trial import gateway_route
 
     # Host agents and E2B tunnels dial the forwarder on this host's loopback.
     assert gateway_route(None) == ("127.0.0.1", None)
-    assert gateway_route("e2b") == ("127.0.0.1", None)
+    e2b = backend_class("e2b")
+    assert gateway_route(e2b.gateway_agent_host, bind_host=e2b.gateway_bind_host) == (
+        "127.0.0.1",
+        None,
+    )
     # Docker Sandboxes reach this host through their bridge name.
-    assert gateway_route("sbx") == ("0.0.0.0", "host.docker.internal")
+    sbx = backend_class("sbx")
+    assert gateway_route(sbx.gateway_agent_host, bind_host=sbx.gateway_bind_host) == (
+        "0.0.0.0",
+        "host.docker.internal",
+    )
 
 
 def test_guest_exec_frames_stdin_and_reports_status(tmp_path) -> None:

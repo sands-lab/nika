@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
 from time import perf_counter
 
@@ -18,7 +17,33 @@ from nika.net_env.contract import (
     ValidationReport,
     ValidationResult,
 )
-from nika.net_env.utils.routeros.parse import routeros_properties as _ros_properties
+from nika.platforms.iosxr.common import (
+    BgpPeerSummary as _BgpPeer,
+)
+from nika.platforms.iosxr.common import (
+    iosxr_bgp_established_peers as iosxr_bgp_established_peers,
+)
+from nika.platforms.iosxr.common import (
+    iosxr_bgp_prefix_paths as iosxr_bgp_prefix_paths,
+)
+from nika.platforms.iosxr.common import (
+    iosxr_bgp_table_prefixes as iosxr_bgp_table_prefixes,
+)
+from nika.platforms.iosxr.common import (
+    parse_iosxr_bgp_summary as parse_iosxr_bgp_summary,
+)
+from nika.platforms.routeros.parse import (
+    routeros_aspath as _routeros_aspath,
+)
+from nika.platforms.routeros.parse import (
+    routeros_bgp_table as routeros_bgp_table,
+)
+from nika.platforms.routeros.parse import (
+    routeros_detail_rows as _ros_rows,
+)
+from nika.platforms.routeros.parse import (
+    routeros_properties as _ros_properties,
+)
 from nika.probes.collection import (
     CommandResult,
     VerifyCollection,
@@ -33,76 +58,6 @@ ROUTEROS_BGP_COMMAND = CLI_COMMAND.format(
     command="/routing/bgp/session/print terse where established=yes"
 )
 ROUTEROS_ISIS_COMMAND = CLI_COMMAND.format(command="/routing/isis/neighbor/print terse")
-
-
-@dataclass(frozen=True)
-class _BgpPeer:
-    remote_asn: int | None
-    established: bool
-    local_asn: int | None = None
-    local_address: str | None = None
-    rr_client: bool | None = None
-
-
-def parse_iosxr_bgp_summary(output: str) -> tuple[int | None, dict[str, _BgpPeer]]:
-    if not output.strip() or re.search(
-        r"syntax error|unknown command|invalid command|invalid input|bad command",
-        output,
-        re.I,
-    ):
-        raise ValueError("IOS XR returned invalid BGP summary output")
-    local_match = re.search(r"local AS number\s+(\d+)", output, re.IGNORECASE)
-    if local_match is None:
-        raise ValueError("IOS XR BGP summary omitted the local AS number")
-    header = next(
-        (
-            line.split()
-            for line in output.splitlines()
-            if line.split() and line.split()[0].lower() == "neighbor"
-        ),
-        None,
-    )
-    as_columns = [i for i, field in enumerate(header or ()) if field.lower() == "as"]
-    if not as_columns:
-        raise ValueError("IOS XR returned no recognizable BGP summary header")
-    local_asn = int(local_match.group(1))
-    remote_as_index = as_columns[0]
-    peers: dict[str, _BgpPeer] = {}
-    for line in output.splitlines():
-        fields = line.split()
-        if not fields or not re.match(r"\d+\.\d+\.\d+\.\d+$", fields[0]):
-            continue
-        if len(fields) <= remote_as_index or not re.fullmatch(
-            r"\d+", fields[remote_as_index]
-        ):
-            raise ValueError(f"Malformed IOS XR BGP neighbor row: {line.strip()}")
-        address, remote_asn = fields[0], int(fields[remote_as_index])
-        # An Established peer shows its prefix count; XR appends "!" when the
-        # eBGP session has no policy and drops every route.
-        state = fields[-1]
-        # XR appends the reason a session is down, as in "Idle (PfxCt)".
-        if state.startswith("(") and len(fields) > remote_as_index + 2:
-            state = fields[-2]
-        established = bool(re.fullmatch(r"\d+!?", state)) or (
-            state.lower() == "established"
-        )
-        if (
-            state.lower()
-            not in {"idle", "active", "connect", "opensent", "openconfirm"}
-            and not established
-        ):
-            raise ValueError(f"Unknown IOS XR BGP neighbor state: {state}")
-        peers[address] = _BgpPeer(remote_asn, established, local_asn)
-    return local_asn, peers
-
-
-def iosxr_bgp_established_peers(output: str) -> set[str]:
-    """Established neighbors from ``show bgp summary``; none if unparseable."""
-    try:
-        _, peers = parse_iosxr_bgp_summary(output)
-    except ValueError:
-        return set()
-    return {address for address, peer in peers.items() if peer.established}
 
 
 def _parse_routeros_bgp_sessions(output: str) -> dict[str, _BgpPeer]:
@@ -178,56 +133,6 @@ def _check_output(output: str) -> None:
         raise ValueError("Native CLI returned missing or invalid output")
 
 
-def _ros_rows(output: str, key: str) -> list[dict[str, str]]:
-    _check_output(output)
-    rows = []
-    for block in re.split(r"(?m)^\s*(?=\d+\s|[A-Za-z+]+\s+afi=)", output):
-        if re.search(rf"(?:^|\s){re.escape(key)}=", block):
-            rows.append(_ros_properties(block))
-    if not rows and not re.search(
-        r"Flags:|Columns:|Total (?:number of )?(?:items|entries)", output, re.I
-    ):
-        raise ValueError("Unrecognized RouterOS table output")
-    return rows
-
-
-def _routeros_aspath(row: dict[str, str]) -> str:
-    value = row.get("bgp.as-path", row.get("as-path"))
-    if value is None:
-        # RouterOS omits the empty AS_PATH on iBGP routes.
-        if not row.get("bgp.session") or not row.get("bgp.origin", row.get("origin")):
-            raise ValueError("RouterOS BGP route omitted path attributes")
-        value = ""
-    return value.replace(",", " ")
-
-
-def routeros_bgp_table(output: str) -> dict[str, list[dict]]:
-    """Read all paths from RouterOS ``/routing/route/print detail where bgp and afi=ip``."""
-    table: dict[str, list[dict]] = {}
-    for row in _ros_rows(output, "dst-address"):
-        prefix = str(IPv4Network(row["dst-address"]))
-        if "routing-table" not in row:
-            raise ValueError("RouterOS BGP route omitted its routing table")
-        if row["routing-table"] != "main":
-            continue
-        aspath = _routeros_aspath(row)
-        if "contribution" not in row or "gateway" not in row:
-            raise ValueError("RouterOS BGP route omitted path attributes")
-        table.setdefault(prefix, []).append(
-            {
-                "aspath": aspath,
-                "best": row["contribution"] in {"active", "best-candidate"},
-                "nexthops": [
-                    str(IPv4Address(hop.split("%", 1)[0]))
-                    for hop in row["gateway"].split(",")
-                ],
-                "originator": row.get("bgp.originator-id", row.get("originator-id")),
-                "peer_router_id": row.get("bgp.peer-router-id"),
-            }
-        )
-    return table
-
-
 def _iosxr_neighbor(output: str) -> tuple[str, _BgpPeer]:
     _check_output(output)
     identity = re.search(
@@ -277,64 +182,6 @@ def _route_next_hops(output: str, platform: str, prefix: str) -> set[str]:
         str(IPv4Address(value))
         for value in re.findall(r"(?m)^\s*([\d.]+), from ", output)
     }
-
-
-def iosxr_bgp_table_prefixes(output: str) -> list[str]:
-    """Read exact prefixes from IOS XR's IPv4 unicast BGP summary table."""
-    _check_output(output)
-    count = re.search(r"Processed (\d+) prefixes, (\d+) paths", output)
-    if count is None or "Network" not in output or "Next Hop" not in output:
-        raise ValueError("Unrecognized IOS XR BGP table output")
-    prefixes = sorted(
-        {
-            str(IPv4Network(prefix))
-            for prefix in re.findall(r"(?m)^[^\n]*?(\d+\.\d+\.\d+\.\d+/\d+)\s", output)
-        }
-    )
-    if len(prefixes) != int(count[1]):
-        raise ValueError("IOS XR BGP table prefix count is incomplete")
-    return prefixes
-
-
-def iosxr_bgp_prefix_paths(output: str, prefix: str) -> list[dict]:
-    """Read every path, including unselected paths, from an exact IOS XR BGP query."""
-    _check_output(output)
-    if re.search(r"(?:Network|Route) not (?:in table|found)", output, re.I):
-        return []
-    if not re.search(
-        rf"BGP routing table entry for\s+{re.escape(prefix)}(?:\s|,|$)", output
-    ):
-        raise ValueError("Unrecognized IOS XR BGP route output")
-    available = re.search(r"Paths: \((\d+) available", output)
-    if available is None:
-        raise ValueError("IOS XR omitted its BGP path count")
-    paths = []
-    for block in re.split(r"(?m)^\s*Path #\d+:", output)[1:]:
-        sequence = re.search(
-            r"(?m)^[ \t]*(Local|[\d{}(),. ]+)(?:, \(Received from a RR-client\))?[ \t]*\n"
-            r"(?=[ \t]*[\d.]+(?: \(.*?\))? from )",
-            block,
-        )
-        hop = re.search(
-            r"(?m)^\s*([\d.]+)(?: \(.*?\))? from ([\d.]+)(?: \(([\d.]+)\))?",
-            block,
-        )
-        if sequence is None or hop is None or not re.search(r"\bOrigin ", block):
-            raise ValueError("IOS XR BGP route omitted path attributes")
-        originator = re.search(r"Originator(?: ID)?:\s*([\d.]+)", block, re.I)
-        paths.append(
-            {
-                "aspath": "" if sequence[1] == "Local" else sequence[1].strip(),
-                "best": bool(re.search(r"(?:^|[, ])best(?:[, \n]|$)", block, re.I)),
-                "nexthops": [str(IPv4Address(hop[1]))],
-                "originator": originator[1] if originator else None,
-                # XR prints the originator ID in parentheses on reflected paths.
-                "peer_router_id": None if originator else hop[3],
-            }
-        )
-    if len(paths) != int(available[1]):
-        raise ValueError("IOS XR BGP route path count is incomplete")
-    return paths
 
 
 def _selected_as_paths(
@@ -447,7 +294,7 @@ def _routeros_isis_adjacencies(output: str) -> set[tuple[str, str]]:
     RouterOS reports no level per neighbor; the analyzed configuration runs
     Level-2 circuits only.
     """
-    from nika.net_env.utils.routeros.parse import routeros_terse_rows
+    from nika.platforms.routeros.parse import routeros_terse_rows
 
     rows = routeros_terse_rows(output)
     if not rows and output.strip():
@@ -462,7 +309,7 @@ def _routeros_isis_adjacencies(output: str) -> set[tuple[str, str]]:
 
 
 def _routeros_isis_system_id(plan, device: str) -> str:
-    from nika.net_env.isp.routeros import isis_identity
+    from nika.net_env.utils.routeros.render import isis_identity
 
     node = next(n for n in plan.nodes if n.device_name == device)
     return isis_identity(node.router_id)[1]
@@ -517,7 +364,7 @@ def _supported_request(intent, platform: str, plan=None) -> VerifyCommand | None
                 return VerifyCommand(
                     intent.adjacency.local_node, ROUTEROS_ISIS_COMMAND, 30
                 )
-            from nika.net_env.isp.iosxr import ISIS_ADJACENCY_COMMAND
+            from nika.net_env.utils.iosxr.isis import ISIS_ADJACENCY_COMMAND
 
             return VerifyCommand(
                 intent.adjacency.local_node, ISIS_ADJACENCY_COMMAND, 30
@@ -689,8 +536,8 @@ def _isis_established(
             _routeros_port(plan, adjacency.local_node, interface),
         )
     else:
-        from nika.net_env.isp.iosxr import parse_iosxr_isis_adjacencies
         from nika.net_env.utils.iosxr.common import iosxr_interface
+        from nika.net_env.utils.iosxr.isis import parse_iosxr_isis_adjacencies
 
         observed = parse_iosxr_isis_adjacencies(output)
         expected = (adjacency.remote_node, iosxr_interface(interface))

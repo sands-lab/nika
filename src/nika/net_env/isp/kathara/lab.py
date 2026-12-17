@@ -7,30 +7,30 @@ from pathlib import Path
 from Kathara.model.Lab import Lab
 
 from nika.config import pkg_path
-from nika.net_env.isp.bgp import (
-    DEFAULT_BGP_MODE,
-    BgpNodePlan,
-    BgpPlan,
-    IspBgpMode,
-    merge_frr_conf,
-    normalize_bgp_mode,
-    render_bgp_frr_fragment,
-)
 from nika.net_env.isp.brief import design_notes
 from nika.net_env.isp.contract import (
     IspValidationPolicy,
     build_isp_validation_contract,
 )
 from nika.net_env.isp.environment import IspEnvironment, IspRouting
-from nika.net_env.isp.igp import (
+from nika.net_env.isp.kathara.validation import KatharaIspValidation
+from nika.net_env.isp.traffic_stubs import IspTrafficAttachment, attach_router_stubs
+from nika.net_env.routing.bgp import (
+    DEFAULT_BGP_MODE,
+    BgpMode,
+    BgpNodePlan,
+    BgpPlan,
+    merge_frr_conf,
+    normalize_bgp_mode,
+    render_bgp_frr_fragment,
+)
+from nika.net_env.routing.igp import (
     DEFAULT_CONSTANT_METRIC,
     DEFAULT_IGP,
     DEFAULT_METRIC_STRATEGY,
-    IspPlan,
+    RoutingPlan,
 )
-from nika.net_env.isp.igp.config import IgpProtocol, MetricStrategy
-from nika.net_env.isp.kathara.validation import KatharaIspValidation
-from nika.net_env.isp.traffic.stubs import IspTrafficAttachment, attach_router_stubs
+from nika.net_env.routing.igp.config import IgpProtocol, MetricStrategy
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
 from nika.net_env.utils.kathara.frr_origin import (
     BGP_ORIGIN_IFACE,
@@ -55,7 +55,7 @@ class FrrRoutingDesign(IspRouting):
         igp: IgpProtocol = DEFAULT_IGP,
         metric_strategy: MetricStrategy = DEFAULT_METRIC_STRATEGY,
         constant_metric: int = DEFAULT_CONSTANT_METRIC,
-        bgp_mode: IspBgpMode | str = DEFAULT_BGP_MODE,
+        bgp_mode: BgpMode | str = DEFAULT_BGP_MODE,
         rpki: bool = False,
         rtbh: bool = False,
         device_profile: str | None = None,
@@ -71,7 +71,7 @@ class FrrRoutingDesign(IspRouting):
         self.constant_metric = constant_metric
         self.rpki = bool(rpki)
         self.rtbh = bool(rtbh)
-        self.bgp_mode: IspBgpMode = normalize_bgp_mode(bgp_mode)
+        self.bgp_mode: BgpMode = normalize_bgp_mode(bgp_mode)
         if self.rpki and self.bgp_mode != "ebgp":
             raise ValueError(
                 f"RPKI capability requires bgp_mode 'ebgp' (got {self.bgp_mode!r})."
@@ -82,7 +82,7 @@ class FrrRoutingDesign(IspRouting):
             )
         if self.rpki and self.rtbh:
             raise ValueError("RPKI and RTBH capabilities are mutually exclusive.")
-        from nika.net_env.isp.profiles import (
+        from nika.platforms.registry import (
             default_device_profile,
             normalize_device_profile,
             validate_backend_profile,
@@ -99,7 +99,7 @@ class FrrRoutingDesign(IspRouting):
 
         base_plan = self._compile_plan(routing_parameters, rtbh=self.rtbh)
         self.traffic: IspTrafficAttachment = attach_router_stubs(base_plan)
-        self.plan: IspPlan = self.traffic.plan
+        self.plan: RoutingPlan = self.traffic.plan
 
 
 class Isp(KatharaIspValidation, FrrRoutingDesign, IspEnvironment):
@@ -112,7 +112,7 @@ class Isp(KatharaIspValidation, FrrRoutingDesign, IspEnvironment):
         igp: IgpProtocol = DEFAULT_IGP,
         metric_strategy: MetricStrategy = DEFAULT_METRIC_STRATEGY,
         constant_metric: int = DEFAULT_CONSTANT_METRIC,
-        bgp_mode: IspBgpMode | str = DEFAULT_BGP_MODE,
+        bgp_mode: BgpMode | str = DEFAULT_BGP_MODE,
         rpki: bool = False,
         rtbh: bool = False,
         device_profile: str | None = None,
@@ -263,7 +263,7 @@ class Isp(KatharaIspValidation, FrrRoutingDesign, IspEnvironment):
             folder = f"net_env/utils/kathara/{protocol}"
             daemons_pkg = f"{folder}/daemons"
         else:
-            folder = "net_env/utils/kathara/isp"
+            folder = "net_env/isp"
             suffix = "_rpki" if self.bgp_plan.inventory.get("rpki") else ""
             daemons_pkg = f"{folder}/daemons_{protocol}_bgp{suffix}"
         vtysh_pkg = f"{folder}/vtysh.conf"
@@ -438,7 +438,7 @@ class Isp(KatharaIspValidation, FrrRoutingDesign, IspEnvironment):
 
     def bgp_hijack_targets(self):
         """Business-prefix hijacks that divert a service client's sessions."""
-        from nika.net_env.isp.bgp.hijack import lab_hijack_targets
+        from nika.net_env.routing.bgp.hijack import lab_hijack_targets
 
         if self.bgp_plan is None:
             return []

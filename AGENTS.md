@@ -13,7 +13,7 @@ Start from the [documentation index](docs/README.md). Use the [specification ind
 * Preserve benchmark reproducibility, ground truth, telemetry semantics, and backend neutrality.
 * Do not weaken tests to make a change pass.
 * Keep scenarios and failures decoupled: scenario- or failure-specific adapters, helpers, and compatibility branches live in that scenario's or failure's own files, not in shared framework code.
-* Write [docs/](docs/README.md) for people completing a task. Give the shortest working path, the expected result and any action the reader must take. Keep development details out of guides. Write [specs/](specs/README.md) for implementing agents and reviewers. State the caller, invariants, error behavior and acceptance checks precisely. Before changing a public interface, evaluation behavior or a boundary between components, describe the intended behavior and acceptance tests. Use a [proposal](specs/architecture.md) for changes spanning multiple PRs.
+* Write [docs/](docs/README.md) for people completing a task. Give the shortest working path, the expected result and any action the reader must take. Keep development details out of guides. Write [specs/](specs/README.md) for implementing agents and reviewers. State the caller, invariants, error behavior and acceptance checks precisely. Before changing a public interface, evaluation behavior or a boundary between components, write the design and verification plan in the draft PR and get it approved before writing code, as described in [Change a contract](specs/README.md#change-a-contract). Use a [proposal](specs/architecture.md) for changes spanning multiple PRs. Review designs and finished changes with fresh-context reviewers that see only the design, specs and code.
 * Update the affected contract and its tests in the same PR as the behavior change. For a behavior-preserving refactor, cite the unchanged contract and the evidence that it still holds. Keep proposed APIs out of current guides.
 * Express interfaces in types or protocols, check external input with the shared schema, and test observable guarantees through their callers. Link to these definitions from the spec and explain the semantics that the code alone cannot convey.
 * Write human-facing documentation with the [NIKA documentation skill](.agents/skills/nika-docs/SKILL.md), and use the terms in the [glossary](GLOSSARY.md).
@@ -72,7 +72,7 @@ Executable network behavior needs real Docker-backed NIKA end-to-end runs; unit 
 * Check observable behavior: connectivity, routes, protocol sessions, counters, traffic, telemetry, failure symptoms, and recovery.
 * Prefer real protocol and runtime behavior to mocks or synthetic substitutes.
 
-Run independent end-to-end tests in parallel when it is safe. The benchmark runner already runs heavy environments (Containerlab, k8s/llmd/XRd, and topology size `l`) one at a time through `heavy_batch_size: 1`; do not stack several heavy environments by hand in ad-hoc scripts.
+Run independent end-to-end tests in parallel when it is safe. The benchmark runner already runs heavy environments (Containerlab, k8s/llmd/XRd/RouterOS, and topology size `l`) one at a time through `heavy_batch_size: 1`; do not stack several heavy environments by hand in ad-hoc scripts.
 
 Use unit tests for stable, isolated logic such as parsing, schemas, deterministic transformations, compatibility rules, and pure algorithms. [Testing](docs/development/testing.md) describes the suite layout, the required pytest tier markers, and the CI jobs.
 

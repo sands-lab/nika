@@ -11,6 +11,7 @@
     "src/agent/byo",
     "src/agent/cli",
     "src/agent/community",
+    "src/agent/custom",
     "src/agent/llm",
     "src/agent/runtime",
     "src/agent/sdk",

@@ -14,15 +14,15 @@ from nika.benchmark_engine.protocol import GatewayRequest
 from nika.execution.env_start import start_net_env
 from nika.execution.fault_inject import inject_failure, prepare_failure
 from nika.execution.session_close import close_session
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import load_intent
-from nika.probes.network import ping_ok
-from nika.utils.session import Session
-from nika.utils.session_store import SessionStore
-from nika.validation.symptom.p4_gateway_probes import tcam_drop, tcam_drop_baseline
-from nika.validation.symptom.p4_runtime_probes import (
+from nika.failures.forwarding_encapsulation_policy.p4_runtime_probes import (
     table_exhaustion,
     table_exhaustion_baseline,
 )
+from nika.net_env.p4_dc_gateway.symptom_probes import tcam_drop, tcam_drop_baseline
+from nika.net_env.utils.kathara.p4_fabric import load_intent
+from nika.probes.network import ping_ok
+from nika.utils.session import Session
+from nika.utils.session_store import SessionStore
 
 pytestmark = [
     pytest.mark.e2e,

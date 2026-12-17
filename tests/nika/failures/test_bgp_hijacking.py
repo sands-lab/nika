@@ -35,8 +35,8 @@ def test_native_inject_fails_when_prefix_is_never_advertised(monkeypatch) -> Non
 def test_native_origination_keeps_the_interface_of_the_routers_own_prefix(
     monkeypatch,
 ) -> None:
-    from nika.net_env.utils.iosxr.fault_ops import IosxrFaultOps
-    from nika.net_env.utils.routeros.fault_ops import RouterOsFaultOps
+    from nika.platforms.iosxr.fault_ops import IosxrFaultOps
+    from nika.platforms.routeros.fault_ops import RouterOsFaultOps
 
     xr = IosxrFaultOps(None, "r1")
     applied = []
@@ -63,7 +63,7 @@ def test_native_origination_keeps_the_interface_of_the_routers_own_prefix(
 
     # The saved menus do not include the bridge, so recovery removes it itself.
     monkeypatch.setattr(
-        "nika.net_env.utils.routeros.fault_ops.base.routeros_restore_script",
+        "nika.platforms.routeros.fault_ops.base.routeros_restore_script",
         lambda saved, current: "",
     )
     for _ in range(2):

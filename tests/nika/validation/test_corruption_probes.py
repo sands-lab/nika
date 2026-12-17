@@ -6,8 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from nika.failures.forwarding_encapsulation_policy import corruption_probes as cp
+from nika.failures.support import data_plane_probes as dp
 from nika.runtime.spec import NodeRole
-from nika.validation.symptom import corruption_probes as cp
 
 pytestmark = pytest.mark.unit
 
@@ -67,7 +68,7 @@ def test_crossing_ends_matches_sonic_kernel_egress(
     failure = _failure(_env(sonic=sonic))
     params = SimpleNamespace(forwarding_device="leaf1", intf_name=intf)
     declared = {"src": "client1", "dst": "10.0.2.2", "dst_host": "client2"}
-    monkeypatch.setattr(cp, "_ends", lambda *_a, **_k: declared)
+    monkeypatch.setattr(cp, "probe_ends", lambda *_a, **_k: declared)
 
     def exec_command(_runtime, node, command, **kwargs):
         if "route get" in command:
@@ -77,6 +78,7 @@ def test_crossing_ends_matches_sonic_kernel_egress(
         return ""
 
     monkeypatch.setattr(cp, "exec_or_empty", exec_command)
+    monkeypatch.setattr(dp, "exec_or_empty", exec_command)
     monkeypatch.setattr(
         cp,
         "lab_addresses",

@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from nika.net_env.isp.profiles import default_device_profile
+from nika.platforms.registry import default_device_profile, native_kathara_profiles
 
 PREPARE_HINT = (
     "Prepare them with `./scripts/install.sh --with-vendor-images` (see "
@@ -24,7 +24,6 @@ PREPARE_HINT = (
 
 def row_device_profile(row: dict[str, Any]) -> str:
     """Router platform selected by the row or declared by its environment."""
-    from nika.net_env.native_routers import native_profiles
     from nika.net_env.net_env_pool import (
         scenario_containerlab_device_profiles,
         scenario_supported_backends,
@@ -40,7 +39,7 @@ def row_device_profile(row: dict[str, Any]) -> str:
         row["scenario"]
     ):
         return containerlab_profiles[0]
-    profiles = set(scenario_tags(row["scenario"])) & native_profiles()
+    profiles = set(scenario_tags(row["scenario"])) & native_kathara_profiles()
     return next(iter(profiles)) if len(profiles) == 1 else "frr"
 
 

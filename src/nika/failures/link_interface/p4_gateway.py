@@ -22,15 +22,11 @@ from nika.failures.support.oracle import (
     p4rt,
     shell,
 )
-from nika.failures.support.p4_gateway import require_gateway_model
 from nika.failures.support.p4_oracle import (
     bmv2_ports,
     summary_regex,
 )
-from nika.net_env.p4_dc_gateway.targets import (
-    p4_gateway_port_target,
-    p4_port_options,
-)
+from nika.net_env.capabilities import CAP_P4_GATEWAY, require_p4_gateway
 from nika.runtime.shared.host_tc import HostTcController
 
 # A dedicated DSCP identifies the probe packets even after INT adds headers.
@@ -124,10 +120,15 @@ class SilentEgressPacketLoss(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import p4_gateway_probes as probes
-
         return CustomProbes(
-            baseline=probes.silent_loss_baseline, symptom=probes.silent_loss
+            baseline=lambda f, p: (
+                require_p4_gateway(f.net_env)
+                .symptom_probes()
+                .silent_loss_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_p4_gateway(f.net_env).symptom_probes().silent_loss(f, p)
+            ),
         )
 
     root_cause_name = "silent_egress_packet_loss"
@@ -136,21 +137,23 @@ class SilentEgressPacketLoss(Failure):
         "A fraction of packets disappears after one healthy egress interface."
     )
     TAGS = ["p4_runtime", "telemetry", "flow_tracking"]
-    COMPATIBLE_COLUMNS = frozenset({"p4_dc_gateway"})
+    required_scenario_capabilities = frozenset({CAP_P4_GATEWAY})
     supported_backends = ("kathara",)
     Params = SilentEgressPacketLossParams
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        params = p4_gateway_port_target(ctx, gateways_only=False)
-        if params is None:
+        gw = ctx.net_env.p4_gateway_capability()
+        if gw is None:
             return {"host_name": ctx.host0}
+        params = gw.port_target(ctx, gateways_only=False)
         params.update(loss_basis_points="200", seed=str(ctx.seed))
         return params
 
     @classmethod
     def benchmark_inject_options(cls, ctx, base):
-        return p4_port_options(ctx, base, gateways_only=False)
+        gw = ctx.net_env.p4_gateway_capability()
+        return gw.port_options(ctx, base, gateways_only=False) if gw is not None else []
 
     def root_cause_resources(self, params: SilentEgressPacketLossParams):
         return [interface_resource(params.host_name, params.intf_name)]
@@ -193,7 +196,7 @@ class SilentEgressPacketLoss(Failure):
 
     def oracle_playbook(self, params: SilentEgressPacketLossParams) -> OraclePlaybook:
         switch, intf, port = params.host_name, params.intf_name, params.bmv2_port
-        model = require_gateway_model(self.net_env)
+        model = require_p4_gateway(self.net_env).model
         sources = (
             [model.client_on_gateway(switch).name]
             if switch in model.gateways

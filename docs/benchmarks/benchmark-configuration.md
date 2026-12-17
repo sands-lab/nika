@@ -30,7 +30,7 @@ uv run nika eval summary --result_dir results/my-run
 
 ## Release runs and retries
 
-To continue an interrupted run, repeat the original command with `--resume` and the same `--result_dir`. NIKA skips counted trials, retries infrastructure and endpoint failures, and recovers missing grades when it can. A trial marked `no_submission` counts as zero and is skipped on resume. Check the [trial status](evaluation-pipeline.md#when-a-trial-counts) before rerunning anything.
+To continue an interrupted run, repeat the original command with `--resume` and the same `--result_dir`. NIKA skips counted trials, retries infrastructure and endpoint failures, and recovers missing grades when it can. A trial marked `no_submission` counts as zero and is skipped on resume. See [when a trial counts](evaluation-pipeline.md#when-a-trial-counts) for which failures count against the agent and which are retried.
 
 For a pinned release, use native Docker, a [remote lab host](../operations/remote.md#run-a-benchmark-release) or a [Firecracker VM](../operations/firecracker.md#run-a-release-with-a-pinned-engine). Use a sandboxed agent for remote or VM execution. Passing a bundled split with `--config` also selects its release engine.
 

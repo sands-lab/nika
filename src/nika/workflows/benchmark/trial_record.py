@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from agent.runtime.contract import MESSAGES_FILENAME
-from nika.engine_protocol import API_VERSION, LifecycleProtocol, TrialHandle
+from nika.engine_protocol import (
+    API_VERSION,
+    LifecycleProtocol,
+    TrialHandle,
+    TrialStopStatus,
+)
 from nika.utils.lifecycle import close_open_stages
 from nika.utils.session import Session
 from nika.utils.session_artifacts import (
@@ -363,7 +368,7 @@ def stop_trial(
     engine: LifecycleProtocol,
     handle: TrialHandle,
     *,
-    status: str = "finished",
+    status: TrialStopStatus = "finished",
     created_at: str | None = None,
     expected_session_id: str | None = None,
 ) -> None:

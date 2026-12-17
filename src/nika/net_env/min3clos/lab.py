@@ -183,7 +183,9 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
             for name, index in (("leaf1", 2), ("leaf2", 3), ("spine", 4))
         }
 
-    def _prepare_runtime_files(self) -> None:
+    def prepare_runtime_files(self) -> None:
+        if self.topology_file is not None:
+            return
         lab_name = self.name
         if not lab_name:
             raise ValueError("Lab name is required before deploy.")
@@ -287,7 +289,7 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
         )
 
     def _run_setup(self) -> None:
-        self._ensure_runtime_files()
+        self.prepare_runtime_files()
         if self.runtime_workdir is None:
             raise ValueError("runtime_workdir is required for setup.")
         setup_script = self.runtime_workdir / "setup.sh"
@@ -308,8 +310,8 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
 
         # PingMesh starts before the normal, idempotent workload launch.
         if "pingmesh" in self.metadata.get("telemetry", {}).get("kinds", {}):
-            from nika.failures.support.polling import wait_until
             from nika.probes.network import http_ok
+            from nika.utils.polling import wait_until
 
             workload = self.business_workload()
             if workload is not None:
@@ -323,9 +325,9 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
                     raise RuntimeError(f"HTTP service on {node} did not serve {path}")
 
     def link_probe_target(self, ctx):
-        from nika.failures.rca.inventory import topology_for_targets
-        from nika.failures.support.benchmark_targets import CARRIER_FLAP_UP_SEC
         from nika.net_env.min3clos.workload import CLIENT_IP
+        from nika.net_env.targets import CARRIER_FLAP_UP_SEC
+        from nika.topology.inventory import topology_for_targets
 
         # Only the client-facing port recovers between flap cycles.
         observer, peer = ctx.rng.sample(sorted(CLIENT_IP), 2)
@@ -345,7 +347,7 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
         }
 
     def link_attachment_target(self, ctx, *, detach):
-        from nika.failures.support.benchmark_targets import choice_interface
+        from nika.net_env.targets import choice_interface
 
         host = ctx.host0 if detach else ctx.router0
         return {

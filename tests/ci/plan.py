@@ -262,8 +262,7 @@ def _classify_path(plan: Plan, path: str) -> None:
     # nika/* images. Labs build them on demand, so a changed image also starts
     # every light lab to exercise its contents.
     if p.startswith(_DOCKERFILE_DIR) or (
-        p.startswith("src/nika/net_env/utils/kathara/")
-        and name.startswith("Dockerfile.")
+        p.startswith("src/nika/net_env/") and name.startswith("Dockerfile.")
     ):
         rest = p[len(_DOCKERFILE_DIR) :]
         plan.arm64 = True

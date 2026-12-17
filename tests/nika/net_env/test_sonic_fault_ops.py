@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from nika.net_env.utils.sonic.fault_ops import SonicFaultOps
+from nika.platforms.sonic.fault_ops import SonicFaultOps
 from nika.service.containerlab.sonic_api import SONIC_MARKER, sonic_cli_command
 
 pytestmark = pytest.mark.unit

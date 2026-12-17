@@ -9,35 +9,26 @@ from typing import ClassVar
 import yaml
 
 from nika.config import clab_workdir
-from nika.net_env.isp.bgp import (
-    DEFAULT_BGP_MODE,
-    IspBgpMode,
-    normalize_bgp_mode,
-)
-from nika.net_env.isp.bgp.srl import render_bgp_srl_block
 from nika.net_env.isp.brief import design_notes
 from nika.net_env.isp.contract import build_isp_validation_contract
 from nika.net_env.isp.environment import IspEnvironment
-from nika.net_env.isp.igp import (
+from nika.net_env.isp.traffic_stubs import (
+    IspTrafficAttachment,
+    attach_router_stubs,
+    remap_inventory_ifaces,
+)
+from nika.net_env.routing.bgp import DEFAULT_BGP_MODE, BgpMode, normalize_bgp_mode
+from nika.net_env.routing.bgp.srl import render_bgp_srl_block
+from nika.net_env.routing.igp import (
     DEFAULT_CONSTANT_METRIC,
     DEFAULT_IGP,
     DEFAULT_METRIC_STRATEGY,
-    IspPlan,
+    RoutingPlan,
 )
-from nika.net_env.isp.igp.config import IgpProtocol, MetricStrategy
-from nika.net_env.isp.igp.ifaces import clab_eth_name, srl_e1_name
-from nika.net_env.isp.igp.srl import render_srl_node_config
-from nika.net_env.isp.profiles import (
-    default_device_profile,
-    normalize_device_profile,
-    validate_backend_profile,
-)
-from nika.net_env.isp.traffic import (
-    IspTrafficAttachment,
-    PlannedHost,
-    remap_inventory_ifaces,
-)
-from nika.net_env.isp.traffic.stubs import attach_router_stubs
+from nika.net_env.routing.igp.config import IgpProtocol, MetricStrategy
+from nika.net_env.routing.igp.ifaces import clab_eth_name, srl_e1_name
+from nika.net_env.routing.igp.models import PlannedHost
+from nika.net_env.routing.igp.srl import render_srl_node_config
 from nika.net_env.utils.containerlab.base import (
     LINUX_CMD,
     LINUX_IMAGE,
@@ -72,6 +63,11 @@ from nika.net_env.utils.sonic.render import (
 from nika.net_env.utils.sonic.render import (
     write_node_files as write_sonic_node_files,
 )
+from nika.platforms.registry import (
+    default_device_profile,
+    normalize_device_profile,
+    validate_backend_profile,
+)
 from nika.runtime.containerlab.parse import parse_clab_topology
 from nika.runtime.spec import LabSpec, NodeRole
 from nika.utils.yaml_io import load_yaml
@@ -98,7 +94,7 @@ class Isp(SonicDeployMixin, IspEnvironment, ContainerlabNetworkEnv):
         igp: IgpProtocol = DEFAULT_IGP,
         metric_strategy: MetricStrategy = DEFAULT_METRIC_STRATEGY,
         constant_metric: int = DEFAULT_CONSTANT_METRIC,
-        bgp_mode: IspBgpMode | str = DEFAULT_BGP_MODE,
+        bgp_mode: BgpMode | str = DEFAULT_BGP_MODE,
         rpki: bool = False,
         device_profile: str | None = None,
         topo_size: str | None = None,
@@ -115,14 +111,14 @@ class Isp(SonicDeployMixin, IspEnvironment, ContainerlabNetworkEnv):
         self.metric_strategy = metric_strategy
         self.constant_metric = constant_metric
         self.rpki = bool(rpki)
-        self.bgp_mode: IspBgpMode = normalize_bgp_mode(bgp_mode)
+        self.bgp_mode: BgpMode = normalize_bgp_mode(bgp_mode)
         if self.rpki:
             raise ValueError(
                 "RPKI capability is Kathara/FRR-only; use a named RPKI scenario "
                 "with --backend kathara --bgp-mode ebgp."
             )
         profile_raw = device_profile or default_device_profile("containerlab")
-        self.device_profile = normalize_device_profile(profile_raw)
+        self.device_profile: str = normalize_device_profile(profile_raw)
         validate_backend_profile("containerlab", self.device_profile)
         self.sonic = self.device_profile == "sonic"
         if self.sonic:
@@ -145,7 +141,7 @@ class Isp(SonicDeployMixin, IspEnvironment, ContainerlabNetworkEnv):
         self.traffic: IspTrafficAttachment = remap_inventory_ifaces(
             attachment, self.router_iface
         )
-        self.plan: IspPlan = self.traffic.plan
+        self.plan: RoutingPlan = self.traffic.plan
         self.validation_contract = build_isp_validation_contract(
             self.plan,
             traffic=self.traffic,
@@ -200,7 +196,7 @@ class Isp(SonicDeployMixin, IspEnvironment, ContainerlabNetworkEnv):
 
     def bgp_hijack_targets(self):
         """Business-prefix hijacks that divert a service client's stub traffic."""
-        from nika.net_env.isp.bgp.hijack import lab_hijack_targets
+        from nika.net_env.routing.bgp.hijack import lab_hijack_targets
 
         return lab_hijack_targets(
             self.plan, self.bgp_plan, self.traffic, self.business_workload()
@@ -325,7 +321,9 @@ class Isp(SonicDeployMixin, IspEnvironment, ContainerlabNetworkEnv):
             return self.topology_file
         return self.lab_dir / "isp.clab.yml"
 
-    def _prepare_runtime_files(self) -> None:
+    def prepare_runtime_files(self) -> None:
+        if self.topology_file is not None:
+            return
         lab_name = self.name
         if not lab_name:
             raise ValueError("Lab name is required before deploy.")
@@ -372,7 +370,7 @@ class Isp(SonicDeployMixin, IspEnvironment, ContainerlabNetworkEnv):
     @property
     def sonic_routers(self) -> dict[str, SonicRouter]:
         """SONiC rendering of each router's FRR design, as on Kathara."""
-        from nika.net_env.isp.bgp import merge_frr_conf, render_bgp_frr_fragment
+        from nika.net_env.routing.bgp import merge_frr_conf, render_bgp_frr_fragment
 
         bgp_by_device = {}
         if self.bgp_plan is not None:
@@ -456,7 +454,7 @@ class Isp(SonicDeployMixin, IspEnvironment, ContainerlabNetworkEnv):
             )
             document = load_yaml(yaml_text)
             if bgp_node and bgp_node.import_policies:
-                from nika.net_env.isp.bgp.srl import routing_policy_document
+                from nika.net_env.routing.bgp.srl import routing_policy_document
 
                 document.update(routing_policy_document(bgp_node))
             if ecmp_cfg is not None:
@@ -569,7 +567,7 @@ exit "$FAILED"
         )
 
     def _run_setup(self) -> None:
-        self._ensure_runtime_files()
+        self.prepare_runtime_files()
         if self.runtime_workdir is None:
             raise ValueError("runtime_workdir is required for setup.")
         setup_script = self.runtime_workdir / "setup.sh"

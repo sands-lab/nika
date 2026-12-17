@@ -16,10 +16,24 @@ from nika.failures.routing_control_plane.bgp_oracle import (
 from nika.failures.support.bgp import bgp_provider
 from nika.failures.support.frr import frr_config_command
 from nika.failures.support.oracle import OraclePlaybook, vtysh
-from nika.failures.support.polling import wait_until
 from nika.failures.support.recovery import FileSnapshot
-from nika.failures.support.router_ops import RouterFaultOps, router_fault_ops, srl_api
+from nika.failures.support.srlinux import srl_api
+from nika.net_env.experiment_spec import RoutingFailureCheck
+from nika.net_env.routing_checks import (
+    FailureCheckHandler,
+    fault_contract,
+    ibgp_check_name,
+    next_ibgp_occurrence,
+    session_impact,
+)
+from nika.net_env.synthesis.changes import DesignChange
+from nika.platforms.fault_ops import (
+    RouterFaultOps,
+    platform_fault_ops,
+    router_fault_ops,
+)
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 # bgp_asn_misconfig moves the local ASN by this fixed offset.
 ASN_MISCONFIG_OFFSET = 600
@@ -38,7 +52,7 @@ class BGPAsnMisconfig(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import bgp_probes as probes
 
         return CustomProbes(
             baseline=probes.bgp_baseline, symptom=probes.bgp_bad_peer_as
@@ -67,6 +81,40 @@ class BGPAsnMisconfig(HostFailure):
 
     Params = BGPAsnMisconfigParams
     BENCHMARK_COORDINATES = frozenset({"bgp_acl_block"})
+
+    @classmethod
+    def routing_validation_handler(cls) -> FailureCheckHandler:
+        def _build(design, case, ctx):
+            failure, params = case["failure"], case["inject"]
+            occurrence = next_ibgp_occurrence(ctx, failure, params)
+            if occurrence is None:
+                return None
+            target = params["host_name"]
+            asn = next(
+                n.asn for n in design.env.bgp_plan.nodes if n.device_name == target
+            )
+            old = f"router bgp {asn}\n"
+            new = f"router bgp {asn + ASN_MISCONFIG_OFFSET}\n"
+            failed, uncertain = session_impact(design, target, acl=False)
+            return RoutingFailureCheck(
+                name=ibgp_check_name(failure, occurrence),
+                failure=failure,
+                params=params,
+                restore_nodes=(target,),
+                requirements=fault_contract(design.healthy, failed, uncertain),
+                expected_failed_ids=tuple(sorted(failed)),
+                unconstrained_ids=tuple(sorted(uncertain)),
+                static_edits={target: (old, new)},
+                changes=(
+                    DesignChange(
+                        kind="local_asn",
+                        node=target,
+                        asn=asn + ASN_MISCONFIG_OFFSET,
+                    ),
+                ),
+            )
+
+        return FailureCheckHandler(build=_build, bgp_modes=frozenset({"ibgp_rr"}))
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
@@ -118,7 +166,7 @@ class BGPAsnMisconfig(HostFailure):
             self._inject_asn_misconfig_kathara(params)
 
     def _inject_asn_misconfig_containerlab(self, params: BGPAsnMisconfigParams) -> None:
-        as_number = self.runtime.srl_get_bgp_as(params.host_name)
+        as_number = platform_fault_ops(self, params.host_name, "bgp_asn").bgp_asn()
         self._orig_asn = as_number
         wrong_asn = as_number + ASN_MISCONFIG_OFFSET
         bgp = self._srl_bgp_config(params.host_name)
@@ -423,7 +471,7 @@ class BGPAsnMisconfig(HostFailure):
                 running = None
             changed = running is not None and running != original
         elif self.lab_backend == "containerlab":
-            running = self.runtime.srl_get_bgp_as(host)
+            running = platform_fault_ops(self, host, "bgp_asn").bgp_asn()
             changed = running != original
         else:
             # The on-disk file is what injection wrote. Only running bgpd counts.

@@ -212,7 +212,7 @@ def router_cli(
     and SONiC use their native MCP tools. SONiC also accepts FRR CLI commands. A missing platform command
     raises ``ValueError``.
     """
-    from nika.failures.support.router_ops import native_router_profile
+    from nika.platforms.fault_ops import native_router_profile
 
     profile = native_router_profile(net_env, router)
     if srl_cli(net_env, router):
@@ -246,10 +246,10 @@ def interface_read(
     net_env, node: str, intf: str, purpose: str, expect: Check | None = None, **options
 ) -> OracleStep:
     """Read interface operational state through the node's declared CLI."""
-    from nika.failures.support.router_ops import native_router_profile
     from nika.net_env.utils.iosxr.common import iosxr_interface
     from nika.net_env.utils.routeros.common import routeros_port
     from nika.net_env.utils.sonic.common import sonic_port
+    from nika.platforms.fault_ops import native_router_profile
     from nika.service.containerlab.srl_api import srl_subif
 
     identity = net_env.machine_identities.get(node)
@@ -355,7 +355,7 @@ def iptables_rule(rule: str, description: str) -> Check:
 
 def carrier_read(net_env, node, intf, *, up, purpose, evidence=True, attempts=1):
     """Observe the operational carrier, excluding administrative state."""
-    from nika.failures.support.router_ops import native_router_profile
+    from nika.platforms.fault_ops import native_router_profile
 
     profile = native_router_profile(net_env, node)
     state = "up" if up else "down"

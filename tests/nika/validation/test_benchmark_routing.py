@@ -8,19 +8,22 @@ import yaml
 
 from nika.config import BENCHMARK_DIR
 from nika.failures.rca.inventory import load_offline_net_env
-from nika.net_env.isp.igp.plan import active_igp_links
-from nika.net_env.isp.kathara.intents import verify_isp_contract
+from nika.net_env.frr_validation import verify_frr_contract
+from nika.net_env.isp.validation.experiments import (
+    build_benchmark_isp_experiment,
+)
 from nika.net_env.net_env_pool import get_net_env_instance
+from nika.net_env.routing.igp.plan import active_igp_links
 from nika.net_env.synthesis.requirements import (
     BgpAsSelectionRequirement,
     resolve_routing_requirements,
 )
 from nika.probes.collection import CommandResult, VerifyCollection
-from nika.workflows.validation.benchmark_routing import (
+from tests.nika.validation.routing_profiles import (
+    BENCHMARK_PROFILES,
+    benchmark_design,
     benchmark_isp_profiles,
-    build_benchmark_isp_experiment,
 )
-from tests.nika.validation.routing_profiles import BENCHMARK_PROFILES, benchmark_design
 from tests.support.scenario_validation import assert_scenario_acceptance
 
 
@@ -231,7 +234,7 @@ def test_as_import_completion_keeps_special_policy_scope_explicit(working_profil
 def test_default_completion_covers_routing_capabilities(
     inventory, subtests, isp_catalog
 ):
-    from nika.net_env.isp.bgp.policy import fixed_policy_prefixes
+    from nika.net_env.routing.bgp.policy import fixed_policy_prefixes
 
     profiles = isp_catalog if inventory == "catalogue" else BENCHMARK_PROFILES
     completed_bgp = False
@@ -395,7 +398,7 @@ def test_ospf_runtime_distinguishes_parallel_links(address, status, router_id):
         ["r1"],
         0,
     )
-    report = verify_isp_contract(runtime, contract=contract, plan=None)
+    report = verify_frr_contract(runtime, contract=contract, plan=None)
     assert report.results[0].status == status
 
 
@@ -407,7 +410,7 @@ def test_runtime_bgp_presence_and_origin(present):
         ValidationContract,
         ValidationIntent,
     )
-    from nika.net_env.isp.verify_support import intent_command
+    from nika.net_env.frr_validation import intent_command
 
     intent = ValidationIntent(
         id="origin",
@@ -434,7 +437,7 @@ def test_runtime_bgp_presence_and_origin(present):
         ["r1"],
         0,
     )
-    result = verify_isp_contract(observations, contract=contract, plan=None).results[0]
+    result = verify_frr_contract(observations, contract=contract, plan=None).results[0]
     assert result.status == "passed"
     assert result.evidence["observed_present"] == present
 

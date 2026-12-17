@@ -347,3 +347,45 @@ def test_presence_finish_bounds_blocked_before_cleanup_check(
     assert logged[0]["phase"] == "before_cleanup"
     assert logged[0]["result"] == "error"
     assert "Timed out" in str(logged[0]["error"])
+
+
+def test_finish_preserves_in_flight_during_agent_publication_order(
+    tmp_path: Path, logged: list[dict]
+) -> None:
+    """An in-flight during_agent check that finishes before timeout publishes before before_cleanup."""
+    import threading
+    import time
+
+    entered = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def check() -> FaultCheck:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered.set()
+            assert release.wait(timeout=2.0)
+        return FaultCheck(result="present", fault="link_down")
+
+    watch = PresenceWatch("s-order", tmp_path, delay_sec=0.0, check=check)
+    original_publish = watch._publish
+
+    def slow_during_publish(record: dict, *, deadline: float | None = None) -> None:
+        if record["phase"] == "during_agent":
+            time.sleep(0.05)
+        original_publish(record, deadline=deadline)
+
+    watch._publish = slow_during_publish  # type: ignore[method-assign]
+    watch.start()
+    assert entered.wait(timeout=2.0)
+
+    finisher = threading.Thread(target=watch.finish, kwargs={"timeout_sec": 2.0})
+    finisher.start()
+    assert watch._stop.wait(timeout=2.0)
+    release.set()
+    finisher.join(timeout=2.0)
+    assert not finisher.is_alive()
+    assert watch._thread is not None
+    watch._thread.join(timeout=2.0)
+    assert [item["phase"] for item in logged] == ["during_agent", "before_cleanup"]

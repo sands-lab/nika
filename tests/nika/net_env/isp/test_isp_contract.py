@@ -5,18 +5,18 @@ from types import SimpleNamespace
 
 import pytest
 
+from nika.net_env.frr_validation import verify_frr_contract
 from nika.net_env.isp.bgp import compile_bgp_plan
 from nika.net_env.isp.contract import build_isp_validation_contract
-from nika.net_env.isp.igp.ifaces import srl_e1_name, srl_ethernet_name
-from nika.net_env.isp.kathara.intents import verify_isp_contract
 from nika.net_env.isp.kathara.verify import _rpki_rtr_ok, verify_isp_lab
-from nika.net_env.isp.traffic.models import TrafficInterval, TrafficMatrixSeries
-from nika.net_env.isp.traffic.stubs import attach_traffic_stubs
+from nika.net_env.isp.traffic_stubs import attach_traffic_stubs
 from nika.net_env.net_env_pool import (
     get_net_env_instance,
     resolve_scenario_backend,
     scenario_supported_backends,
 )
+from nika.net_env.routing.igp.ifaces import srl_e1_name, srl_ethernet_name
+from nika.traffic.matrix.models import TrafficInterval, TrafficMatrixSeries
 from tests.support.net_env import stub_verify_collection  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("stub_verify_collection")
@@ -111,7 +111,7 @@ class _ContractRuntime:
 @pytest.mark.contract
 @pytest.mark.parametrize("level", ["required", "optional"])
 def test_unsupported_entity_retains_other_intent_evidence(intent_plan, level) -> None:
-    from nika.net_env.isp.verify_support import intent_command
+    from nika.net_env.frr_validation import intent_command
 
     traffic = _traffic(intent_plan)
     contract = build_isp_validation_contract(traffic.plan, traffic=traffic)
@@ -142,7 +142,7 @@ def test_unsupported_entity_retains_other_intent_evidence(intent_plan, level) ->
             ): "1 packets transmitted, 1 received, 0% packet loss"
         }
     )
-    report = verify_isp_contract(runtime, contract=contract, plan=traffic.plan)
+    report = verify_frr_contract(runtime, contract=contract, plan=traffic.plan)
     results = {result.intent: result for result in report.results}
     assert results[invalid.id].status == results[missing_node.id].status == "error"
     assert "cannot be used as a runtime source" in results[missing_node.id].reason
@@ -172,7 +172,7 @@ def test_runtime_verifier_reports_per_intent_evidence(intent_plan) -> None:
                     f"ping -I {intent.source.address} -c 1 -W 2 {intent.destination.address}",
                 )
             ] = "1 packets transmitted, 1 packets received, 0% packet loss"
-    from nika.net_env.isp.verify_support import intent_command
+    from nika.net_env.frr_validation import intent_command
 
     for intent in contract.intents:
         if intent.property == "isolation":
@@ -180,7 +180,7 @@ def test_runtime_verifier_reports_per_intent_evidence(intent_plan) -> None:
             outputs[command.node, command.command] = (
                 "1 packets transmitted, 0 received, 100% packet loss"
             )
-    report = verify_isp_contract(
+    report = verify_frr_contract(
         _ContractRuntime(outputs), contract=contract, plan=traffic.plan
     )
     assert report.status == "passed"

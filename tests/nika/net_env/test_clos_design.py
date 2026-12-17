@@ -60,8 +60,8 @@ def test_routing_specimens_follow_shared_original_requirements(specimen, size, p
 
     from nika.net_env.clos.design import build_clos_fabric_model
     from nika.net_env.clos.requirements import communication_contract
-    from nika.workflows.validation.clos import build_routing_clos_experiment
-    from nika.workflows.validation.scenario_spec import ScenarioExperiment
+    from nika.net_env.dc_clos.experiment import build_routing_clos_experiment
+    from nika.net_env.experiment_spec import ScenarioExperiment
 
     spec = build_routing_clos_experiment(size, device_profile=profile)
     path = (
@@ -80,7 +80,7 @@ def test_routing_specimens_follow_shared_original_requirements(specimen, size, p
 
 @pytest.mark.unit
 def test_uplink_outage_changes_paths_at_both_ends_of_a_rack_pair():
-    from nika.workflows.validation.clos import build_routing_clos_experiment
+    from nika.net_env.dc_clos.experiment import build_routing_clos_experiment
 
     spec = build_routing_clos_experiment()
     healthy = {

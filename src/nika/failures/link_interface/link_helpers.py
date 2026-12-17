@@ -27,7 +27,7 @@ from nika.failures.support.oracle import (
     srl_cli,
     toward,
 )
-from nika.failures.support.router_ops import native_router_profile
+from nika.platforms.fault_ops import native_router_profile
 from nika.traffic.workload import BULK_TRANSIT
 
 _RATE_RE = re.compile(r"([0-9.]+)\s*([KMG]?)bits/sec\b.*\breceiver\b")

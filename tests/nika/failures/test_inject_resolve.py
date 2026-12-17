@@ -98,25 +98,27 @@ def test_bgp_missing_route_advertisement_simple_bgp_unchanged() -> None:
 
 def test_bgp_missing_route_advertisement_isp_targets_originator():
     from nika.net_env.isp.bgp import compile_bgp_plan
-    from nika.net_env.isp.igp import IspConfig, compile_isp_plan
+    from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
 
     scenario, fault = "isp_abilene", "bgp_missing_route_advertisement"
     options = {"topo": "abilene", "igp": "ospf", "bgp_mode": "ebgp", "rpki": False}
-    plan = compile_isp_plan(IspConfig(topology="abilene", igp="ospf"))
+    plan = compile_routing_plan(IgpConfig(topology="abilene", igp="ospf"))
     bgp = compile_bgp_plan(plan, "ebgp")
     assert bgp is not None
     originated = {(o["device"], o["prefix"]) for o in bgp.inventory["originated"]}
     for seed in range(5):
-        inject = resolve_inject_params(fault, scenario, seed=seed, isp_options=options)
+        inject = resolve_inject_params(
+            fault, scenario, seed=seed, deploy_options=options
+        )
         assert inject.get("prefix"), seed
         assert (inject["host_name"], inject["prefix"]) in originated, seed
         assert inject.get("symptom_host"), seed
         assert inject.get("probe_dst_ip"), seed
-        validate_benchmark_case(scenario, fault, inject, isp_options=options)
+        validate_benchmark_case(scenario, fault, inject, deploy_options=options)
 
     with pytest.raises(ValueError, match="not a BGP originator"):
         validate_benchmark_case(
-            scenario, fault, {"host_name": "dnvrng"}, isp_options=options
+            scenario, fault, {"host_name": "dnvrng"}, deploy_options=options
         )
 
 
@@ -230,8 +232,8 @@ def test_mtu_mismatch_resolves_to_intermediate_router() -> None:
     assert params["host_name"].startswith(("leaf_", "spine_"))
     cls = get_failure_class("mtu_mismatch")
     assert cls is not None
-    assert "dc_clos" in (cls.COMPATIBLE_COLUMNS or set())
-    assert "p4_dc_gateway" not in (cls.COMPATIBLE_COLUMNS or set())
+    assert cls.is_compatible("dc_clos")
+    assert not cls.is_compatible("p4_dc_gateway")
 
 
 def test_mtu_mismatch_k8s_lab_uses_controller_facing_leaf() -> None:
@@ -538,14 +540,14 @@ def test_min3clos_link_flap_pool_uses_recovering_access_port() -> None:
 
 
 def test_link_flap_isp_inject_uses_one_second_flap() -> None:
-    isp_options = {
+    deploy_options = {
         "topo": "abilene",
         "igp": "ospf",
         "bgp_mode": "ebgp",
         "rpki": False,
     }
     params = resolve_inject_params(
-        "link_flap", "isp_abilene", "", seed=1, isp_options=isp_options
+        "link_flap", "isp_abilene", "", seed=1, deploy_options=deploy_options
     )
     assert params["down_time"] == "1"
     assert params["up_time"] == "1"
@@ -629,9 +631,13 @@ def test_sender_resource_contention_inject_params_target_dc_clos_http_server() -
     from types import SimpleNamespace
 
     from nika.failures.endpoint_application.transport import SenderResourceContention
+    from nika.net_env.clos.targets import ClosWebTierAdapter
 
     fault = SenderResourceContention(None)
-    fault.net_env = SimpleNamespace(model=model)
+    fault.net_env = SimpleNamespace(
+        model=model,
+        web_tier_capability=lambda: ClosWebTierAdapter(model),
+    )
     fault.scenario_name = "dc_clos"
     initial = fault.parse_params({"host_name": web.name})
     other = next(w for w in model.web_endpoints() if w.name != web.name)
@@ -688,11 +694,11 @@ def test_load_balancer_overload_inject_params_target_campus_lan_vip() -> None:
 )
 def test_dns_lookup_latency_pins_probe_resolver(options) -> None:
     dc = resolve_inject_params(
-        "dns_lookup_latency", "dc_clos", "l", seed=42, isp_options=options
+        "dns_lookup_latency", "dc_clos", "l", seed=42, deploy_options=options
     )
     assert dc["host_name"] == "web_1"
     assert enumerate_inject_params(
-        "dns_lookup_latency", "dc_clos", "l", isp_options=options
+        "dns_lookup_latency", "dc_clos", "l", deploy_options=options
     ) == [dc]
     from nika.workflows.benchmark.generate import build_failure_cases
 
@@ -701,7 +707,7 @@ def test_dns_lookup_latency_pins_probe_resolver(options) -> None:
             failure=failure_name,
             scenario="dc_clos",
             topo_size="l",
-            isp_options=options,
+            deploy_options=options,
         )
         assert [case["inject"] for case in cases] == [{"host_name": "web_1"}]
     campus = resolve_inject_params("dns_lookup_latency", "campus_lan", "m", seed=42)

@@ -327,7 +327,7 @@ def _destroy_kathara_lab(lab_name: str) -> None:
 def session_net_env(session_meta: dict, *, session: Session | None = None):
     """Rebuild the network environment of a recorded session (lab not touched).
 
-    Matches the deploy-time variant: topology size, ISP parameters and the
+    Matches the deploy-time variant: topology size, routing options and the
     Containerlab topology/workdir recorded with the session.
     """
     if session is None:
@@ -335,18 +335,18 @@ def session_net_env(session_meta: dict, *, session: Session | None = None):
         session._apply_session_meta(session_meta)
     scenario = session.scenario_name
     backend = resolve_backend(session_meta)
-    from nika.net_env.isp.identity import restore_keys, topology_kwargs
+    from nika.net_env.net_env_pool import restored_option_keys, topology_size_kwargs
 
     net_env_kwargs: dict = {
         "backend": backend,
-        **topology_kwargs(scenario, getattr(session, "scenario_topo_size", None)),
+        **topology_size_kwargs(scenario, getattr(session, "scenario_topo_size", None)),
     }
     if getattr(session, "lab_name", None):
         net_env_kwargs["lab_name"] = session.lab_name
     scenario_params = getattr(session, "scenario_params", None) or {}
     if not scenario_params and isinstance(session_meta.get("scenario_params"), dict):
         scenario_params = session_meta["scenario_params"]
-    for key in restore_keys(scenario):
+    for key in restored_option_keys(scenario):
         if key in scenario_params and scenario_params[key] is not None:
             net_env_kwargs[key] = scenario_params[key]
     if backend == "containerlab":

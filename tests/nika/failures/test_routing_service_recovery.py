@@ -190,6 +190,16 @@ def test_asn_recovery_rejects_missing_original_vrf(monkeypatch):
     assert result["verified"] is False
 
 
+def _sdn_cap_stub(**overrides):
+    """Build a test stub satisfying ``SdnFabricCapability`` with targeted overrides."""
+    from nika.net_env.sdn_l3_clos.capabilities import SdnFabricAdapter
+
+    adapter = SdnFabricAdapter(SimpleNamespace())
+    for name, value in overrides.items():
+        setattr(adapter, name, value)
+    return adapter
+
+
 @pytest.mark.parametrize("rediscovery_succeeds", [False, True])
 def test_controller_recovery_restores_listeners_after_policy_replay(
     monkeypatch, rediscovery_succeeds
@@ -215,27 +225,27 @@ def test_controller_recovery_restores_listeners_after_policy_replay(
         if node == "leaf_1":
             state[node]["is_connected"] = "false"
 
-    monkeypatch.setattr(sdn, "checked_exec", command)
-    monkeypatch.setattr(sdn, "wait_for_onos", lambda *args, **kwargs: True)
-    monkeypatch.setattr(
-        sdn, "wait_for_of_sessions", lambda *args, **kwargs: rediscovery_succeeds
+    sdn_cap = _sdn_cap_stub(
+        wait_for_onos=lambda *args, **kwargs: True,
+        wait_for_of_sessions=lambda *args, **kwargs: rediscovery_succeeds,
+        switch_controller_state=lambda *args: state,
+        get_openflow_listen_ports=lambda runtime: [6633],
+        set_openflow_listen_ports=lambda runtime, ports: restored_ports.append(ports),
     )
+    failure.net_env = SimpleNamespace(
+        model=build_clos_fabric_model("s"),
+        sdn_fabric_capability=lambda: sdn_cap,
+    )
+    monkeypatch.setattr(sdn, "checked_exec", command)
     monkeypatch.setattr(sdn, "_rest_policy_present", lambda *args: False)
     monkeypatch.setattr(sdn, "_restore_rest_policy", lambda *args: True)
     monkeypatch.setattr(sdn, "_restore_onos_apps", lambda *args: True)
-    monkeypatch.setattr(sdn, "_switch_controller_state", lambda *args: state)
     monkeypatch.setattr(
         sdn,
         "_tcp_listening",
         lambda runtime, host, port: (
             port != 6653 and (port != 8181 or rediscovery_succeeds)
         ),
-    )
-    monkeypatch.setattr(sdn, "get_openflow_listen_ports", lambda runtime: [6633])
-    monkeypatch.setattr(
-        sdn,
-        "set_openflow_listen_ports",
-        lambda runtime, ports: restored_ports.append(ports),
     )
     monkeypatch.setattr(
         sdn, "wait_until", lambda predicate, *args, **kwargs: bool(predicate())
@@ -266,10 +276,10 @@ def test_controller_recovery_replays_lost_groups_before_flows(monkeypatch):
     saved = ([flow], [group])
     batches = []
     monkeypatch.setattr(sdn, "_saved_rest_policy", Mock(side_effect=[([], []), saved]))
-    monkeypatch.setattr(
-        sdn, "onos_batch_resilient", lambda runtime, ops, **kwargs: batches.extend(ops)
+    sdn_cap = SimpleNamespace(
+        onos_batch_resilient=lambda runtime, ops, **kwargs: batches.extend(ops)
     )
-    assert sdn._restore_rest_policy(object(), saved)
+    assert sdn._restore_rest_policy(object(), sdn_cap, saved)
     assert [path for method, path, body in batches] == [
         "/onos/v1/groups/of:1",
         "/onos/v1/flows/of:1",
@@ -372,11 +382,14 @@ def test_controller_already_down_does_not_require_rest_snapshots(monkeypatch):
 
     failure = object.__new__(sdn.SDNControllerCrash)
     failure.runtime = SimpleNamespace(exec=Mock())
-    failure.net_env = object()
+    failure.net_env = SimpleNamespace(
+        sdn_fabric_capability=lambda: _sdn_cap_stub(
+            switch_controller_state=lambda *args: {}
+        )
+    )
     failure.verify_fault = Mock(return_value={"verified": True})
     policy = Mock(side_effect=AssertionError("The stopped controller has no REST API"))
     monkeypatch.setattr(sdn, "_saved_rest_policy", policy)
-    monkeypatch.setattr(sdn, "_switch_controller_state", lambda *args: {})
     params = sdn.SDNControllerCrashParams(host_name="onos")
     sdn.SDNControllerCrash.inject_fault.__wrapped__(failure, params)
     assert failure.recover_fault(params)["verified"]
@@ -390,12 +403,14 @@ def test_listener_recovery_preserves_an_existing_channel_block(monkeypatch):
     state = {"leaf_1": {"target": "tcp:172.31.0.100:6653", "is_connected": "false"}}
     failure = object.__new__(sdn.SouthboundPortMismatch)
     failure.runtime = object()
-    failure.net_env = object()
+    sdn_cap = _sdn_cap_stub(
+        switch_controller_state=lambda *args: state,
+        set_openflow_listen_ports=lambda *args: None,
+        get_openflow_listen_ports=lambda *args: [6633, 6653],
+    )
+    failure.net_env = SimpleNamespace(sdn_fabric_capability=lambda: sdn_cap)
     failure._original_listen_ports = [6633, 6653]
     failure._original_switch_state = state
-    monkeypatch.setattr(sdn, "_switch_controller_state", lambda *args: state)
-    monkeypatch.setattr(sdn, "set_openflow_listen_ports", lambda *args: None)
-    monkeypatch.setattr(sdn, "get_openflow_listen_ports", lambda *args: [6633, 6653])
     monkeypatch.setattr(sdn, "_tcp_listening", lambda *args: True)
     monkeypatch.setattr(
         sdn, "wait_until", lambda predicate, *args, **kwargs: bool(predicate())

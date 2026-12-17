@@ -24,7 +24,7 @@
 
 ## ❓ What is NIKA?
 
-**NIKA (Network Incident Benchmark for AI Agents)** evaluates how well agents diagnose network incidents. Each agent investigates a running network, inspects devices and telemetry, and submits a diagnosis. NIKA scores the answer against the incident’s known root causes.
+**NIKA (Network Incident Benchmark for AI Agents)** evaluates how well agents diagnose network incidents. Each agent investigates a running network, inspects devices and telemetry, and submits a diagnosis. NIKA scores incident detection, localization and root-cause diagnosis separately.
 
 <p align="center">
   <a href="https://sands-lab.github.io/nika/leaderboard/#gh-light-mode-only"><img src="./assets/images/nika-leaderboard-banner-light.svg#gh-light-mode-only" alt="🏆 NIKA Leaderboard: compare agents and submit your own" width="432"/></a>
@@ -33,16 +33,22 @@
 
 ## ✨ Features
 
-- Run [network environments](docs/operations/network-scenarios.md) on [Kathará](https://www.kathara.org/) or [Containerlab](https://containerlab.dev/), including [multi-vendor routers](docs/operations/multi-vendor-routers.md).
-- Use a [built-in agent](docs/agents/agent-implementations.md) or [connect your own harness](docs/agents/custom-agents.md). Agents can investigate with [MCP tools](docs/agents/mcp-servers.md).
-- Compare agents on the [same benchmark release](docs/benchmarks/benchmark-configuration.md), [inspect their actions](docs/operations/session-inspect.md) and [submit results](docs/benchmarks/leaderboard-submission.md).
-- [Create a task](docs/development/creating-benchmark-tasks.md) with your choice of network, [faults](docs/operations/failures.md) and workload.
+- **Network emulators:** Use NIKA with [Kathará](https://www.kathara.org/) or [Containerlab](https://containerlab.dev/) to run live [networks](docs/operations/network-scenarios.md) without physical hardware.
+- **Multi-vendor routers:** Run network environments on routers from different vendors, or [add your own router](docs/operations/multi-vendor-routers.md).
+- **Pre-built tasks:** Troubleshoot network incidents without building the setup yourself. NIKA deploys the network and injects the [faults](docs/operations/failures.md).
+- **Bring your AI agent:** Use the included Claude Code, Codex, or LangGraph agents, or [connect your own harness](docs/agents/custom-agents.md).
+- **Agent sandboxing:** Run every agent in an [isolated sandbox](docs/operations/agent-sandbox.md), with controlled access to the network, filesystem, and tools.
+- **Fair evaluation:** Evaluate incident detection, localization, and diagnosis under reproducible conditions, and [submit your results](docs/benchmarks/leaderboard-submission.md) to the leaderboard.
+- **MCP network telemetry:** Give agents access to [network diagnostic tools](docs/agents/mcp-servers.md), telemetry, and router and switch CLIs.
+- **Parallel and remote execution:** Run isolated sessions in parallel to speed up evaluations, or deploy the network on a [remote server](docs/operations/remote.md).
+- **Session inspection:** Review agent actions, logs, and scores in the browser with [`nika inspect`](docs/operations/session-inspect.md).
+- **NIKA SDK:** [Create benchmark tasks](docs/development/creating-benchmark-tasks.md) with new network environments, traffic patterns, and faults.
 
 ## 🤖 Overview
 
 ![NIKA Architecture](./assets/images/architecture.png)
 
-Each benchmark task specifies a network, its faults and workload, and a diagnosis objective. The orchestrator deploys the network, runs the incident, connects the agent to the lab and [evaluates its submission](docs/benchmarks/evaluation-pipeline.md).
+Each benchmark task specifies a network, its faults and workload, and a diagnosis objective. NIKA deploys the network, runs the incident, connects the agent to the environment and [evaluates its submission](docs/benchmarks/evaluation-pipeline.md).
 
 ## 📦 Installation
 
@@ -71,7 +77,7 @@ See [installation options](docs/operations/installation.md), [remote execution](
 
 ### Choose and configure an agent
 
-This example uses LangGraph with OpenAI. Set `OPENAI_API_KEY` in the installer-created `.env` file. Model requests may incur charges. For other providers, see [Choose and run an agent](docs/agents/agent-implementations.md).
+This example uses LangGraph with OpenAI. Run settings live in `config/nika.yaml` (created from `config/nika.example.yaml` and updated by `nika config set`), while API keys stay in `.env`. Set `OPENAI_API_KEY` in `.env`. Model requests may incur charges. For other providers, see [Choose and run an agent](docs/agents/agent-implementations.md).
 
 Activate the installed environment and select the agent and model. If you set `UV_PROJECT_ENVIRONMENT`, activate that directory instead of `.venv`.
 
@@ -91,7 +97,7 @@ nika agent run --problem dc_clos_s_link_down
 nika inspect
 ```
 
-NIKA closes the lab and saves the results when the run finishes. To explore other tasks, use `nika case browse`. The `--problem` option takes a [task label](docs/operations/cli-reference.md#nika-agent).
+NIKA closes the environment and saves the results when the run finishes. To explore other tasks, use `nika case browse`. The `--problem` option takes a [task label](docs/operations/cli-reference.md#nika-agent).
 
 ![NIKA Inspect timeline: model reasoning, MCP tool calls, and a selected router command with its output](./assets/images/nika-inspect-timeline.png)
 
@@ -118,7 +124,7 @@ NIKA is part of a growing ecosystem. The table below compares NIKA with other be
 
 | Benchmark | Description | Variety | Scale | Environment Realism | Type | Best for |
 |---|---|:---:|:---:|:---:|:---:|---|
-| **[NIKA](https://sands-lab.github.io/nika)** | Live network troubleshooting | ⭐️⭐️⭐️ <br> [Registered failures](docs/operations/failures.md) <br> [Network environments](docs/operations/network-scenarios.md) | ⭐️⭐️ <br> [Working-pool task counts](docs/operations/failures.md#domain-boundaries) | ⭐️⭐️⭐️ <br> ✔ Kathará/Containerlab emulation <br> ✔ Vendor CLIs & telemetry tools | 🟢 Online | Agentic evals |
+| **[NIKA](https://sands-lab.github.io/nika)** | Live network troubleshooting | ⭐️⭐️⭐️ <br> [Registered failures](docs/operations/failures.md) <br> [Network environments](docs/operations/network-scenarios.md) | ⭐️⭐️ <br> [Coverage matrix](specs/generated/coverage-matrix.md) | ⭐️⭐️⭐️ <br> ✔ Kathará/Containerlab emulation <br> ✔ Vendor CLIs & telemetry tools | 🟢 Online | Agentic evals |
 | [NetOpsBench](https://github.com/NetX-lab/NetOpsBench) | Live network troubleshooting | ⭐️ <br> 13 fault types <br> 1 network type | ⭐️⭐️ <br>~600 incident variants | ⭐️⭐️⭐️ <br> ✔ Containerlab emulation <br> ✔ Vendor CLIs & telemetry tools | 🟢 Online | Agentic evals |
 | [NetArena](https://github.com/Froot-NetSys/NetArena) | Network operations | ⭐️ <br> 3 setups, 5 fault types | ⭐️⭐️⭐️ <br> ~9,000 variants | ⭐️⭐️ <br>Mininet <br> Basic netutils (e.g., ping) | 🟢 Online | Large-scale synthetic variants for ML |
 | [NetConfEval](https://github.com/RedHatResearch/conext24-NetConfEval) | Basic network configuration | ⭐️ <br> Reachability, waypoint, load balancing on 8x topologies | ⭐️⭐️⭐️ <br> ~3,000 variants | ⭐️ <br> Simple offline validator | 🔴 Offline / Static | Basic LLM config-generation capability |

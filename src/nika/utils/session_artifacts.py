@@ -27,6 +27,7 @@ RUN_FILENAME = "run.json"
 SESSION_EVENTS_FILENAME = "nika.jsonl"
 
 # Field names in persisted runs and injection records.
+HEALTHY_FAILURE = "healthy"
 FAILURE_NAMES_KEY = "problem_names"
 FAILURE_NAME_KEY = "problem_name"
 FAILURE_CLASS_KEY = "problem_class"

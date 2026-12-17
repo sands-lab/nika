@@ -14,10 +14,11 @@ import os
 import threading
 from collections import defaultdict
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from nika import engine_protocol
-from nika.benchmark_engine.protocol import (
+from nika.config import BENCHMARK_VERSION
+from nika.engine_protocol import (
     AgentEndpoints,
     AgentTask,
     EngineDescription,
@@ -25,12 +26,13 @@ from nika.benchmark_engine.protocol import (
     FaultCheck,
     GatewayRequest,
     Resource,
+    ScheduleOperation,
     Scores,
     TaskList,
     TrialHandle,
     TrialRequest,
+    TrialStopStatus,
 )
-from nika.config import BENCHMARK_VERSION
 from nika.execution.env_start import start_net_env
 from nika.execution.grading import grade_trial
 from nika.execution.presence import (
@@ -49,7 +51,7 @@ from nika.mcp.gateway.lifecycle import (
     GatewayLeases,
     session_mcp_servers,
 )
-from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+from nika.net_env.deploy_options import DEPLOY_KEYS
 from nika.net_env.net_env_pool import scenario_requires_topo_size
 from nika.remote.host_info import engine_host_info
 from nika.utils.logger import bind_session_dir
@@ -277,7 +279,7 @@ class BenchmarkEngine:
             session_dir=request.trial_dir,
             telemetry=task.get("telemetry"),
             traffic=task.get("traffic"),
-            **{key: task.get(key) for key in ISP_DEPLOY_KEYS},
+            **{key: task.get(key) for key in DEPLOY_KEYS},
             **traffic,
         )
 
@@ -337,7 +339,9 @@ class BenchmarkEngine:
             raise EngineError(f"trial {session_id} has no task description")
         return AgentTask(task_description=task_description, scheduled=True)
 
-    def schedule_operation(self, handle: TrialHandle, operation: str) -> dict:
+    def schedule_operation(
+        self, handle: TrialHandle, operation: ScheduleOperation
+    ) -> dict[str, Any]:
         """Drive or observe the timeline on the engine's lab controller.
 
         Once the agent may start, the engine reads the fault's presence after
@@ -522,7 +526,9 @@ class BenchmarkEngine:
             infra_evidence=infra_evidence,
         )
 
-    def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None:
+    def stop_trial(
+        self, handle: TrialHandle, *, status: TrialStopStatus = "finished"
+    ) -> None:
         """Read the fault's presence, recover the timeline, and tear down the lab.
 
         An aborted trial (interrupt or worker timeout) skips the reads, so

@@ -15,7 +15,7 @@ from nika.net_env.utils.kathara.docker_files.docker_images import (
     image_repository,
     nika_image,
 )
-from nika.service.shell import curl_web_test_command
+from nika.runtime.shared.shell import curl_web_test_command
 from tests.ci.constants import CI_NIKA_IMAGES
 
 pytestmark = [

@@ -78,7 +78,7 @@ class ClusterIPRoutingBroken(NodeFilterK8sFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import k8s_probes as probes
+        from nika.failures.service_networking import k8s_probes as probes
 
         return CustomProbes(
             baseline=probes.clusterip_baseline, symptom=probes.clusterip_broken
@@ -324,7 +324,7 @@ class ServiceTargetPortMismatch(_ServiceSpecFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import k8s_probes as probes
+        from nika.failures.support.kubernetes import probes
 
         return CustomProbes(
             baseline=probes.target_port_baseline, symptom=probes.target_port_broken
@@ -400,7 +400,7 @@ class ServiceTargetPortMismatch(_ServiceSpecFailure):
         )
 
     def recover_fault(self, params: ServiceTargetPortMismatchParams) -> dict:
-        from nika.validation.symptom.k8s_probes import target_port_baseline
+        from nika.failures.support.kubernetes.probes import target_port_baseline
 
         original = getattr(self, "_original", None)
 
@@ -439,10 +439,11 @@ class ServiceSelectorMismatch(_ServiceSpecFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import k8s_probes as probes
+        from nika.failures.service_networking import k8s_probes as probes
+        from nika.failures.support.kubernetes.probes import target_port_baseline
 
         return CustomProbes(
-            baseline=probes.target_port_baseline, symptom=probes.selector_broken
+            baseline=target_port_baseline, symptom=probes.selector_broken
         )
 
     root_cause_name = "k8s_service_selector_mismatch"
@@ -508,7 +509,7 @@ class ServiceSelectorMismatch(_ServiceSpecFailure):
         )
 
     def recover_fault(self, params: ServiceSelectorMismatchParams) -> dict:
-        from nika.validation.symptom.k8s_probes import target_port_baseline
+        from nika.failures.support.kubernetes.probes import target_port_baseline
 
         original = getattr(self, "_original", None)
 
@@ -549,7 +550,7 @@ class LoadBalancerAdvertisementMissing(K8sFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import k8s_probes as probes
+        from nika.failures.service_networking import k8s_probes as probes
 
         return CustomProbes(
             baseline=probes.lb_advertisement_baseline,
@@ -686,7 +687,9 @@ class LoadBalancerAdvertisementMissing(K8sFailure):
         return self.poll_verify(check)
 
     def recover_fault(self, params: LoadBalancerAdvertisementMissingParams) -> dict:
-        from nika.validation.symptom.k8s_probes import lb_advertisement_baseline
+        from nika.failures.service_networking.k8s_probes import (
+            lb_advertisement_baseline,
+        )
 
         def check():
             advertised = self._advertised_pools(params)
@@ -721,7 +724,7 @@ class IngressClassMismatch(IngressFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import k8s_probes as probes
+        from nika.failures.service_networking import k8s_probes as probes
 
         return CustomProbes(
             baseline=probes.ingress_class_baseline, symptom=probes.ingress_class_broken
@@ -822,7 +825,7 @@ class IngressClassMismatch(IngressFailure):
         return self.poll_verify(check)
 
     def recover_fault(self, params: IngressParams) -> dict:
-        from nika.validation.symptom.k8s_probes import ingress_class_baseline
+        from nika.failures.service_networking.k8s_probes import ingress_class_baseline
 
         original = getattr(self, "_original", None)
         if not original:

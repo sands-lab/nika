@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import functools
 
-from nika.net_env.isp.identity import (
-    is_isp_base_topology,
-    isp_topo_from_scenario,
-)
+from nika.net_env.isp.identity import is_isp_base_topology, isp_topo_from_scenario
 
 # Memory a Containerlab ISP lab may use: what 11 SR Linux routers and their
 # stubs need, as Containerlab ISP labs of 10-11 SR Linux routers peak at
@@ -18,11 +15,14 @@ _STUB_MEMORY_MIB = 64
 
 
 def _router_memory_mib(device_profile: str) -> int:
-    from importlib import import_module
+    from nika.platforms import router_memory_mib
 
-    return import_module(
-        f"nika.net_env.utils.{device_profile}.common"
-    ).ROUTER_MEMORY_MIB
+    memory = router_memory_mib(device_profile)
+    if memory is None:
+        raise ValueError(
+            f"Router platform {device_profile!r} declares no ROUTER_MEMORY_MIB."
+        )
+    return memory
 
 
 def containerlab_isp_memory_budget_mib() -> int:
@@ -36,7 +36,7 @@ def containerlab_isp_max_routers(device_profile: str | None = None) -> int:
 
     ``device_profile`` defaults to the Containerlab default platform (SR Linux).
     """
-    from nika.net_env.isp.profiles import default_device_profile
+    from nika.platforms.registry import default_device_profile
 
     profile = device_profile or default_device_profile("containerlab")
     per_router = _router_memory_mib(profile) + _STUB_MEMORY_MIB

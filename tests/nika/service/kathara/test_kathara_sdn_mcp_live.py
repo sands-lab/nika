@@ -15,7 +15,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from nika.agents.mcp_config import MCPServerConfig
 from nika.execution.fault_inject import prepare_failure
 from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
-from nika.net_env.sdn_l3_clos.topology_model import ONOS_OOB_IP, ONOS_REST_PORT
+from nika.net_env.utils.kathara.onos import ONOS_OOB_IP, ONOS_REST_PORT
 from nika.runtime.factory import runtime_for_session
 from nika.utils.session import Session
 from tests.support.integration_base import IntegrationTestCase

@@ -81,7 +81,9 @@ def test_min3clos_oracle_covers_slow_flaps_and_declared_tcp_service(profile) -> 
             **options,
         )
         params = instance.parse_params(
-            resolve_inject_params(failure, "min3clos", "", seed=1, isp_options=options)
+            resolve_inject_params(
+                failure, "min3clos", "", seed=1, deploy_options=options
+            )
         )
         playbook = instance.oracle_playbook(params)
         if failure == "link_flap":

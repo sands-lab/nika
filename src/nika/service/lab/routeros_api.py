@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from nika.runtime.shared.shell import router_cli_argument
 from nika.runtime.spec import (
     ROUTEROS_CLI_COMMAND as CLI_COMMAND,
 )
@@ -15,7 +16,6 @@ from nika.runtime.spec import (
     ROUTEROS_MGMT_USER as MGMT_USER,
 )
 from nika.service.lab.protocols import CommandExecutor
-from nika.service.shell import router_cli_argument
 
 __all__ = [
     "CLI_COMMAND",

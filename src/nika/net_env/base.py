@@ -5,8 +5,10 @@ from pathlib import Path
 from random import Random
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
+import nika.service.lab  # noqa: F401 - register LabRuntime lab_api and semantic ops
 from nika.net_env.contract import ValidationContract
 from nika.net_env.probe_intent import ProbeIntent
+from nika.platforms.spec import Backend
 from nika.runtime.base import LabRuntime
 from nika.runtime.factory import runtime_for_net_env
 from nika.runtime.spec import LabSpec, MachineInventory, NodeIdentity, NodeRole
@@ -14,9 +16,20 @@ from nika.runtime.spec import LabSpec, MachineInventory, NodeIdentity, NodeRole
 if TYPE_CHECKING:
     from Kathara.model.Lab import Lab
 
+    from nika.net_env.capabilities import (
+        BranchOverlayCapability,
+        DhcpClientCapability,
+        IspBgpCapability,
+        KubernetesClusterCapability,
+        P4FabricCapability,
+        P4GatewayCapability,
+        SdnFabricCapability,
+        WebTierCapability,
+    )
     from nika.net_env.contract import ValidationReport
     from nika.traffic.workload import BusinessWorkload, Workload
     from nika.validation.base import ValidationSnapshot
+    from nika.validation.netkat.frontend import ForwardingFrontend
 
 
 @dataclass(frozen=True)
@@ -70,8 +83,8 @@ class NetworkEnvBase:
     RECEIVER_PROBE: ClassVar[Literal["tcp_stream", "download"]] = "tcp_stream"
     # Fixed host images for installation. Otherwise inspect the default lab.
     DEFAULT_HOST_IMAGES: ClassVar[tuple[str, ...]] = ()
-    # In-cluster images cached as tars and loaded into k3s.
-    K8S_WORKLOAD_IMAGES: ClassVar[tuple[str, ...]] = ()
+    # Scenario-dedicated image repository prefixes safe to prune when stale.
+    OWNED_IMAGE_REPO_PREFIXES: ClassVar[tuple[str, ...]] = ()
     # Routers route only frames addressed to their own interface MAC, as real
     # L3 devices do (scenario-declared forwarding behaviour).
     ROUTERS_CHECK_DST_MAC: ClassVar[bool] = False
@@ -85,8 +98,11 @@ class NetworkEnvBase:
     """
     Base class for network environments."""
 
-    def __init__(self, *, backend: str = "kathara", **kwargs):
-        self.backend = backend
+    def __init__(self, *, backend: Backend | str = Backend.KATHARA, **kwargs):
+        try:
+            self.backend: Backend | str = Backend(backend)
+        except ValueError:
+            self.backend = backend
         self.runtime: LabRuntime | None = None
         self.topology_file: Path | None = None
         self.runtime_workdir: Path | None = None
@@ -160,7 +176,7 @@ class NetworkEnvBase:
         if design is not None:
             return design.origin_prefixes()
 
-        from nika.net_env.native_routers import router_sketches
+        from nika.net_env.native_types import router_sketches
 
         origins = {}
         for node, (config, _) in router_sketches(self).items():
@@ -222,6 +238,18 @@ class NetworkEnvBase:
             "access_routers": access_routers,
             "bgp_originators": access_routers,
         }
+
+    def forwarding_frontend(self) -> "ForwardingFrontend | None":
+        """Forwarding design of a packet fabric for NetKAT analysis, if it has one."""
+        return None
+
+    @classmethod
+    def cached_downloads(cls) -> dict[str, set[str]]:
+        """Downloads the lab keeps, as entry names per directory of the cache.
+
+        ``nika images prepare`` removes the other entries of those directories.
+        """
+        return {}
 
     @classmethod
     def default_probe_path(
@@ -302,18 +330,9 @@ class NetworkEnvBase:
 
     @staticmethod
     def _platform_label(capabilities: Iterable[str]) -> str:
-        caps = set(capabilities)
-        if "routeros" in caps:
-            return "MikroTik RouterOS"
-        if "iosxr" in caps:
-            return "IOS-XR"
-        if "nokia_srlinux" in caps or "srlinux" in caps:
-            return "Nokia SR Linux"
-        if "sonic" in caps:
-            return "SONiC"
-        if "frr" not in caps and "linux" in caps:
-            return "Linux, static routes"
-        return "FRRRouting"
+        from nika.platforms import platform_label
+
+        return platform_label(capabilities)
 
     def frr_routers(self) -> list[str]:
         """Routers declared as FRR (they run mgmtd and keep a commit history)."""
@@ -373,14 +392,16 @@ class NetworkEnvBase:
         """
         return self.get_info()
 
-    def _ensure_runtime_files(self) -> None:
-        prepare = getattr(self, "_prepare_runtime_files", None)
-        if prepare is not None and self.topology_file is None:
-            prepare()
+    def prepare_runtime_files(self) -> None:
+        """Create any host-side runtime files or workdirs needed before deploy.
+
+        Implementations must be idempotent so callers may invoke this during
+        session registration as well as before ``lab_exists()`` and ``deploy()``.
+        """
 
     def lab_exists(self):
         """Check if the lab exists"""
-        self._ensure_runtime_files()
+        self.prepare_runtime_files()
         return self.get_runtime().exists()
 
     def _collect_lab_images(self) -> set[str]:
@@ -398,9 +419,10 @@ class NetworkEnvBase:
 
     def _has_readiness_verifier(self) -> bool:
         cls = type(self)
-        if getattr(cls, "startup_verify_lab", None) is not None:
-            return True
-        return cls.verify_lab is not NetworkEnvBase.verify_lab
+        return (
+            cls.startup_verify_lab is not NetworkEnvBase.startup_verify_lab
+            or cls.verify_lab is not NetworkEnvBase.verify_lab
+        )
 
     def deploy(self):
         """Deploy the lab.
@@ -411,7 +433,7 @@ class NetworkEnvBase:
         Environments that implement either skip the delay; callers poll
         readiness instead.
         """
-        self._ensure_runtime_files()
+        self.prepare_runtime_files()
         deployed = self.get_runtime().deploy()
         if deployed is False or self._has_readiness_verifier():
             return
@@ -420,6 +442,13 @@ class NetworkEnvBase:
         from nika.runtime.shared.settings import lab_settings
 
         time.sleep(lab_settings().deploy_settle_sec)
+
+    def on_deployed(self) -> None:
+        """Run immediately after ``deploy()``, before startup verification."""
+
+    def startup_verify_lab(self) -> dict | None:
+        """Fast readiness verification polled during startup; defaults to ``verify_lab``."""
+        return self.verify_lab()
 
     def verify_lab(self) -> dict | None:
         """Return post-deploy verification result, or ``None`` when not implemented."""
@@ -475,18 +504,32 @@ class NetworkEnvBase:
         """Leave no pristine on-disk baseline that a fault could be diffed against.
 
         Drops the backend's deploy-time file copies, saves running configurations
-        on FRR and SR Linux, and refreshes saved-file metadata on their peers.
+        on declared router platforms, and refreshes saved-file metadata on their peers.
         """
         if not self.SEAL_BASELINE:
             return
-        from nika.runtime.shared.frr import frr_save_config
+        from nika.platforms import all_platforms
         from nika.utils.parallel import bounded_parallel_map
 
         runtime = self.get_runtime()
         runtime.drop_boot_sources()
-        bounded_parallel_map(
-            lambda router: frr_save_config(runtime, router), self.frr_routers()
-        )
+        for platform in all_platforms():
+            if platform.save_baseline_config is None:
+                continue
+            nodes = (
+                self.frr_routers()
+                if platform.profile == "frr"
+                else sorted(
+                    node
+                    for node, identity in self.machine_identities.items()
+                    if platform.profile in identity.capabilities
+                )
+            )
+            if nodes:
+                save_fn = platform.save_baseline_config
+                bounded_parallel_map(
+                    lambda router, fn=save_fn: fn(runtime, router), nodes
+                )
         self.align_saved_configs()
 
     def align_saved_configs(self) -> None:
@@ -495,25 +538,24 @@ class NetworkEnvBase:
             return
         import time
 
-        from nika.runtime.shared.frr import frr_rewrite_saved_configs
+        from nika.platforms import all_platforms
 
         runtime = self.get_runtime()
         timestamp = time.time()
-        frr_rewrite_saved_configs(runtime, self.frr_routers(), timestamp)
-        srl_routers = [
-            node
-            for node, identity in self.machine_identities.items()
-            if "nokia_srlinux" in identity.capabilities
-        ]
-        if srl_routers:
-            align = getattr(runtime.lab_api, "srl_align_saved_configs", None)
-            if align is None:
-                from nika.runtime.base import RuntimeCapabilityError
-
-                raise RuntimeCapabilityError(
-                    "SR Linux routers require saved configuration alignment"
-                )
-            align(srl_routers, timestamp)
+        for platform in all_platforms():
+            if platform.align_saved_configs is None:
+                continue
+            nodes = (
+                self.frr_routers()
+                if platform.profile == "frr"
+                else [
+                    node
+                    for node, identity in self.machine_identities.items()
+                    if platform.profile in identity.capabilities
+                ]
+            )
+            if nodes or platform.profile == "frr":
+                platform.align_saved_configs(runtime, nodes, timestamp)
 
     def business_workload(self) -> "BusinessWorkload | None":
         """Always-on traffic of the scenario's users and services.
@@ -567,12 +609,37 @@ class NetworkEnvBase:
         """Observer overrides for a candidate link, or None to exclude it."""
         return {}
 
-    def access_router_target(self, failure: str, rng: Random) -> dict[str, str] | None:
-        """Select a router and its victim from inventory, or use role pools."""
+    def p4_gateway_capability(self) -> "P4GatewayCapability | None":
+        """Return the P4 gateway capability adapter when supported."""
         return None
 
-    def enrich_symptom_params(self, failure: str, params: dict[str, str]) -> None:
-        """Fill in any scenario-specific probe endpoints for this target."""
+    def p4_fabric_capability(self) -> "P4FabricCapability | None":
+        """Return the P4 fabric capability adapter when supported."""
+        return None
+
+    def sdn_fabric_capability(self) -> "SdnFabricCapability | None":
+        """Return the SDN fabric capability adapter when supported."""
+        return None
+
+    def branch_overlay_capability(self) -> "BranchOverlayCapability | None":
+        """Return the enterprise branch overlay capability adapter when supported."""
+        return None
+
+    def isp_bgp_capability(self) -> "IspBgpCapability | None":
+        """Return the ISP BGP capability adapter when supported."""
+        return None
+
+    def web_tier_capability(self) -> "WebTierCapability | None":
+        """Return the web tier capability adapter when supported."""
+        return None
+
+    def k8s_cluster_capability(self) -> "KubernetesClusterCapability | None":
+        """Return the Kubernetes cluster capability adapter when supported."""
+        return None
+
+    def dhcp_capability(self) -> "DhcpClientCapability | None":
+        """Return the DHCP client capability adapter when supported."""
+        return None
 
     def link_symptom_targets(self, node: str, intf: str) -> dict[str, str] | None:
         """Observer and destination whose path crosses the link at ``node:intf``.
@@ -590,9 +657,10 @@ class NetworkEnvBase:
         The routers' declared send cap; a scenario that shapes its paths below
         it says so. ``None`` when nothing caps them.
         """
-        from nika.net_env.native_routers import platform_rate_limit_kbps
+        from nika.platforms.registry import get_platform
 
-        return platform_rate_limit_kbps(device_profile)
+        platform = get_platform(device_profile)
+        return platform.interface_rate_kbps if platform is not None else None
 
     def background_rate_limit_kbps(self) -> int | None:
         """Capacity available to background profiles on this deployed lab."""
@@ -616,10 +684,7 @@ class NetworkEnvBase:
         Traffic that crosses the routers stays below it
         (``nika.traffic.workload.rate_budget_kbps``).
         """
-        from nika.net_env.native_routers import (
-            native_profiles,
-            platform_rate_limit_kbps,
-        )
+        from nika.platforms.registry import get_platform, native_kathara_profiles
 
         capabilities = {
             capability
@@ -627,8 +692,9 @@ class NetworkEnvBase:
             for capability in identity.capabilities
         }
         limits = [
-            platform_rate_limit_kbps(profile)
-            for profile in native_profiles() & capabilities
+            platform.interface_rate_kbps
+            for profile in native_kathara_profiles() & capabilities
+            if (platform := get_platform(profile)) is not None
         ]
         return min((limit for limit in limits if limit), default=None)
 
@@ -647,16 +713,6 @@ class NetworkEnvBase:
 
     def stop_traffic_programs(self) -> None:
         """Stop task profile programs running outside the hosts."""
-
-    @classmethod
-    def prepare_k8s_image_cache(cls) -> None:
-        """Stage extra host-side artifacts when the k8s image cache is filled."""
-
-    def preload_workload_images(self) -> None:
-        """Import cached in-cluster images into k3s nodes when a cache is present."""
-        from nika.net_env.utils.k8s_workload_cache import preload_workload_images
-
-        preload_workload_images(self)
 
     def undeploy(self):
         """Undeploy the lab"""

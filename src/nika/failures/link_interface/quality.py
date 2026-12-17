@@ -104,7 +104,7 @@ class LinkPacketCorruption(_PointToPointLinkFault):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import corruption_probes as probes
+        from nika.failures.link_interface import corruption_probes as probes
 
         return CustomProbes(
             baseline=probes.link_corruption_baseline,

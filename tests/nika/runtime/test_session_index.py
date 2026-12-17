@@ -183,3 +183,23 @@ def test_session_store_tracks_state_dir_after_import(tmp_path, monkeypatch) -> N
     explicit_store = SessionStore(explicit_sessions, explicit_db)
     assert explicit_store.sessions_dir == explicit_sessions
     assert explicit_store.index.db_path == explicit_db
+
+
+def test_session_index_closes_connections(tmp_path, monkeypatch) -> None:
+    import sqlite3
+
+    connections = []
+    connect = sqlite3.connect
+
+    def track(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        connections.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", track)
+    index = SessionIndex(tmp_path / "sessions.db")
+    index.upsert({"session_id": "one"})
+    assert index.get_row("one")
+    for conn in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")

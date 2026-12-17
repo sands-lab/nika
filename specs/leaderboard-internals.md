@@ -122,7 +122,7 @@ In each `result.json`, [`TrialResult`](../src/nika/workflows/leaderboard/schema.
     submission.json        # required when outcome=success
 ```
 
-[Session discovery](../src/nika/utils/session_artifacts.py) skips nested packaged exports (`identity.yaml` + `metadata.yaml` + `trials/` without top-level `run.json`) so summaries never double-count trials and regrading never mutates exports, while direct opening still works. Only `TRAJECTORY_REQUIRED_FILES` and `TRAJECTORY_OPTIONAL_SUCCESS_FILE` are copied; paths matching `TRAJECTORY_FORBIDDEN_NAME_FRAGMENTS` (`.pcap`/`.pcapng`, `llm_judge.json`, `sandbox_manifest.json`, `validation-*.json`) raise `ERROR_TRAJECTORY_FORBIDDEN_FILE`, and score/trajectory mismatches raise `ERROR_PACKAGE_PAIR_MISMATCH`.
+[Session discovery](../src/nika/utils/session_artifacts.py) skips nested packaged exports (`identity.yaml` + `metadata.yaml` + `trials/` without top-level `run.json`) so summaries never double-count trials and regrading never mutates exports, while direct opening still works. Only `TRAJECTORY_REQUIRED_FILES` and `TRAJECTORY_OPTIONAL_SUCCESS_FILE` are copied; paths matching `TRAJECTORY_FORBIDDEN_NAME_FRAGMENTS` (`packet_captures`, `.pcap`, `.pcapng`, `llm_judge.json`, `sandbox_manifest.json`, `validation-contract.json`, `validation-results.json`, `validation-failure-effect.json`, `batfish-validation`) raise `ERROR_TRAJECTORY_FORBIDDEN_FILE`, and score/trajectory mismatches raise `ERROR_PACKAGE_PAIR_MISMATCH`.
 
 Metadata field definitions and open-weight pinning rules live in [metadata reference](../docs/benchmarks/leaderboard-submission.md#metadatayaml) and [open-weight model recording](../docs/benchmarks/leaderboard-submission.md#record-the-open-weight-model). The leaderboard repo prices runs after merge ([pricing docs](../docs/benchmarks/leaderboard-submission.md#how-the-website-prices-runs)).
 
@@ -144,5 +144,5 @@ For UI edits under [`src/nika/inspect/www`](../src/nika/inspect/www), use Node.j
 
 ## Maintainer review checklists
 
-- **GitHub scores PR**: Path `submissions/<version>/{YYYYMMDD}_{slug}/`; official release run with green `validate` and `model-metadata` checks; valid `README.md`, metadata, disclosed multi-attempt runs ([submission rules](../docs/benchmarks/leaderboard-submission.md#submission-rules)), and open-weight `hf_repo`/`hf_revision`; decrypt `contact.age` to verify a real submitter address (absent only before `CONTACT_REQUIRED_SINCE`).
+- **GitHub scores PR**: Path `submissions/<version>/{YYYYMMDD}_{slug}/`; official release run with green `validate` and `model-metadata` checks; valid `README.md`, metadata, disclosed multi-attempt runs ([submission rules](../docs/benchmarks/leaderboard-submission.md#submission-rules)), and open-weight `hf_repo`/`hf_revision`; decrypt `contact.age` to verify a real submitter address.
 - **Hugging Face trajectories PR**: Path `trajectories/<version>/{YYYYMMDD}_{slug}/`; linked to paired scores PR; matching trial IDs satisfying [Coverage and scoring](#coverage-and-scoring); zero secrets or absolute host paths; merge via `hf discussions merge nika-bench/nika-trajectories <N> --yes --type dataset`.

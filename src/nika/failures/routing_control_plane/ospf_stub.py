@@ -25,13 +25,13 @@ from nika.failures.support.ospf_topology import (
     ospf_link_peer,
     validate_cut_edge,
 )
-from nika.failures.support.router_ops import native_fault_ops, native_router_profile
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
 from nika.runtime.base import RuntimeCapabilityError
 
 
 def _ospf_area_modes(output: str, profile: str | None) -> dict[str, str]:
     """Read area types from FRR/XR OSPF configuration or RouterOS area rows."""
-    from nika.net_env.utils.routeros.parse import routeros_terse_rows
+    from nika.platforms.routeros.parse import routeros_terse_rows
 
     if profile == "routeros":
         return {
@@ -91,16 +91,16 @@ class OspfStubAreaMismatch(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import ospf_probes as probes
 
         return CustomProbes(
             baseline=probes.ospf_cut_edge_baseline,
-            symptom=probes.ospf_stub_area_mismatch,
+            symptom=probes.ospf_cut_edge_lost,
         )
 
     effect_protocol = "ospf"
     TAGS = ["ospf"]
-    COMPATIBLE_COLUMNS = frozenset({"campus_lan"})
+    required_scenario_capabilities = frozenset({"ospf_multi_area"})
     supported_backends = ("kathara",)
     native_router_operations = frozenset(
         {

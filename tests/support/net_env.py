@@ -79,7 +79,7 @@ def stub_verify_collection(monkeypatch):
 
 def target_topology(links):
     """Index fake ``(link, endpoints)`` rows the way an offline environment records them."""
-    from nika.failures.rca.inventory import _TargetTopology
+    from nika.topology.inventory import _TargetTopology
 
     by_endpoint: dict[str, list[tuple[str, ...]]] = {}
     for _, members in links:

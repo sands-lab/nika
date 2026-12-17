@@ -101,7 +101,6 @@ def test_model_proxy_uses_a_subscription_only_without_api_key(
         monkeypatch.delenv(key, raising=False)
     env_file = tmp_path / ".env"
     monkeypatch.setattr(subscription, "codex_login_home", lambda: tmp_path / "codex")
-    monkeypatch.setattr(subscription, "_LEGACY_CODEX_LOGIN_HOME", tmp_path / "old")
 
     def start(agent_type: str, provider: str) -> dict[str, str]:
         with ExitStack() as stack:

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from nika.net_env.llmd_lab.client_hosts import models_http_url, sync_llmd_client_hosts
 from nika.net_env.llmd_lab.topology import LLMDTopology
-from nika.net_env.utils.k8s_client_hosts import models_http_url, sync_llmd_client_hosts
 from nika.net_env.verify import (
     build_lab_verify_result,
     k8s_namespace_phase_active,

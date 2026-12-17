@@ -8,7 +8,7 @@ from ipaddress import IPv4Address, IPv4Network
 from pydantic import Field, StrictInt, model_validator
 
 from nika.net_env.contract import ContractModel
-from nika.net_env.isp.bgp.policy import BgpPolicyTerm
+from nika.net_env.routing.bgp.policy import BgpPolicyTerm
 
 
 class BgpExport(ContractModel):
@@ -109,7 +109,7 @@ def apply_routing_parameters(env, parameters: dict | RoutingParameters | None):
         raise ValueError("Solved parameter kinds do not match scenario capabilities")
     if solved.isis_metrics:
         raise ValueError(
-            "IS-IS metric parameters must bind through the ISP plan compiler"
+            "IS-IS metric parameters must bind through the routing plan compiler"
         )
     for node in {
         p.node
@@ -196,7 +196,7 @@ def apply_routing_parameters(env, parameters: dict | RoutingParameters | None):
         machine.create_file_from_string(config, "/etc/frr/frr.conf")
 
 
-def bind_isp_metrics(
+def bind_plan_metrics(
     config,
     plan,
     bgp_plan,
@@ -208,8 +208,8 @@ def bind_isp_metrics(
     """Bind complete symmetric metric holes before either vendor renders configs."""
     from dataclasses import replace
 
-    from nika.net_env.isp.bgp import scope_igp_to_bgp_as
-    from nika.net_env.isp.igp.plan import active_igp_links, compile_isp_plan
+    from nika.net_env.routing.bgp import scope_igp_to_bgp_as
+    from nika.net_env.routing.igp.plan import active_igp_links, compile_routing_plan
 
     if parameters is None:
         return plan
@@ -221,7 +221,7 @@ def bind_isp_metrics(
     if not (solved.ospf_costs or solved.isis_metrics):
         return plan
     if config.igp != ("isis" if solved.isis_metrics else "ospf"):
-        raise ValueError("ISP metric completion requires a matching IGP sketch")
+        raise ValueError("Metric completion requires a matching IGP sketch")
     costs = {(c.node, c.interface): c.cost for c in solved.ospf_costs}
     costs.update({(c.node, c.interface): c.metric for c in solved.isis_metrics})
     active = active_igp_links(plan)
@@ -232,21 +232,21 @@ def bind_isp_metrics(
     }
     if set(costs) != expected:
         raise ValueError(
-            "ISP completion must bind every active IGP backbone interface exactly once"
+            "Metric completion must bind every active IGP backbone interface exactly once"
         )
     metrics = {e.link_id: e.metric for e in plan.links}
     for edge in active:
         cost = costs[edge.endpoint_a, edge.iface_a]
         if cost != costs[edge.endpoint_b, edge.iface_b]:
-            raise ValueError("ISP completion requires symmetric IGP costs")
+            raise ValueError("Metric completion requires symmetric IGP costs")
         metrics[edge.link_id] = cost
     return scope_igp_to_bgp_as(
-        compile_isp_plan(replace(config, link_metrics=metrics), topology=topology),
+        compile_routing_plan(replace(config, link_metrics=metrics), topology=topology),
         bgp_plan,
     )
 
 
-def bind_isp_imports(plan, parameters):
+def bind_plan_imports(plan, parameters):
     """Bind AS-wide policies to fixed eBGP sessions before rendering."""
     from dataclasses import replace
 
@@ -255,7 +255,7 @@ def bind_isp_imports(plan, parameters):
         return plan
     if plan is None or plan.mode != "ebgp":
         raise ValueError("Import completion requires a fixed eBGP session sketch")
-    from nika.net_env.isp.bgp.policy import fixed_policy_prefixes
+    from nika.net_env.routing.bgp.policy import fixed_policy_prefixes
 
     protected = fixed_policy_prefixes(plan)
     if any(t.prefix in protected for p in solved.bgp_imports for t in p.terms):

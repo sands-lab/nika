@@ -13,9 +13,6 @@ from nika.utils.logger import (
     ENV_REMOTE_SERVER as ENV_REMOTE_SERVER,
 )
 from nika.utils.logger import (
-    event_origin as event_origin,
-)
-from nika.utils.logger import (
     is_remote_server,
 )
 

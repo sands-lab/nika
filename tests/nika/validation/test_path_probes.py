@@ -5,13 +5,15 @@ from unittest.mock import Mock
 
 import pytest
 
-from nika.runtime.shared.execution import EXEC_TIMEOUT_MARKER
-from nika.validation.symptom.path_probes import (
-    echo,
+from nika.failures.link_interface.path_probes import (
     link_path_baseline,
     link_path_lost,
+)
+from nika.failures.support.path_probes import (
+    echo,
     link_probe_path,
 )
+from nika.runtime.shared.execution import EXEC_TIMEOUT_MARKER
 from nika.validation.symptom.probe import resolve_probe_path
 
 pytestmark = pytest.mark.unit
@@ -31,8 +33,8 @@ def test_echo_counts_unique_replies_from_linux_and_k3s(sequence):
 
 
 def test_detach_probes_numbered_link_from_surviving_peer(monkeypatch):
+    from nika.failures.link_interface import path_probes
     from nika.failures.registry import create_failure
-    from nika.validation.symptom import path_probes
 
     problem = create_failure(["link_detach"], "dc_clos", topo_size="m", offline=True)
     params = problem.resolve_params(
@@ -126,7 +128,7 @@ def test_access_link_is_probed_from_its_end_host_on_either_side():
     ],
 )
 def test_redundant_link_is_observed_between_its_two_ends(monkeypatch, bound_echo, lost):
-    from nika.validation.symptom import path_probes
+    from nika.failures.link_interface import path_probes
 
     monkeypatch.setattr(path_probes.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(
@@ -178,7 +180,9 @@ def test_receiver_baseline_measures_the_decoded_campus_catalog():
     "target_output", ["", f"{EXEC_TIMEOUT_MARKER} Command timed out after 12s"]
 )
 def test_blackhole_dropped_rejects_unmeasured_target_ping(target_output):
-    from nika.validation.symptom.path_probes import blackhole_dropped
+    from nika.failures.forwarding_encapsulation_policy.path_probes import (
+        blackhole_dropped,
+    )
 
     replies = "\n".join(
         f"64 bytes from 10.0.0.2: icmp_seq={i} ttl=64" for i in range(1, 11)
@@ -216,7 +220,10 @@ def test_blackhole_dropped_rejects_unmeasured_target_ping(target_output):
 
 
 def test_mtu_probes_reject_unmeasured_df_pings_and_accept_measured_drop():
-    from nika.validation.symptom.path_probes import mtu_baseline, mtu_reduced
+    from nika.failures.forwarding_encapsulation_policy.path_probes import (
+        mtu_baseline,
+        mtu_reduced,
+    )
 
     failure = SimpleNamespace(
         root_cause_name="interface_mtu_mismatch",
@@ -256,7 +263,7 @@ def test_mtu_probes_reject_unmeasured_df_pings_and_accept_measured_drop():
         )
     )
     with patch(
-        "nika.validation.symptom.path_probes._mtu_ends",
+        "nika.failures.forwarding_encapsulation_policy.path_probes._mtu_ends",
         return_value={"src": "r1", "dst": "10.0.0.2", "probe": "forward_df"},
     ):
         ok, evidence = mtu_baseline(failure, SimpleNamespace())

@@ -4,7 +4,7 @@ from importlib.util import find_spec
 
 import pytest
 
-from nika.workflows.validation.benchmark_routing import build_benchmark_isp_experiment
+from nika.net_env.isp.validation.experiments import build_benchmark_isp_experiment
 from tests.support.scenario_validation import assert_scenario_acceptance
 
 

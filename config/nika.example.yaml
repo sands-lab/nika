@@ -208,7 +208,7 @@ benchmark:
   split: null
   # Run this many light trials at the same time.
   batch_size: 1
-  # Run this many heavy trials (Containerlab, k8s/llmd/XRd, topo_size l) at the
+  # Run this many heavy trials (Containerlab, k8s/llmd/XRd/RouterOS, topo_size l) at the
   # same time. Heavy and light trials never overlap; 1 runs each heavy trial
   # alone on the host.
   heavy_batch_size: 1

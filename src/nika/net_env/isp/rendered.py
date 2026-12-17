@@ -9,14 +9,15 @@ design netlab cannot generate, keeps NIKA's rendering.
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
 
 from nika.config import BENCHMARK_DIR, BENCHMARK_POOL_DIR
-from nika.net_env.isp.bgp import BgpPlan
-from nika.net_env.isp.bgp.config import IspBgpMode
-from nika.net_env.isp.igp import IspPlan
-from nika.net_env.isp.igp.config import (
+from nika.net_env.routing.bgp import BgpPlan
+from nika.net_env.routing.bgp.config import BgpMode
+from nika.net_env.routing.igp import RoutingPlan
+from nika.net_env.routing.igp.config import (
     DEFAULT_CONSTANT_METRIC,
     DEFAULT_METRIC_STRATEGY,
     MetricStrategy,
@@ -66,9 +67,9 @@ def benchmark_variants(scenario: str) -> list[dict]:
 class IspRendered:
     """Rendered-configuration hooks shared by the ISP environment classes."""
 
-    plan: IspPlan
+    plan: RoutingPlan
     bgp_plan: BgpPlan | None
-    bgp_mode: IspBgpMode
+    bgp_mode: BgpMode
     device_profile: str
     scenario_id: str
     metric_strategy: MetricStrategy
@@ -91,7 +92,7 @@ class IspRendered:
     def _netlab_topology(self) -> dict | None:
         """The netlab input, or None when netlab cannot generate this deployment."""
         if "_netlab_input" not in self.__dict__:
-            from nika.net_env.isp.netlab import netlab_topology
+            from nika.net_env.synthesis.netlab_plan import netlab_topology
 
             try:
                 topology = netlab_topology(
@@ -113,11 +114,11 @@ class IspRendered:
         # as the RPKI/RTBH overlay and iBGP policy attachment.
         return {
             "topology": self._netlab_topology(),
-            "plan": repr(self.plan),
-            "bgp": repr(self.bgp_plan),
+            "plan": asdict(self.plan),
+            "bgp": asdict(self.bgp_plan) if self.bgp_plan else None,
         }
 
     def render_netlab_configs(self, directory: Path) -> dict[str, str]:
-        from nika.net_env.isp.netlab import generate_isp_configs
+        from nika.net_env.synthesis.netlab_plan import generate_plan_configs
 
-        return generate_isp_configs(self, directory)
+        return generate_plan_configs(self, directory)

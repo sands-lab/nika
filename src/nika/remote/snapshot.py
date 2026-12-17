@@ -36,9 +36,11 @@ class SymptomBaseline:
                 return {"status": "unsupported", "reason": "no custom baseline"}
             ok, evidence = reading
             self.attrs = {
-                key: value
+                key: dict(value)
+                if key == "audit_state" and isinstance(value, dict)
+                else value
                 for key, value in vars(instance).items()
-                if key.startswith("_audit_")
+                if key.startswith("_audit_") or key == "audit_state"
             }
         else:
             path = resolve_probe_path(

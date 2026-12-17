@@ -46,7 +46,9 @@ class CoreDNSForwardLoop(K8sFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import coredns_loop_probes as probes
+        from nika.failures.management_orchestration_plane import (
+            coredns_loop_probes as probes,
+        )
 
         return CustomProbes(
             baseline=probes.forward_loop_baseline, symptom=probes.forward_loop_broken
@@ -54,7 +56,7 @@ class CoreDNSForwardLoop(K8sFailure):
 
     symptom_desc = "In-cluster application checks fail to resolve Service names."
     TAGS: ClassVar[list[str]] = ["kubernetes", "k3s", "coredns"]
-    COMPATIBLE_COLUMNS = frozenset({"k8s_lab", "llmd_lab"})
+    required_scenario_capabilities = frozenset({"k8s_cluster"})
     Params = K8sParams
     BENCHMARK_TARGETS = "canonical"
 
@@ -182,7 +184,9 @@ class CoreDNSForwardLoop(K8sFailure):
         return self.poll_verify(check)
 
     def recover_fault(self, params):
-        from nika.validation.symptom.coredns_loop_probes import forward_loop_baseline
+        from nika.failures.management_orchestration_plane.coredns_loop_probes import (
+            forward_loop_baseline,
+        )
 
         original = getattr(self, "_original_corefile", None)
         if original is None:

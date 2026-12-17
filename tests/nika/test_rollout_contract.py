@@ -89,3 +89,62 @@ def test_rollout_preserves_native_outcomes_and_refuses_output_reuse(
     with pytest.raises(FileExistsError):
         api.run_rollout(request, output)
     assert len(commands) == 1
+
+
+def test_rollout_request_validates_task_and_process_group(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from pydantic import ValidationError
+
+    from nika.rollout import api
+
+    with pytest.raises(ValidationError):
+        RolloutRequest.model_validate(
+            {
+                "request_id": "bad/task",
+                "task": {"scenario": "nonexistent_scenario", "failure": "healthy"},
+                "run_config": {},
+            }
+        )
+    with pytest.raises(ValidationError):
+        RolloutResult(
+            request_id="bad/outcome",
+            request_sha256="a",
+            outcome="bogus",  # type: ignore[arg-type]
+            reward=None,
+            returncode=1,
+            artifacts={},
+        )
+
+    captured: list[dict] = []
+
+    def execute(command, **kwargs):
+        captured.append(kwargs)
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(api.subprocess, "run", execute)
+    request = RolloutRequest.model_validate(
+        {
+            "request_id": "pg/test",
+            "task": {"scenario": "dc_clos", "failure": "healthy", "topo_size": "s"},
+            "run_config": {},
+        }
+    )
+    api.run_rollout(request, tmp_path / "run")
+    assert len(captured) == 1
+    assert captured[0].get("start_new_session") is not True
+    assert "cwd" not in captured[0]
+
+    captured.clear()
+    with_project = RolloutRequest.model_validate(
+        {
+            "request_id": "pg/test-project",
+            "task": {"scenario": "dc_clos", "failure": "healthy", "topo_size": "s"},
+            "run_config": {},
+            "agent_project": tmp_path,
+        }
+    )
+    api.run_rollout(with_project, tmp_path / "run-project")
+    assert len(captured) == 2
+    assert all(call.get("start_new_session") is not True for call in captured)
+    assert all("cwd" not in call for call in captured)

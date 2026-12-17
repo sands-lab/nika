@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-import re
 from ipaddress import IPv4Network
 
-from nika.net_env.isp.bgp.plan import BgpNodePlan, BgpPlan
-from nika.net_env.isp.bgp.policy import business_prefixes
-from nika.net_env.isp.igp.frr import ISIS_PROCESS, isis_net_from_router_id
-from nika.net_env.isp.igp.plan import IspPlan, PlannedNode
+from nika.net_env.routing.bgp.plan import BgpNodePlan, BgpPlan
+from nika.net_env.routing.bgp.policy import business_prefixes
+from nika.net_env.routing.igp.frr import ISIS_PROCESS, isis_net_from_router_id
+from nika.net_env.routing.igp.plan import PlannedNode, RoutingPlan
 from nika.net_env.utils.iosxr.common import iosxr_interface
+from nika.net_env.utils.iosxr.isis import (
+    ISIS_ADJACENCY_COMMAND,
+    parse_iosxr_isis_adjacencies,
+)
 
 
-def render_iosxr_isp(plan: IspPlan, bgp_plan: BgpPlan | None = None) -> dict[str, str]:
+def render_iosxr_isp(
+    plan: RoutingPlan, bgp_plan: BgpPlan | None = None
+) -> dict[str, str]:
     """Return device-name/config mappings for IPv4 OSPF or IS-IS and BGP plans.
 
     Business origins use separate loopbacks excluded from the IGP. Security
@@ -226,41 +231,13 @@ def _render_bgp(node: BgpNodePlan, plan: BgpPlan, business_set: str) -> list[str
     return lines
 
 
-ISIS_ADJACENCY_COMMAND = "/pkg/bin/xr_cli 'show isis adjacency'"
-_XR_INTERFACE_ABBREVIATIONS = {"Gi": "GigabitEthernet"}
-
-
-def parse_iosxr_isis_adjacencies(output: str) -> set[tuple[str, str]]:
-    """Return ``(system id, interface)`` pairs of Up Level-2 adjacencies.
-
-    A Level-2 table with no rows means no neighbors. Output without the table
-    is a CLI or parser error and must not be read as a down adjacency.
-    """
-    if not re.search(r"IS-IS \S+ Level-2 adjacencies:", output):
-        if re.search(r"Total adjacency count:\s*0|No IS-IS", output):
-            return set()
-        raise ValueError("IOS XR returned no recognizable IS-IS adjacency table")
-    adjacencies = set()
-    for line in output.split("Level-2 adjacencies:", 1)[1].splitlines():
-        fields = line.split()
-        if len(fields) < 4 or fields[0] in {"System", "BFD", "Total"}:
-            continue
-        match = re.fullmatch(r"([A-Za-z]+)(\d+(?:/\d+)*)", fields[1])
-        if match is None:
-            raise ValueError(f"Malformed IOS XR IS-IS adjacency row: {line.strip()}")
-        prefix = _XR_INTERFACE_ABBREVIATIONS.get(match[1], match[1])
-        if fields[3] == "Up":
-            adjacencies.add((fields[0], f"{prefix}{match[2]}"))
-    return adjacencies
-
-
-def iosxr_isis_adjacency_checks(observed, plan: IspPlan) -> dict[str, bool]:
+def iosxr_isis_adjacency_checks(observed, plan: RoutingPlan) -> dict[str, bool]:
     """Check every active IGP link for an Up Level-2 adjacency at both ends.
 
     ``observed`` holds :data:`ISIS_ADJACENCY_COMMAND` results for each router.
     XR reports neighbors by dynamic hostname, which is the planned device name.
     """
-    from nika.net_env.isp.igp.plan import active_igp_links
+    from nika.net_env.routing.igp.plan import active_igp_links
 
     tables: dict[str, set[tuple[str, str]] | None] = {}
     for node in plan.nodes:

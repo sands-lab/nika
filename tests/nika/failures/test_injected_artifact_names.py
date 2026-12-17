@@ -13,6 +13,7 @@ pytestmark = pytest.mark.contract
 
 SRC = Path(__file__).resolve().parents[3] / "src" / "nika"
 FAILURES = SRC / "failures"
+PLATFORMS = SRC / "platforms"
 
 # The cache location in error messages stays on the host.
 _HOST_SIDE = {
@@ -32,7 +33,8 @@ def test_failure_artifact_paths_do_not_name_the_tool() -> None:
     # The image ships runtime tools under /opt/nika.
     offenders = [
         (where, marker)
-        for path in FAILURES.rglob("*.py")
+        for root in (FAILURES, PLATFORMS)
+        for path in root.rglob("*.py")
         for where, marker in _node_markers(path)
         if marker != "/opt/nika"
     ]
@@ -53,8 +55,9 @@ def test_lab_and_service_node_paths_do_not_name_the_tool() -> None:
 def test_frr_config_is_saved_only_through_the_shared_helper() -> None:
     # A bare ``write memory`` leaves frr.conf.sav, which diffs to the fault.
     offenders = [
-        str(path.relative_to(FAILURES))
-        for path in FAILURES.rglob("*.py")
-        if path != FAILURES / "support/frr.py" and "write memory" in path.read_text()
+        str(path.relative_to(SRC))
+        for root in (FAILURES, PLATFORMS)
+        for path in root.rglob("*.py")
+        if path != PLATFORMS / "frr/common.py" and "write memory" in path.read_text()
     ]
     assert not offenders

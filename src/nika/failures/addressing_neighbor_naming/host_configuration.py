@@ -130,7 +130,7 @@ class HostMissingIP(_HostInterfaceIPv4Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import addressing_probes as probes
+        from nika.failures.addressing_neighbor_naming import addressing_probes as probes
 
         return CustomProbes(
             baseline=probes.assigned_address_baseline,
@@ -270,7 +270,7 @@ class HostIPConflict(_HostInterfaceIPv4Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import addressing_probes as probes
+        from nika.failures.addressing_neighbor_naming import addressing_probes as probes
 
         return CustomProbes(
             baseline=probes.ip_conflict_baseline, symptom=probes.ip_conflict
@@ -439,7 +439,7 @@ class HostIncorrectIP(_HostInterfaceIPv4Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import addressing_probes as probes
+        from nika.failures.addressing_neighbor_naming import addressing_probes as probes
 
         return CustomProbes(
             baseline=probes.assigned_address_baseline,
@@ -735,7 +735,7 @@ class HostIncorrectNetmask(_HostInterfaceIPv4Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import addressing_probes as probes
+        from nika.failures.addressing_neighbor_naming import addressing_probes as probes
 
         return CustomProbes(
             baseline=probes.netmask_baseline,

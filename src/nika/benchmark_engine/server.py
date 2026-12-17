@@ -19,10 +19,10 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import Any
+from typing import Any, get_args
 
 import uvicorn
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -31,20 +31,26 @@ from starlette.routing import Route
 
 from nika import engine_protocol
 from nika.benchmark_engine.engine import BenchmarkEngine
-from nika.benchmark_engine.protocol import (
+from nika.engine_protocol import (
     API_VERSION,
+    ATTEMPT_FENCED_HEADER,
     ENGINE_TOKEN_HEADER,
     AgentTask,
     EngineError,
     FailureOutcome,
     GatewayRequest,
     LifecycleProtocol,
+    ScheduleOperation,
     TrialHandle,
     TrialRequest,
     TrialState,
     TrialStatus,
+    TrialStopStatus,
 )
-from nika.engine_protocol import ATTEMPT_FENCED_HEADER
+from nika.utils.errors import NikaContractError, http_status_for
+
+_VALID_STOP_STATUSES: frozenset[str] = frozenset(get_args(TrialStopStatus))
+_VALID_SCHEDULE_OPS: frozenset[str] = frozenset(get_args(ScheduleOperation))
 
 logger = logging.getLogger("nika.benchmark_engine")
 
@@ -56,6 +62,19 @@ _RESTARTABLE: frozenset[TrialState] = frozenset({"stopped", "failed"})
 
 def _outcome(error: BaseException) -> FailureOutcome:
     return error.outcome if isinstance(error, EngineError) else "infra_failed"
+
+
+def _require_arg(args: dict[str, Any], key: str) -> Any:
+    if key not in args:
+        raise NikaContractError(f"Missing required field {key!r}.")
+    return args[key]
+
+
+def _validate_schedule_operation(raw: Any) -> ScheduleOperation:
+    op = str(raw)
+    if op not in _VALID_SCHEDULE_OPS:
+        raise ValueError(f"Unknown schedule operation: {op}")
+    return op  # type: ignore[return-value]
 
 
 class _Trial:
@@ -111,7 +130,7 @@ class _Trials:
         self._lock = threading.Lock()
 
     def start(self, args: dict[str, Any]) -> TrialStatus:
-        request = TrialRequest(**args["request"])
+        request = TrialRequest.model_validate(_require_arg(args, "request"))
         if request.task is not None:
             # A pinned engine runs only its release's own tasks.
             raise EngineError(
@@ -156,7 +175,7 @@ class _Trials:
             launcher_nonce.reset(token)
 
     def begin(self, args: dict[str, Any]) -> TrialStatus:
-        handle = TrialHandle(**args["handle"])
+        handle = TrialHandle.model_validate(_require_arg(args, "handle"))
         with self._lock:
             trial = self._get(handle.session_id, args.get("attempt"))
             trial.verify(handle)
@@ -173,8 +192,11 @@ class _Trials:
             return trial.status()
 
     def stop(self, args: dict[str, Any]) -> TrialStatus:
-        handle = TrialHandle(**args["handle"])
-        status = str(args.get("status") or "finished")
+        handle = TrialHandle.model_validate(_require_arg(args, "handle"))
+        raw_status = str(args.get("status") or "finished")
+        if raw_status not in _VALID_STOP_STATUSES:
+            raise ValueError(f"Unsupported trial stop status {raw_status!r}")
+        status: TrialStopStatus = raw_status  # type: ignore[assignment]
         with self._lock:
             trial = self._trials.get(handle.session_id)
             attempt = args.get("attempt")
@@ -223,7 +245,7 @@ class _Trials:
             return trial.status()
 
     def active(self, args: dict) -> TrialHandle:
-        handle = TrialHandle(**args["handle"])
+        handle = TrialHandle.model_validate(_require_arg(args, "handle"))
         with self._lock:
             trial = self._get(handle.session_id, args.get("attempt"))
             trial.verify(handle)
@@ -232,8 +254,9 @@ class _Trials:
         return handle
 
     def status(self, args: dict[str, Any]) -> TrialStatus:
+        session_id = str(_require_arg(args, "session_id"))
         with self._lock:
-            trial = self._get(str(args["session_id"]), args.get("attempt"))
+            trial = self._get(session_id, args.get("attempt"))
             agent = args.get("agent_session_id")
             if (
                 agent
@@ -245,7 +268,7 @@ class _Trials:
             return trial.status()
 
     def checked_handle(self, args: dict) -> TrialHandle:
-        handle = TrialHandle(**args["handle"])
+        handle = TrialHandle.model_validate(_require_arg(args, "handle"))
         if attempt := args.get("attempt"):
             with self._lock:
                 self._get(handle.session_id, attempt).verify(handle)
@@ -334,18 +357,21 @@ def engine_operations(engine: LifecycleProtocol) -> dict[str, _Operation]:
     trials = _Trials(engine)
     return {
         "describe": lambda a: engine.describe(a.get("release")),
-        "list_tasks": lambda a: engine.list_tasks(a["release"], a["split"]),
+        "list_tasks": lambda a: engine.list_tasks(
+            _require_arg(a, "release"), _require_arg(a, "split")
+        ),
         "start_trial": trials.start,
         "begin": trials.begin,
         "trial_status": trials.status,
         "agent_endpoints": lambda a: engine.agent_endpoints(
-            trials.active(a), GatewayRequest(**a["request"])
+            trials.active(a), GatewayRequest.model_validate(_require_arg(a, "request"))
         ),
         "close_agent_endpoints": lambda a: engine.close_agent_endpoints(
             trials.checked_handle(a)
         ),
         "schedule_operation": lambda a: engine.schedule_operation(
-            trials.active(a), a["operation"]
+            trials.active(a),
+            _validate_schedule_operation(_require_arg(a, "operation")),
         ),
         "score": lambda a: engine.score(
             trials.checked_handle(a),
@@ -382,18 +408,20 @@ def create_engine_app(engine: LifecycleProtocol, *, token: str) -> Starlette:
             )
         try:
             args = await request.json()
+            if not isinstance(args, dict):
+                raise NikaContractError("Engine request body must be a JSON object.")
             result = await run_in_threadpool(handler, args)
-        except (ValidationError, KeyError, TypeError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
-            logger.exception("engine operation %s failed", name)
+            code = http_status_for(exc)
+            if code >= 500:
+                logger.exception("engine operation %s failed", name)
             return JSONResponse(
                 {
                     "error": str(exc),
                     "error_type": type(exc).__name__,
                     "outcome": _outcome(exc),
                 },
-                status_code=500,
+                status_code=code,
             )
         return JSONResponse(
             {
@@ -446,6 +474,7 @@ def serve_engine(
 ) -> None:
     """Serve this NIKA's benchmark engine over HTTP (blocking)."""
     from nika.config import bootstrap_environment
+    from nika.execution.monitoring_hooks import is_monitoring_hook_registered
     from nika.remote.server import configure_host_logging
     from nika.utils.logger import ENV_ENGINE_SERVER
 
@@ -453,6 +482,12 @@ def serve_engine(
     os.environ[ENV_ENGINE_SERVER] = "1"
     configure_host_logging()
     logging.getLogger("nika.benchmark_engine").addHandler(logging.StreamHandler())
+    if not is_monitoring_hook_registered():
+        logger.warning(
+            "resource monitoring hook is not registered; call "
+            "ensure_monitoring_hooks_registered() before serve_engine() to "
+            "enable resource_metrics"
+        )
     if parent_pid:
         _exit_with_parent(parent_pid)
     app = create_engine_app(BenchmarkEngine(), token=token)

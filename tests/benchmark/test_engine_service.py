@@ -334,13 +334,24 @@ def test_default_gateway_request_retains_published_engine_wire_schema() -> None:
 
 
 def test_replies_ignore_unknown_fields_and_requests_refuse_them() -> None:
-    # A newer engine may add reply fields; an older frontend must still parse.
+    from nika.engine_protocol import TaskInfo
+
+    # A newer engine may add reply fields or resource classes; an older frontend must still parse.
     reply = FaultCheck.model_validate({"result": "present", "checked_at": "14:02"})
     assert reply.result == "present"
     status = {"session_id": "s", "state": "ready", "added": 1}
     status["handle"] = {"session_id": "s", "trial_dir": "/t", "added": 1}
     handle = TrialStatus.model_validate(status).handle
     assert handle and handle.trial_dir == "/t"
+    future_task = TaskInfo.model_validate(
+        {
+            "task_id": "future-1",
+            "scenario": "dc_clos",
+            "resource_class": "gpu_cluster",
+            "label": "dc_clos/future",
+        }
+    )
+    assert future_task.resource_class == "gpu_cluster"
     # An engine must refuse a setting it does not know rather than drop it.
     with pytest.raises(ValidationError):
         GatewayRequest.model_validate({"sandbox": True, "policy_mode": "unified"})
@@ -560,3 +571,103 @@ def test_engine_server_authorized_rejects_empty_and_non_utf8_tokens() -> None:
     assert not _authorized({}, "")
     assert not _authorized({header_key: b"\xff\xfe"}, "secret")
     assert _authorized({header_key: b"secret"}, "secret")
+
+
+def test_engine_server_maps_4xx_5xx_with_error_type_and_reconstructs_conflict() -> None:
+    from starlette.testclient import TestClient
+
+    from nika.benchmark_engine.client import TrialConflict, _status_error
+    from nika.benchmark_engine.protocol import (
+        ENGINE_TOKEN_HEADER,
+        EngineError,
+        TrialStatus,
+    )
+    from nika.benchmark_engine.server import create_engine_app
+    from nika.utils.errors import NikaEngineError, NikaError
+    from tests.benchmark.engine_helpers import TOKEN, StubEngine
+
+    class _ErrorEngine(StubEngine):
+        def describe(self, release=None):
+            if release == "missing":
+                raise FileNotFoundError("no release")
+            if release == "conflict":
+                raise FileExistsError("already open")
+            if release == "bad":
+                raise ValueError("bad release")
+            if release == "boom":
+                raise EngineError("engine broke", outcome="infra_failed")
+            return super().describe(release)
+
+    client = TestClient(
+        create_engine_app(_ErrorEngine(), token=TOKEN),
+        headers={ENGINE_TOKEN_HEADER: TOKEN},
+    )
+    for release, code, err_type in (
+        ("bad", 400, "ValueError"),
+        ("missing", 404, "FileNotFoundError"),
+        ("conflict", 409, "FileExistsError"),
+        ("boom", 500, "EngineError"),
+    ):
+        resp = client.post("/v1/describe", json={"release": release})
+        assert resp.status_code == code, (release, resp.text)
+        body = resp.json()
+        assert body["error_type"] == err_type
+        assert body["outcome"] == "infra_failed"
+
+    reconstructed = _status_error(
+        TrialStatus(
+            session_id="s1",
+            state="failed",
+            error="busy",
+            error_type="FileExistsError",
+            outcome="infra_failed",
+        )
+    )
+    assert isinstance(reconstructed, TrialConflict)
+    assert isinstance(reconstructed, FileExistsError)
+    assert isinstance(reconstructed, NikaEngineError)
+    assert isinstance(reconstructed, NikaError)
+
+
+def test_engine_server_returns_500_and_logs_traceback_for_unresolved_root_cause(
+    caplog,
+) -> None:
+    import logging
+
+    from starlette.testclient import TestClient
+
+    from nika.benchmark_engine.protocol import ENGINE_TOKEN_HEADER
+    from nika.benchmark_engine.server import create_engine_app
+    from nika.evaluator.scoring import GradingError
+    from nika.failures.rca import UnresolvedRootCauseError
+    from nika.failures.support.kubernetes.node_filter import NodeFilterError
+    from nika.net_env.synthesis.rendered import StaleRenderedConfigs
+    from nika.utils.errors import http_status_for
+    from tests.benchmark.engine_helpers import HANDLE, TOKEN, StubEngine
+
+    assert http_status_for(UnresolvedRootCauseError("unresolved")) == 500
+    assert http_status_for(NodeFilterError("iptables failed")) == 500
+    assert http_status_for(StaleRenderedConfigs("stale configs")) == 500
+    assert http_status_for(GradingError("corrupt gt")) == 500
+
+    class _ScoringFailureEngine(StubEngine):
+        def score(self, handle, *, infra_evidence=False, release=None):
+            raise UnresolvedRootCauseError("cannot derive root cause")
+
+    client = TestClient(
+        create_engine_app(_ScoringFailureEngine(), token=TOKEN),
+        headers={ENGINE_TOKEN_HEADER: TOKEN},
+    )
+    with caplog.at_level(logging.ERROR, logger="nika.benchmark_engine"):
+        resp = client.post(
+            "/v1/score",
+            json={"handle": HANDLE.model_dump(mode="json")},
+        )
+    assert resp.status_code == 500
+    body = resp.json()
+    assert body["error_type"] == "UnresolvedRootCauseError"
+    assert "cannot derive root cause" in body["error"]
+    assert any(
+        "engine operation score failed" in rec.message and rec.exc_info is not None
+        for rec in caplog.records
+    )

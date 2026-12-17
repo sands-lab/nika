@@ -39,19 +39,14 @@ from nika.failures.support.oracle import (
     lacks,
     router_cli,
 )
-from nika.failures.support.polling import wait_until
-from nika.failures.support.router_ops import (
+from nika.failures.support.wireguard import LinuxWireGuard
+from nika.net_env.capabilities import require_branch_overlay
+from nika.platforms.fault_ops import (
     RouterFaultOps,
     native_fault_ops,
     native_router_profile,
 )
-from nika.failures.support.wireguard import LinuxWireGuard, require_branch
-from nika.net_env.enterprise_branch.addressing import (
-    edge_name_for,
-    lan_edge_ip,
-    lan_host_ip,
-    vrf_name,
-)
+from nika.utils.polling import wait_until
 
 __all__ = [
     "WRONG_HUB_PEER_PUBLIC_KEY",
@@ -101,10 +96,17 @@ class WireGuardPeerKeyMisconfiguration(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import wireguard_probes as probes
-
         return CustomProbes(
-            baseline=probes.peer_key_baseline, symptom=probes.peer_key_unreachable
+            baseline=lambda f, p: (
+                require_branch_overlay(f.net_env)
+                .symptom_probes()
+                .peer_key_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_branch_overlay(f.net_env)
+                .symptom_probes()
+                .peer_key_unreachable(f, p)
+            ),
         )
 
     root_cause_name = "wireguard_peer_key_misconfiguration"
@@ -152,9 +154,9 @@ class WireGuardPeerKeyMisconfiguration(Failure):
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
         if inject.get("scope", "branch") == "interface":
-            branch = require_branch(ctx.net_env)
+            branch = require_branch_overlay(ctx.net_env)
             eligible = {
-                (edge_name_for(t.spoke), t.spoke_iface)
+                (branch.edge_name_for(t.spoke), t.spoke_iface)
                 for t in branch.built_tunnels
                 if t.spoke in branch.spec.branch_names()
             }
@@ -165,7 +167,8 @@ class WireGuardPeerKeyMisconfiguration(Failure):
 
     @classmethod
     def coordinate_benchmark_inject(cls, ctx, params_by_failure):
-        targets = getattr(ctx.net_env, "wireguard_failover_targets", lambda: [])()
+        branch = ctx.net_env.branch_overlay_capability()
+        targets = branch.wireguard_failover_targets() if branch is not None else []
         if not targets:
             raise ValueError("No independent standby tunnel and primary WAN targets")
         edge, iface, host, intf = ctx.rng.choice(targets)
@@ -190,12 +193,14 @@ class WireGuardPeerKeyMisconfiguration(Failure):
         tunnels = getattr(self.net_env, "built_tunnels", None) or []
         return [t for t in tunnels if t.spoke == spoke]
 
-    def _target_tunnels(self, params: WireGuardPeerKeyMisconfigParams) -> list[Any]:
+    def target_tunnels(self, params: WireGuardPeerKeyMisconfigParams) -> list[Any]:
         return [
             t
             for t in self._spoke_tunnels(params.host_name)
             if params.scope == "branch" or t.spoke_iface == params.intf_name
         ]
+
+    _target_tunnels = target_tunnels
 
     def _target_ifaces(self, params: WireGuardPeerKeyMisconfigParams) -> list[str]:
         if params.scope == "interface":
@@ -477,7 +482,7 @@ class WireGuardAllowedIpsMisconfiguration(Failure):
         edge, iface = _draw_hq_peer_target(ctx)
         spoke = _spoke_site_from_edge(edge)
         target_prefix = _prefer_hq_server_prefix(
-            require_branch(ctx.net_env).remote_prefixes_for_spoke(spoke)
+            require_branch_overlay(ctx.net_env).remote_prefixes_for_spoke(spoke)
         )
         if not target_prefix:
             raise ValueError(
@@ -488,12 +493,11 @@ class WireGuardAllowedIpsMisconfiguration(Failure):
 
     @classmethod
     def benchmark_inject_options(cls, ctx, base):
+        branch = require_branch_overlay(ctx.net_env)
         rows = []
         for node, intf in _hq_peer_targets(ctx.net_env, ctx.scenario):
             prefix = _prefer_hq_server_prefix(
-                require_branch(ctx.net_env).remote_prefixes_for_spoke(
-                    _spoke_site_from_edge(node)
-                )
+                branch.remote_prefixes_for_spoke(_spoke_site_from_edge(node))
             )
             if prefix:
                 rows.append(
@@ -507,7 +511,9 @@ class WireGuardAllowedIpsMisconfiguration(Failure):
         target_prefix = inject.get("target_prefix")
         if target_prefix:
             spoke = _spoke_site_from_edge(inject.get("host_name") or "")
-            remotes = require_branch(ctx.net_env).remote_prefixes_for_spoke(spoke)
+            remotes = require_branch_overlay(ctx.net_env).remote_prefixes_for_spoke(
+                spoke
+            )
             if target_prefix not in remotes:
                 raise ValueError(
                     f"{cls.root_cause_name} target_prefix="
@@ -533,10 +539,11 @@ class WireGuardAllowedIpsMisconfiguration(Failure):
 
     def _target_host_ip(self, prefix: str) -> str:
         """Primary host address on the LAN that owns *prefix*."""
-        for site in require_branch(self.net_env).spec.sites.values():
+        branch = require_branch_overlay(self.net_env)
+        for site in branch.spec.sites.values():
             for lan in site.lans:
                 if lan.prefix == prefix:
-                    return str(lan_host_ip(site.site_id, lan.role).ip)
+                    return str(branch.lan_host_ip(site.site_id, lan.role).ip)
         return str(ip_network(prefix, strict=False).network_address + 2)
 
     def oracle_playbook(
@@ -548,9 +555,9 @@ class WireGuardAllowedIpsMisconfiguration(Failure):
         hub_ip = self._resolve_hub_tunnel_ip(params)
         spoke = self._spoke_site(edge)
         native = native_router_profile(self.net_env, edge) == "routeros"
-        corp_vrf = vrf_name("corp")
-        branch = require_branch(self.net_env)
-        source_ip = str(lan_edge_ip(branch.spec.sites[spoke].site_id, "corp").ip)
+        branch = require_branch_overlay(self.net_env)
+        corp_vrf = branch.vrf_name("corp")
+        source_ip = str(branch.lan_edge_ip(branch.spec.sites[spoke].site_id, "corp").ip)
         control = next(
             p
             for p in branch.remote_prefixes_for_spoke(spoke)
@@ -664,7 +671,7 @@ class WireGuardAllowedIpsMisconfiguration(Failure):
         spec = getattr(self.net_env, "spec", None)
         if spec is None:
             raise RuntimeError(
-                "enterprise_branch net_env.spec is required to build AllowedIPs"
+                "branch overlay net_env.spec is required to build AllowedIPs"
             )
         site = spec.sites[spoke]
         local = [lan.prefix for lan in site.lans if lan.advertise]

@@ -81,7 +81,9 @@ class TestVendorMcpLive(IntegrationTestCase):
                 )
 
                 async def _run() -> str:
-                    client = MultiServerMCPClient(connections=cfg)
+                    client = MultiServerMCPClient(
+                        connections=cfg, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     assert tool in tools and "exec_shell" in tools
                     cli_output = await tools[tool].ainvoke(

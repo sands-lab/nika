@@ -14,13 +14,12 @@ from urllib.parse import urlsplit
 import yaml
 from Kathara.model.Lab import Lab
 
-from nika.config import runtime_dir
 from nika.net_env.base import ProbePath
 from nika.net_env.k8s_lab.topology import K8sTopology
+from nika.net_env.utils.k8s_base import K8sLabBase
 from nika.net_env.utils.k8s_traffic_pods import (
     K3S_ULIMITS,
     K8S_AGENT_IMAGE,
-    K8sTrafficPods,
 )
 from nika.net_env.utils.k8s_workload_cache import (
     K3S_NODE_IMAGE,
@@ -44,8 +43,12 @@ _BASE_IMAGE = nika_image("base")
 _WORD_IMAGE = "ik2227/word:latest@sha256:a32c1a461340d0880693ae1be5580108a24b8fb5b071902a8cb865b02c31a50d"
 
 
-class K8sFatTreeBGP(K8sTrafficPods):
+class K8sFatTreeBGP(K8sLabBase):
     LAB_NAME: ClassVar[str] = "k8s_lab"
+    OWNED_IMAGE_REPO_PREFIXES: ClassVar[tuple[str, ...]] = (
+        "quay.io/metallb/",
+        "ik2227/",
+    )
     PROBE_PEERS = {
         "client": "as2r1",
     }
@@ -381,19 +384,12 @@ class K8sFatTreeBGP(K8sTrafficPods):
         )
         self.require_lab().create_file_from_string(startup, "controller.startup")
 
-    def _prepare_runtime_files(self) -> None:
-        lab_name = self.name
-        if not lab_name:
-            raise ValueError("Lab name is required before deploy.")
-        self.runtime_workdir = runtime_dir() / "kathara" / lab_name
-        self.runtime_workdir.mkdir(parents=True, exist_ok=True)
-
     def load_machines(self):
         super().load_machines()
         self.kubernetes_nodes = self.machine_inventory.names_for_capability("k3s")
 
     def path_mtu_egress(self, rng, routers, interfaces):
-        from nika.failures.support.benchmark_targets import choice, first_iface
+        from nika.net_env.targets import choice, first_iface
 
         # Only the host-facing port carries the client-to-controller probe
         # without disturbing the BGP unnumbered sessions to the spines.
@@ -435,7 +431,7 @@ class K8sFatTreeBGP(K8sTrafficPods):
         return {"url": url}
 
     def bgp_hijack_targets(self):
-        from nika.net_env.isp.bgp.hijack import HijackTarget
+        from nika.net_env.routing.bgp.hijack import HijackTarget
 
         victim, observer_host, *_ = self.topology.leaf_nodes["leaf_1_2"]
         address = self.topology.addresses[victim]
@@ -494,6 +490,9 @@ class K8sFatTreeBGP(K8sTrafficPods):
             peer_host="as2r1",
         )
 
+    def k8s_cluster_capability(self):
+        return _K8sLabClusterAdapter()
+
     def startup_verify_lab(self) -> dict:
         from nika.net_env.k8s_lab.verify import verify_k8s_lab_startup
 
@@ -509,6 +508,21 @@ class K8sFatTreeBGP(K8sTrafficPods):
         )
 
     def sync_client_hosts(self) -> None:
-        from nika.net_env.utils.k8s_client_hosts import sync_k8s_client_hosts
+        from nika.net_env.k8s_lab.client_hosts import sync_k8s_client_hosts
 
         sync_k8s_client_hosts(self.get_runtime())
+
+
+class _K8sLabClusterAdapter:
+    """KubernetesClusterCapability adapter for k8s_lab."""
+
+    def network_policy_target(self) -> dict[str, str]:
+        return {
+            "namespace": "word-ns",
+            "pod_selector": "app=word",
+            "symptom_url": "http://datacenter.com/word",
+            "control_url": "http://datacenter.com/weather?location=London",
+        }
+
+    def default_arp_target_ip(self) -> str | None:
+        return None

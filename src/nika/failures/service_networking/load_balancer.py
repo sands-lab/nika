@@ -204,7 +204,7 @@ class LoadBalancerOverload(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import perf_probes as probes
+        from nika.failures.service_networking import load_balancer_probes as probes
 
         return CustomProbes(baseline=probes.lb_baseline, symptom=probes.lb_overload)
 
@@ -212,7 +212,7 @@ class LoadBalancerOverload(HostFailure):
     root_cause_name = "load_balancer_overload"
     description = "Software load balancer is overloaded by offered HTTP load."
     TAGS = ["load_balancer", "http"]
-    COMPATIBLE_COLUMNS = frozenset({"campus_lan"})
+    required_scenario_capabilities = frozenset({"nginx_load_balancer"})
     Params = LoadBalancerOverloadParams
     symptom_desc = (
         "Legitimate HTTP traffic exceeds the software load balancer's processing "

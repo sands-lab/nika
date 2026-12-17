@@ -346,7 +346,7 @@ def test_apply_forwarding_fails_on_build_error(
     monkeypatch.setattr(fabric_apply, "_ofport_map", lambda *_args: {})
     monkeypatch.setattr(fabric_apply, "_clear_rest_flows_groups", lambda *_args: None)
     monkeypatch.setattr(fabric_apply, "onos_group_snapshot", lambda *_args: {})
-    monkeypatch.setattr(fabric_apply, f"_install_onos_{kind}_body", fail_build)
+    monkeypatch.setattr(fabric_apply, f"install_onos_{kind}_body", fail_build)
 
     with pytest.raises(RuntimeError, match=f"ONOS {kind} build failed on leaf_1"):
         apply_forwarding(object(), model)  # type: ignore[arg-type]

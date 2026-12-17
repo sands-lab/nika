@@ -17,13 +17,13 @@ from typing import ClassVar
 import yaml
 from Kathara.model.Lab import Lab
 
-from nika.config import cache_dir, runtime_dir
+from nika.config import cache_dir
 from nika.net_env.base import ProbePath
 from nika.net_env.llmd_lab.topology import LLMDTopology
+from nika.net_env.utils.k8s_base import K8sLabBase
 from nika.net_env.utils.k8s_traffic_pods import (
     K3S_ULIMITS,
     K8S_AGENT_IMAGE,
-    K8sTrafficPods,
 )
 from nika.net_env.utils.k8s_workload_cache import (
     K3S_NODE_IMAGE,
@@ -165,8 +165,13 @@ def ensure_helm_charts() -> list[Path]:
     return chart_paths
 
 
-class LLMDInferenceCluster(K8sTrafficPods):
+class LLMDInferenceCluster(K8sLabBase):
     LAB_NAME: ClassVar[str] = "llmd_lab"
+    OWNED_IMAGE_REPO_PREFIXES: ClassVar[tuple[str, ...]] = (
+        "quay.io/metallb/",
+        "ghcr.io/llm-d/",
+        "cr.agentgateway.dev/",
+    )
     PROBE_PEERS = {
         "client": "web",
     }
@@ -191,6 +196,15 @@ class LLMDInferenceCluster(K8sTrafficPods):
     VERIFY_MAX_WAIT_SEC = 1800
     VERIFY_RETRY_DELAY_SEC = 2
     TOPO_LEVEL = "hard"
+
+    @classmethod
+    def cached_downloads(cls) -> dict[str, set[str]]:
+        return {
+            "helm": {HELM_VERSION, "charts"},
+            "helm/charts": {
+                f"{name}-{AGENTGATEWAY_VERSION}.tgz" for name, _ in HELM_CHART_SPECS
+            },
+        }
 
     @classmethod
     def prepare_k8s_image_cache(cls) -> None:
@@ -406,13 +420,6 @@ class LLMDInferenceCluster(K8sTrafficPods):
             )
         super().deploy()
 
-    def _prepare_runtime_files(self) -> None:
-        lab_name = self.name
-        if not lab_name:
-            raise ValueError("Lab name is required before deploy.")
-        self.runtime_workdir = runtime_dir() / "kathara" / lab_name
-        self.runtime_workdir.mkdir(parents=True, exist_ok=True)
-
     def load_machines(self):
         super().load_machines()
         self.kubernetes_nodes = self.machine_inventory.names_for_capability("k3s")
@@ -500,6 +507,12 @@ class LLMDInferenceCluster(K8sTrafficPods):
             peer_host="web",
         )
 
+    def k8s_cluster_capability(self):
+        return _LlmdClusterAdapter()
+
+    def web_tier_capability(self):
+        return _LlmdWebTierAdapter()
+
     def startup_verify_lab(self) -> dict:
         from nika.net_env.llmd_lab.verify import verify_llmd_lab_startup
 
@@ -515,6 +528,76 @@ class LLMDInferenceCluster(K8sTrafficPods):
         )
 
     def sync_client_hosts(self) -> None:
-        from nika.net_env.utils.k8s_client_hosts import sync_llmd_client_hosts
+        from nika.net_env.llmd_lab.client_hosts import sync_llmd_client_hosts
 
         sync_llmd_client_hosts(self.get_runtime())
+
+
+class _LlmdClusterAdapter:
+    """KubernetesClusterCapability adapter for llmd_lab."""
+
+    def network_policy_target(self) -> dict[str, str]:
+        return {
+            "namespace": "llm-d",
+            "pod_selector": "gateway.networking.k8s.io/gateway-name=llm-d-gateway",
+            "symptom_url": "http://llmd/v1/models",
+            "control_url": "http://200.0.0.8/",
+        }
+
+    def default_arp_target_ip(self) -> str | None:
+        # Star L2 lab has no default route; poison the HTTP peer.
+        return "200.0.0.8"
+
+
+class _LlmdWebTierAdapter:
+    """WebTierCapability adapter for llmd_lab."""
+
+    @property
+    def managed_archive_catalog(self):
+        return None
+
+    def server_dns_name(self, host_name: str) -> str:
+        return host_name
+
+    def sender_contention_target(self, ctx, web_pool: list[str]) -> dict[str, str]:
+        from nika.net_env.targets import prefer_named
+
+        host = prefer_named(web_pool, "web", ctx.host0)
+        client = "client" if "client" in ctx.host_pool else ctx.host0
+        address = "200.0.0.8"
+        return {
+            "host_name": host,
+            "client_host": client,
+            "dst_ip": address,
+            "small_url": f"http://{address}/small.bin",
+            "large_url": f"http://{address}/large.bin",
+            "cpu_quota": "0.05",
+            "stress_cpus": "16",
+            "duration": "3600",
+        }
+
+    def fill_sender_endpoints(self, params):
+        return params
+
+    def receiver_contention_target(self, ctx, params: dict[str, str]) -> dict[str, str]:
+        del ctx
+        return params
+
+    def dos_target(self, ctx) -> dict[str, str]:
+        from nika.net_env.targets import choice
+
+        pools = ctx.roles
+        controller_pool = pools.get("controllers") or []
+        victim = choice(ctx.rng, controller_pool, ctx.host0)
+        candidates = [
+            host for host in (pools.get("attacker_pool") or ctx.hosts) if host != victim
+        ]
+        attacker = choice(ctx.rng, candidates, ctx.host0)
+        return {"host_name": victim, "attacker_device": attacker}
+
+    def rwnd_target(self, ctx) -> dict[str, str] | None:
+        del ctx
+        return None
+
+    def tls_ca_pem(self) -> tuple[bytes, bytes] | None:
+        return None

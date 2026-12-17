@@ -6,7 +6,7 @@ from collections.abc import Iterable
 
 import pytest
 
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
+from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
 from nika.topology.models import NetworkTopology, TopoLink, TopoNode
 
 
@@ -30,8 +30,8 @@ def build_synthetic_isp_plan(
         ),
         demands=(),
     )
-    return compile_isp_plan(
-        IspConfig(
+    return compile_routing_plan(
+        IgpConfig(
             topology=topology,
             igp=igp,
             first_interface_index=first_interface_index,
@@ -47,14 +47,14 @@ def synthetic_isp_plan():
 
 @pytest.fixture(scope="module")
 def abilene_isis_plan():
-    return compile_isp_plan(IspConfig(topology="abilene", igp="isis"))
+    return compile_routing_plan(IgpConfig(topology="abilene", igp="isis"))
 
 
 @pytest.fixture(scope="module")
 def abilene_ospf_plan():
-    return compile_isp_plan(IspConfig(topology="abilene", igp="ospf"))
+    return compile_routing_plan(IgpConfig(topology="abilene", igp="ospf"))
 
 
 @pytest.fixture(scope="module")
 def polska_isis_plan():
-    return compile_isp_plan(IspConfig(topology="polska"))
+    return compile_routing_plan(IgpConfig(topology="polska"))

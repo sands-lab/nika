@@ -3,30 +3,31 @@
 from __future__ import annotations
 
 import logging
-import shutil
 import subprocess
 import time
 from collections.abc import Sequence
-from contextlib import AbstractContextManager
 
-from nika.config import runtime_dir
-from nika.utils.locks import host_file_lock
+from nika.agents.sandbox.sbx.proxy import (
+    SBX_BIN as SBX_BIN,
+)
+from nika.agents.sandbox.sbx.proxy import (
+    sbx_available as sbx_available,
+)
+from nika.agents.sandbox.sbx.proxy import (
+    sbx_daemon_running,
+    sbx_process_env,
+)
+from nika.agents.sandbox.sbx.proxy import (
+    sbx_host_lock as sbx_host_lock,
+)
 
 logger = logging.getLogger(__name__)
 
-SBX_BIN = "sbx"
 _HUB_TOKEN_MARKERS = ("token is unverifiable", "jwks.json")
 _HUB_RETRY_DELAYS_S = (2.0, 4.0)
 
 
-def sbx_host_lock(name: str) -> AbstractContextManager[None]:
-    """Exclusive lock shared by every NIKA process and thread of this state directory."""
-    return host_file_lock(runtime_dir() / "locks" / f"sbx-{name}.lock")
-
-
 def _sbx_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    from nika.agents.sandbox.sbx.proxy import sbx_process_env
-
     return sbx_process_env(env)
 
 
@@ -94,8 +95,6 @@ def require_sbx_authenticated() -> None:
 
 def ensure_sbx_daemon() -> None:
     """Start the sbx daemon when it is not already running."""
-    from nika.agents.sandbox.sbx.proxy import sbx_daemon_running
-
     # ``sbx ls`` talks to Docker Hub; use daemon status so a Hub timeout
     # cannot look like a dead daemon and race a second ``daemon start``.
     if sbx_daemon_running():
@@ -147,10 +146,6 @@ def ensure_sbx_ready(*, policy_preset: str = "balanced") -> None:
     """Ensure daemon is up and network policy is initialized."""
     ensure_sbx_daemon()
     ensure_sbx_policy_initialized(policy_preset)
-
-
-def sbx_available() -> bool:
-    return shutil.which(SBX_BIN) is not None
 
 
 def _redact_sbx_argv(args: Sequence[str]) -> str:

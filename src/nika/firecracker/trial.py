@@ -121,7 +121,7 @@ class TrialLab:
         trial_key: str,
         generation: str | None = None,
         owner: str,  # results root of the run, for finding its orphaned copies
-        sandbox_backend: str | None = None,
+        gateway_hosts: tuple[str, str | None] | None = None,
         # Restore this row's case image (already injected) instead of the lab image.
         case_row: dict[str, Any] | None = None,
     ) -> None:
@@ -130,8 +130,8 @@ class TrialLab:
         self.owner = owner
         self.generation = generation or os.urandom(16).hex()
         self._lease = ExitStack()
-        # Sandbox runtime of the trial's agent ("sbx", "e2b"), None when unsandboxed.
-        self.sandbox_backend = sandbox_backend
+        # (bind_host, agent_host) resolved from the sandbox backend, if any.
+        self.gateway_hosts = gateway_hosts
         self.dir = trial_dir(trial_key)
         self.image: LabImage | None = None
         self.case_row = case_row
@@ -221,7 +221,7 @@ class TrialLab:
         self.timings["ready_sec"] = round(time.monotonic() - started, 2)
         if server is not None:
             _watch_page_server(server, vm, self.trial_key, self._released)
-        bind_host, agent_host = gateway_route(self.sandbox_backend)
+        bind_host, agent_host = self.gateway_hosts or gateway_route()
         self._forwarders.append(VsockForwarder(uds, DAEMON_PORT))
         engine = self.params.get("engine")
         ports = {}
@@ -268,7 +268,7 @@ class TrialLab:
                 f"systemd-run --unit=nika-mcp-{port} --property=Type=exec "
                 f"socat VSOCK-LISTEN:{port},fork,reuseaddr TCP:127.0.0.1:{port}",
             )
-        bind_host, _ = gateway_route(self.sandbox_backend)
+        bind_host, _ = self.gateway_hosts or gateway_route()
         gateway = VsockForwarder(uds, port, host=bind_host)
         self._forwarders.append(gateway)
         return gateway.port
@@ -483,22 +483,20 @@ def _watch_page_server(
     threading.Thread(target=watch, daemon=True).start()
 
 
-def gateway_route(sandbox_backend: str | None) -> tuple[str, str | None]:
+def gateway_route(
+    agent_host: str | None = None,
+    *,
+    bind_host: str | None = None,
+) -> tuple[str, str | None]:
     """Where the gateway forwarder listens and the host the agent dials.
 
     Each sandbox runtime declares the host its agents use for the gateway: a
     Docker Sandbox reaches this host through a bridge name, an E2B tunnel dials
     from this host. Unsandboxed agents run on this host.
     """
-    if sandbox_backend is None:
+    if agent_host is None or agent_host in ("127.0.0.1", "localhost"):
         return "127.0.0.1", None
-    from nika.agents.sandbox.backend import backend_class
-
-    backend = backend_class(sandbox_backend)
-    host = backend.gateway_agent_host
-    if host in ("127.0.0.1", "localhost"):
-        return "127.0.0.1", None
-    return backend.gateway_bind_host or "0.0.0.0", host
+    return bind_host or "0.0.0.0", agent_host
 
 
 def _record_trial_timings(

@@ -12,8 +12,7 @@ pytestmark = pytest.mark.unit
 
 @pytest.mark.parametrize("reached", [False, True])
 def test_runtime_path_requires_destination_after_waypoint(reached) -> None:
-    from nika.net_env.isp.kathara.intents import verify_isp_contract
-    from nika.net_env.isp.verify_support import intent_command
+    from nika.net_env.frr_validation import intent_command, verify_frr_contract
     from nika.probes.collection import CommandResult, VerifyCollection
 
     env = Isp(topo="claranet", igp="ospf", bgp_mode="ibgp_rr")
@@ -48,7 +47,7 @@ def test_runtime_path_requires_destination_after_waypoint(reached) -> None:
         [node.device_name for node in env.plan.nodes],
         0,
     )
-    report = verify_isp_contract(
+    report = verify_frr_contract(
         observations,
         contract=contract.model_copy(update={"intents": (intent,)}),
         plan=env.plan,
@@ -59,8 +58,7 @@ def test_runtime_path_requires_destination_after_waypoint(reached) -> None:
 @pytest.mark.parametrize("valid", [False, True])
 def test_export_denial_requires_a_valid_selected_input_route(valid) -> None:
     from nika.net_env.contract import RoutePolicyExpectation, ValidationIntent
-    from nika.net_env.isp.kathara.intents import verify_isp_contract
-    from nika.net_env.isp.verify_support import intent_command
+    from nika.net_env.frr_validation import intent_command, verify_frr_contract
     from nika.probes.collection import CommandResult, VerifyCollection
 
     env = Isp(topo="claranet", igp="ospf", bgp_mode="ibgp_rr")
@@ -96,7 +94,7 @@ def test_export_denial_requires_a_valid_selected_input_route(valid) -> None:
         [request.node],
         0,
     )
-    report = verify_isp_contract(
+    report = verify_frr_contract(
         observations,
         contract=env.validation_contract.model_copy(update={"intents": (intent,)}),
         plan=env.plan,
@@ -107,8 +105,7 @@ def test_export_denial_requires_a_valid_selected_input_route(valid) -> None:
 @pytest.mark.parametrize("multipath", [False, True])
 def test_exit_selection_distinguishes_overall_best_from_best_per_as(multipath):
     from nika.net_env.contract import BgpRouteExpectation
-    from nika.net_env.isp.kathara.intents import verify_isp_contract
-    from nika.net_env.isp.verify_support import intent_command
+    from nika.net_env.frr_validation import intent_command, verify_frr_contract
     from nika.probes.collection import CommandResult, VerifyCollection
 
     env = Isp(topo="claranet", igp="ospf", bgp_mode="ibgp_rr")
@@ -142,7 +139,7 @@ def test_exit_selection_distinguishes_overall_best_from_best_per_as(multipath):
         [request.node],
         0,
     )
-    report = verify_isp_contract(
+    report = verify_frr_contract(
         observations,
         contract=env.validation_contract.model_copy(update={"intents": (intent,)}),
         plan=env.plan,

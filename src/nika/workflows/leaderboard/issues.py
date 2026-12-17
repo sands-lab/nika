@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from nika.release.official import ReleaseReference
+from nika.utils.errors import NikaLeaderboardError
 
 GUIDE_URL = (
     "https://github.com/sands-lab/nika/blob/dev/docs/benchmarks/"
@@ -384,5 +385,5 @@ class ValidationReport:
         return "\n".join(lines).rstrip() + "\n"
 
 
-class LeaderboardValidateError(ValueError):
+class LeaderboardValidateError(NikaLeaderboardError, ValueError):
     """Leaderboard submission failed local validation."""

@@ -15,6 +15,9 @@ from nika.engine_protocol import (
     API_VERSIONS as API_VERSIONS,
 )
 from nika.engine_protocol import (
+    ATTEMPT_FENCED_HEADER as ATTEMPT_FENCED_HEADER,
+)
+from nika.engine_protocol import (
     ENGINE_TOKEN_HEADER as ENGINE_TOKEN_HEADER,
 )
 from nika.engine_protocol import (
@@ -25,6 +28,9 @@ from nika.engine_protocol import (
 )
 from nika.engine_protocol import (
     SUMMARY_METADATA_COLUMNS as SUMMARY_METADATA_COLUMNS,
+)
+from nika.engine_protocol import (
+    SUPPORTED_API_VERSIONS as SUPPORTED_API_VERSIONS,
 )
 from nika.engine_protocol import (
     TRACE_KEYS as TRACE_KEYS,
@@ -40,6 +46,9 @@ from nika.engine_protocol import (
 )
 from nika.engine_protocol import (
     AgentTask as AgentTask,
+)
+from nika.engine_protocol import (
+    EngineCapabilities as EngineCapabilities,
 )
 from nika.engine_protocol import (
     EngineDescription as EngineDescription,
@@ -64,6 +73,12 @@ from nika.engine_protocol import (
 )
 from nika.engine_protocol import (
     Resource as Resource,
+)
+from nika.engine_protocol import (
+    ResourceClass as ResourceClass,
+)
+from nika.engine_protocol import (
+    ScheduleOperation as ScheduleOperation,
 )
 from nika.engine_protocol import (
     Scores as Scores,
@@ -93,6 +108,9 @@ from nika.engine_protocol import (
     TrialStatus as TrialStatus,
 )
 from nika.engine_protocol import (
+    TrialStopStatus as TrialStopStatus,
+)
+from nika.engine_protocol import (
     UnsupportedContractVersion as UnsupportedContractVersion,
 )
 from nika.engine_protocol import (
@@ -100,6 +118,9 @@ from nika.engine_protocol import (
 )
 from nika.engine_protocol import (
     extract_trial_metrics as extract_trial_metrics,
+)
+from nika.engine_protocol import (
+    negotiate_api_version as negotiate_api_version,
 )
 from nika.engine_protocol import (
     require_supported as require_supported,

@@ -6,6 +6,33 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from nika.platforms.routeros.common import (
+    CLI_COMMAND as ROUTEROS_CLI_COMMAND,
+)
+from nika.platforms.routeros.common import (
+    MGMT_ADDR as ROUTEROS_MGMT_ADDR,
+)
+from nika.platforms.routeros.common import (
+    MGMT_PASSWORD as ROUTEROS_MGMT_PASSWORD,
+)
+from nika.platforms.routeros.common import (
+    MGMT_USER as ROUTEROS_MGMT_USER,
+)
+
+__all__ = [
+    "FLOW_PROBE_PREFIX",
+    "LabSpec",
+    "LinkSpec",
+    "MachineInventory",
+    "NodeIdentity",
+    "NodeRole",
+    "NodeSpec",
+    "ROUTEROS_CLI_COMMAND",
+    "ROUTEROS_MGMT_ADDR",
+    "ROUTEROS_MGMT_PASSWORD",
+    "ROUTEROS_MGMT_USER",
+]
+
 
 class NodeRole(StrEnum):
     HOST = "host"
@@ -85,6 +112,28 @@ class MachineInventory:
             if capability in identity.capabilities
         )
 
+    def resolve_node(
+        self,
+        *,
+        role: NodeRole | None = None,
+        capability: str | None = None,
+        fallback: str | None = None,
+    ) -> str:
+        """Resolve one node by declared role/capability, with optional fallback."""
+        matches = sorted(
+            name
+            for name, identity in self.nodes.items()
+            if (role is None or identity.role is role)
+            and (capability is None or capability in identity.capabilities)
+        )
+        if matches:
+            return fallback if fallback in matches else matches[0]
+        if fallback is not None:
+            return fallback
+        raise LookupError(
+            f"No machine matches role={role!r}, capability={capability!r}."
+        )
+
     def services(self) -> dict[str, list[str]]:
         grouped: dict[str, list[str]] = {}
         for name, identity in self.nodes.items():
@@ -144,20 +193,3 @@ class LabSpec:
 
 # Helper container prefix running flow probes in a router's network namespace.
 FLOW_PROBE_PREFIX = "telemetry_flow_"
-
-# RouterOS's mgmt IP lives on vrnetlab's internal bridge, reachable only from
-# inside the container's network namespace. `vrnetlab`/`VR-netlab9` are
-# vrnetlab's own fixed, non-secret internal defaults for that loopback-only
-# segment, not real credentials protecting anything outside the container.
-ROUTEROS_MGMT_USER = "vrnetlab"
-ROUTEROS_MGMT_PASSWORD = "VR-netlab9"
-ROUTEROS_MGMT_ADDR = "172.31.255.30"
-
-# A busy single-vCPU VM can be slow to accept SSH, so allow time to connect
-# and retry transport failures (ssh exit 255); RouterOS's own replies pass through.
-ROUTEROS_CLI_COMMAND = (
-    "for _try in 1 2 3; do "
-    f"sshpass -p {ROUTEROS_MGMT_PASSWORD} ssh -q -oStrictHostKeyChecking=no "
-    f"-oConnectTimeout=5 {ROUTEROS_MGMT_USER}@{ROUTEROS_MGMT_ADDR} '{{command}}'; "
-    "_rc=$?; [ $_rc -ne 255 ] && break; sleep 1; done; exit $_rc"
-)

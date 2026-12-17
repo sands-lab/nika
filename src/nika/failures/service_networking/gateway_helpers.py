@@ -13,9 +13,9 @@ from nika.failures.support.oracle import (
     router_cli,
     shell,
 )
-from nika.failures.support.router_ops import native_router_profile
 from nika.net_env.utils.routeros.common import routeros_port
-from nika.net_env.utils.routeros.parse import (
+from nika.platforms.fault_ops import native_router_profile
+from nika.platforms.routeros.parse import (
     routeros_connection_address_match,
     routeros_terse_rows,
 )

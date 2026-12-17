@@ -39,7 +39,7 @@ from nika.failures.support.oracle import (
     shell,
 )
 from nika.failures.support.recovery import DHCPRecovery, recover_dhcp
-from nika.failures.support.router_ops import native_router_profile
+from nika.platforms.fault_ops import native_router_profile
 
 
 def _probe_name(net_env) -> str:
@@ -134,7 +134,7 @@ class DHCPSpoofedGateway(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import dhcp_probes as probes
+        from nika.failures.support import dhcp_probes as probes
 
         return CustomProbes(
             baseline=probes.dhcp_client_baseline, symptom=probes.dhcp_spoofed_gateway
@@ -165,7 +165,9 @@ class DHCPSpoofedGateway(HostFailure):
         self.runtime.renew_dhcp_leases(self.runtime.list_dhcp_client_nodes())
 
     def recover_fault(self, params: DHCPSpoofedGatewayParams) -> dict:
-        return recover_dhcp(self, params.host_name)
+        return recover_dhcp(
+            self, params.host_name, snapshot=getattr(self, "_dhcp_recovery", None)
+        )
 
     def verify_fault(self, params: DHCPSpoofedGatewayParams) -> dict:
         """Verify dhcpd.conf has spoofed gateway ending in .254."""
@@ -292,7 +294,7 @@ class DHCPSpoofedDNS(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import dhcp_probes as probes
+        from nika.failures.support import dhcp_probes as probes
 
         return CustomProbes(
             baseline=probes.dhcp_client_baseline, symptom=probes.dhcp_spoofed_dns
@@ -330,7 +332,9 @@ class DHCPSpoofedDNS(HostFailure):
         return unused_address_near(self.runtime, real)
 
     def recover_fault(self, params: DHCPSpoofedDNSParams) -> dict:
-        return recover_dhcp(self, params.host_name)
+        return recover_dhcp(
+            self, params.host_name, snapshot=getattr(self, "_dhcp_recovery", None)
+        )
 
     def verify_fault(self, params: DHCPSpoofedDNSParams) -> dict:
         """Verify dhcpd.conf has the spoofed DNS server option."""
@@ -465,7 +469,7 @@ class DHCPSpoofedSubnet(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import dhcp_probes as probes
+        from nika.failures.support import dhcp_probes as probes
 
         return CustomProbes(
             baseline=probes.dhcp_client_baseline, symptom=probes.dhcp_spoofed_subnet
@@ -481,10 +485,10 @@ class DHCPSpoofedSubnet(HostFailure):
     @classmethod
     def benchmark_inject_params(cls, ctx):
         params = dhcp_server_client(ctx)
-        if ctx.scenario == "campus_lan":
-            # The configured subnet belongs to this client LAN.
-            params["host_name_2"] = "pc_1_1_1_1"
-            params["subnet"] = "10.1.1.0"
+        dhcp = ctx.net_env.dhcp_capability()
+        override = dhcp.spoofed_subnet_target() if dhcp is not None else None
+        if override:
+            params.update(override)
         return params
 
     def inject_fault(self, params: DHCPSpoofedSubnetParams):
@@ -500,7 +504,9 @@ class DHCPSpoofedSubnet(HostFailure):
         self.runtime.renew_dhcp_leases(self.runtime.list_dhcp_client_nodes())
 
     def recover_fault(self, params: DHCPSpoofedSubnetParams) -> dict:
-        return recover_dhcp(self, params.host_name)
+        return recover_dhcp(
+            self, params.host_name, snapshot=getattr(self, "_dhcp_recovery", None)
+        )
 
     def verify_fault(self, params: DHCPSpoofedSubnetParams) -> dict:
         """Verify the subnet declaration remains and serves the spoofed mask."""

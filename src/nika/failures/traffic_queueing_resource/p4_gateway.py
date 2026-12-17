@@ -15,12 +15,8 @@ from nika.failures.forwarding_encapsulation_policy.p4_gateway import (
 )
 from nika.failures.rca import interface_resource
 from nika.failures.support.oracle import OraclePlaybook, contains
-from nika.failures.support.p4_gateway import set_ecn_threshold
 from nika.failures.support.p4_oracle import bmv2_ports, table_read
-from nika.net_env.p4_dc_gateway.targets import (
-    p4_gateway_port_target,
-    p4_port_options,
-)
+from nika.net_env.capabilities import CAP_P4_GATEWAY, require_p4_gateway
 
 
 class P4EcnThresholdMisconfigurationParams(BaseModel):
@@ -37,10 +33,15 @@ class P4EcnThresholdMisconfiguration(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import p4_gateway_probes as probes
-
         return CustomProbes(
-            baseline=probes.ecn_marking_baseline, symptom=probes.ecn_marking
+            baseline=lambda f, p: (
+                require_p4_gateway(f.net_env)
+                .symptom_probes()
+                .ecn_marking_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_p4_gateway(f.net_env).symptom_probes().ecn_marking(f, p)
+            ),
         )
 
     root_cause_name = "p4_ecn_threshold_misconfiguration"
@@ -49,20 +50,22 @@ class P4EcnThresholdMisconfiguration(Failure):
         "TCP incast builds a deeper queue because CE marking starts too late."
     )
     TAGS = ["p4_runtime", "ecn", "queue", "http"]
-    COMPATIBLE_COLUMNS = frozenset({"p4_dc_gateway"})
+    required_scenario_capabilities = frozenset({CAP_P4_GATEWAY})
     Params = P4EcnThresholdMisconfigurationParams
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        params = p4_gateway_port_target(ctx, gateways_only=False)
-        if params is None:
+        gw = ctx.net_env.p4_gateway_capability()
+        if gw is None:
             return {"host_name": ctx.host0}
+        params = gw.port_target(ctx, gateways_only=False)
         params["threshold"] = "1024"
         return params
 
     @classmethod
     def benchmark_inject_options(cls, ctx, base):
-        return p4_port_options(ctx, base, gateways_only=False)
+        gw = ctx.net_env.p4_gateway_capability()
+        return gw.port_options(ctx, base, gateways_only=False) if gw is not None else []
 
     def root_cause_resources(self, params: P4EcnThresholdMisconfigurationParams):
         return [interface_resource(params.host_name, params.intf_name)]
@@ -73,14 +76,14 @@ class P4EcnThresholdMisconfiguration(Failure):
         )
         if self._original_threshold is None:
             raise RuntimeError("Cannot read the ECN threshold before injection")
-        set_ecn_threshold(
+        require_p4_gateway(self.net_env).set_ecn_threshold(
             self.runtime, params.host_name, params.bmv2_port, params.threshold
         )
 
     def recover_fault(self, params: P4EcnThresholdMisconfigurationParams) -> dict:
         original = getattr(self, "_original_threshold", None)
         if original is not None:
-            set_ecn_threshold(
+            require_p4_gateway(self.net_env).set_ecn_threshold(
                 self.runtime, params.host_name, params.bmv2_port, original
             )
         observed = read_runtime_config_value(

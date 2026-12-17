@@ -11,7 +11,6 @@ from nika.net_env.utils.kathara.docker_files.docker_images import (
 
 TopoSize = Literal["s", "m", "l"]
 
-SWITCH_IMAGE = nika_image("p4")
 BASE_IMAGE = nika_image("base")
 NGINX_IMAGE = nika_image("nginx")
 CONTROLLER_IMAGE = nika_image("fabric-controller")
@@ -40,7 +39,6 @@ LB_AGENT_CONFIG = "/etc/lb-agent/config.json"
 LB_AGENT_STATUS = "/var/lib/lb-agent/status.json"
 # INT collector output, read by the telemetry API and the verification probes.
 INT_MIRROR_PORT = 64
-INT_REPORTS = "/var/lib/int-collector/int_reports.jsonl"
 
 # gateways, spines, leaves, external clients, HTTP services
 SIZE_TABLE: dict[TopoSize, tuple[int, int, int, int, int]] = {

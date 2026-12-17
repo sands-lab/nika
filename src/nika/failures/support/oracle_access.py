@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from nika.failures.support.oracle import OracleStep, srl_cli
-from nika.failures.support.router_ops import native_router_profile
+from nika.platforms.fault_ops import native_router_profile
 from nika.runtime.base import RuntimeCapabilityError
 
 

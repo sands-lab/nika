@@ -58,8 +58,6 @@ from nika.release.splits import REQUIRED_SPLIT_BACKENDS as REQUIRED_SPLIT_BACKEN
 from nika.release.splits import REQUIRED_SPLIT_FAMILIES as REQUIRED_SPLIT_FAMILIES
 from nika.release.splits import REQUIRED_SPLIT_SCALES as REQUIRED_SPLIT_SCALES
 from nika.release.splits import _benchmark_failures, _faults, _validate_release_splits
-from nika.release.splits import _fingerprints as _fingerprints
-from nika.release.splits import _split_coverage as _split_coverage
 from nika.release.splits import verify_dev_test_isolation as verify_dev_test_isolation
 from nika.task_identity import index_rows_by_task_id
 from nika.utils.yaml_io import load_yaml
@@ -242,13 +240,13 @@ def collect_images_for_scenarios(scenario_names: set[str]) -> list[str]:
 
 def collect_images_for_cases(cases: list[dict[str, Any]]) -> list[str]:
     """Collect images from each selected deployment, including vendor profiles."""
-    from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+    from nika.net_env.deploy_options import DEPLOY_KEYS
 
     images: set[str] = set()
     seen = set()
     for row in cases:
         name = row["scenario"]
-        kwargs = {key: row[key] for key in ISP_DEPLOY_KEYS if key in row}
+        kwargs = {key: row[key] for key in DEPLOY_KEYS if key in row}
         if scenario_requires_topo_size(name):
             kwargs["topo_size"] = (
                 row.get("topo_size") or scenario_default_topo_size(name) or "s"

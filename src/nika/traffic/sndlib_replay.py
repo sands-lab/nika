@@ -28,8 +28,8 @@ class ReplaySeries(Protocol):
     ) -> list[dict[str, dict[str, int]]]: ...
 
 
-def host_ips_from_isp_inventory(inventory: dict[str, Any] | None) -> dict[str, str]:
-    """Map stub host name → bare IPv4 from ISP traffic inventory (data plane)."""
+def host_ips_from_inventory(inventory: dict[str, Any] | None) -> dict[str, str]:
+    """Map stub host name → bare IPv4 from the traffic inventory (data plane)."""
     mapping: dict[str, str] = {}
     if not inventory:
         return mapping
@@ -70,7 +70,7 @@ class SndlibTrafficReplayer:
         )
         if max_intervals is not None:
             od_list = od_list[: max(0, int(max_intervals))]
-        host_ips = host_ips_from_isp_inventory(inventory)
+        host_ips = host_ips_from_inventory(inventory)
         results: list[dict[str, Any]] = []
         for index, (interval, od) in enumerate(
             zip(series.intervals, od_list, strict=False)

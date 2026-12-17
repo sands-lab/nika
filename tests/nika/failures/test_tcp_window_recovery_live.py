@@ -12,9 +12,9 @@ import pytest
 from nika.execution.env_start import start_net_env
 from nika.execution.fault_inject import prepare_failure
 from nika.execution.session_close import close_session
-from nika.failures.support.polling import wait_until
 from nika.mcp.session_context import SESSION_ID_ENV
 from nika.probes.network import tcp_socket_stats
+from nika.utils.polling import wait_until
 from nika.utils.session import Session
 from nika.utils.session_id import resolve_session_tag
 

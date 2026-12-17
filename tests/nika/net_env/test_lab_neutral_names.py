@@ -33,7 +33,7 @@ _HOST_ONLY_DOCKERFILE_LINE = re.compile(r"^\s*(#|FROM |ARG |LABEL )")
 
 def test_device_files_do_not_name_the_host() -> None:
     leaks = []
-    topologies = _NET_ENV / "isp/topologies"
+    topologies = _NET_ENV.parent / "topology/data"
     # This solver input is uploaded to a development container only.
     solver = _NET_ENV / "synthesis/netcomplete_adapter.py2"
     for root in (_NET_ENV, _NET_ENV.parent / "service"):

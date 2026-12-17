@@ -2,31 +2,13 @@
 
 from __future__ import annotations
 
-import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-EXEC_TIMEOUT_MARKER = "[TIMEOUT]"
-DEVICE_READ_TIMEOUT_MARKER = "NIKA_DEVICE_READ_TIMEOUT"
-DEVICE_READ_TIMEOUT_MESSAGE = (
-    f"{EXEC_TIMEOUT_MARKER} Device command exceeded its ten-second timeout"
-)
-_EXEC_TIMEOUT_OUTPUT = re.compile(
-    rf"^[ \t]*{re.escape(EXEC_TIMEOUT_MARKER)} Command "
-    r"(?:timed out\b|'[\s\S]*?' on '[^'\n]*' exceeded "
-    r"\d+(?:\.\d+)?(?:e[+-]?\d+)?s\.[ \t\r]*$)",
-    re.MULTILINE,
-)
-
-
-def is_timeout_output(output: str) -> bool:
-    """Recognize a timeout message emitted by the runtime."""
-    return bool(_EXEC_TIMEOUT_OUTPUT.search(output)) or any(
-        line.strip() in {DEVICE_READ_TIMEOUT_MARKER, DEVICE_READ_TIMEOUT_MESSAGE}
-        for line in output.splitlines()
-    )
+from nika.utils.trace_events import EXEC_TIMEOUT_MARKER as EXEC_TIMEOUT_MARKER
+from nika.utils.trace_events import is_timeout_output as is_timeout_output
 
 
 def without_shell_history(cmd: str) -> str:

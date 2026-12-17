@@ -2,28 +2,21 @@
 
 from __future__ import annotations
 
-import shlex
-
-from nika.runtime.shared.frr import FRR_CONF as FRR_CONF
-from nika.runtime.shared.frr import FRR_DIR as FRR_DIR
-from nika.runtime.shared.frr import FRR_SAVE_COMMAND as FRR_SAVE_COMMAND
-from nika.runtime.shared.frr import (
-    frr_rewrite_saved_configs as frr_rewrite_saved_configs,
+from nika.platforms.frr.common import (
+    FRR_CONF as FRR_CONF,
 )
-from nika.runtime.shared.frr import frr_save_config as frr_save_config
-
-
-def frr_config_command(*lines: str) -> str:
-    """One vtysh process that applies ``lines`` as a single configuration session.
-
-    FRR 10 mgmtd commits every northbound change of a plain ``configure
-    terminal`` on its own, so a multi-line change leaves a burst of commits
-    milliseconds apart. A file-locked session stages the lines and applies
-    them with one ``mgmt commit apply``, which is one commit-history entry like
-    an operator's change.
-    """
-    parts = ["configure terminal file-lock", *lines, "mgmt commit apply", "end"]
-    return "vtysh " + " ".join(f"-c {shlex.quote(part)}" for part in parts)
+from nika.platforms.frr.common import (
+    FRR_DIR as FRR_DIR,
+)
+from nika.platforms.frr.common import (
+    FRR_SAVE_COMMAND as FRR_SAVE_COMMAND,
+)
+from nika.platforms.frr.common import (
+    frr_config_command as frr_config_command,
+)
+from nika.platforms.frr.common import (
+    frr_save_config as frr_save_config,
+)
 
 
 def frr_config_without_housekeeping(running_config: str) -> str:

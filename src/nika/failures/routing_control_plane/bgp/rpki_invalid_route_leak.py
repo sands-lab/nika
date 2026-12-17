@@ -13,9 +13,9 @@ from nika.failures.support.bgp import (
     require_kathara,
     session_ip,
 )
-from nika.failures.support.polling import wait_until
-from nika.net_env.isp.bgp.frr import EXPORT_DENY_PREFIX_LIST
+from nika.net_env.routing.bgp.frr import EXPORT_DENY_PREFIX_LIST
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 
 class BGPRPKIInvalidRouteLeakParams(BaseModel):
@@ -33,7 +33,7 @@ class BGPRPKIInvalidRouteLeak(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import bgp_route_probes as probes
+        from nika.failures.routing_control_plane import bgp_route_probes as probes
 
         return CustomProbes(
             baseline=probes.rpki_leak_baseline, symptom=probes.rpki_leak_split
@@ -42,7 +42,7 @@ class BGPRPKIInvalidRouteLeak(Failure):
     root_cause_name = "bgp_rpki_invalid_route_leak"
     description = "RPKI-invalid prefixes are leaked into BGP."
     TAGS = ["rpki"]
-    isp_protocol = {"igp": "ospf", "bgp_mode": "ebgp", "rpki": True}
+    required_protocols = {"igp": "ospf", "bgp_mode": "ebgp", "rpki": True}
 
     Params = BGPRPKIInvalidRouteLeakParams
 
@@ -50,9 +50,47 @@ class BGPRPKIInvalidRouteLeak(Failure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        from nika.net_env.isp.bgp.targets import invalid_route_target
+        from nika.net_env.capabilities import require_isp_bgp
 
-        return invalid_route_target(cls, ctx)
+        return require_isp_bgp(ctx.net_env).invalid_route_target(
+            ctx, cls.required_protocols
+        )
+
+    @classmethod
+    def routing_validation_handler(cls):
+        from nika.net_env.experiment_spec import RoutingFailureCheck
+        from nika.net_env.routing_checks import (
+            FailureCheckHandler,
+            already_checked,
+            fault_contract,
+        )
+
+        def _build(design, case, ctx):
+            failure, params = case["failure"], case["inject"]
+            if already_checked(ctx, failure, params):
+                return None
+            info, healthy = design.env.bgp_plan.inventory, design.healthy
+            failed = tuple(
+                i.id
+                for i in healthy.intents
+                if i.id.startswith("rpki.non_rov_observer.")
+            )
+            edits = {
+                node: ("route-map BGP-OUT deny 5", "route-map BGP-OUT permit 5")
+                for node in info["leaker_as_devices"]
+            }
+            return RoutingFailureCheck(
+                name="benchmark-rpki-leak",
+                failure=failure,
+                params=params,
+                restore_nodes=tuple(info["leaker_as_devices"]),
+                expected_failed_ids=failed,
+                unconstrained_ids=(),
+                requirements=fault_contract(healthy, failed, (), invert=True),
+                static_edits=edits,
+            )
+
+        return FailureCheckHandler(build=_build)
 
     symptom_desc = (
         "Some BGP speakers learn RPKI-invalid routes from a leaked origin while "

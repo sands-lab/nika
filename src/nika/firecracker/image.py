@@ -152,7 +152,7 @@ def variant(**params: Any) -> dict[str, Any]:
 
 def variant_for_row(row: dict[str, Any]) -> dict[str, Any]:
     """Environment variant a benchmark case row deploys."""
-    from nika.net_env.isp.identity import ISP_DEPLOY_KEYS
+    from nika.net_env.deploy_options import DEPLOY_KEYS
     from nika.net_env.net_env_pool import scenario_requires_topo_size
 
     scenario = row["scenario"]
@@ -169,7 +169,7 @@ def variant_for_row(row: dict[str, Any]) -> dict[str, Any]:
     return variant(
         scenario=scenario,
         topo_size=size,
-        **{key: row.get(key) for key in ISP_DEPLOY_KEYS},
+        **{key: row.get(key) for key in DEPLOY_KEYS},
         telemetry=row.get("telemetry"),
         traffic=row.get("traffic") or None,
         defer_background_traffic=True
@@ -259,7 +259,9 @@ def vm_memory_mib(params: dict[str, Any], *, pinned_engine: bool = False) -> int
     if pinned_engine:
         # Only the pinned engine knows its topology. Preflight has no scenario.
         return int((floor or settings.vm_memory)[:-3]) * 1024
-    if floor is None and _router_attr(profile, "ROUTER_MEMORY_MIB") is None:
+    from nika.platforms import router_memory_mib
+
+    if floor is None and router_memory_mib(profile) is None:
         floor = settings.vm_memory
     derived = _platform_memory_mib(json.dumps(params, sort_keys=True))
     return max(derived, int(floor[:-3]) * 1024) if floor else derived
@@ -283,7 +285,9 @@ def vm_cpus(params: dict[str, Any]) -> int:
     cpus = overrides.get(f"{scenario}@{profile}") or overrides.get(scenario)
     if cpus is not None:
         return cpus
-    millis = _router_attr(profile, "ROUTER_CPU_MILLIS")
+    from nika.platforms import router_cpu_millis
+
+    millis = router_cpu_millis(profile)
     if millis is None:
         spec = _scenario_spec(scenario)
         if spec is not None and spec.vm_cpus is not None:
@@ -294,31 +298,17 @@ def vm_cpus(params: dict[str, Any]) -> int:
     return max(1, -(-total // 1000), settings.vm_cpus)
 
 
-def _router_attr(profile: str | None, name: str) -> int | None:
-    """A platform figure from ``nika.net_env.utils.<profile>.common``, if declared."""
-    from importlib import import_module
-
-    if not profile:
-        return None
-    try:
-        module = import_module(f"nika.net_env.utils.{profile}.common")
-    except ModuleNotFoundError:
-        return None
-    return getattr(module, name, None)
-
-
 def _platform_environment(params_json: str) -> Any:
     """Construct the declared platform environment without deploying it."""
-    from nika.execution.env_options import resolve_isp_kwargs
-    from nika.net_env.isp.identity import ISP_DEPLOY_KEYS, ISP_METRIC_KEYS
-    from nika.net_env.net_env_pool import get_net_env_instance
+    from nika.net_env.deploy_options import DEPLOY_KEYS, METRIC_KEYS
+    from nika.net_env.net_env_pool import get_net_env_instance, resolve_start_options
     from nika.telemetry.lifecycle import apply_telemetry
 
     params = json.loads(params_json)
     scenario = params["scenario"]
-    kwargs = resolve_isp_kwargs(
+    kwargs = resolve_start_options(
         scenario,
-        **{key: params.get(key) for key in (*ISP_DEPLOY_KEYS, *ISP_METRIC_KEYS)},
+        **{key: params.get(key) for key in (*DEPLOY_KEYS, *METRIC_KEYS)},
     )
     env = get_net_env_instance(
         scenario,
@@ -344,10 +334,11 @@ def _platform_nodes(params_json: str) -> tuple[int, int]:
 
 @functools.cache
 def _platform_memory_mib(params_json: str) -> int:
+    from nika.platforms import router_memory_mib
     from nika.runtime.spec import NodeRole
 
     profile = json.loads(params_json).get("device_profile")
-    router_mib = _router_attr(profile, "ROUTER_MEMORY_MIB")
+    router_mib = router_memory_mib(profile)
     env = _platform_environment(params_json)
     total = GUEST_BASE_MIB
     for node, identity in env.machine_identities.items():

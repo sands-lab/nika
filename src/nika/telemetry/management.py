@@ -119,11 +119,16 @@ def attach(net_env: NetworkEnvBase, kinds: tuple[str, ...]) -> dict[str, Any]:
             "data_ifaces": data_ifaces,
             "kinds": list(device_kinds),
         }
-        if (getattr(net_env, "native_routers", None) or {}).get(name) == "routeros":
-            from nika.net_env.utils.routeros.common import (
-                append_routeros_interface,
-                routeros_port,
-            )
+        from nika.platforms import get_platform
+
+        native_profile = (getattr(net_env, "native_routers", None) or {}).get(name)
+        native_platform = get_platform(native_profile)
+        if (
+            native_platform is not None
+            and native_platform.telemetry.kathara_bridged_mgmt
+        ):
+            from nika.net_env.utils.routeros.common import append_routeros_interface
+            from nika.platforms.routeros.common import routeros_port
 
             append_routeros_interface(
                 lab, lab.machines[name], plan_devices[name]["mgmt_iface"]

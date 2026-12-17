@@ -33,7 +33,7 @@ Raise `fs.inotify.max_user_instances` and `fs.inotify.max_user_watches` on the D
 
 | Scenario | What consumes inotify | Host requirement |
 | --- | --- | --- |
-| `k8s_lab`, `llmd_lab` | Six privileged k3s nodes and in-cluster components | One shared pool; concurrent labs compete |
+| `k8s_lab`, `llmd_lab` | Privileged k3s nodes (`s`/`m`/`l`, default `m` = 6 nodes) and in-cluster components | One shared pool; concurrent labs compete |
 | `iosxr_simple_bgp` | Each Cisco XRd Control Plane router (IOS XR ≥ 7.9.2) | About 4000 instances and 4000 watches per router |
 
 XRd host prerequisites: [XRd host setup tutorial](https://xrdocs.io/virtual-routing/tutorials/2022-08-22-setting-up-host-environment-to-run-xrd).

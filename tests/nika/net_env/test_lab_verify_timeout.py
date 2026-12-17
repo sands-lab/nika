@@ -80,3 +80,22 @@ def test_network_change_helper_writes_jsonl(tmp_path: Path) -> None:
     assert rows[0]["event"] == "network_change"
     assert rows[0]["data"]["mechanism"] == "link_operstate"
     assert "leaf:eth1" in rows[0]["message"]
+
+
+def test_retry_stops_at_deadline(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from nika.net_env import verify
+
+    sleeps: list[float] = []
+    clock = SimpleNamespace(monotonic=lambda: sum(sleeps), sleep=sleeps.append)
+    monkeypatch.setattr(verify, "time", clock)
+    env = SimpleNamespace(
+        name="lab",
+        verify_lab=lambda: {"verified": False, "checks": {"ready": False}},
+        VERIFY_MAX_WAIT_SEC=3,
+        VERIFY_RETRY_DELAY_SEC=2,
+    )
+    with pytest.raises(verify.LabVerifyTimeoutError):
+        verify.verify_lab_with_retry(env, full=True)
+    assert sleeps == [2, 1]

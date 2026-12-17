@@ -7,7 +7,7 @@ from dataclasses import replace
 from nika.failures.support import oracle
 from nika.failures.support.ospf_config import normalize_ospf_network_type
 from nika.failures.support.ospf_topology import ospf_link_peer
-from nika.failures.support.router_ops import native_router_profile
+from nika.platforms.fault_ops import native_router_profile
 from nika.runtime.base import RuntimeCapabilityError
 from nika.service.containerlab.srl_api import srl_instance, srl_json, srl_subif
 
@@ -402,7 +402,7 @@ def neighbor_playbook(net_env, host: str, links) -> oracle.OraclePlaybook:
 def _native_neighbor(net_env, host, links):
     from nika.net_env.utils.iosxr.common import iosxr_interface
     from nika.net_env.utils.routeros.common import routeros_port
-    from nika.net_env.utils.routeros.parse import routeros_terse_rows
+    from nika.platforms.routeros.parse import routeros_terse_rows
 
     profile = native_router_profile(net_env, host)
 

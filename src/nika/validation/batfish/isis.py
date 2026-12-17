@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from ipaddress import IPv4Interface
 from typing import Never
 
-from nika.net_env.isp.igp.frr import ISIS_PROCESS
+from nika.net_env.routing.igp.frr import ISIS_PROCESS
 from nika.validation.batfish.frr_ibgp import project_frr_ibgp, split_frr_ibgp
 
 _IFACE_RE = re.compile(r"(?:lo|eth[0-9]+)\Z")

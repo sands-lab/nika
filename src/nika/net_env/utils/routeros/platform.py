@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from nika.net_env.native_routers import (
+from nika.net_env.native_types import (
     NativeInterface,
     NativeRouterNode,
     NativeRouterPlatform,
@@ -12,15 +12,16 @@ from nika.net_env.native_routers import (
 )
 from nika.net_env.utils.routeros.common import (
     IMAGE,
-    INTERFACE_RATE_KBPS,
     require_routeros_image,
     routeros_config_applied,
 )
 from nika.net_env.utils.routeros.frr import convert_frr_routers
-from nika.net_env.utils.routeros.parse import (
+from nika.platforms.registry import require_platform
+from nika.platforms.routeros.parse import (
     routeros_count,
     routeros_established_bgp_peers,
 )
+from nika.platforms.spec import DeviceProfile
 from nika.service.lab.routeros_api import CLI_COMMAND
 
 
@@ -32,7 +33,7 @@ def _check_deployable(env) -> None:
     require_native_lab_memory(
         f"{env.LAB_NAME} on RouterOS",
         routers=routers,
-        per_router=PLATFORM.memory_per_router,
+        per_router=require_platform(DeviceProfile.ROUTEROS).router_memory_bytes,
         hosts=len(env.lab.machines) - routers,
     )
 
@@ -96,17 +97,9 @@ def _config_command(commands) -> str:
     return CLI_COMMAND.format(command="; ".join(commands))
 
 
-def _fault_ops(runtime, node: str):
-    from nika.net_env.utils.routeros.fault_ops import RouterOsFaultOps
-
-    return RouterOsFaultOps(runtime, node)
-
-
 PLATFORM = NativeRouterPlatform(
     convert=convert_frr_routers,
     check_deployable=_check_deployable,
-    verify_max_wait_sec=600,
-    interface_rate_kbps=INTERFACE_RATE_KBPS,
     validation=NativeRouterValidation(
         # Batfish has no RouterOS parser; the static model analyzes the
         # router's design rendered as FRR under its container names.
@@ -117,7 +110,6 @@ PLATFORM = NativeRouterPlatform(
         config_command=_config_command,
         route_inspection_command=CLI_COMMAND.format(command="/ip/route/print detail"),
     ),
-    fault_ops=_fault_ops,
 )
 
 
@@ -145,7 +137,7 @@ def routeros_bgp_peers(output: str) -> set[str]:
 
 
 def routeros_bgp_peer_query():
-    from nika.net_env.verify import BgpPeerQuery
+    from nika.net_env.native_types import BgpPeerQuery
 
     return BgpPeerQuery(
         _with_import_check("/routing/bgp/session/print terse where established=yes"),

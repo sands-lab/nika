@@ -11,10 +11,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from nika.utils.errors import NikaLeaderboardError
+
 HF_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 
 
-class HfModelError(ValueError):
+class HfModelError(NikaLeaderboardError, ValueError):
     """The submitted model's Hugging Face repo cannot be determined."""
 
 

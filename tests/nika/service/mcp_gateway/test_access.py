@@ -173,9 +173,9 @@ def test_linux_platform_shell_is_unchanged(deployed_node_access, node) -> None:
 
 def test_native_cli_tools_cover_every_native_router_profile() -> None:
     from nika.mcp.gateway.access import NATIVE_CLI_TOOLS, TOOL_NODE_ARGUMENTS
-    from nika.net_env.native_routers import native_profiles
+    from nika.platforms.registry import native_kathara_profiles
 
-    assert set(NATIVE_CLI_TOOLS) == native_profiles()
+    assert set(NATIVE_CLI_TOOLS) == native_kathara_profiles()
     for tool in NATIVE_CLI_TOOLS.values():
         assert len(TOOL_NODE_ARGUMENTS[tool]) == 1, tool
 

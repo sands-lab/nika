@@ -18,7 +18,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
-from nika.net_env.utils.sonic.common import KIND, sonic_port
+from nika.platforms.sonic.common import KIND, sonic_port
 from nika.probes.exec import exec_or_empty
 from nika.runtime.spec import FLOW_PROBE_PREFIX as FLOW_PROBE_PREFIX
 from nika.telemetry import CONFIG_DIR, SYSLOG_PORT

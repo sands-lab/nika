@@ -20,8 +20,8 @@ from nika.failures.endpoint_application.tls import (
     parse_https_probe,
     parse_load_state,
 )
+from nika.failures.endpoint_application.tls_probes import tls_baseline, tls_expired
 from nika.failures.registry import compatible, get_failure_class
-from nika.validation.symptom.tls_probes import tls_baseline, tls_expired
 
 pytestmark = pytest.mark.unit
 

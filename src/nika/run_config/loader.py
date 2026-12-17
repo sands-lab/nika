@@ -197,7 +197,7 @@ def merge_cli(
 def dump_run_config(config: RunConfig, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     text = yaml.safe_dump(
-        config.model_dump(mode="python"),
+        config.model_dump(mode="json"),
         default_flow_style=False,
         sort_keys=False,
         allow_unicode=True,

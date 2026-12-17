@@ -142,8 +142,8 @@ def test_routeros_routers_complete_execute_and_restore(
     import docker
     from docker.errors import ImageNotFound
 
+    from nika.net_env.experiment_spec import ScenarioExperiment
     from nika.net_env.utils.routeros.common import IMAGE
-    from nika.workflows.validation.scenario_spec import ScenarioExperiment
 
     client = docker.from_env()
     try:

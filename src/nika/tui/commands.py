@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import Any
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import Completer, Completion
@@ -19,11 +19,10 @@ from nika.cli.prompts import choose
 from nika.run_config.loader import resolve_run_config_path
 from nika.tui import pickers
 from nika.tui.data import AgentProfile, Task, list_profiles, load_profile
-from nika.tui.forms import _HIDDEN_PARAMS, _LAZY_HELP, Form, _short_help
+from nika.tui.forms import _HIDDEN_PARAMS, Form, _lazy_help, _short_help
 from nika.tui.pickers import _ACCENT
 
-if TYPE_CHECKING:
-    from nika.tui.app import NikaTui
+NikaTui = Any
 
 _CLI_ALIASES = {
     "run": ["agent", "run"],
@@ -160,8 +159,9 @@ def build_commands(tui: NikaTui) -> dict[str, SlashCommand]:
         ),
         SlashCommand("bench", "Run or list frozen benchmark releases", tui.cmd_bench),
     ]
+    lazy_help = _lazy_help()
     cli = [
-        SlashCommand(name, _LAZY_HELP[name], tui.cli_handler(name), "[ARGS]", "CLI")
+        SlashCommand(name, lazy_help[name], tui.cli_handler(name), "[ARGS]", "CLI")
         for name in tui.cli_groups
     ]
     meta = [

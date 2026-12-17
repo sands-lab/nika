@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from nika.runtime.factory import resolve_backend, runtime_for_session
-from nika.service.kathara.docker_utils import list_lab_containers
+from nika.runtime.kathara.docker_utils import list_lab_containers
 from nika.utils.session_resolve import resolve_running_session_id
 from nika.utils.session_store import SessionStore
 

@@ -20,10 +20,10 @@ import pytest
 from nika.failures.registry import failure_names, get_failure_class
 from nika.net_env.isp.bgp import compile_bgp_plan
 from nika.net_env.isp.identity import isp_topo_from_scenario
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
 from nika.net_env.isp.inject_targets import isp_default_probe_path
-from nika.net_env.isp.traffic.stubs import attach_router_stubs
+from nika.net_env.isp.traffic_stubs import attach_router_stubs
 from nika.net_env.net_env_pool import get_probe_path
+from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
 from nika.probes.network import ping_ok
 from nika.validation.symptom import evaluate_symptom, get_symptom_contract
 from nika.validation.symptom.custom import evaluate_custom_baseline
@@ -41,7 +41,7 @@ class CompatCase:
     scenario: str
     topo_size: str
     env_args: tuple[str, ...]
-    isp_options: dict[str, Any] | None
+    deploy_options: dict[str, Any] | None
     expect_verify_mode: str | None
     require_clab: bool = False
     check_igp_intact: bool = False
@@ -59,7 +59,7 @@ COMPAT_CASES: tuple[CompatCase, ...] = (
         scenario="simple_bgp",
         topo_size="",
         env_args=(),
-        isp_options=None,
+        deploy_options=None,
         expect_verify_mode="bgp_network",
     ),
     CompatCase(
@@ -67,7 +67,7 @@ COMPAT_CASES: tuple[CompatCase, ...] = (
         scenario="dc_clos",
         topo_size="s",
         env_args=("-s", "s"),
-        isp_options=None,
+        deploy_options=None,
         expect_verify_mode="bgp_network",
     ),
     CompatCase(
@@ -75,7 +75,7 @@ COMPAT_CASES: tuple[CompatCase, ...] = (
         scenario="enterprise_branch",
         topo_size="s",
         env_args=("-s", "s"),
-        isp_options=None,
+        deploy_options=None,
         expect_verify_mode="redistribute",
     ),
     CompatCase(
@@ -83,7 +83,7 @@ COMPAT_CASES: tuple[CompatCase, ...] = (
         scenario="min3clos",
         topo_size="",
         env_args=(),
-        isp_options=None,
+        deploy_options=None,
         expect_verify_mode="srl_prefix",
         require_clab=True,
         # Actual min3clos names/IPs (default probe paths previously used fabric placeholders).
@@ -98,7 +98,7 @@ COMPAT_CASES: tuple[CompatCase, ...] = (
         scenario="isp_abilene",
         topo_size="s",
         env_args=("--igp", "ospf", "--bgp-mode", "ebgp"),
-        isp_options={
+        deploy_options={
             "igp": "ospf",
             "bgp_mode": "ebgp",
             "rpki": False,
@@ -112,7 +112,7 @@ COMPAT_CASES: tuple[CompatCase, ...] = (
         scenario="isp_abilene",
         topo_size="s",
         env_args=("--igp", "isis", "--bgp-mode", "ibgp_rr"),
-        isp_options={
+        deploy_options={
             "igp": "isis",
             "bgp_mode": "ibgp_rr",
             "rpki": False,
@@ -126,7 +126,7 @@ COMPAT_CASES: tuple[CompatCase, ...] = (
         scenario="isp_polska",
         topo_size="s",
         env_args=("--igp", "isis", "--bgp-mode", "ibgp_rr"),
-        isp_options={
+        deploy_options={
             "igp": "isis",
             "bgp_mode": "ibgp_rr",
             "rpki": False,
@@ -165,24 +165,24 @@ def _wait_ping(
     return ping_ok(runtime, host, dst) == expect_ok
 
 
-def _isp_igp_path(scenario: str, isp_options: dict[str, Any]):
-    plan = compile_isp_plan(
-        IspConfig(topology=isp_topo_from_scenario(scenario), igp=isp_options["igp"])
+def _isp_igp_path(scenario: str, deploy_options: dict[str, Any]):
+    plan = compile_routing_plan(
+        IgpConfig(topology=isp_topo_from_scenario(scenario), igp=deploy_options["igp"])
     )
     attachment = attach_router_stubs(plan)
     return isp_default_probe_path(attachment.plan.inventory)
 
 
 def _assert_isp_originator(
-    scenario: str, params: dict[str, str], isp_options: dict[str, Any]
+    scenario: str, params: dict[str, str], deploy_options: dict[str, Any]
 ) -> None:
-    plan = compile_isp_plan(
-        IspConfig(topology=isp_topo_from_scenario(scenario), igp=isp_options["igp"])
+    plan = compile_routing_plan(
+        IgpConfig(topology=isp_topo_from_scenario(scenario), igp=deploy_options["igp"])
     )
     bgp = compile_bgp_plan(
         plan,
-        isp_options["bgp_mode"],
-        rpki=bool(isp_options.get("rpki")),
+        deploy_options["bgp_mode"],
+        rpki=bool(deploy_options.get("rpki")),
     )
     assert bgp is not None
     originators = {
@@ -250,13 +250,13 @@ class TestBGPMissingAdvertiseScenarioCompat(IntegrationTestCase):
             case.scenario,
             case.topo_size,
             seed=42,
-            isp_options=case.isp_options,
+            deploy_options=case.deploy_options,
         )
         if case.probe_src and case.probe_dst:
             params.setdefault("symptom_host", case.probe_src)
             params.setdefault("probe_dst_ip", case.probe_dst)
-        if case.isp_options is not None:
-            _assert_isp_originator(case.scenario, params, case.isp_options)
+        if case.deploy_options is not None:
+            _assert_isp_originator(case.scenario, params, case.deploy_options)
         if case.scenario == "enterprise_branch":
             assert params["host_name"].endswith("_edge")
         if case.scenario == "dc_clos":
@@ -267,8 +267,8 @@ class TestBGPMissingAdvertiseScenarioCompat(IntegrationTestCase):
         src_host, dst_ip = probe
 
         igp_path = None
-        if case.check_igp_intact and case.isp_options is not None:
-            igp_path = _isp_igp_path(case.scenario, case.isp_options)
+        if case.check_igp_intact and case.deploy_options is not None:
+            igp_path = _isp_igp_path(case.scenario, case.deploy_options)
 
         session_id = None
         try:

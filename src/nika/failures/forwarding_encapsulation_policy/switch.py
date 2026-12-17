@@ -23,7 +23,7 @@ from nika.failures.support.p4_runtime import (
     capture_switch,
     restore_switch,
 )
-from nika.failures.support.polling import wait_until
+from nika.utils.polling import wait_until
 
 
 class Bmv2SwitchDownParams(BaseModel):

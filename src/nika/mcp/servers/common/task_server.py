@@ -4,9 +4,9 @@ from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
-from nika.failures.rca import RootCause
+from nika.failures.rca import validate_root_cause_choices as validate_root_cause_choices
 from nika.mcp.session_context import get_session_dir
 from nika.utils.locks import host_file_lock
 from nika.utils.session_artifacts import write_json_atomic
@@ -75,43 +75,6 @@ def _as_root_cause_dicts(
         else:
             out.append(dict(item))
     return out
-
-
-def validate_root_cause_choices(
-    root_causes: list[dict],
-    *,
-    catalog_ids: set[str],
-    fault_types: set[str],
-) -> tuple[list[dict], list[str]]:
-    """Return (canonical causes, errors). Empty errors means accepted."""
-    parsed: list[dict] = []
-    errors: list[str] = []
-    for index, raw in enumerate(root_causes):
-        if not isinstance(raw, dict):
-            errors.append(f"root_causes[{index}]: must be an object")
-            continue
-        unknown = set(raw) - {"resource", "resource_id", "fault_type"}
-        if unknown:
-            errors.append(f"root_causes[{index}]: unknown fields {sorted(unknown)!r}")
-            continue
-        try:
-            cause = RootCause.model_validate(raw)
-        except (ValidationError, ValueError) as exc:
-            errors.append(f"root_causes[{index}]: {exc}")
-            continue
-        resource_id = cause.resource_id or ""
-        if resource_id not in catalog_ids:
-            errors.append(
-                f"root_causes[{index}]: resource_id {resource_id!r} is not in "
-                "the supplied canonical resource inventory."
-            )
-        if cause.fault_type not in fault_types:
-            errors.append(
-                f"root_causes[{index}]: fault_type {cause.fault_type!r} is not in "
-                "the supplied fault ontology."
-            )
-        parsed.append({"resource_id": resource_id, "fault_type": cause.fault_type})
-    return parsed, errors
 
 
 def _submit_reject_limit() -> int:

@@ -21,14 +21,14 @@ from nika.benchmark_engine.client import (
     EngineClient,
     verify_status_owner,
 )
-from nika.benchmark_engine.protocol import (
+from nika.engine_protocol import (
     API_VERSION,
+    ATTEMPT_FENCED_HEADER,
     ENGINE_TOKEN_HEADER,
     EngineError,
     TrialHandle,
     TrialStatus,
 )
-from nika.engine_protocol import ATTEMPT_FENCED_HEADER
 
 Reply = tuple[int, bytes]
 _HANDLE_OPS = frozenset(

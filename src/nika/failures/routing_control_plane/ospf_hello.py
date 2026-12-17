@@ -19,11 +19,8 @@ from nika.failures.support.ospf_topology import (
     ospf_link_peer,
     validate_cut_edge,
 )
-from nika.failures.support.router_ops import (
-    native_fault_ops,
-    native_router_profile,
-    srl_api,
-)
+from nika.failures.support.srlinux import srl_api
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
 from nika.runtime.base import RuntimeCapabilityError
 
 
@@ -58,7 +55,7 @@ class OSPFHelloIntervalMismatch(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.routing_control_plane import ospf_probes as probes
 
         return CustomProbes(
             baseline=probes.ospf_cut_edge_baseline, symptom=probes.ospf_timer_mismatch

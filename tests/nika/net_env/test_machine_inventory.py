@@ -99,3 +99,58 @@ def test_min3clos_declares_running_web_service() -> None:
     assert env.servers["web"] == ["client2"]
     assert env.target_roles()["hosts"] == ["client1", "client2"]
     assert env.target_roles()["web"] == ["client2"]
+
+
+def test_resolve_node_prefers_matching_fallback() -> None:
+    inventory = MachineInventory(
+        {
+            "collector": NodeIdentity(
+                role=NodeRole.INFRASTRUCTURE, capabilities=("telemetry",)
+            ),
+            "telemetry_collector": NodeIdentity(
+                role=NodeRole.INFRASTRUCTURE, capabilities=("telemetry",)
+            ),
+        }
+    )
+    assert (
+        inventory.resolve_node(
+            role=NodeRole.INFRASTRUCTURE,
+            capability="telemetry",
+            fallback="telemetry_collector",
+        )
+        == "telemetry_collector"
+    )
+    assert (
+        inventory.resolve_node(
+            role=NodeRole.INFRASTRUCTURE,
+            capability="telemetry",
+            fallback="nonexistent",
+        )
+        == "collector"
+    )
+
+
+def test_strenum_yaml_serialization_emits_plain_str() -> None:
+    import yaml
+
+    from nika.net_env.deploy_options import DeployOptions
+    from nika.net_env.scenario import NetEnvSpec
+    from nika.platforms.spec import Backend
+
+    spec = NetEnvSpec(
+        lab_name="demo",
+        module="demo",
+        class_name="Demo",
+        tags=(),
+        supported_backends=("kathara", "containerlab"),
+    )
+    resolved = spec.resolve_backend(backend=Backend.KATHARA)
+    assert resolved == "kathara"
+    assert type(resolved) is str
+
+    kwargs = DeployOptions(backend="kathara", device_profile="frr").to_start_kwargs()
+    assert type(kwargs["backend"]) is str
+    assert type(kwargs["device_profile"]) is str
+    dumped = yaml.safe_dump(kwargs)
+    assert "backend: kathara" in dumped
+    assert "device_profile: frr" in dumped

@@ -136,7 +136,7 @@ class DNSRecordError(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import dns_probes as probes
+        from nika.failures.support import dns_probes as probes
 
         return CustomProbes(
             baseline=probes.dns_baseline, symptom=probes.dns_wrong_record

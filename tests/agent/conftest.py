@@ -42,7 +42,7 @@ def isolate_sbx_locks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from nika.utils.locks import host_file_lock
 
     monkeypatch.setattr(
-        "nika.agents.sandbox.sbx.client.host_file_lock",
+        "nika.agents.sandbox.sbx.proxy.host_file_lock",
         lambda path: host_file_lock(tmp_path / path.name),
     )
 

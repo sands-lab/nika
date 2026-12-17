@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nika.validation.symptom import addressing_probes
+from nika.failures.addressing_neighbor_naming import addressing_probes
 
 pytestmark = pytest.mark.unit
 

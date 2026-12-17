@@ -15,8 +15,9 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from pydantic import BaseModel
 
 from nika import engine_protocol
-from nika.benchmark_engine.protocol import (
+from nika.engine_protocol import (
     API_VERSION,
+    ATTEMPT_FENCED_HEADER,
     ENGINE_TOKEN_HEADER,
     AgentEndpoints,
     AgentTask,
@@ -24,14 +25,16 @@ from nika.benchmark_engine.protocol import (
     EngineError,
     FaultCheck,
     GatewayRequest,
+    ScheduleOperation,
     Scores,
     TaskList,
     TrialHandle,
     TrialRequest,
     TrialState,
     TrialStatus,
+    TrialStopStatus,
+    negotiate_api_version,
 )
-from nika.engine_protocol import ATTEMPT_FENCED_HEADER, negotiate_api_version
 from nika.utils.session_resolve import TrialAbsent
 
 if TYPE_CHECKING:
@@ -72,15 +75,23 @@ class _Unreachable(EngineError):
     """The engine did not answer; repeating the request is safe."""
 
 
+def _reconstruct_error(
+    message: str, *, error_type: str | None, outcome: Any
+) -> Exception:
+    if error_type == "TrialAbsent":
+        return TrialAbsent(message)
+    if error_type == "FileNotFoundError":
+        return FileNotFoundError(message)
+    if error_type in ("TrialConflict", "FileExistsError"):
+        return TrialConflict(message)
+    return EngineError(message, outcome=outcome or "infra_failed")
+
+
 def _status_error(status: TrialStatus) -> Exception:
     message = f"benchmark engine trial {status.session_id} failed: {status.error}"
-    if status.error_type == "TrialAbsent":
-        return TrialAbsent(message)
-    if status.error_type == "FileNotFoundError":
-        return FileNotFoundError(message)
-    if status.error_type == "FileExistsError":
-        return FileExistsError(message)
-    return EngineError(message, outcome=status.outcome or "infra_failed")
+    return _reconstruct_error(
+        message, error_type=status.error_type, outcome=status.outcome
+    )
 
 
 def verify_status_owner(
@@ -219,14 +230,10 @@ class EngineClient:
             except json.JSONDecodeError:
                 body = {}
             message = f"benchmark engine {operation} failed: {body.get('error') or exc}"
-            if body.get("error_type") == "TrialAbsent":
-                raise TrialAbsent(message) from exc
-            if body.get("error_type") == "FileNotFoundError":
-                raise FileNotFoundError(message) from exc
-            if body.get("error_type") == "FileExistsError":
-                raise TrialConflict(message) from exc
-            raise EngineError(
-                message, outcome=body.get("outcome") or "infra_failed"
+            raise _reconstruct_error(
+                message,
+                error_type=body.get("error_type"),
+                outcome=body.get("outcome"),
             ) from exc
         except (urllib.error.URLError, OSError) as exc:
             raise _Unreachable(
@@ -420,7 +427,9 @@ class EngineClient:
             raise EngineError(f"benchmark engine trial {status.session_id} has no task")
         return status.task
 
-    def schedule_operation(self, handle: TrialHandle, operation: str) -> dict:
+    def schedule_operation(
+        self, handle: TrialHandle, operation: ScheduleOperation
+    ) -> dict[str, Any]:
         return self._call(
             "schedule_operation",
             self._payload(handle, operation=operation),
@@ -459,13 +468,15 @@ class EngineClient:
             self._payload(handle, infra_evidence=infra_evidence, release=release),
         )
 
-    def stop_trial(self, handle: TrialHandle, *, status: str = "finished") -> None:
+    def stop_trial(
+        self, handle: TrialHandle, *, status: TrialStopStatus = "finished"
+    ) -> None:
         # The agent sandbox runs on the frontend's host, outside the engine.
         cleanup_sandbox(handle)
         self.stop_engine_trial(handle, status=status)
 
     def stop_engine_trial(
-        self, handle: TrialHandle, *, status: str = "finished"
+        self, handle: TrialHandle, *, status: TrialStopStatus = "finished"
     ) -> None:
         """Tear the trial down on the engine, without its agent sandbox."""
         payload = self._payload(handle, status=status)

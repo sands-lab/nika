@@ -21,15 +21,12 @@ from nika.failures.support.ab_helpers import (
     start_ab_workers,
     stop_ab_workers,
 )
-from nika.failures.support.benchmark_targets import choice, require_model
-from nika.failures.support.compatible_columns import NON_K8S_HOST_COLUMNS
 from nika.failures.support.oracle import (
     Check,
     OraclePlaybook,
     OracleStep,
     shell,
 )
-from nika.net_env.clos.design import ClosFabricModel
 from nika.probes.network import http_download_stats, median_float
 
 # ==================================================================
@@ -138,7 +135,7 @@ class WebDoS(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import perf_probes as probes
+        from nika.failures.security import web_probes as probes
 
         return CustomProbes(baseline=probes.web_dos_baseline, symptom=probes.web_dos)
 
@@ -147,65 +144,27 @@ class WebDoS(Failure):
     description = "Web service is under a denial-of-service attack."
     symptom_desc = "Users reports high latency when accessing some web services."
     TAGS = ["http"]
-    COMPATIBLE_COLUMNS = NON_K8S_HOST_COLUMNS
+    required_scenario_capabilities = frozenset({"independent_control_web"})
     BENCHMARK_TARGETS = "canonical"
-
-    INCOMPATIBLE_SCENARIOS = {
-        # No independent control web server / erratic through the BMv2 VIP, so no verifiable symptom.
-        "enterprise_branch": "No independent control web server to isolate the victim.",
-        "p4_dc_gateway": "Flooding through the BMv2 VIP degrades the symptom erratically.",
-    }
 
     Params = WebDoSParams
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        rng, scenario, pools = ctx.rng, ctx.scenario, ctx.roles
-        params: dict[str, str] = {}
-        if scenario == "llmd_lab":
-            controller_pool = pools.get("controllers") or []
-            params["host_name"] = choice(rng, controller_pool, ctx.host0)
-            params["attacker_device"] = _pick_attacker(
-                rng,
-                ctx.hosts,
-                params["host_name"],
-                ctx.host0,
-                pool=pools.get("attacker_pool"),
-            )
-        elif scenario == "campus_lan":
-            params.update(
-                host_name="web_server_0",
-                attacker_device="pc_1_1_1_1",
-                observer_device="pc_2_1_1_1",
-                probe_url="http://10.200.0.3/",
-            )
-        elif scenario in {"dc_clos", "sdn_l3_clos", "p4_dc_fabric"}:
-            model = require_model(ctx.net_env, ClosFabricModel)
-            observer = model.client_endpoints()[0]
-            victim = next(
-                web for web in model.web_endpoints() if web.leaf_id != observer.leaf_id
-            )
-            attacker = next(
-                client
-                for client in reversed(model.client_endpoints())
-                if client.name != observer.name
-            )
-            params.update(
-                host_name=victim.name,
-                attacker_device=attacker.name,
-                observer_device=observer.name,
-                probe_url=f"http://{victim.ip}/",
-            )
-        else:
-            params["host_name"] = ctx.web0
-            params["attacker_device"] = _pick_attacker(
-                rng,
+        web_tier = ctx.net_env.web_tier_capability()
+        target = web_tier.dos_target(ctx) if web_tier is not None else None
+        if target is not None:
+            return target
+        return {
+            "host_name": ctx.web0,
+            "attacker_device": _pick_attacker(
+                ctx.rng,
                 ctx.hosts,
                 ctx.web0,
                 ctx.host0,
-                pool=pools.get("attacker_pool"),
-            )
-        return params
+                pool=ctx.roles.get("attacker_pool"),
+            ),
+        }
 
     def __init__(self, scenario_name: str | None, **kwargs):
         super().__init__(scenario_name, **kwargs)

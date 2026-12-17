@@ -31,16 +31,9 @@ from nika.net_env.utils.kathara.docker_files.docker_images import (
     nika_image,
 )
 
-SWITCH_IMAGE = nika_image("p4")
 BASE_IMAGE = nika_image("base")
 NGINX_IMAGE = nika_image("nginx")
 FABRIC_CONTROLLER_IMAGE = nika_image("fabric-controller")
-
-# Four workers can return 24 full-size datagrams each in one fan-in.
-ENDPOINT_PORT_RATE = "20mbit"
-ENDPOINT_PORT_BURST = "2kb"
-ENDPOINT_QUEUE_LIMIT = "256kb"
-
 
 OOB_NETWORK = "172.31.0.0/16"
 FABRIC_MGR_OOB_IP = "172.31.0.101"

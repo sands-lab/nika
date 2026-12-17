@@ -13,17 +13,13 @@ from nika.failures.support.oracle import (
     lacks,
     shell,
 )
-from nika.failures.support.polling import wait_until
-from nika.net_env.sdn_l3_clos.fabric_manager.apply import (
-    onos_batch_resilient,
-    onos_get,
-    wait_for_onos,
-)
+from nika.net_env.capabilities import SdnFabricCapability
 from nika.service.lab.nft_api import (
     nft_chain_has_rule,
     nft_drop_chains,
     nft_list_chain_command,
 )
+from nika.utils.polling import wait_until
 
 ONOS_OF_PORT_DEFAULT = 6653
 ONOS_OF_PORT_MISMATCH = 6633
@@ -111,8 +107,10 @@ def _listeners(host: str, ports: str, purpose: str, expect, **kw) -> OracleStep:
     )
 
 
-def _active_onos_apps(runtime, *, required: set[str] | None = None) -> set[str]:
-    raw = onos_get(runtime, "/onos/v1/applications")
+def _active_onos_apps(
+    runtime, sdn: SdnFabricCapability, *, required: set[str] | None = None
+) -> set[str]:
+    raw = sdn.onos_get(runtime, "/onos/v1/applications")
     try:
         snapshot = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -133,14 +131,14 @@ def _active_onos_apps(runtime, *, required: set[str] | None = None) -> set[str]:
     }
 
 
-def _restore_onos_apps(runtime, saved: set[str]) -> bool:
+def _restore_onos_apps(runtime, sdn: SdnFabricCapability, saved: set[str]) -> bool:
     current = set()
     last_error = None
 
     def ready():
         nonlocal current, last_error
         try:
-            current = _active_onos_apps(runtime, required=saved)
+            current = _active_onos_apps(runtime, sdn, required=saved)
         except RuntimeError as exc:
             last_error = str(exc)
             return False
@@ -159,9 +157,11 @@ def _restore_onos_apps(runtime, saved: set[str]) -> bool:
         for name in sorted(current - saved)
     ]
     if operations:
-        onos_batch_resilient(runtime, operations, operation="recover applications")
-    return wait_for_onos(runtime, timeout_sec=120, stable_checks=2) and wait_until(
-        lambda: _active_onos_apps(runtime, required=saved) == saved, 60, interval_s=2
+        sdn.onos_batch_resilient(runtime, operations, operation="recover applications")
+    return sdn.wait_for_onos(runtime, timeout_sec=120, stable_checks=2) and wait_until(
+        lambda: _active_onos_apps(runtime, sdn, required=saved) == saved,
+        60,
+        interval_s=2,
     )
 
 

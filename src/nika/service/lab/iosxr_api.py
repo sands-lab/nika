@@ -5,14 +5,17 @@ from __future__ import annotations
 import base64
 import re
 
-from nika.runtime.shared.iosxr_config import bgp_networks
-from nika.runtime.shared.iosxr_config import (
+from nika.platforms.iosxr.common import (
+    CLI_COMMAND as CLI_COMMAND,
+)
+from nika.platforms.iosxr.common import (
+    bgp_networks,
+)
+from nika.platforms.iosxr.common import (
     rewrite_router_bgp_asn as _rewrite_router_bgp_asn,
 )
+from nika.runtime.shared.shell import router_cli_argument
 from nika.service.lab.protocols import CommandExecutor
-from nika.service.shell import router_cli_argument
-
-CLI_COMMAND = "/pkg/bin/xr_cli '{command}'"
 
 # ``run`` and ``bash`` leave the XR CLI for the container's Linux shell. XR
 # accepts abbreviations, ``do`` may precede either word, and `;` or `|` can

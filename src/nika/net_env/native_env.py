@@ -8,6 +8,7 @@ from typing import ClassVar
 
 from nika.net_env import native_routers
 from nika.net_env.base import NetworkEnvBase
+from nika.platforms.registry import require_platform
 
 
 class NativeRouterEnv(NetworkEnvBase):
@@ -65,8 +66,9 @@ class NativeRouterEnv(NetworkEnvBase):
         self.device_profile = profile
         self.native_routers = MappingProxyType(dict.fromkeys(names, profile))
         # Native routers boot and apply configuration in minutes.
+        verify_wait = require_platform(profile).verify_max_wait_sec or 0
         self.VERIFY_MAX_WAIT_SEC = max(
-            getattr(self, "VERIFY_MAX_WAIT_SEC", 0), platform.verify_max_wait_sec
+            getattr(self, "VERIFY_MAX_WAIT_SEC", 0), verify_wait
         )
         self.VERIFY_RETRY_DELAY_SEC = 10
         self.desc = (
@@ -87,9 +89,7 @@ class NativeRouterEnv(NetworkEnvBase):
         routers = len(self.native_routers)
         return native_lab_memory(
             routers=routers,
-            per_router=native_routers.native_platform(
-                self.device_profile
-            ).memory_per_router,
+            per_router=require_platform(self.device_profile).router_memory_bytes,
             hosts=len(self.require_lab().machines) - routers,
         )
 

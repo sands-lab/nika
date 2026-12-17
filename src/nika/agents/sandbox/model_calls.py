@@ -30,8 +30,7 @@ from typing import Any
 
 from agent.protocols import DIAGNOSIS
 from agent.runtime.contract import normalize_usage
-
-MODEL_CALLS_FILENAME = "model_calls.jsonl"
+from nika.utils.trace_events import MODEL_CALLS_FILENAME as MODEL_CALLS_FILENAME
 
 # Model generation endpoints of the OpenAI and Anthropic APIs. Token counting
 # and model listing are not LLM requests.

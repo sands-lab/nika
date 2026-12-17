@@ -18,16 +18,7 @@ from nika.execution.fault_inject import (
 )
 from nika.execution.schedule_journal import journal_event
 from nika.execution.schedule_owner import (
-    _RUNNERS as _RUNNERS,
-)
-from nika.execution.schedule_owner import (
-    _RUNNERS_LOCK as _RUNNERS_LOCK,
-)
-from nika.execution.schedule_owner import (
     ScheduleError as ScheduleError,
-)
-from nika.execution.schedule_owner import (
-    _process_start as _process_start,
 )
 from nika.execution.schedule_owner import (
     cancel_session_schedule as cancel_session_schedule,

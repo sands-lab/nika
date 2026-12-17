@@ -27,25 +27,34 @@ from nika.validation.consistency import (
 
 def consistency_snapshot_builder(env, routing_model: str | None = None):
     """Select the platform's Batfish export, or the documented projection."""
-    from nika.net_env.isp.igp.plan import IspPlan
+    from nika.net_env.routing.igp.plan import RoutingPlan
+    from nika.platforms import (
+        all_platforms,
+        native_kathara_profiles,
+        platform_for_routing_model,
+        require_platform,
+    )
 
     if routing_model is None:
         if getattr(env, "device_profile", None) == "sonic":
             routing_model = "sonic"
-        elif isinstance(getattr(env, "plan", None), IspPlan):
+        elif isinstance(getattr(env, "plan", None), RoutingPlan):
             profile = env.device_profile
             routing_model = (
                 "srl-isp"
                 if profile == "nokia_srlinux"
                 else f"{profile}-isp"
-                if profile in {"iosxr", "routeros"}
+                if profile in native_kathara_profiles()
                 else "frr-isis"
                 if env.plan.igp == "isis"
                 else "frr"
             )
         elif hasattr(env, "BGP_ROUTERS"):
+            native_bgp_models = {
+                f"{p.profile}-bgp" for p in all_platforms() if p.native_kathara
+            }
             (routing_model,) = sorted(
-                m for m in env.ROUTING_MODELS if m in {"iosxr-bgp", "routeros-bgp"}
+                m for m in env.ROUTING_MODELS if m in native_bgp_models
             )
         elif env.backend == "containerlab":
             routing_model = "srl-bgp"
@@ -57,19 +66,16 @@ def consistency_snapshot_builder(env, routing_model: str | None = None):
         from nika.validation.batfish.sonic import build_sonic_snapshot
 
         return routing_model, build_sonic_snapshot
-    if routing_model in {
-        "srl-isp",
-        "srl-bgp",
-        "routeros-isp",
-        "routeros-bgp",
-        "frr-isis",
-    }:
+    platform = platform_for_routing_model(routing_model)
+    if (
+        platform is not None and not platform.batfish_supported
+    ) or routing_model == "frr-isis":
         # Batfish models neither platform nor FRR IS-IS; their static analysis
         # reads the design rendered by netlab, the same for both generators.
         raise ValueError(
             f"Generator consistency needs a Batfish parser; {routing_model} has none"
         )
-    if routing_model in {"iosxr-isp", "iosxr-bgp"}:
+    if routing_model in require_platform("iosxr").routing_models:
         from nika.validation.batfish.vendor_bgp import build_vendor_snapshot
 
         return routing_model, partial(
@@ -92,7 +98,7 @@ def declared_routing_inputs(env) -> tuple[set[str], tuple[str, ...]]:
     communities: tuple[str, ...] = ()
     plan = getattr(env, "bgp_plan", None)
     if plan is not None:
-        from nika.net_env.isp.bgp.policy import business_prefixes
+        from nika.net_env.routing.bgp.policy import business_prefixes
 
         prefixes.update(business_prefixes(o.prefix for o in plan.originated))
         prefixes.update(plan.inventory.get("leak_prefixes") or ())

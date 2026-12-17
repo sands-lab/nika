@@ -351,7 +351,7 @@ class PresenceWatch:
                 record = presence_record(check, phase)
             except Exception as exc:  # noqa: BLE001 - preserve read error as evidence
                 record = self._error_record(phase, f"{type(exc).__name__}: {exc}")
-        self._publish(record)
+            self._publish(record)
 
     def _during(self) -> None:
         if self._stop.wait(self.delay_sec):

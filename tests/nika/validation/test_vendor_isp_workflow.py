@@ -2,7 +2,7 @@
 
 import pytest
 
-from nika.workflows.validation.benchmark_routing import build_benchmark_isp_experiment
+from nika.net_env.isp.validation.experiments import build_benchmark_isp_experiment
 from tests.support.scenario_validation import assert_scenario_acceptance
 
 NATIVE_ISP_CASES = [
@@ -53,7 +53,7 @@ def test_native_isp_synthesis_execution_and_recovery(
 def test_benchmark_profiles_keep_vendor_identity_and_original_fault(tmp_path):
     import yaml
 
-    from nika.workflows.validation.benchmark_routing import benchmark_isp_profiles
+    from tests.nika.validation.routing_profiles import benchmark_isp_profiles
 
     manifest = tmp_path / "cases.yaml"
     manifest.write_text(
@@ -106,7 +106,7 @@ def test_benchmark_profiles_keep_vendor_identity_and_original_fault(tmp_path):
             )
             native = spec.deployment.device_profile
             if get_failure_class(args[1]).runs_on_device_profile(native):
-                validate_benchmark_case(*args, isp_options=profile["deployment"])
+                validate_benchmark_case(*args, deploy_options=profile["deployment"])
             else:
                 with pytest.raises(ValueError, match="no native implementation"):
-                    validate_benchmark_case(*args, isp_options=profile["deployment"])
+                    validate_benchmark_case(*args, deploy_options=profile["deployment"])

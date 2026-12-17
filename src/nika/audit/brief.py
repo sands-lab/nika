@@ -232,7 +232,18 @@ def inspect_brief(
                     "method": "learned_source_reads",
                 }
             else:
-                environment_path = f"src/nika/net_env/{claim['scenario']}"
+                from nika.net_env.net_env_pool import list_all_net_envs
+
+                scenario_name = str(claim.get("scenario") or "")
+                spec = list_all_net_envs().get(scenario_name)
+                if spec is not None and spec.module:
+                    parts = spec.module.split(".")
+                    if parts[:2] == ["nika", "net_env"] and len(parts) >= 3:
+                        environment_path = "/".join(("src", *parts[:3]))
+                    else:
+                        environment_path = "/".join(("src", *parts[:-1]))
+                else:
+                    environment_path = f"src/nika/net_env/{scenario_name}"
                 for source_path, query, preceding in (
                     ("src/nika/net_env", "Topology:", 100),
                     (environment_path, "def __init__", 10),

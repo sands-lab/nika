@@ -11,6 +11,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from nika.utils.errors import NikaConfigError
+
 # config.py lives at <repo>/src/nika/config.py
 _PKG_DIR = Path(__file__).resolve().parent
 REPO_ROOT = _PKG_DIR.parent.parent
@@ -173,7 +175,7 @@ def default_run_config_path() -> Path:
     return (REPO_ROOT / DEFAULT_RUN_CONFIG_REL).resolve()
 
 
-class RunConfigNotFoundError(FileNotFoundError):
+class RunConfigNotFoundError(NikaConfigError, FileNotFoundError):
     """The run config that the caller selected does not exist."""
 
 

@@ -14,8 +14,8 @@ from nika.failures.support.bgp import (
     require_kathara,
     session_ip,
 )
-from nika.failures.support.polling import wait_until
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 # Operator-style name for the customer prefix the misapplied policy matches.
 RTBH_PREFIX_LIST = "CUSTOMER-PREFIXES"
@@ -48,7 +48,7 @@ class BGPBlackholeCommunityLeak(Failure):
     root_cause_name = "bgp_blackhole_community_leak"
     description = "A provider blackhole BGP community is leaked on export."
     TAGS = ["bgp", "isp", "ebgp", "rtbh"]
-    COMPATIBLE_COLUMNS = frozenset({"isp_abilene_ebgp_rtbh", "isp_dfn-bwin_ebgp_rtbh"})
+    required_scenario_capabilities = frozenset({"bgp_rtbh"})
 
     Params = BGPBlackholeCommunityLeakParams
 
@@ -56,9 +56,77 @@ class BGPBlackholeCommunityLeak(Failure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        from nika.net_env.isp.bgp.targets import blackhole_target
+        from nika.net_env.capabilities import require_isp_bgp
 
-        return blackhole_target(ctx)
+        return require_isp_bgp(ctx.net_env).blackhole_target(ctx)
+
+    @classmethod
+    def enrich_benchmark_symptom_params(cls, ctx, params):
+        if params.get("symptom_host") and params.get("probe_dst_ip"):
+            return
+        router = params.get("host_name")
+        isp = ctx.net_env.isp_bgp_capability()
+        if not router or isp is None:
+            return
+        for key, value in isp.rtbh_symptom_targets(router).items():
+            params.setdefault(key, value)
+
+    @classmethod
+    def routing_validation_handler(cls):
+        from ipaddress import IPv4Network
+
+        from nika.net_env.experiment_spec import RoutingFailureCheck
+        from nika.net_env.routing_checks import (
+            FailureCheckHandler,
+            already_checked,
+            fault_contract,
+        )
+
+        def _build(design, case, ctx):
+            failure, params = case["failure"], case["inject"]
+            if already_checked(ctx, failure, params):
+                return None
+            info, healthy = design.env.bgp_plan.inventory, design.healthy
+            route_map, prefix, community = (
+                info["leaker_outbound_route_map"],
+                info["target_prefix"],
+                info["blackhole_community"],
+            )
+            old = f"route-map {route_map} permit 10"
+            new = (
+                f"ip prefix-list {RTBH_PREFIX_LIST} seq 5 permit {prefix} le 24\n"
+                f"route-map {route_map} permit 5\n"
+                f" match ip address prefix-list {RTBH_PREFIX_LIST}\n"
+                f" set community {community} additive\n!\n" + old
+            )
+            failed = tuple(
+                i.id for i in healthy.intents if i.id.startswith("rtbh.provider.")
+            )
+            unconstrained = tuple(
+                i.id
+                for i in healthy.intents
+                if i.id.startswith("business.")
+                and any(
+                    entity is not None
+                    and entity.address is not None
+                    and IPv4Network(entity.address).subnet_of(IPv4Network(prefix))
+                    for entity in (i.source, i.destination)
+                )
+            )
+            return RoutingFailureCheck(
+                name="benchmark-rtbh-community",
+                failure=failure,
+                params=params,
+                restore_nodes=(info["leaker_device"],),
+                expected_failed_ids=failed,
+                unconstrained_ids=unconstrained,
+                requirements=fault_contract(
+                    healthy, failed, unconstrained, invert=True
+                ),
+                static_edits={info["leaker_device"]: (old, new)},
+            )
+
+        return FailureCheckHandler(build=_build)
 
     symptom_desc = (
         "Reachability to a legitimately originated business prefix is lost while "

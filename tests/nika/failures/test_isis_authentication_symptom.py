@@ -6,8 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nika.failures.routing_control_plane import isis
-from nika.validation.symptom import isis_probes, routing_probes
+from nika.failures.routing_control_plane import isis, isis_probes
 
 pytestmark = pytest.mark.unit
 
@@ -73,7 +72,7 @@ def test_authentication_requires_sustained_local_routing_loss(monkeypatch, contr
         "_isis_live_interfaces",
         lambda *_: {"eth0": "Down" if control == "circuit_down" else "Up"},
     )
-    ok, _ = routing_probes.isis_authentication_lost(failure, params)
+    ok, _ = isis_probes.isis_authentication_lost(failure, params)
     assert ok is (control == "asymmetric")
     assert "amsterdam" in fixture["peer_still_up"] and "Up" in fixture["peer_still_up"]
 

@@ -9,17 +9,20 @@ from typing import Any
 from nika.net_env.contract import (
     ValidationContract,
 )
-from nika.net_env.isp.bgp.plan import BgpPlan
-from nika.net_env.isp.fib import LINUX_FIB_COMMAND, linux_fib
-from nika.net_env.isp.igp.plan import IspPlan, active_igp_links, igp_components
-from nika.net_env.isp.kathara.intents import selected_bgp_path, verify_isp_contract
-from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
+from nika.net_env.frr_validation import (
+    intent_commands,
+    selected_bgp_path,
+    verify_frr_contract,
+)
+from nika.net_env.isp.traffic_stubs import IspTrafficAttachment
 from nika.net_env.isp.verify_support import (
     check_forwarding,
     finish_isp_checks,
-    intent_commands,
     sample_traffic,
 )
+from nika.net_env.routing.bgp.plan import BgpPlan
+from nika.net_env.routing.fib import LINUX_FIB_COMMAND, linux_fib
+from nika.net_env.routing.igp.plan import RoutingPlan, active_igp_links, igp_components
 from nika.net_env.verify import frr_active_or_heal
 from nika.probes.collection import (
     VerifyCollection,
@@ -165,7 +168,7 @@ def _collect(runtime, plan, bgp_plan, traffic, contract, healed, *, full):
 def verify_isp_lab(
     runtime: LabRuntime,
     *,
-    plan: IspPlan,
+    plan: RoutingPlan,
     scenario_name: str,
     bgp_plan: BgpPlan | None = None,
     traffic: IspTrafficAttachment | None = None,
@@ -256,13 +259,15 @@ def verify_isp_lab(
         "selection": "component endpoints and explicit contract/RTBH endpoints",
     }
     if contract is not None:
-        report = verify_isp_contract(collected, contract=contract, plan=plan)
+        report = verify_frr_contract(collected, contract=contract, plan=plan)
         checks["contract_required_intents"] = report.status == "passed"
         details["validation"] = report.model_dump(mode="json")
     return finish_isp_checks(collected, scenario_name, checks, details)
 
 
-def _igp_adjacencies_ok(runtime: LabRuntime | VerifyCollection, plan: IspPlan) -> bool:
+def _igp_adjacencies_ok(
+    runtime: LabRuntime | VerifyCollection, plan: RoutingPlan
+) -> bool:
     if not plan.links:
         return True
     if plan.igp == "isis":
@@ -273,7 +278,7 @@ def _igp_adjacencies_ok(runtime: LabRuntime | VerifyCollection, plan: IspPlan) -
 
 
 def _frr_active(
-    runtime: LabRuntime, plan: IspPlan, healed: set[str] | None = None
+    runtime: LabRuntime, plan: RoutingPlan, healed: set[str] | None = None
 ) -> bool:
     return all(
         bounded_parallel_map(
@@ -283,7 +288,9 @@ def _frr_active(
     )
 
 
-def _isis_adjacencies_ok(runtime: LabRuntime | VerifyCollection, plan: IspPlan) -> bool:
+def _isis_adjacencies_ok(
+    runtime: LabRuntime | VerifyCollection, plan: RoutingPlan
+) -> bool:
     degree: dict[str, int] = defaultdict(int)
     for link in active_igp_links(plan):
         degree[link.endpoint_a] += 1
@@ -307,7 +314,9 @@ def _isis_up(line: str) -> bool:
     return len(fields) >= 4 and fields[3] == "Up"
 
 
-def _ospf_adjacencies_ok(runtime: LabRuntime | VerifyCollection, plan: IspPlan) -> bool:
+def _ospf_adjacencies_ok(
+    runtime: LabRuntime | VerifyCollection, plan: RoutingPlan
+) -> bool:
     degree: dict[str, int] = defaultdict(int)
     for link in active_igp_links(plan):
         degree[link.endpoint_a] += 1
@@ -342,13 +351,13 @@ def _loopback_probes(plan):
     ]
 
 
-def _loopbacks_reachable(runtime: LabRuntime, plan: IspPlan) -> bool:
+def _loopbacks_reachable(runtime: LabRuntime, plan: RoutingPlan) -> bool:
     return all(
         ping_ok(runtime, source, target) for source, target in _loopback_probes(plan)
     )
 
 
-def _inventory_addresses_ok(runtime: VerifyCollection, plan: IspPlan) -> bool:
+def _inventory_addresses_ok(runtime: VerifyCollection, plan: RoutingPlan) -> bool:
     for node in plan.nodes:
         try:
             addresses = {

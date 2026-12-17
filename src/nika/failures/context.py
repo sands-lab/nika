@@ -23,10 +23,10 @@ def init_failure(
     kwargs.pop("traffic", None)
     if scenario_name is None:
         raise ValueError("A scenario name is required to initialize a failure.")
-    from nika.net_env.isp.identity import is_isp_scenario
+    from nika.net_env.net_env_pool import scenario_topology
 
-    if is_isp_scenario(scenario_name):
-        # Session metadata records the fixed ISP scale/topology for benchmark
+    if scenario_topology(scenario_name) is not None:
+        # Session metadata records the fixed scale and topology for benchmark
         # sampling, but the canonical scenario ID owns deployment identity.
         kwargs.pop("topo_size", None)
         kwargs.pop("topo", None)

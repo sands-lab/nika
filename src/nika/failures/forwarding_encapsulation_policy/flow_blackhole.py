@@ -47,7 +47,9 @@ class DeviceFlowBlackhole(DeviceForwardingPacketCorruption):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import corruption_probes as probes
+        from nika.failures.forwarding_encapsulation_policy import (
+            corruption_probes as probes,
+        )
 
         return CustomProbes(
             baseline=probes.flow_blackhole_baseline, symptom=probes.flow_blackhole

@@ -117,7 +117,7 @@ def test_isp_link_variants_recompute_symptom_targets() -> None:
         "link_packet_corruption",
         "isp_janos-us",
         "m",
-        isp_options={"igp": "isis", "bgp_mode": "none", "rpki": "false"},
+        deploy_options={"igp": "isis", "bgp_mode": "none", "rpki": "false"},
         net_env=net_env,
     )
     assert len(options) > 1

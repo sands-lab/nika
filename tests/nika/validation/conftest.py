@@ -10,8 +10,10 @@ from tests.support.prerequisites import docker_available
 @pytest.fixture(scope="session")
 def isp_catalog():
     """Read registered ISP defaults once. Copy a profile before changing it."""
-    from nika.workflows.validation.benchmark_routing import isp_catalog_profiles
+    from nika.failures import ensure_routing_failure_check_resolver_registered
+    from nika.net_env.isp.validation.experiments import isp_catalog_profiles
 
+    ensure_routing_failure_check_resolver_registered()
     return isp_catalog_profiles()
 
 

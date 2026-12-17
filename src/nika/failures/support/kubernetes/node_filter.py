@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from nika.runtime.shared.execution import EXEC_TIMEOUT_MARKER
+from nika.utils.errors import NikaFailureError
 
 # raw PREROUTING/OUTPUT catch locally generated ClusterIP traffic before kube-proxy
 # DNAT. filter FORWARD/INPUT catch overlay-decapped packets to pod IPs that skip
@@ -18,8 +19,10 @@ PROBE_TIMEOUT_SEC: float = 3.0
 _RC_MARK = "__rc="
 
 
-class NodeFilterError(RuntimeError):
+class NodeFilterError(NikaFailureError, RuntimeError):
     """Raised when a node cannot be programmed with packet filter rules."""
+
+    http_status = 500
 
 
 def destination_forms(target: str) -> tuple[str, ...]:

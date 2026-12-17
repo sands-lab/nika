@@ -9,29 +9,14 @@ from pathlib import Path
 import pytest
 
 from nika.utils.trace_events import (
-    claude_content_blocks,
-    claude_event,
-    claude_event_type,
-    claude_has_tool_use,
-    claude_is_synthetic,
-    claude_text_parts,
-    claude_tool_result,
-    codex_error_message,
-    codex_event,
-    codex_is_error_item,
-    codex_item,
     decode_json_record,
     decode_jsonl_bytes,
-    event_harness,
-    event_name,
     extract_text,
     format_event_timestamp,
     iter_jsonl_dicts,
     iter_jsonl_records,
     iter_physical_lines,
     parse_event_timestamp,
-    split_mcp_tool_name,
-    tool_name,
 )
 
 pytestmark = pytest.mark.unit
@@ -102,112 +87,6 @@ def test_decode_jsonl_bytes_handles_bom_invalid_utf8_and_non_dicts() -> None:
     assert decode_jsonl_bytes(b"\xff\xfe") is None
     assert decode_jsonl_bytes(b"[1, 2, 3]") is None
     assert decode_jsonl_bytes(b"   ") is None
-
-
-def test_harness_classification_and_claude_helpers() -> None:
-    claude_row = {
-        "event": "assistant",
-        "claude_event": {
-            "type": "assistant",
-            "message": {
-                "model": "claude-sonnet",
-                "content": [
-                    {"type": "thinking", "thinking": "plan"},
-                    {"type": "text", "text": "calling tool"},
-                    {
-                        "type": "tool_use",
-                        "id": "call-1",
-                        "name": "mcp__srv__ping",
-                        "input": {"host": "r1"},
-                    },
-                ],
-            },
-        },
-    }
-    assert event_harness(claude_row) == "claude"
-    assert claude_event(claude_row) is claude_row["claude_event"]
-    assert claude_event_type(claude_row) == "assistant"
-    assert claude_has_tool_use(claude_row) is True
-    assert claude_is_synthetic(claude_row) is False
-    blocks = claude_content_blocks(claude_row)
-    assert claude_text_parts(blocks) == "plan\ncalling tool"
-    assert tool_name(claude_row) == "mcp__srv__ping"
-    assert split_mcp_tool_name("mcp__srv__ping") == ("srv", "ping")
-    assert split_mcp_tool_name("exec_shell") == ("", "exec_shell")
-
-    # String content wrapped only when requested.
-    str_row = {"claude_event": {"type": "assistant", "message": {"content": "hi"}}}
-    assert claude_content_blocks(str_row) == []
-    assert claude_content_blocks(str_row, wrap_string=True) == [
-        {"type": "text", "text": "hi"}
-    ]
-
-    # Synthetic Claude message.
-    synthetic = {
-        "event": "assistant",
-        "claude_event": {"type": "assistant", "message": {"model": "<synthetic>"}},
-    }
-    assert claude_is_synthetic(synthetic) is True
-
-    # Structured and alternate tool_result shapes.
-    structured_res = {
-        "event": "user",
-        "claude_event": {
-            "type": "user",
-            "message": {
-                "content": [
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": "call-1",
-                        "content": "pong",
-                        "is_error": False,
-                    }
-                ]
-            },
-        },
-    }
-    assert claude_tool_result(structured_res) == ("pong", "call-1", False)
-
-    alt_res = {
-        "event": "user",
-        "claude_event": {
-            "type": "user",
-            "tool_use_id": "call-2",
-            "tool_use_result": "Error: timeout",
-        },
-    }
-    assert claude_tool_result(alt_res) == ("Error: timeout", "call-2", True)
-
-
-def test_codex_and_langgraph_helpers() -> None:
-    codex_row = {
-        "event": "item.completed",
-        "codex_event": {
-            "type": "item.completed",
-            "item": {"type": "mcp_tool_call", "tool": "show_routes"},
-        },
-    }
-    assert event_harness(codex_row) == "codex"
-    assert codex_event(codex_row) is codex_row["codex_event"]
-    assert codex_item(codex_row) == {"type": "mcp_tool_call", "tool": "show_routes"}
-    assert tool_name(codex_row) == "show_routes"
-    assert codex_is_error_item(codex_row) is False
-
-    codex_err = {
-        "event": "item.started",
-        "codex_event": {
-            "item": {"type": "error"},
-            "error": {"message": "503 unavailable"},
-        },
-    }
-    assert codex_is_error_item(codex_err) is True
-    assert codex_error_message(codex_err) == "503 unavailable"
-
-    lg_row = {"event": "tool_start", "tool": {"name": "exec_shell"}}
-    assert event_harness(lg_row) == "langgraph"
-    assert event_name(lg_row) == "tool_start"
-    assert tool_name(lg_row) == "exec_shell"
-    assert event_harness({"event": "custom_unknown"}) == "unknown"
 
 
 def test_timestamps_and_extract_text() -> None:

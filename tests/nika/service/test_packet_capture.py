@@ -23,6 +23,7 @@ from nika.mcp.registry import (
 from nika.runtime.factory import runtime_for_session
 from nika.service.containerlab.srl_api import srl_linux_intf
 from nika.service.packet_capture import inspect
+from nika.service.packet_capture import manager as capture_manager
 from nika.service.packet_capture.artifact import read_meta, remote_meta_path
 from nika.service.packet_capture.limits import (
     HARD_INSPECT_PAGE_SIZE,
@@ -709,7 +710,9 @@ class TestCaptureLifecycle:
         manager = CaptureManager(runtime=runtime)
         capture_id = manager.start(device="router1", interface="eth0")["capture_id"]
         with patch.object(
-            inspect, "tshark_version", side_effect=RuntimeError("no tshark image")
+            capture_manager,
+            "tshark_version",
+            side_effect=RuntimeError("no tshark image"),
         ):
             stopped = manager.stop(capture_id)
         assert stopped["artifact"]["tshark_version"] is None
@@ -781,7 +784,7 @@ class TestCaptureLifecycle:
             seen_paths.append(rpath)
             return {"view": "summary", "data": {}}
 
-        with patch.object(inspect, "inspect_capture", side_effect=fake_inspect):
+        with patch.object(capture_manager, "inspect_capture", side_effect=fake_inspect):
             manager.inspect(capture_id, view="summary")
         assert seen_paths == [expected_remote]
 

@@ -8,8 +8,8 @@ from tests.nika.validation.routing_profiles import BENCHMARK_PROFILES, benchmark
 @pytest.mark.contract
 def test_selected_isis_ibgp_benchmark_failures_preserve_original_design():
     from nika.failures.rca.inventory import load_offline_net_env
-    from nika.net_env.isp.igp.plan import active_igp_links
     from nika.net_env.net_env_pool import get_net_env_instance
+    from nika.net_env.routing.igp.plan import active_igp_links
     from nika.net_env.synthesis.parameters import IsisMetric
     from nika.net_env.synthesis.requirements import resolve_routing_requirements
 

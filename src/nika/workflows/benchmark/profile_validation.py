@@ -19,38 +19,33 @@ confirmed recovery; ``--rerun`` repeats all recorded cells.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from nika.config import BENCHMARK_DIR, BENCHMARK_POOL_DIR, REPO_ROOT
+from nika.config import (
+    BENCHMARK_DIR,
+    BENCHMARK_POOL_DIR,
+    REPO_ROOT,
+    owned_runtime_dir,
+)
 from nika.utils.locks import host_file_lock
 
 RESULTS_PATH = BENCHMARK_DIR / "working" / "validation" / "device_profiles.yaml"
 SCHEMA_VERSION = 1
-HEAVY_LAB_LOCK = Path("/tmp/nika-heavy-lab.lock")
+_HEAVY_LAB_LOCK_DIR = Path("/tmp") / f"nika-heavy-lab-locks-{os.getuid()}"
 
 VALIDATED = "validated"
 FAILED = "failed"
 UNSUPPORTED = "unsupported"
-
-# ISP base scenarios share one capability surface; validate the family once.
-ISP_ENVIRONMENT = "isp"
-
-
-def cell_environment(scenario: str) -> str:
-    """Environment key of a cell: the scenario, or ``isp`` for base ISP graphs."""
-    from nika.net_env.isp.identity import is_isp_base_topology
-
-    return ISP_ENVIRONMENT if is_isp_base_topology(scenario) else scenario
 
 
 def cell_key(environment: str, device_profile: str, failure: str) -> str:
@@ -73,10 +68,10 @@ class Cell:
 
 def _native_target(row: dict[str, Any], env_cache: dict) -> bool:
     from nika.failures.rca.inventory import load_offline_net_env
-    from nika.failures.support.router_ops import native_router_profile
-    from nika.net_env.isp.identity import ISP_OPTION_KEYS
+    from nika.net_env.deploy_options import OPTION_KEYS
+    from nika.platforms.fault_ops import native_router_profile
 
-    options = {key: row[key] for key in ISP_OPTION_KEYS if key in row}
+    options = {key: row[key] for key in OPTION_KEYS if key in row}
     cache_key = (row["scenario"], row.get("topo_size", ""), *sorted(options.items()))
     if cache_key not in env_cache:
         env_cache[cache_key] = load_offline_net_env(
@@ -96,9 +91,12 @@ def declared_cells(pool: Path | None = None) -> list[Cell]:
     nodes around it. Among those cases, choose the smallest deployable graph
     in the pool, then break ties by scenario and candidate ID.
     """
-    from nika.failures.support.router_ops import router_platform_has_provider
     from nika.incident import is_healthy_case
-    from nika.net_env.isp.capacity import isp_containerlab_node_count
+    from nika.net_env.net_env_pool import (
+        scenario_containerlab_router_count,
+        scenario_environment,
+    )
+    from nika.platforms.fault_ops import router_platform_has_provider
     from nika.release.load_config import load_benchmark_input
 
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
@@ -111,7 +109,7 @@ def declared_cells(pool: Path | None = None) -> list[Cell]:
             or not router_platform_has_provider(profile)
         ):
             continue
-        key = (cell_environment(row["scenario"]), profile, row["failure"])
+        key = (scenario_environment(row["scenario"]), profile, row["failure"])
         groups.setdefault(key, []).append(row)
 
     env_cache: dict = {}
@@ -120,7 +118,7 @@ def declared_cells(pool: Path | None = None) -> list[Cell]:
         ranked = sorted(
             rows,
             key=lambda r: (
-                isp_containerlab_node_count(r["scenario"]) or 0,
+                scenario_containerlab_router_count(r["scenario"]) or 0,
                 {"": 0, "s": 1, "m": 2, "l": 3}[r.get("topo_size", "")],
                 r["scenario"],
                 r["candidate_option_id"],
@@ -185,7 +183,9 @@ def validated_cells(path: Path = RESULTS_PATH) -> set[str]:
 
 def profile_image(profile: str) -> str:
     """Vendor image tag a provider platform deploys."""
-    return import_module(f"nika.net_env.utils.{profile}.common").IMAGE
+    from nika.platforms import platform_image
+
+    return platform_image(profile)
 
 
 def _nika_commit() -> str:
@@ -201,9 +201,18 @@ def _nika_commit() -> str:
 
 
 @contextmanager
-def heavy_lab_lock(path: Path = HEAVY_LAB_LOCK) -> Iterator[None]:
+def heavy_lab_lock(path: Path | None = None) -> Iterator[None]:
     """Hold the host-wide heavy-lab lock (the one ``flock`` takes)."""
-    with host_file_lock(path):
+    if path is None:
+        lock_dir = owned_runtime_dir(_HEAVY_LAB_LOCK_DIR, create=True)
+        if lock_dir is None:
+            raise RuntimeError(
+                f"Cannot create owned heavy-lab lock directory {_HEAVY_LAB_LOCK_DIR}"
+            )
+        lock_path = lock_dir / "heavy-lab.lock"
+    else:
+        lock_path = path
+    with host_file_lock(lock_path):
         yield
 
 
@@ -214,18 +223,20 @@ def run_cell(cell: Cell, *, result_dir: str | None = None) -> dict[str, Any]:
     from nika.execution.fault_inject import inject_failure
     from nika.execution.presence import bound_injected_failure
     from nika.execution.session_close import close_session
-    from nika.net_env.isp.identity import ISP_OPTION_KEYS
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
+    from nika.net_env.deploy_options import OPTION_KEYS
     from nika.net_env.net_env_pool import scenario_requires_topo_size
     from nika.runtime.base import RuntimeCapabilityError
     from nika.task_identity import task_id_for_row
     from nika.workflows.benchmark.inject_resolve import validate_benchmark_case
 
     ensure_sandbox_hooks_registered()
+    ensure_monitoring_hooks_registered()
 
     row = cell.row
     record: dict[str, Any] = {
         "environment": cell.environment,
-        "device_profile": cell.device_profile,
+        "device_profile": str(cell.device_profile),
         "failure": cell.failure,
         "scenario": row["scenario"],
         "task_id": task_id_for_row(row),
@@ -235,7 +246,7 @@ def run_cell(cell: Cell, *, result_dir: str | None = None) -> dict[str, Any]:
         "image": profile_image(cell.device_profile),
         "date": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    options = {key: row[key] for key in ISP_OPTION_KEYS if key in row}
+    options = {key: row[key] for key in OPTION_KEYS if key in row}
     stage = "deploy"
     session_id = None
     started = time.monotonic()
@@ -245,7 +256,7 @@ def run_cell(cell: Cell, *, result_dir: str | None = None) -> dict[str, Any]:
             row["failure"],
             row["inject"],
             row.get("topo_size", ""),
-            isp_options=options,
+            deploy_options=options,
         )
         size = (
             row.get("topo_size")

@@ -10,16 +10,7 @@ from dataclasses import dataclass
 
 from nika.failures.base import Failure, build_verify_result
 from nika.failures.support.dhcp import restart_dhcp_server
-
-
-def checked_exec(runtime, node: str, command: str) -> str:
-    """Run a command and reject nonzero exits reported as ordinary output."""
-    marker = "NIKA_RECOVERY_COMMAND_OK"
-    output = runtime.exec(node, f"({command}) && printf '\\n{marker}\\n'")
-    lines = output.rstrip().splitlines()
-    if marker not in lines:
-        raise RuntimeError(f"Recovery command failed on {node}")
-    return "\n".join(line for line in lines if line != marker).removesuffix("\n")
+from nika.platforms.exec_helpers import checked_exec as checked_exec
 
 
 def process_state(runtime, node: str, process: str) -> bool:
@@ -226,10 +217,13 @@ class DHCPRecovery:
 
 
 def recover_dhcp(
-    failure: Failure, server: str, *, service: str = "isc-dhcp-server"
+    failure: Failure,
+    server: str,
+    *,
+    snapshot: DHCPRecovery | None,
+    service: str = "isc-dhcp-server",
 ) -> dict:
     """Restore the server and its clients from this injection's snapshot."""
-    snapshot = getattr(failure, "_dhcp_recovery", None)
     return build_verify_result(
         failure,
         snapshot is not None

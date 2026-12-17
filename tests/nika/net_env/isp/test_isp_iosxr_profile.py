@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from nika.execution.env_start import resolve_isp_kwargs
-from nika.net_env.isp.profiles import (
+from nika.net_env.net_env_pool import resolve_start_options
+from nika.platforms.registry import (
     normalize_device_profile,
     validate_backend_profile,
 )
@@ -23,13 +23,13 @@ def test_kathara_iosxr_pair_allowed() -> None:
 
 
 def test_containerlab_iosxr_pair_rejected() -> None:
-    with pytest.raises(ValueError, match="Unsupported isp pairing"):
+    with pytest.raises(ValueError, match="Unsupported pairing"):
         validate_backend_profile("containerlab", "iosxr")
 
 
 @pytest.mark.parametrize("profile", ["iosxr", "routeros"])
 def test_native_isp_profiles_bind_their_igp(profile) -> None:
-    kwargs = resolve_isp_kwargs(
+    kwargs = resolve_start_options(
         "isp_abilene",
         topo=None,
         igp=None,
@@ -101,7 +101,7 @@ def test_native_isp_attaches_the_customer_site_and_keeps_stub_workloads(
 
 
 def test_iosxr_isis_adjacency_table_parses() -> None:
-    from nika.net_env.isp.iosxr import parse_iosxr_isis_adjacencies
+    from nika.net_env.utils.iosxr.isis import parse_iosxr_isis_adjacencies
 
     output = """
 IS-IS CORE Level-2 adjacencies:

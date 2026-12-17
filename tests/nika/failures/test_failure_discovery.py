@@ -57,35 +57,3 @@ import nika.failures.registry
     assert result.returncode != 0
     assert "Duplicate failure ID 'link_down'" in result.stderr
     assert "Duplicate" in result.stderr and "LinkFailure" in result.stderr
-
-
-def test_derived_compatible_columns_match_declared_capabilities():
-    from nika.failures.support.compatible_columns import (
-        LINUX_PMTU_COLUMNS,
-        NON_K8S_HOST_COLUMNS,
-    )
-
-    assert LINUX_PMTU_COLUMNS == frozenset(
-        {
-            "dc_clos",
-            "campus_lan",
-            "enterprise_branch",
-            "k8s_lab",
-            "isp_abilene/isis",
-            "isp_abilene/ospf",
-            "isp_abilene/ibgp_rr",
-            "isp_abilene_ebgp_rpki",
-            "isp_geant_ebgp_rpki",
-            "isp_abilene_ebgp_rtbh",
-        }
-    )
-    assert NON_K8S_HOST_COLUMNS == frozenset(
-        {
-            "campus_lan",
-            "dc_clos",
-            "enterprise_branch",
-            "p4_dc_fabric",
-            "p4_dc_gateway",
-            "sdn_l3_clos",
-        }
-    )

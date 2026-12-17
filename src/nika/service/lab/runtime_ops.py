@@ -1,7 +1,8 @@
-"""Capability-aware semantic operations exposed through LabRuntime.
+"""Capability-aware semantic operations composed onto :class:`LabRuntime`.
 
-This facade delegates to ``service.lab`` APIs so orchestrator failures can keep
-calling ``runtime.<op>()``.
+This adapter delegates to ``service.lab`` APIs so failures and callers can keep
+calling ``runtime.<op>()`` without creating a ``runtime -> service`` inheritance
+cycle.
 """
 
 from __future__ import annotations
@@ -23,19 +24,22 @@ class _RuntimeHost(Protocol):
     def get_container(self, node: str) -> Container: ...
 
 
-class ExecSemanticOpsMixin(_RuntimeHost):
-    """Delegate semantic operations to ``service.lab`` APIs."""
+class RuntimeSemanticOps:
+    """Composed facade delegating semantic operations to ``service.lab`` APIs."""
+
+    def __init__(self, runtime: _RuntimeHost) -> None:
+        self._runtime = runtime
 
     def _require_api(self, *capabilities: str) -> LabRuntimeLabAPI:
-        self.require_capabilities(*capabilities)
-        return self.lab_api
+        self._runtime.require_capabilities(*capabilities)
+        return self._runtime.lab_api
 
     def node_status(self, node: str) -> str:
         from nika.service.lab.adapters import node_status_from_container
 
-        self.require_capabilities("node_status")
+        self._runtime.require_capabilities("node_status")
         try:
-            return node_status_from_container(self.get_container(node))
+            return node_status_from_container(self._runtime.get_container(node))
         except ValueError:
             return "not_found"
 
@@ -165,30 +169,30 @@ class ExecSemanticOpsMixin(_RuntimeHost):
         return self._require_api("frr").frr_get_bgp_asn_number(node)
 
     def uses_srl_router(self, node: str) -> bool:
-        return self.lab_api.uses_srl_router(node)
+        return self._runtime.lab_api.uses_srl_router(node)
 
     def iosxr_get_bgp_asn_number(self, node: str) -> int:
-        return self.lab_api.iosxr_get_bgp_asn_number(node)
+        return self._runtime.lab_api.iosxr_get_bgp_asn_number(node)
 
     def iosxr_set_bgp_asn(self, node: str, asn: int) -> None:
-        self.lab_api.iosxr_set_bgp_asn(node, asn)
+        self._runtime.lab_api.iosxr_set_bgp_asn(node, asn)
 
     def iosxr_list_bgp_networks(self, node: str) -> list[str]:
-        return self.lab_api.iosxr_list_bgp_networks(node)
+        return self._runtime.lab_api.iosxr_list_bgp_networks(node)
 
     def iosxr_withdraw_bgp_prefix(self, node: str, prefix: str) -> None:
-        self.lab_api.iosxr_withdraw_bgp_prefix(node, prefix)
+        self._runtime.lab_api.iosxr_withdraw_bgp_prefix(node, prefix)
 
     def iosxr_apply_config(self, node: str, config_lines: list[str]) -> str:
-        return self.lab_api.iosxr_apply_config(node, config_lines)
+        return self._runtime.lab_api.iosxr_apply_config(node, config_lines)
 
     def iosxr_get_bgp_conf(self, node: str) -> str:
-        return self.lab_api.iosxr_get_bgp_conf(node)
+        return self._runtime.lab_api.iosxr_get_bgp_conf(node)
 
     def _srl_api(self) -> SRLAPIMixin:
         from nika.service.containerlab.srl_api import SRLAPIMixin
 
-        api = self.lab_api
+        api = self._runtime.lab_api
         if not isinstance(api, SRLAPIMixin):
             raise AttributeError(
                 "The current lab backend does not provide SR Linux operations"
@@ -281,10 +285,10 @@ class ExecSemanticOpsMixin(_RuntimeHost):
         self._require_api("dns").dhcp_delete_subnet(dhcp_server, subnet)
 
     def list_dhcp_client_nodes(self) -> list[str]:
-        self.require_capabilities("dns")
+        self._runtime.require_capabilities("dns")
         return [
             node
-            for node in self.list_nodes()
+            for node in self._runtime.list_nodes()
             if any(key in node for key in ("pc", "client"))
         ]
 

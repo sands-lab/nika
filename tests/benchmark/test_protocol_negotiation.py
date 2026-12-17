@@ -241,6 +241,15 @@ def test_lower_pin_survives_remote_fence_vm_and_offline_scoring(tmp_path, monkey
         listed.assert_called_once_with(release.version, release.split)
 
 
+def test_pin_recognition_requires_exact_commit():
+    from nika.workflows.benchmark.run_settings import _normalize_pin_key
+
+    assert _normalize_pin_key("custom:489acb5e74e4-custom") is None
+    assert (
+        _normalize_pin_key("489acb5e74e4607f5c1bde180dd3431485a17509") == "489acb5e74e4"
+    )
+
+
 @pytest.mark.parametrize("advertised", [True, None])
 def test_runner_prefers_override_capabilities_to_legacy_tag(
     tmp_path, advertised, published_release

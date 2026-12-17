@@ -8,7 +8,7 @@ import time
 import pytest
 
 from nika.net_env.isp.bgp import compile_bgp_plan
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
+from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
 from nika.service.kathara import KatharaFRRAPI
 from nika.service.kathara.base_api import KatharaBaseAPI
 from tests.nika.failures.bgp_agent import BgpAgentCase
@@ -27,7 +27,7 @@ ENV_ARGS: list[str] = []
 
 
 def _rpki_roles() -> dict[str, str]:
-    isp_plan = compile_isp_plan(IspConfig(topology="abilene", igp="ospf"))
+    isp_plan = compile_routing_plan(IgpConfig(topology="abilene", igp="ospf"))
     bgp = compile_bgp_plan(isp_plan, "ebgp", rpki=True)
     assert bgp is not None and bgp.inventory.get("rpki")
     return {

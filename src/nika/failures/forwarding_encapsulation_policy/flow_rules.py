@@ -28,20 +28,10 @@ from nika.failures.support.oracle import (
     ping,
     shell,
 )
-from nika.failures.support.polling import wait_until
-from nika.failures.support.sdn import (
-    device_id_for_switch as _device_id_for_switch,
-)
-from nika.failures.support.sdn import (
-    onos_post_flow as _onos_post_flow,
-)
-from nika.net_env.sdn_l3_clos.fabric_manager.apply import onos_flow_snapshot
-from nika.net_env.sdn_l3_clos.topology_model import (
-    ONOS_OOB_IP,
-    ONOS_REST_PORT,
-    ClosFabricModel,
-    rack_prefix,
-)
+from nika.net_env.capabilities import require_sdn_fabric
+from nika.net_env.clos.design import ClosFabricModel, rack_prefix
+from nika.net_env.utils.kathara.onos import ONOS_OOB_IP, ONOS_REST_PORT
+from nika.utils.polling import wait_until
 
 
 def _ofport(runtime, switch: str, port_name: str) -> str:
@@ -134,10 +124,15 @@ class FlowRuleShadowing(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import sdn_probes as probes
-
         return CustomProbes(
-            baseline=probes.flow_shadow_baseline, symptom=probes.flow_shadow
+            baseline=lambda f, p: (
+                require_sdn_fabric(f.net_env)
+                .symptom_probes()
+                .flow_shadow_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_sdn_fabric(f.net_env).symptom_probes().flow_shadow(f, p)
+            ),
         )
 
     root_cause_name = "flow_rule_shadowing"
@@ -180,8 +175,9 @@ class FlowRuleShadowing(HostFailure):
         # Install through ONOS so the live FlowRuleProvider keeps the rule.
         # Match IPv4 to one rack prefix only: ARP, LLDP and other prefixes keep
         # using the intended lower-priority rules.
-        device = _device_id_for_switch(params.host_name)
-        _onos_post_flow(
+        sdn = require_sdn_fabric(self.net_env)
+        device = sdn.device_id_for_switch(params.host_name)
+        sdn.onos_post_flow(
             self.runtime,
             device,
             {
@@ -243,7 +239,7 @@ class FlowRuleShadowing(HostFailure):
             steps=steps,
         )
 
-    def _shadow_lines(self, params: FlowRuleShadowingParams) -> list[str]:
+    def shadow_lines(self, params: FlowRuleShadowingParams) -> list[str]:
         flows = self.runtime.exec(
             params.host_name,
             f"ovs-ofctl -O OpenFlow13 dump-flows {params.host_name} 2>/dev/null",
@@ -254,6 +250,8 @@ class FlowRuleShadowing(HostFailure):
             for line in flows.splitlines()
             if self._is_shadow_line(line, prefix)
         ]
+
+    _shadow_lines = shadow_lines
 
     def verify_fault(self, params: FlowRuleShadowingParams) -> dict:
         lines = self._shadow_lines(params)
@@ -268,9 +266,10 @@ class FlowRuleShadowing(HostFailure):
         )
 
     def recover_fault(self, params: FlowRuleShadowingParams) -> dict:
-        device = _device_id_for_switch(params.host_name)
+        sdn = require_sdn_fabric(self.net_env)
+        device = sdn.device_id_for_switch(params.host_name)
         prefix = self.shadowed_prefix(params)
-        for flow in onos_flow_snapshot(self.runtime).get("flows", []):
+        for flow in sdn.onos_flow_snapshot(self.runtime).get("flows", []):
             criteria = (flow.get("selector") or {}).get("criteria") or []
             if (
                 flow.get("deviceId") == device
@@ -312,10 +311,13 @@ class FlowRuleLoop(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import sdn_probes as probes
-
         return CustomProbes(
-            baseline=probes.flow_loop_baseline, symptom=probes.flow_loop
+            baseline=lambda f, p: (
+                require_sdn_fabric(f.net_env).symptom_probes().flow_loop_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_sdn_fabric(f.net_env).symptom_probes().flow_loop(f, p)
+            ),
         )
 
     root_cause_name = "flow_rule_loop"
@@ -357,7 +359,7 @@ class FlowRuleLoop(Failure):
             for name in sorted({params.host_name, params.host_name_2})
         ]
 
-    def _resolve_ports(self, params: FlowRuleLoopParams) -> tuple[str, str]:
+    def resolve_ports(self, params: FlowRuleLoopParams) -> tuple[str, str]:
         """Return the two ports that terminate the link between the switches.
 
         A given port name is kept only when the topology confirms it faces the
@@ -374,18 +376,21 @@ class FlowRuleLoop(Failure):
             return given
         return p0.name, p1.name
 
+    _resolve_ports = resolve_ports
+
     # A fabric-scheme priority (see FlowRuleShadowing) above the IPv4
     # forwarding rules, so the bounce matches.
     _LOOP_PRIORITY = 42000
 
     def inject_fault(self, params: FlowRuleLoopParams):
+        sdn = require_sdn_fabric(self.net_env)
         port0, port1 = self._resolve_ports(params)
         self._owned_loop_flows = []
         for switch, port in ((params.host_name, port0), (params.host_name_2, port1)):
-            device = _device_id_for_switch(switch)
+            device = sdn.device_id_for_switch(switch)
             before = {
                 str(f["id"])
-                for f in onos_flow_snapshot(self.runtime).get("flows", [])
+                for f in sdn.onos_flow_snapshot(self.runtime).get("flows", [])
                 if f.get("deviceId") == device
             }
             body = {
@@ -410,9 +415,9 @@ class FlowRuleLoop(Failure):
                 },
             }
             try:
-                _onos_post_flow(self.runtime, device, body)
+                sdn.onos_post_flow(self.runtime, device, body)
             finally:
-                for flow in onos_flow_snapshot(self.runtime).get("flows", []):
+                for flow in sdn.onos_flow_snapshot(self.runtime).get("flows", []):
                     if (
                         flow.get("deviceId") == device
                         and str(flow["id"]) not in before
@@ -427,6 +432,7 @@ class FlowRuleLoop(Failure):
                         self._owned_loop_flows.append((device, str(flow["id"])))
 
     def recover_fault(self, params: FlowRuleLoopParams) -> dict:
+        sdn = require_sdn_fabric(self.net_env)
         owned = getattr(self, "_owned_loop_flows", None)
         for device, flow_id in owned or []:
             self.runtime.exec(
@@ -439,7 +445,7 @@ class FlowRuleLoop(Failure):
         def removed():
             live = {
                 (f.get("deviceId"), str(f.get("id")))
-                for f in onos_flow_snapshot(self.runtime).get("flows", [])
+                for f in sdn.onos_flow_snapshot(self.runtime).get("flows", [])
                 if f.get("state") != "REMOVED"
             }
             if live.intersection(owned or []):

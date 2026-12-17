@@ -28,6 +28,7 @@ from nika.release.catalog import (
 )
 from nika.release.hf_remote import remote_trajectories_relpath
 from nika.release.official import ReleaseReference, ReleaseSource
+from nika.utils.errors import NikaLeaderboardError
 from nika.utils.session_artifacts import ENGINE_RECORD_KEY, trace_seal_errors
 from nika.workflows.benchmark.trials import (
     Trial,
@@ -87,7 +88,7 @@ from nika.workflows.leaderboard.trial_results import (
 )
 
 
-class LeaderboardPackError(ValueError):
+class LeaderboardPackError(NikaLeaderboardError, ValueError):
     """Invalid release-run inputs for packing a leaderboard submission."""
 
 

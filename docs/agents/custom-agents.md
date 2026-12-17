@@ -89,7 +89,7 @@ Keep trial-specific notes in the current workspace. Exclude held-out answers, ot
 
 ## One-file agents
 
-For a small harness inside a NIKA checkout, put a single direct subclass of `DiagnosisAgent` in `src/agent/custom/<name>.py`. Run it with `-a custom.<name>`. Registration is automatic. See the [NOOA example](nooa-example.md) for a working implementation.
+For a small harness inside a NIKA checkout, define a `DiagnosisAgent` subclass in `src/agent/custom/<name>.py` (it may extend a helper subclass in the same file, leaving one most-derived agent class). Run it with `-a custom.<name>`. Registration is automatic. See the [NOOA example](nooa-example.md) for a working implementation.
 
 Declare any of these optional attributes as literal values on the class so NIKA can prepare the sandbox before importing your code.
 

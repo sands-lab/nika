@@ -9,6 +9,9 @@ from uuid import uuid4
 import docker
 
 from nika.net_env.contract import ValidationReport, ValidationResult
+from nika.net_env.utils.kathara.docker_files.docker_images import (
+    ensure_nika_docker_images,
+)
 from nika.utils.docker_files import upload_paths
 from nika.validation.netkat.model import ForwardingNetwork, prefix_test
 
@@ -124,6 +127,7 @@ class NetKatVerifier:
                 remaining = self.timeout - (monotonic() - started)
                 if remaining <= 0:
                     raise TimeoutError("KATch analysis exceeded its time budget")
+                ensure_nika_docker_images([self.image])
                 client = docker.from_env()
                 container = client.containers.create(
                     self.image,

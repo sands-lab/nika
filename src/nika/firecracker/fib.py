@@ -54,7 +54,7 @@ def linux_fib_digest(routes: list[dict], nexthops: list[dict]) -> str:
 def handle_session_fib(session_id: str) -> dict[str, Any]:
     """Read IPv4 kernel FIBs from supported routers in a running guest session."""
     from nika.execution.session_close import session_net_env
-    from nika.net_env.isp.fib import LINUX_FIB_COMMAND
+    from nika.net_env.routing.fib import LINUX_FIB_COMMAND
     from nika.runtime.spec import NodeRole
     from nika.utils.parallel import bounded_parallel_map
     from nika.utils.session_store import SessionStore

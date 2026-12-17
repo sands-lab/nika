@@ -25,6 +25,7 @@ from nika.engine_protocol import (
     FailureOutcome,
     LifecycleProtocol,
     TrialHandle,
+    TrialStopStatus,
 )
 from nika.release.provenance import engine_api_version
 from nika.utils.session_resolve import TrialAbsent
@@ -481,7 +482,7 @@ def stop_recorded_trial(
     session_id: str,
     trial_dir: str | Path | None,
     *,
-    status: str = "finished",
+    status: TrialStopStatus = "finished",
     agent_session_id: str | None = None,
     created_at: str | None = None,
 ) -> bool:

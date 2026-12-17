@@ -17,6 +17,7 @@ from nika.mcp.gateway.access import (
     configured_access,
     policy_snapshot,
     session_node_access,
+    session_node_capabilities,
 )
 from nika.mcp.gateway.app import create_gateway_app, reset_gateway_mcp_state
 from nika.mcp.gateway.session_registry import (
@@ -222,6 +223,7 @@ def mcp_gateway_for_session(
 
         access = access or configured_access()
         node_roles, collector_nodes, native_cli_nodes = session_node_access(row)
+        node_capabilities = session_node_capabilities(row)
         snapshot = policy_snapshot(
             role=access.role, policy=access.policy, node_roles=node_roles
         )
@@ -240,6 +242,7 @@ def mcp_gateway_for_session(
             access_policy=snapshot["diagnosis"],
             tool_call_limits=tool_call_limits,
             node_roles=node_roles,
+            node_capabilities=node_capabilities,
             collector_nodes=collector_nodes,
             native_cli_nodes=native_cli_nodes,
             diagnosis_servers=session_diagnosis_servers(

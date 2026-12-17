@@ -1,3 +1,4 @@
+from nika.net_env.capabilities import CAP_K8S_CLUSTER, CAP_K8S_IMAGE_CACHE
 from nika.net_env.scenario import NetEnvSpec
 
 SCENARIOS = (
@@ -9,8 +10,8 @@ SCENARIOS = (
         family="llm_serving",
         heavy_lab=True,
         coverage_major=True,
-        k8s_image_cache=True,
         fixed_cluster=True,
+        capabilities=frozenset({CAP_K8S_CLUSTER, CAP_K8S_IMAGE_CACHE}),
         vm_memory="8GiB",
         tags=(
             "kubernetes",

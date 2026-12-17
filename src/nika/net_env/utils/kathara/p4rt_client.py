@@ -79,9 +79,6 @@ class P4InfoIndex:
                 return item
         raise KeyError(f"param {param} not in {action}")
 
-    def pipeline_name(self) -> str:
-        return self.p4info.pkg_info.name or "unknown"
-
 
 def encode_mac(mac: str) -> bytes:
     return bytes(int(part, 16) for part in mac.split(":"))

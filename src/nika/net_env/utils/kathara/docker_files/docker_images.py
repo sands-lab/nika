@@ -7,7 +7,7 @@ import os
 import platform
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from nika.config import BENCHMARK_VERSION, cache_dir, owned_runtime_dir
@@ -37,8 +37,8 @@ def nika_image(name: str) -> str:
     return f"{NIKA_IMAGE_PREFIX}{name}:{NIKA_IMAGE_TAG}"
 
 
-# Scenario-local images required at deploy time. Upstream Kathara images
-# (kathara/base, kathara/frr, …) are pulled, not listed here.
+# Core shared Dockerfiles under ``docker_files/``. Scenarios declare
+# scenario-local Dockerfiles on ``NetEnvSpec.image_dockerfiles``.
 NIKA_IMAGE_DOCKERFILES: dict[str, str] = {
     nika_image("frr"): "Dockerfile.frr",
     nika_image("base"): "Dockerfile.base",
@@ -49,9 +49,54 @@ NIKA_IMAGE_DOCKERFILES: dict[str, str] = {
     nika_image("skopeo"): "Dockerfile.skopeo",
     nika_image("k3s"): "Dockerfile.k3s",
     nika_image("p4"): "Dockerfile.p4",
-    nika_image("routinator"): "../isp/rpki/Dockerfile.routinator",
     nika_image("telemetry-collector"): "Dockerfile.telemetry-collector",
 }
+
+
+_EXTRA_DOCKERFILE_PROVIDERS: list[Callable[[], dict[str, Path]]] = []
+
+
+def register_image_dockerfile_provider(
+    provider: Callable[[], dict[str, Path]],
+) -> None:
+    """Register an extra provider of locally buildable image Dockerfiles."""
+    if provider not in _EXTRA_DOCKERFILE_PROVIDERS:
+        _EXTRA_DOCKERFILE_PROVIDERS.append(provider)
+
+
+def _discover_scenario_dockerfiles() -> dict[str, Path]:
+    """Fallback scan of scenario-local ``Dockerfile.<name>`` files before ``net_env_pool`` loads."""
+    net_env_root = DOCKER_FILES_DIR.parents[2]
+    discovered: dict[str, Path] = {}
+    if not net_env_root.is_dir():
+        return discovered
+    for scenario_dir in sorted(net_env_root.iterdir()):
+        if not scenario_dir.is_dir() or not (scenario_dir / "scenario.py").is_file():
+            continue
+        for dockerfile in sorted(scenario_dir.rglob("Dockerfile.*")):
+            if not dockerfile.is_file():
+                continue
+            suffix = dockerfile.name.removeprefix("Dockerfile.")
+            if suffix:
+                discovered[nika_image(suffix)] = dockerfile.resolve()
+    return discovered
+
+
+def all_image_dockerfiles() -> dict[str, Path]:
+    """Return every locally buildable ``nika/*`` image mapped to its Dockerfile."""
+    dockerfiles = {
+        image: (DOCKER_FILES_DIR / name).resolve()
+        for image, name in NIKA_IMAGE_DOCKERFILES.items()
+    }
+    if not _EXTRA_DOCKERFILE_PROVIDERS:
+        dockerfiles.update(_discover_scenario_dockerfiles())
+        return dockerfiles
+    for provider in _EXTRA_DOCKERFILE_PROVIDERS:
+        dockerfiles.update(
+            {image: path.resolve() for image, path in provider().items()}
+        )
+    return dockerfiles
+
 
 # Upstream images NIKA labs deploy directly, pinned to the last verified
 # multi-arch index digest. Dockerfile FROM lines pin build parents the same way.
@@ -86,18 +131,18 @@ def image_exists(image: str) -> bool:
 
 
 def _dockerfile_for_image(image: str) -> Path:
-    dockerfile_name = NIKA_IMAGE_DOCKERFILES.get(image)
-    if dockerfile_name is None:
+    known = all_image_dockerfiles()
+    dockerfile = known.get(image)
+    if dockerfile is None:
         suffix = image_repository(image).removeprefix(NIKA_IMAGE_PREFIX)
-        dockerfile_name = f"Dockerfile.{suffix}"
-    dockerfile = (DOCKER_FILES_DIR / dockerfile_name).resolve()
+        dockerfile = (DOCKER_FILES_DIR / f"Dockerfile.{suffix}").resolve()
     if not dockerfile.is_file():
         raise FileNotFoundError(f"No Dockerfile for image {image}: {dockerfile}")
     return dockerfile
 
 
 def _is_locally_buildable(image: str) -> bool:
-    if image in NIKA_IMAGE_DOCKERFILES:
+    if image in all_image_dockerfiles():
         return True
     if not image.startswith(NIKA_IMAGE_PREFIX):
         return False
@@ -523,7 +568,7 @@ def main() -> None:
         help="Images to build (default: all known nika/* images).",
     )
     args = parser.parse_args()
-    required = args.images or list(NIKA_IMAGE_DOCKERFILES.keys())
+    required = args.images or list(all_image_dockerfiles().keys())
     ensure_nika_docker_images(required, force_rebuild=args.force_rebuild)
 
 

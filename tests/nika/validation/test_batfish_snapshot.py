@@ -6,7 +6,7 @@ import pytest
 
 from nika.net_env.isp.kathara.lab import Isp
 from nika.topology.catalog import SNDLIB_TOPOLOGY_NAMES
-from nika.validation.batfish.snapshot import build_isp_snapshot
+from nika.validation.batfish.snapshot import build_plan_snapshot
 
 pytestmark = pytest.mark.unit
 
@@ -16,7 +16,7 @@ def _environment(topology: str = "abilene") -> Isp:
 
 
 def _snapshot(env: Isp, root):
-    return build_isp_snapshot(
+    return build_plan_snapshot(
         root=root,
         contract=env.validation_contract,
         plan=env.plan,

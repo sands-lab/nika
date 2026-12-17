@@ -13,9 +13,7 @@ agents that the host stores with its own code also use the agent base class
 and its trace logger.
 """
 
-from __future__ import annotations
-
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from agent.protocols import PHASES, SUBMISSION
 
@@ -79,6 +77,7 @@ class DiagnosisReport(TypedDict):
     """Contents of report.json, preserving the text returned by run_diagnosis."""
 
     report: str
+    contract_version: NotRequired[int]
 
 
 class SubmissionContext(TypedDict):
@@ -87,6 +86,7 @@ class SubmissionContext(TypedDict):
     diagnosis_report: str
     fault_ontology: list[dict[str, str]]
     resources: list[dict[str, str]]
+    contract_version: NotRequired[int]
 
 
 def is_report_text(value: object) -> bool:
@@ -122,7 +122,7 @@ def filter_phase_servers(servers: dict, phase: str) -> dict:
 
 # Values ``task.json`` accepts for ``reasoning_effort``. An agent may accept
 # fewer and rejects the others.
-REASONING_EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh")
+REASONING_EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 # Model endpoint variables. The host points the standard client variables at
 # the provider or at its model proxy; the agent reads only these.

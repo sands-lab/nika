@@ -12,7 +12,7 @@ pytestmark = pytest.mark.contract
 
 
 def test_isp_config_does_not_select_rpki_for_max_prefix() -> None:
-    cfg = isp_config_for_failure("bgp_max_prefix_exceeded", {"bgp", "isp"})
+    cfg = isp_config_for_failure({"bgp_mode": "ebgp"}, {"bgp", "isp"})
     assert cfg == {
         "igp": "ospf",
         "bgp_mode": "ebgp",
@@ -21,7 +21,7 @@ def test_isp_config_does_not_select_rpki_for_max_prefix() -> None:
 
 
 def test_isp_config_rpki_default() -> None:
-    cfg = isp_config_for_failure("bgp_rpki_invalid_route_leak", {"rpki"})
+    cfg = isp_config_for_failure({"bgp_mode": "ebgp", "rpki": True}, {"rpki"})
     assert cfg == {
         "igp": "ospf",
         "bgp_mode": "ebgp",
@@ -30,17 +30,17 @@ def test_isp_config_rpki_default() -> None:
 
 
 def test_isp_config_ospf_and_bgp() -> None:
-    assert isp_config_for_failure("ospf_neighbor_missing", {"ospf"}) == {
+    assert isp_config_for_failure({"igp": "ospf"}, {"ospf"}) == {
         "igp": "ospf",
         "bgp_mode": "none",
         "rpki": False,
     }
-    assert isp_config_for_failure("bgp_asn_misconfig", {"bgp"}) == {
+    assert isp_config_for_failure(None, {"bgp"}) == {
         "igp": "isis",
         "bgp_mode": "ibgp_rr",
         "rpki": False,
     }
-    assert isp_config_for_failure("link_down", {"link"}) == {
+    assert isp_config_for_failure(None, {"link"}) == {
         "igp": "isis",
         "bgp_mode": "none",
         "rpki": False,

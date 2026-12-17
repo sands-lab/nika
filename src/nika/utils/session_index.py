@@ -401,7 +401,7 @@ class SessionIndex:
                     FAILURE_NAMES_KEY
                 )
                 if isinstance(failure_names, list):
-                    from nika.incident import HEALTHY_FAILURE
+                    from nika.utils.session_artifacts import HEALTHY_FAILURE
 
                     faults = [p for p in failure_names if str(p) != HEALTHY_FAILURE]
                     if faults:

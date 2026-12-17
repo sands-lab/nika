@@ -59,7 +59,7 @@ def test_a_gap_in_the_container_interfaces_is_rejected():
 
 
 def test_terse_rows_read_numbered_items_and_flag_only_routes():
-    from nika.net_env.utils.routeros.parse import routeros_terse_rows
+    from nika.platforms.routeros.parse import routeros_terse_rows
 
     output = (
         "Flags: D - dynamic; X - disabled\n"

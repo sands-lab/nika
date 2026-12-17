@@ -13,6 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from nika.utils.errors import NikaRuntimeError
 from nika.utils.logger import log_event
 from nika.utils.session_artifacts import write_json_atomic
 
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
     from nika.remote.schedule import RemoteSessionScheduler
 
 
-class ScheduleError(RuntimeError):
+class ScheduleError(NikaRuntimeError, RuntimeError):
     """A required scheduled operation failed or missed its active window."""
 
 

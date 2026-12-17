@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from nika.net_env.isp.identity import is_isp_scenario, isp_topo_from_scenario
-from nika.net_env.net_env_pool import resolve_scenario_topo_size
+from nika.net_env.net_env_pool import (
+    resolve_scenario_topo_size,
+    scenario_family,
+    scenario_topology,
+)
 from nika.task_identity import task_id_for_row
 
 MAIN_SLICES = frozenset({"core", "healthy"})
@@ -14,11 +17,19 @@ DATASET_METADATA_FIELDS = ("slice", "router_platform", "vendor_tier", "base_task
 MATCH_FIELDS = ("igp", "bgp_mode", "rpki", "traffic", "telemetry", "objectives")
 
 
+def catalog_graph(scenario: str) -> tuple[str, str] | None:
+    """Identity shared by every scenario that deploys the same catalog topology."""
+    topology = scenario_topology(scenario)
+    if topology is None:
+        return None
+    return f"{scenario_family(scenario)}_graph", topology
+
+
 def network_identity(row: dict[str, Any]) -> tuple[str, str]:
     """Group all vendors, backends and protocol variants of one graph and size."""
     scenario = str(row["scenario"])
-    if is_isp_scenario(scenario):
-        return "isp_graph", isp_topo_from_scenario(scenario)
+    if (graph := catalog_graph(scenario)) is not None:
+        return graph
     size = resolve_scenario_topo_size(scenario, row.get("topo_size") or None)
     return scenario, size or "fixed"
 

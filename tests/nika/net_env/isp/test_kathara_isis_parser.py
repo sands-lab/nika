@@ -7,11 +7,11 @@ from nika.net_env.contract import (
     ValidationContract,
     ValidationIntent,
 )
-from nika.net_env.isp.kathara.intents import (
+from nika.net_env.frr_validation import (
     _parse_frr_isis_neighbors,
-    verify_isp_contract,
+    intent_command,
+    verify_frr_contract,
 )
-from nika.net_env.isp.verify_support import intent_command
 from nika.probes.collection import CommandResult, VerifyCollection
 
 pytestmark = pytest.mark.unit
@@ -84,7 +84,7 @@ def _runtime_report(output: str):
         design_source={"source": "unit test"},
         intents=(intent,),
     )
-    return verify_isp_contract(collection, contract=contract, plan=None).results[0]
+    return verify_frr_contract(collection, contract=contract, plan=None).results[0]
 
 
 @pytest.mark.parametrize("identity", ["r2", "0000.0202.0202"])

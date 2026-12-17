@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel, ValidationError
 
+import nika.service.lab  # noqa: F401 - register LabRuntime lab_api and semantic ops
 from nika.failures.context import init_failure
 from nika.failures.rca import (
     FailureGroundTruth,
@@ -117,7 +118,7 @@ class Failure:
     TAGS: ClassVar[list[str]] = []
     # Optional coverage-column ids when TAGS alone would match too broadly.
     # ``None`` means TAGS subset matching only. Values are column ids as in
-    # ``coverage_columns`` (scenario name, or ``isp_<topo>/<config>``).
+    # ``coverage_columns`` (scenario name, or ``<scenario>/<config>``).
     COMPATIBLE_COLUMNS: ClassVar[frozenset[str] | None] = None
     # Router platforms (``device_profile``) that meet the premise of
     # ``COMPATIBLE_COLUMNS`` on every scenario they deploy, so the failure also
@@ -126,11 +127,15 @@ class Failure:
     # Scenarios whose TAGS match but whose design hides the failure effect,
     # mapped to the reason.
     INCOMPATIBLE_SCENARIOS: ClassVar[dict[str, str]] = {}
-    # ISP protocol stack (``igp`` / ``bgp_mode`` / ``rpki``) this failure needs on
-    # a base ``isp_<topo>`` scenario. ``None`` derives it from TAGS (``ospf`` ->
+    # Protocol stack (``igp`` / ``bgp_mode`` / ``rpki``) this failure needs on
+    # a scenario with selectable protocols. ``None`` derives it from TAGS (``ospf`` ->
     # OSPF only, ``bgp`` -> iBGP route reflection, else the default stack). An
     # ``rpki`` profile is only deployable on named RPKI scenarios.
-    isp_protocol: ClassVar[dict[str, Any] | None] = None
+    required_protocols: ClassVar[dict[str, Any] | None] = None
+    # Scenario capability tags required for compatibility (checked against
+    # ``NetEnvSpec.effective_capabilities``). ``COMPATIBLE_PLATFORMS`` still
+    # satisfies these capabilities when the platform itself provides them.
+    required_scenario_capabilities: ClassVar[frozenset[str]] = frozenset()
     required_capabilities: ClassVar[tuple[str, ...] | list[str]] = ()
     # Backends the failure implements. ``containerlab`` means it has an SR Linux
     # implementation. ``None``: Kathara, plus backends whose routers have a
@@ -141,7 +146,7 @@ class Failure:
     # fault slows a flow only where the endpoint, not the path, limits it.
     # Compared with the routers' declared send cap (``interface_rate_kbps``).
     minimum_path_rate_kbps: ClassVar[int] = 0
-    # Native router failure operations (``failures/support/router_ops.py``)
+    # Native router failure operations (``platforms/fault_ops_facets.py``)
     # this failure needs when its target is a router with a fault-operations
     # provider (IOS XR, RouterOS, SONiC).
     # ``None``: no native implementation, so targets stay on FRR/Linux nodes.
@@ -216,7 +221,7 @@ class Failure:
         (SONiC on Containerlab); SR Linux needs a declared ``containerlab``.
 
         Single failure/scenario compatibility predicate. ``target`` is a scenario
-        id or a coverage column id (``isp_<topo>/<config>``). TAGS must be a
+        id or a coverage column id (``<scenario>/<config>``). TAGS must be a
         subset of the target's effective tags, and when ``COMPATIBLE_COLUMNS`` is
         set the target must be listed, unless ``device_profile`` is one of
         ``COMPATIBLE_PLATFORMS``; a bare scenario id matches when any of its
@@ -227,12 +232,8 @@ class Failure:
         targets; ``runs_on_device_profile`` says whether the failure can also
         target the profile's routers.
         """
-        from nika.failures.support.router_ops import (
-            profile_routes_with_frr,
-            router_platform_has_provider,
-        )
-        from nika.net_env.isp.profiles import SUPPORTED_BACKEND_PROFILE_PAIRS
         from nika.net_env.net_env_pool import (
+            effective_capabilities,
             effective_tags,
             parse_column,
             scenario_device_profiles,
@@ -240,9 +241,18 @@ class Failure:
             scenario_path_rate_limit_kbps,
             scenario_supported_backends,
         )
+        from nika.platforms import (
+            SUPPORTED_BACKEND_PROFILE_PAIRS,
+            get_platform,
+            profile_routes_with_frr,
+            router_platform_has_provider,
+        )
 
-        if device_profile not in (None, "", "frr", "nokia_srlinux", "sonic") and (
-            device_profile not in scenario_device_profiles(target.partition("/")[0])
+        platform = get_platform(device_profile)
+        if (
+            device_profile not in (None, "")
+            and (platform is None or platform.native_kathara)
+            and device_profile not in scenario_device_profiles(target.partition("/")[0])
         ):
             return False
 
@@ -278,6 +288,14 @@ class Failure:
             if cap is not None and cap < cls.minimum_path_rate_kbps:
                 return False
 
+        if (
+            cls.required_scenario_capabilities
+            and device_profile not in cls.COMPATIBLE_PLATFORMS
+            and not cls.required_scenario_capabilities.issubset(
+                effective_capabilities(target)
+            )
+        ):
+            return False
         allowed = cls.COMPATIBLE_COLUMNS
         if (
             allowed is not None
@@ -288,8 +306,8 @@ class Failure:
             return False
         if target.partition("/")[0] in cls.INCOMPATIBLE_SCENARIOS:
             return False
-        # A base ISP column deploys one BGP mode; it must be the declared one.
-        bgp_mode = (cls.isp_protocol or {}).get("bgp_mode")
+        # A column with selectable protocols deploys one BGP mode; it must be the declared one.
+        bgp_mode = (cls.required_protocols or {}).get("bgp_mode")
         if bgp_mode and parse_column(target)[1] in {"ibgp_rr", "ebgp"} - {bgp_mode}:
             return False
         tags = effective_tags(target)
@@ -306,7 +324,7 @@ class Failure:
         Derived from code: the profile's ``RouterFaultOps`` provider must
         implement every operation in ``native_router_operations``.
         """
-        from nika.failures.support.router_ops import failure_supports_profile
+        from nika.platforms.fault_ops import failure_supports_profile
 
         return failure_supports_profile(cls, device_profile)
 
@@ -363,6 +381,17 @@ class Failure:
         """Raise ``ValueError`` when ``inject`` is not a legal target."""
 
     @classmethod
+    def enrich_benchmark_symptom_params(
+        cls, ctx: InjectTargetContext, params: dict[str, str]
+    ) -> None:
+        """Fill in any failure-specific symptom probe endpoints for ``params``."""
+
+    @classmethod
+    def routing_validation_handler(cls) -> Any | None:
+        """Return a declarative routing-validation check handler, if supported."""
+        return None
+
+    @classmethod
     def coordinate_benchmark_inject(
         cls, ctx: MultiInjectContext, params_by_failure: dict[str, dict[str, str]]
     ) -> dict[str, dict[str, str]]:
@@ -373,6 +402,7 @@ class Failure:
     _runtime: LabRuntime | None = None
     inject_fault: Callable[..., object]
     verify_fault: Callable[..., dict]
+    recover_fault: Callable[..., dict]
 
     @property
     def runtime(self) -> LabRuntime:
@@ -402,9 +432,12 @@ class Failure:
                     root_cause_name=name,
                     description=description,
                 )
-        method_names: tuple[Literal["inject_fault", "verify_fault"], ...] = (
+        method_names: tuple[
+            Literal["inject_fault", "verify_fault", "recover_fault"], ...
+        ] = (
             "inject_fault",
             "verify_fault",
+            "recover_fault",
         )
         for method_name in method_names:
             method = cls.__dict__.get(method_name)
@@ -416,7 +449,9 @@ class Failure:
                 self: Failure,
                 *args: Any,
                 __method=method,
-                __name: Literal["inject_fault", "verify_fault"] = method_name,
+                __name: Literal[
+                    "inject_fault", "verify_fault", "recover_fault"
+                ] = method_name,
                 **kwargs: Any,
             ) -> Any:
                 self.check_runtime_compatible(operation=__name)
@@ -436,8 +471,14 @@ class Failure:
         self.results = getattr(self, "results", {})
         self.scenario_name = scenario_name
         self._resolved_params: BaseModel | dict[str, Any] | None = None
+        self.audit_state: dict[str, Any] = {}
         if scenario_name is not None or kwargs:
             self.init_runtime(scenario_name, **kwargs)
+
+    @property
+    def resolved_params(self) -> BaseModel | dict[str, Any] | None:
+        """Return the last parameters resolved for this failure instance."""
+        return self._resolved_params
 
     @classmethod
     def taxonomy_metadata(cls) -> dict[str, str]:
@@ -583,7 +624,7 @@ class Failure:
         FRR/Linux commands inside an IOS XR or RouterOS container and change
         nothing. ``native_router_operations`` decides, as in generation.
         """
-        from nika.failures.support.router_ops import (
+        from nika.platforms.fault_ops import (
             target_nodes,
             unsupported_native_targets,
         )

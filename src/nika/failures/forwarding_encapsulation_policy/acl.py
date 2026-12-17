@@ -29,7 +29,6 @@ from nika.failures.forwarding_encapsulation_policy.acl_helpers import (
 from nika.failures.support.benchmark_targets import (
     arp_l2_endpoint_host,
 )
-from nika.failures.support.compatible_columns import NON_K8S_HOST_COLUMNS
 from nika.failures.support.dns import dns_client_steps
 from nika.failures.support.oracle import (
     Check,
@@ -50,16 +49,16 @@ from nika.failures.support.oracle import (
     srl_cli,
     vtysh,
 )
-from nika.failures.support.polling import wait_until
 from nika.failures.support.recovery import checked_exec
-from nika.failures.support.router_ops import (
+from nika.net_env.verify import frr_bgp_has_established_session
+from nika.platforms.fault_ops import (
     RouterFaultOps,
     native_fault_ops,
     native_router_profile,
 )
-from nika.net_env.utils.routeros.parse import routeros_filter_rules
-from nika.net_env.verify import frr_bgp_has_established_session
+from nika.platforms.routeros.parse import routeros_filter_rules
 from nika.runtime.base import RuntimeCapabilityError
+from nika.utils.polling import wait_until
 
 __all__ = [
     "ARPAclBlock",
@@ -178,7 +177,7 @@ class BGPAclBlock(_RoutingAcl[dict[int, str]], HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.support import routing_adjacencies as probes
 
         return CustomProbes(baseline=probes.bgp_baseline, symptom=probes.bgp_all_lost)
 
@@ -205,6 +204,42 @@ class BGPAclBlock(_RoutingAcl[dict[int, str]], HostFailure):
         # Transit routers without BGP (enterprise ISP cores) have no session.
         require_node_capability(
             ctx, cls.root_cause_name, inject.get("host_name"), "bgp"
+        )
+
+    @classmethod
+    def routing_validation_handler(cls):
+        from nika.net_env.experiment_spec import RoutingFailureCheck
+        from nika.net_env.routing_checks import (
+            FailureCheckHandler,
+            fault_contract,
+            ibgp_check_name,
+            next_ibgp_occurrence,
+            session_impact,
+        )
+
+        def _build(design, case, ctx):
+            failure, params = case["failure"], case["inject"]
+            occurrence = next_ibgp_occurrence(ctx, failure, params)
+            if occurrence is None:
+                return None
+            target = params["host_name"]
+            acl = design.env.device_profile != "nokia_srlinux"
+            failed, uncertain = session_impact(design, target, acl=acl)
+            return RoutingFailureCheck(
+                name=ibgp_check_name(failure, occurrence),
+                failure=failure,
+                params=params,
+                restore_nodes=(target,),
+                requirements=fault_contract(design.healthy, failed, uncertain),
+                expected_failed_ids=tuple(sorted(failed)),
+                unconstrained_ids=tuple(sorted(uncertain)),
+                restore_nft_nodes=(target,) if acl else (),
+            )
+
+        return FailureCheckHandler(
+            build=_build,
+            bgp_modes=frozenset({"ibgp_rr"}),
+            preserves_ibgp_transport=True,
         )
 
     _rules = ("tcp dport 179 drop", "tcp sport 179 drop")
@@ -443,7 +478,7 @@ class OSPFAclBlock(_RoutingAcl[list[int]], HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import routing_probes as probes
+        from nika.failures.support import routing_adjacencies as probes
 
         return CustomProbes(baseline=probes.ospf_baseline, symptom=probes.ospf_all_lost)
 
@@ -646,8 +681,7 @@ class ARPAclBlock(_NftAcl, HostFailure):
     root_cause_name = "arp_acl_block"
     description = "ARP is blocked by an ACL."
     TAGS = ["arp"]
-    # k8s_lab / llmd_lab client images lack nftables and cannot apt-install offline.
-    COMPATIBLE_COLUMNS = NON_K8S_HOST_COLUMNS | {"iosxr_simple_bgp"}
+    required_scenario_capabilities = frozenset({"arp_acl_host"})
 
     Params = ARPAclBlockParams
 
@@ -877,7 +911,7 @@ class DNSPortBlocked(_NftAcl, HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import dns_probes as probes
+        from nika.failures.support import dns_probes as probes
 
         return CustomProbes(
             baseline=probes.dns_baseline, symptom=probes.dns_name_unresolvable

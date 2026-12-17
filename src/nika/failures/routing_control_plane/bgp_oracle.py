@@ -7,7 +7,7 @@ from nika.failures.rca.inventory import linked_routers
 from nika.failures.support import oracle
 from nika.failures.support.benchmark_targets import loaded_inventory
 from nika.failures.support.kubernetes.base import control_node_from_net_env
-from nika.failures.support.router_ops import native_router_profile
+from nika.platforms.fault_ops import native_router_profile
 from nika.runtime.base import RuntimeCapabilityError
 
 
@@ -199,7 +199,7 @@ def asn_playbook(net_env, host: str) -> oracle.OraclePlaybook:
             return False
         summary = outputs.get("peer_summary", "")
         if native_router_profile(net_env, peer) == "routeros":
-            from nika.net_env.utils.routeros.parse import routeros_terse_rows
+            from nika.platforms.routeros.parse import routeros_terse_rows
 
             up = {
                 row.get("remote.address", "").split("@")[0]
@@ -405,7 +405,7 @@ def _fabric_playbook(net_env, host: str) -> oracle.OraclePlaybook:
 
 
 def _routeros_playbook(net_env, host: str, peer: str) -> oracle.OraclePlaybook:
-    from nika.net_env.utils.routeros.parse import routeros_terse_rows
+    from nika.platforms.routeros.parse import routeros_terse_rows
 
     seen: dict = {}
     native_peer = native_router_profile(net_env, peer) == "routeros"
@@ -642,7 +642,7 @@ def withdrawal_playbook(net_env, params, *, enterprise: bool) -> oracle.OraclePl
     host = params.host_name
     profile = native_router_profile(net_env, host)
     if profile == "routeros":
-        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+        from nika.platforms.routeros.parse import routeros_terse_rows
 
         def withdrawn(output, outputs):
             names = {

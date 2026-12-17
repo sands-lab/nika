@@ -4,20 +4,21 @@ from pathlib import Path
 from typing import ClassVar
 
 from nika.net_env.base import NetworkEnvBase
-from nika.net_env.isp.bgp import BgpPlan, compile_bgp_plan, scope_igp_to_bgp_as
-from nika.net_env.isp.bgp.config import IspBgpMode
+from nika.net_env.isp.bgp import compile_bgp_plan
 from nika.net_env.isp.brief import (
     ebgp_scope_note,
     format_isp_network_info,
     stub_probe_intent,
 )
 from nika.net_env.isp.identity import isp_scenario_id
-from nika.net_env.isp.igp import IspConfig, IspPlan, compile_isp_plan
-from nika.net_env.isp.igp.config import IgpProtocol, MetricStrategy
 from nika.net_env.isp.inject_targets import IspTargets
 from nika.net_env.isp.rendered import IspRendered
-from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
+from nika.net_env.isp.traffic_stubs import IspTrafficAttachment
 from nika.net_env.probe_intent import ProbeIntent
+from nika.net_env.routing.bgp import BgpPlan, scope_igp_to_bgp_as
+from nika.net_env.routing.bgp.config import BgpMode
+from nika.net_env.routing.igp import IgpConfig, RoutingPlan, compile_routing_plan
+from nika.net_env.routing.igp.config import IgpProtocol, MetricStrategy
 
 
 class IspRouting:
@@ -27,7 +28,7 @@ class IspRouting:
     igp: IgpProtocol
     metric_strategy: MetricStrategy
     constant_metric: int
-    bgp_mode: IspBgpMode
+    bgp_mode: BgpMode
     rpki: bool
     bgp_plan: BgpPlan | None
 
@@ -61,33 +62,33 @@ class IspRouting:
         first_interface_index: int = 0,
         customer_site: bool = True,
         rtbh: bool = False,
-    ) -> IspPlan:
-        config = IspConfig(
+    ) -> RoutingPlan:
+        config = IgpConfig(
             topology=self.topo,
             igp=self.igp,
             metric_strategy=self.metric_strategy,
             constant_metric=self.constant_metric,
             first_interface_index=first_interface_index,
         )
-        plan = compile_isp_plan(config)
+        plan = compile_routing_plan(config)
         self.bgp_plan = compile_bgp_plan(
             plan, self.bgp_mode, rpki=self.rpki, rtbh=rtbh, customer_site=customer_site
         )
         plan = scope_igp_to_bgp_as(plan, self.bgp_plan)
         if routing_parameters is not None:
             from nika.net_env.synthesis.parameters import (
-                bind_isp_imports,
-                bind_isp_metrics,
+                bind_plan_imports,
+                bind_plan_metrics,
             )
 
-            plan = bind_isp_metrics(
+            plan = bind_plan_metrics(
                 config,
                 plan,
                 self.bgp_plan,
                 routing_parameters,
                 parameter_kinds=self.ROUTING_PARAMETER_KINDS,
             )
-            self.bgp_plan = bind_isp_imports(self.bgp_plan, routing_parameters)
+            self.bgp_plan = bind_plan_imports(self.bgp_plan, routing_parameters)
         return plan
 
 
@@ -110,6 +111,11 @@ class IspEnvironment(IspTargets, IspRendered, IspRouting, NetworkEnvBase):
         from nika.net_env.isp.workload import stub_demands
 
         return stub_demands(self.plan, self.traffic, self.topo)
+
+    def isp_bgp_capability(self):
+        from nika.net_env.isp.bgp.targets import IspBgpAdapter
+
+        return IspBgpAdapter(self)
 
     def get_info(self) -> str:
         return format_isp_network_info(

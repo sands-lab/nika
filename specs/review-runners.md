@@ -57,7 +57,7 @@ The [trial scanner](../src/nika/audit/scan.py) and [cohort reviewer](../src/nika
 
 ## Read the documentation check on a PR
 
-Branch protection requires `Check if docs passed` on `dev` and `main`. For a ready-for-review PR targeting either branch with surviving changes to `README.md` or `docs/`, the check requires a passing report on the selected test-merge revision. Hosted Letta reviews first; if it hands off without a valid report, the self-hosted fallback reviews the same revision and names itself in the PR comment. PRs with no surviving doc changes pass once `Select docs` resolves the test merge.
+Branch protection requires `Check if docs passed` on `dev` and `main`. For a ready-for-review PR targeting either branch with surviving changes to `README.md` or `docs/`, the check requires a passing report on the selected test-merge revision. Hosted Letta reviews first; if it hands off without a valid report, the self-hosted fallback reviews the same revision and names itself in the PR comment. PRs with no surviving doc changes pass once `Select docs` inspects the changed-file list, without waiting for the test merge.
 
 When a PR already has a review comment, the fallback reviewer receives that comment and the diff since it. For either reviewer, the workflow downgrades blocking findings on unchanged text in previously reviewed files to optional unless the prior review blocked the same location, while findings on changed text retain their severity and resolved findings can be dropped (skipped if the prior commit is unavailable).
 

@@ -12,21 +12,22 @@ from Kathara.model.Machine import Machine
 from nika.net_env.base import LinkTargets, NetworkEnvBase, ProbePath
 from nika.net_env.clos.requirements import communication_contract
 from nika.net_env.clos.targets import ClosTargets
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER, MANAGER_DIR
 from nika.net_env.p4_dc_fabric.topology_model import (
     BASE_IMAGE,
-    ENDPOINT_PORT_BURST,
-    ENDPOINT_PORT_RATE,
-    ENDPOINT_QUEUE_LIMIT,
     FABRIC_CONTROLLER_IMAGE,
     FABRIC_MGR_OOB_IP,
     NGINX_IMAGE,
-    SWITCH_IMAGE,
     VIRTUAL_ROUTER_MAC,
     ClosFabricModel,
     TopoSize,
     build_clos_fabric_model,
     gateway_ip,
+)
+from nika.net_env.utils.kathara.p4_fabric import (
+    MANAGER,
+    MANAGER_DIR,
+    SWITCH_IMAGE,
+    switch_startup,
 )
 from nika.net_env.utils.rack_workload import (
     FANOUT_PORT,
@@ -72,43 +73,6 @@ class HostMeta:
         self.eth_index = eth_index
         self.cmd_list = cmd_list
         self.ip_address: str | None = None
-
-
-def switch_startup(
-    ports: list,
-    device_id: int,
-    oob_eth: int,
-    oob_ip: str,
-    *,
-    extra_interfaces: str = "",
-) -> list[str]:
-    cmds = [
-        "sysctl -w net.ipv6.conf.all.disable_ipv6=1 || true",
-        "sysctl -w net.ipv4.conf.all.arp_ignore=8",
-        "sysctl -w net.ipv4.conf.default.arp_ignore=8",
-    ]
-    port_args: list[str] = []
-    for port in ports:
-        eth = port.name
-        cmds.append(f"ip link set {eth} address {port.mac}")
-        cmds.append(f"ip link set {eth} up")
-        if port.role in {"host", "client", "service"}:
-            cmds.append(
-                f"tc qdisc replace dev {eth} root tbf rate {ENDPOINT_PORT_RATE} "
-                f"burst {ENDPOINT_PORT_BURST} limit {ENDPOINT_QUEUE_LIMIT}"
-            )
-        port_args.append(f"-i {port.bmv2_port}@{eth}")
-    cmds.append(f"ip addr add {oob_ip}/16 dev eth{oob_eth}")
-    cmds.append(f"ip link set eth{oob_eth} up")
-    iface = " ".join([*port_args, extra_interfaces]).strip()
-    cmds.append(
-        f"simple_switch_grpc {iface} --device-id {device_id} "
-        f"--no-p4 -- --grpc-server-addr 0.0.0.0:9559 >/dev/null 2>&1 &"
-    )
-    cmds.append(
-        "for i in $(seq 1 30); do pgrep -f '[s]imple_switch_grpc' && break; sleep 1; done"
-    )
-    return cmds
 
 
 class P4DcFabric(ClosTargets[ClosFabricModel], NetworkEnvBase):
@@ -353,6 +317,15 @@ class P4DcFabric(ClosTargets[ClosFabricModel], NetworkEnvBase):
             peer_host=peer.name if peer else None,
         )
 
+    def forwarding_frontend(self):
+        from nika.net_env.p4_dc_fabric.fabric_manager.apply import PIPELINE_SOURCE
+        from nika.net_env.p4_dc_fabric.fabric_manager.intent import (
+            build_forwarding_intent,
+        )
+        from nika.validation.netkat.frontend import p4_frontend
+
+        return p4_frontend(self.model, build_forwarding_intent, PIPELINE_SOURCE)
+
     def startup_verify_lab(self) -> dict:
         from nika.net_env.p4_dc_fabric.verify import verify_p4_dc_fabric_lab_startup
 
@@ -361,6 +334,16 @@ class P4DcFabric(ClosTargets[ClosFabricModel], NetworkEnvBase):
             scenario_name=self.LAB_NAME,
             model=self.model,
         )
+
+    def p4_fabric_capability(self):
+        from nika.net_env.p4_dc_fabric.capabilities import P4FabricAdapter
+
+        return P4FabricAdapter(self)
+
+    def web_tier_capability(self):
+        from nika.net_env.clos.targets import ClosWebTierAdapter
+
+        return ClosWebTierAdapter(self.model, receiver_stress_cpus="16")
 
     def verify_lab(self) -> dict:
         from nika.net_env.p4_dc_fabric.verify import verify_p4_dc_fabric_lab

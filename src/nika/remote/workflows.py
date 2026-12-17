@@ -303,8 +303,8 @@ def _mirror_session_locally(
     remote_session: dict[str, Any],
     *,
     client: RemoteClient,
-    result_dir: str | None,
-    session_dir: str | None,
+    result_dir: str | Path | None,
+    session_dir: str | Path | None,
     _conflict_handled: list[bool] | None = None,
 ) -> Session:
     """Create a local running-session mirror for a remote lab session."""
@@ -449,8 +449,8 @@ def _finish_remote_acquisition(
     session_id: str,
     remote_session: dict[str, Any],
     *,
-    result_dir: str | None,
-    session_dir: str | None,
+    result_dir: str | Path | None,
+    session_dir: str | Path | None,
     event_name: str,
     event_message: str,
     event_fields: dict[str, Any],
@@ -527,15 +527,16 @@ def _sync_local_meta_from_remote(
 
 
 def remote_start_net_env(
-    scenario: str,
-    topo_size: str | None,
+    scenario: str | None = None,
+    topo_size: str | None = None,
     *,
+    options: Any | None = None,
     redeploy: bool = True,
     instance_tag: str | None = None,
     session_tag: str | None = None,
-    result_dir: str | None = None,
+    result_dir: str | Path | None = None,
     session_id: str | None = None,
-    session_dir: str | None = None,
+    session_dir: str | Path | None = None,
     topo: str | None = None,
     igp: str | None = None,
     metric_strategy: str | None = None,
@@ -551,6 +552,40 @@ def remote_start_net_env(
     defer_business_traffic: bool = False,
 ) -> str:
     """Deploy a lab on the remote host and mirror the session locally."""
+    from nika.net_env.deploy_options import DeployOptions
+
+    if options is not None:
+        scenario = options.scenario
+        topo_size = options.topo_size
+        redeploy = options.redeploy
+        instance_tag = options.instance_tag
+        session_tag = options.session_tag
+        result_dir = options.result_dir
+        session_id = options.session_id
+        session_dir = options.session_dir
+        deploy = options.deploy
+        static_validation = bool(options.static_validation)
+        telemetry = list(options.telemetry or [])
+        traffic = (
+            options.traffic.case_value()
+            if hasattr(options.traffic, "case_value")
+            else options.traffic
+        )
+        defer_background_traffic = options.defer_background_traffic
+        defer_business_traffic = options.defer_business_traffic
+    else:
+        deploy = DeployOptions(
+            topo=topo,
+            igp=igp,
+            metric_strategy=metric_strategy,
+            constant_metric=constant_metric,
+            bgp_mode=bgp_mode,
+            rpki=rpki,
+            backend=backend,
+            device_profile=device_profile,
+        )
+    if not scenario:
+        raise ValueError("scenario is required to start a remote environment")
     suffix = uuid4().hex[:6]
     resolved_session_id = session_id or make_session_id(
         session_tag=session_tag, suffix=suffix
@@ -568,14 +603,7 @@ def remote_start_net_env(
         session_id=resolved_session_id,
         agent_session_id=owner,
         result_dir=None,  # remote uses its own results root
-        topo=topo,
-        igp=igp,
-        metric_strategy=metric_strategy,
-        constant_metric=constant_metric,
-        bgp_mode=bgp_mode,
-        rpki=rpki,
-        backend=backend,
-        device_profile=device_profile,
+        **deploy.to_start_kwargs(),
         static_validation=static_validation,
         telemetry=list(telemetry or []),
         traffic=traffic,

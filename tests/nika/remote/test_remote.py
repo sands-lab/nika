@@ -1324,3 +1324,167 @@ def test_retried_close_accepts_the_closed_record(tmp_path, monkeypatch):
         with pytest.raises(ValueError, match="replaced"):
             handlers.handle_close_session("lab", expected_agent_session_id="b")
         close.assert_called_once()
+
+
+def test_remote_api_versions_health_and_rejects_unknown_fields() -> None:
+    from pydantic import ValidationError
+
+    from nika.engine_protocol import UnsupportedContractVersion
+    from nika.remote.client import RemoteError
+    from nika.remote.protocol import REMOTE_API_VERSION, FailureInjectRequest
+    from nika.utils.errors import NikaError, NikaRemoteError
+
+    app = create_remote_app(token=LAB_TOKEN)
+    client = TestClient(app, headers=AUTH)
+
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["api_version"] == REMOTE_API_VERSION
+
+    # Strict request schema rejects unknown fields with 400.
+    bad_req = client.post(
+        "/v1/env/start", json={"scenario": "simple_bgp", "unknown_field": 1}
+    )
+    assert bad_req.status_code == 400
+    assert bad_req.json()["error_type"] == "ValidationError"
+    with pytest.raises(ValidationError):
+        FailureInjectRequest.model_validate(
+            {"session_id": "s1", "failure_names": ["x"], "extra_key": True}
+        )
+
+    # RemoteError inherits NikaRemoteError -> NikaError and preserves error_type.
+    err = RemoteError("failed", status=500, error_type="RuntimeError")
+    assert isinstance(err, NikaRemoteError) and isinstance(err, NikaError)
+    assert err.status == 500 and err.error_type == "RuntimeError"
+
+    # RemoteClient.health() rejects unsupported api_version.
+    rc = RemoteClient(
+        RemoteConfig(enabled=True, url="http://127.0.0.1:8700", artifact_root="")
+    )
+    with patch.object(
+        rc, "_request", return_value={"status": "ok", "api_version": 999}
+    ):
+        with pytest.raises(UnsupportedContractVersion):
+            rc.health()
+
+
+def test_env_start_request_deploy_options_extracts_only_deploy_fields(
+    tmp_path: Path,
+) -> None:
+    from nika.net_env.deploy_options import DEPLOY_KEYS, DeployOptions
+    from nika.platforms.spec import Backend, DeviceProfile
+
+    result_dir = tmp_path / "results"
+    request = EnvStartRequest(
+        scenario="isp_abilene",
+        topo_size="s",
+        redeploy=False,
+        instance_tag="inst-1",
+        session_tag="tag-1",
+        session_id="sess-1",
+        agent_session_id="agent-1",
+        result_dir=result_dir,
+        static_validation=True,
+        telemetry=["pingmesh"],
+        traffic={"pattern": "steady"},
+        defer_background_traffic=True,
+        defer_business_traffic=True,
+        topo="abilene",
+        igp="ospf",
+        metric_strategy="constant",
+        constant_metric=10,
+        bgp_mode="ibgp",
+        rpki=True,
+        backend="containerlab",
+        device_profile="frr",
+    )
+
+    deploy = request.deploy_options()
+    assert type(deploy) is DeployOptions
+    deploy_dump = deploy.model_dump()
+    assert set(deploy_dump) == set(DEPLOY_KEYS) | {"metric_strategy", "constant_metric"}
+    assert deploy.backend == Backend.CONTAINERLAB
+    assert deploy.device_profile == DeviceProfile.FRR
+    non_deploy_fields = {
+        "scenario",
+        "topo_size",
+        "redeploy",
+        "instance_tag",
+        "session_tag",
+        "session_id",
+        "agent_session_id",
+        "result_dir",
+        "static_validation",
+        "telemetry",
+        "traffic",
+        "defer_background_traffic",
+        "defer_business_traffic",
+    }
+    assert non_deploy_fields.isdisjoint(deploy_dump)
+    assert request.result_dir == str(result_dir)
+    kwargs = request.to_start_kwargs(agent_session_id="override")
+    assert kwargs["agent_session_id"] == "override"
+    assert kwargs["result_dir"] == str(result_dir)
+    assert "scenario" not in kwargs and "topo_size" not in kwargs
+
+
+def test_unified_http_status_mapping_across_remote_and_engine_servers() -> None:
+    from nika.benchmark_engine.protocol import ENGINE_TOKEN_HEADER
+    from nika.benchmark_engine.server import create_engine_app
+    from nika.remote.engines import EngineConflictError, EngineNotFound
+    from nika.utils.errors import (
+        NikaContractError,
+        NikaFailureError,
+        NikaScenarioError,
+        http_status_for,
+    )
+    from tests.benchmark.engine_helpers import TOKEN, StubEngine
+
+    assert http_status_for(KeyError("bug")) == 500
+    assert http_status_for(TypeError("bug")) == 500
+    assert http_status_for(NikaScenarioError("x")) == 400
+    assert http_status_for(NikaFailureError("x")) == 400
+    assert http_status_for(NikaContractError("x")) == 400
+    assert http_status_for(EngineNotFound("x")) == 404
+    assert http_status_for(EngineConflictError("x")) == 409
+
+    remote_client = TestClient(create_remote_app(token=LAB_TOKEN), headers=AUTH)
+
+    for exc, expected in (
+        (KeyError("internal"), 500),
+        (TypeError("internal"), 500),
+        (NikaScenarioError("bad scenario"), 400),
+        (NikaFailureError("bad failure"), 400),
+        (NikaContractError("bad contract"), 400),
+        (FileNotFoundError("missing"), 404),
+        (FileExistsError("conflict"), 409),
+    ):
+        with patch("nika.remote.api.handle_get_session", side_effect=exc):
+            remote_resp = remote_client.get("/v1/sessions/s1")
+
+        class _ErrEngine(StubEngine):
+            def describe(self, release=None, _exc=exc):
+                raise _exc
+
+        engine_client = TestClient(
+            create_engine_app(_ErrEngine(), token=TOKEN),
+            headers={ENGINE_TOKEN_HEADER: TOKEN},
+        )
+        engine_resp = engine_client.post("/v1/describe", json={})
+        assert remote_resp.status_code == expected
+        assert engine_resp.status_code == expected
+
+    # Missing required raw JSON fields still return 400 cleanly.
+    assert remote_client.post("/v1/sessions/s1/symptom", json={}).status_code == 400
+    assert (
+        remote_client.post("/v1/sessions/s1/symptom/baseline", json={}).status_code
+        == 400
+    )
+    engine_client = TestClient(
+        create_engine_app(StubEngine(), token=TOKEN),
+        headers={ENGINE_TOKEN_HEADER: TOKEN},
+    )
+    assert engine_client.post("/v1/list_tasks", json={}).status_code == 400
+    assert (
+        engine_client.post("/v1/start_trial", json={"request": 123}).status_code == 400
+    )

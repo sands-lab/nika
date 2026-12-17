@@ -6,17 +6,15 @@ import subprocess
 import time
 from collections.abc import Iterable
 
-SRL_IMAGE = "ghcr.io/nokia/srlinux:24.10@sha256:20064faa8c2fbb2fa6d8812496c28bcfdad40a965da8831da43e55a1eccda14d"
-SRL_TYPE = "ixr-d2l"
-SRL_PASSWORD = "NokiaSrl1!"
-
-# Memory one SR Linux router needs: Containerlab ISP labs with 10-11 SR Linux
-# routers peak at 14.2-15.7 GiB with their hosts (docs/benchmarks/scenario_perf.md).
-# Firecracker sizes SR Linux lab VMs from it.
-ROUTER_MEMORY_MIB = 1536
-# CPU one SR Linux router needs, millicores. 11-router labs use about 10 host
-# cores natively; Firecracker gives 1 vCPU per router plus 1 for the guest.
-ROUTER_CPU_MILLIS = 1000
+from nika.platforms.srlinux.common import (
+    SRL_IMAGE as SRL_IMAGE,
+)
+from nika.platforms.srlinux.common import (
+    SRL_PASSWORD as SRL_PASSWORD,
+)
+from nika.platforms.srlinux.common import (
+    SRL_TYPE as SRL_TYPE,
+)
 
 
 def gnmi_ready(mgmt_ipv4: str, *, password: str = SRL_PASSWORD) -> bool:

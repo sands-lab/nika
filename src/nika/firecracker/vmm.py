@@ -29,6 +29,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from nika.utils.errors import NikaRuntimeError
+
 DISK = "disk.img"
 VSOCK = "vsock.sock"
 API = "api.sock"
@@ -37,7 +39,7 @@ EXEC_PORT = 9000  # nika-guest-exec in the base image
 EXIT_MARK = b"\n__nika_exit="
 
 
-class VmmError(RuntimeError):
+class VmmError(NikaRuntimeError, RuntimeError):
     """A Firecracker API call or guest command failed."""
 
 

@@ -44,6 +44,7 @@ from nika.remote.protocol import (
 from nika.remote.snapshot import SymptomBaseline
 from nika.runtime.factory import resolve_backend
 from nika.utils.agent_session_id import make_agent_session_id, resolve_agent_session_id
+from nika.utils.errors import NikaContractError
 from nika.utils.logger import bind_session_dir, log_event
 from nika.utils.session import Session
 from nika.utils.session_resolve import load_session_meta_for_close
@@ -198,25 +199,7 @@ def handle_env_start(request: EnvStartRequest) -> EnvStartResponse:
         session_id = start_net_env(
             request.scenario,
             request.topo_size,
-            redeploy=request.redeploy,
-            instance_tag=request.instance_tag,
-            session_tag=request.session_tag,
-            result_dir=request.result_dir,
-            session_id=request.session_id,
-            topo=request.topo,
-            igp=request.igp,
-            metric_strategy=request.metric_strategy,
-            constant_metric=request.constant_metric,
-            bgp_mode=request.bgp_mode,
-            rpki=request.rpki,
-            backend=request.backend,
-            device_profile=request.device_profile,
-            static_validation=request.static_validation,
-            telemetry=request.telemetry,
-            traffic=request.traffic,
-            defer_background_traffic=request.defer_background_traffic,
-            defer_business_traffic=request.defer_business_traffic,
-            agent_session_id=owner,
+            **request.to_start_kwargs(agent_session_id=owner),
         )
     except Exception:
         logger.exception("env start failed scenario=%s", request.scenario)
@@ -280,6 +263,8 @@ def handle_symptom_baseline(session_id: str, body: dict[str, Any]) -> dict[str, 
     """Read a failure's healthy symptom baseline before a case image injects it."""
     from nika.schedule import schedule_for_task
 
+    if not isinstance(body, dict):
+        raise NikaContractError("Symptom baseline request body must be a JSON object.")
     task = body.get("task")
     if task is not None:
         events = [event for event in schedule_for_task(task).events if event.failure]
@@ -287,7 +272,15 @@ def handle_symptom_baseline(session_id: str, body: dict[str, Any]) -> dict[str, 
             return {"ok": False, "error": "A single scheduled fault is required"}
         fault, inject = events[0].failure, events[0].inject
     else:
-        fault, inject = str(body["fault"]), dict(body.get("inject") or {})
+        raw_fault = body.get("fault")
+        if not isinstance(raw_fault, str) or not raw_fault.strip():
+            raise NikaContractError(
+                "Symptom baseline request must provide a non-empty 'fault' or 'task'."
+            )
+        raw_inject = body.get("inject")
+        if raw_inject is not None and not isinstance(raw_inject, dict):
+            raise NikaContractError("Field 'inject' must be a JSON object.")
+        fault, inject = raw_fault, dict(raw_inject or {})
     with SessionStore().generation_guard(session_id):
         session = Session().load_running_session(session_id=session_id)
         if bound_injected_failure(session_id) is not None:
@@ -307,6 +300,11 @@ def handle_symptom_baseline(session_id: str, body: dict[str, Any]) -> dict[str, 
 
 def handle_symptom(session_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """Check the symptom of the failure a restored case image carries."""
+    if not isinstance(body, dict):
+        raise NikaContractError("Symptom request body must be a JSON object.")
+    baseline_session = body.get("baseline_session")
+    if not isinstance(baseline_session, str) or not baseline_session.strip():
+        raise NikaContractError("Missing required field 'baseline_session'.")
     store = SessionStore()
     with store.generation_guard(session_id):
         meta = store.get_session(session_id)
@@ -316,7 +314,7 @@ def handle_symptom(session_id: str, body: dict[str, Any]) -> dict[str, Any]:
         bound = bound_injected_failure(session_id)
         if (
             baseline is None
-            or baseline.session_id != body["baseline_session"]
+            or baseline.session_id != baseline_session
             or baseline.owner != meta.get("agent_session_id")
             or bound is None
         ):
@@ -602,7 +600,6 @@ def _verify_pingmesh(
     meta: dict[str, Any], net_env: Any, fresh_after: float
 ) -> dict[str, Any]:
     """Wait for a complete scrape after restore before reading recorded probes."""
-    from nika.failures.support.polling import wait_until
     from nika.net_env.probe_intent import ProbeIntent
     from nika.service.kathara.prometheus_api import prometheus_query_for
     from nika.service.lab.host_api import create_host_api
@@ -610,6 +607,7 @@ def _verify_pingmesh(
     from nika.service.pingmesh.recorded import recorded_mesh
     from nika.telemetry import telemetry_ready_timeout
     from nika.telemetry.lifecycle import telemetry_running
+    from nika.utils.polling import wait_until
 
     observed: dict[str, Any] = {}
     metadata = meta.get("metadata") or {}

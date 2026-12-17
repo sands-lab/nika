@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from nika.failures.support.benchmark_targets import InjectTargetContext
     from nika.net_env.p4_dc_gateway.topology_model import GatewayFabricModel
+    from nika.net_env.targets import InjectTargetContext
 
 
 def gateway_model(net_env) -> GatewayFabricModel | None:

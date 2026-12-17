@@ -40,7 +40,7 @@ def map_dsh_effort(reasoning_effort: str | None) -> str | None:
             return "low"
         case "medium" | "high":
             return "high"
-        case "xhigh":
+        case "xhigh" | "max":
             return "max"
         case _:
             return None

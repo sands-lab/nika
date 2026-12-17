@@ -6,10 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from nika.failures.routing_control_plane import isis_probes
+from nika.failures.routing_control_plane import isis_probes as probes
 from nika.failures.support.routing_state import isis_routes
 from nika.probes.routing import route_query
-from nika.validation.symptom import isis_probes
-from nika.validation.symptom import routing_probes as probes
 
 pytestmark = pytest.mark.unit
 
@@ -83,13 +83,13 @@ def test_stub_withdrawal_requires_matching_and_continuous_evidence(
     failure = SimpleNamespace(
         root_cause_name="isis",
         _audit_isis_stubs={"stubs": {"r1": {"10.0.0.0/24": ["r2", "r3"]}}},
-        _audit_routing_plan={"up": up, "host": "other"},
+        audit_state={"routing_plan": {"up": up, "host": "other"}},
     )
     assert probe(failure, params) == (
         False,
         {"error": "no_healthy_adjacency_baseline", "host": "r1"},
     )
-    failure._audit_routing_plan["host"] = "r1"
+    failure.audit_state["routing_plan"]["host"] = "r1"
 
     clock = SimpleNamespace(now=0)
 
@@ -100,7 +100,7 @@ def test_stub_withdrawal_requires_matching_and_continuous_evidence(
         isis_probes, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=advance)
     )
     states = {} if lose_neighbors else dict.fromkeys(up, "Up")
-    monkeypatch.setattr(isis_probes, "_read_view", lambda *_: (states, {}, []))
+    monkeypatch.setattr(isis_probes, "read_view", lambda *_: (states, {}, []))
 
     def routes(_, router):
         if router == "r2" and clock.now == 9:

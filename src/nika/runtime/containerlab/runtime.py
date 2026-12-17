@@ -16,6 +16,7 @@ from docker import DockerClient
 from docker.errors import NotFound
 from docker.models.containers import Container
 
+from nika.platforms.spec import Backend
 from nika.runtime.base import LabRuntime
 from nika.runtime.containerlab.parse import parse_clab_topology
 from nika.runtime.shared.containers import (
@@ -128,8 +129,8 @@ class ContainerlabRuntime(LabRuntime):
         self._pending_netns = self._runtime_workdir / "unverified-netns.json"
 
     @property
-    def backend(self) -> str:
-        return "containerlab"
+    def backend(self) -> Backend:
+        return Backend.CONTAINERLAB
 
     @property
     def _docker(self) -> DockerClient:

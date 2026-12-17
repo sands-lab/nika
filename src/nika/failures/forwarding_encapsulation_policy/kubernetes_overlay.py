@@ -98,7 +98,9 @@ class VxlanNeighborStale(K8sFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import k8s_probes as probes
+        from nika.failures.forwarding_encapsulation_policy import (
+            k8s_overlay_probes as probes,
+        )
 
         return CustomProbes(
             baseline=probes.vxlan_neighbor_baseline, symptom=probes.vxlan_neighbor_stale

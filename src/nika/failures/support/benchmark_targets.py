@@ -16,46 +16,40 @@ from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from nika.net_env.targets import (
+    CARRIER_FLAP_UP_SEC as CARRIER_FLAP_UP_SEC,
+)
+from nika.net_env.targets import (
+    InjectTargetContext as InjectTargetContext,
+)
+from nika.net_env.targets import (
+    NoValidTargetError as NoValidTargetError,
+)
+from nika.net_env.targets import (
+    choice as choice,
+)
+from nika.net_env.targets import (
+    choice_interface as choice_interface,
+)
+from nika.net_env.targets import (
+    device_interfaces as device_interfaces,
+)
+from nika.net_env.targets import (
+    first as first,
+)
+from nika.net_env.targets import (
+    loaded_inventory as loaded_inventory,
+)
+from nika.net_env.targets import (
+    prefer_named as prefer_named,
+)
+from nika.net_env.targets import (
+    role_subset as role_subset,
+)
+
 if TYPE_CHECKING:
     from nika.failures.base import Failure
     from nika.net_env.base import NetworkEnvBase
-
-
-class NoValidTargetError(ValueError):
-    """The declared topology has no eligible target for a failure."""
-
-
-@dataclass(frozen=True)
-class InjectTargetContext:
-    """Inputs for resolving one benchmark row's inject params.
-
-    ``rng`` is already advanced by the shared pre-draws (``host0`` .. ``lb0``);
-    hooks must draw only from it and in a fixed order.
-    """
-
-    failure: str
-    scenario: str
-    topo_size: str
-    seed: int
-    isp_options: Mapping[str, Any] | None
-    net_env: NetworkEnvBase
-    rng: random.Random
-    backend: str
-    roles: dict[str, list[str]]
-    hosts: list[str]
-    routers: list[str]
-    switches: list[str]
-    servers: dict[str, list[str]]
-    bmv2: list[str]
-    controllers: list[str]
-    host_pool: list[str]
-    router_pool: list[str]
-    host0: str
-    router0: str
-    dns0: str
-    dhcp0: str
-    web0: str
-    lb0: str
 
 
 @dataclass(frozen=True)
@@ -65,7 +59,7 @@ class InjectValidationContext:
     scenario: str
     canonical: str
     topo_size: str
-    isp_options: Mapping[str, Any] | None
+    deploy_options: Mapping[str, Any] | None
     net_env: NetworkEnvBase
     devices: Set[str]
     ifaces_by_device: Mapping[str, Sequence[str]]
@@ -87,15 +81,6 @@ class MultiInjectContext:
 # ----------------------------------------------------------------------
 
 
-def workload_client(ctx: InjectTargetContext, kind: str) -> str:
-    """Pick the client from a workload target in its declared order."""
-    workload = ctx.net_env.business_workload()
-    targets = workload.targets(kind) if workload else []
-    if not targets:
-        raise NoValidTargetError(f"{ctx.scenario} declares no {kind} clients.")
-    return ctx.rng.choice(targets)[0]
-
-
 def require_model[T](net_env: NetworkEnvBase, expected: type[T]) -> T:
     model = getattr(net_env, "model", None)
     if not isinstance(model, expected):
@@ -103,13 +88,6 @@ def require_model[T](net_env: NetworkEnvBase, expected: type[T]) -> T:
             f"Expected a {expected.__module__}.{expected.__name__} topology."
         )
     return model
-
-
-def choice(rng: random.Random, pool: list[str] | None, fallback: str) -> str:
-    items = pool or []
-    if not items:
-        return fallback
-    return rng.choice(items)
 
 
 def choice_distinct(
@@ -123,16 +101,6 @@ def choice_distinct(
     if len(items) == 1:
         return [items[0], items[0]]
     return items[:n]
-
-
-def first(items: list[str] | None) -> str | None:
-    return items[0] if items else None
-
-
-def prefer_named(items: list[str], preferred: str, fallback: str) -> str:
-    if preferred in items:
-        return preferred
-    return first(items) or fallback
 
 
 def bmv2_leaves(bmv2: list[str]) -> list[str]:
@@ -149,19 +117,6 @@ def arp_l2_endpoint_host(
     if not endpoints:
         raise ValueError("scenario declares no l2_endpoints hosts for ARP L2 faults")
     return rng.choice(endpoints)
-
-
-def role_subset(
-    candidates: list[str], roles: dict[str, list[str]], role: str
-) -> list[str]:
-    """Candidates holding ``role``; every candidate when none does.
-
-    Used for ``bgp_originators`` (routers with BGP ``network`` statements) and
-    ``access_routers`` (routers with end hosts, as ``resolve_victim_host()``
-    needs): when the topology does not distinguish the role, keep the pool.
-    """
-    members = set(roles.get(role) or ())
-    return [node for node in candidates if node in members] or list(candidates)
 
 
 def all_device_names(net_env) -> set[str]:
@@ -184,72 +139,8 @@ def all_device_names(net_env) -> set[str]:
 
 
 # ----------------------------------------------------------------------
-# Interfaces
-# ----------------------------------------------------------------------
-
-
-def loaded_inventory(net_env: Any) -> dict[str, Any]:
-    """The net_env's loaded scenario inventory (``{}`` when absent)."""
-    inventory = getattr(net_env, "inventory", None)
-    return inventory if isinstance(inventory, dict) else {}
-
-
-def device_interfaces(net_env) -> dict[str, list[str]]:
-    from nika.failures.rca.inventory import parse_endpoint, topology_for_targets
-
-    mapping: dict[str, set[str]] = defaultdict(set)
-
-    topo = topology_for_targets(net_env)
-    if topo:
-        for link in topo:
-            for endpoint in link:
-                device, intf = parse_endpoint(endpoint)
-                if device and intf:
-                    mapping[device].add(intf)
-    else:
-        spec = net_env.get_lab_spec()
-        if spec is not None:
-            for link in spec.links:
-                for endpoint in link.endpoints:
-                    device, intf = parse_endpoint(endpoint)
-                    if device and intf:
-                        mapping[device].add(intf)
-
-    return {device: sorted(intfs) for device, intfs in mapping.items()}
-
-
-def choice_interface(
-    rng: random.Random,
-    net_env,
-    device: str,
-    backend: str,
-) -> str:
-    ifaces = device_interfaces(net_env).get(device) or []
-    if ifaces:
-        return rng.choice(ifaces)
-    if backend != "containerlab":
-        return "eth0"
-    from nika.failures.rca.inventory import first_data_interface
-
-    return first_data_interface(net_env, device)
-
-
-def first_iface(ifaces: list[str], fallback: str = "eth0") -> str:
-    if not ifaces:
-        return fallback
-    return sorted(ifaces, key=lambda name: (len(name), name))[0]
-
-
-# ----------------------------------------------------------------------
 # Shared probe-path targets
 # ----------------------------------------------------------------------
-
-
-# A Containerlab flap takes the port's carrier down, so the routers reroute at
-# once and move traffic back only after the IGP adjacency returns (about 7 s on
-# SR Linux IS-IS). An up period longer than that makes every down period an
-# outage on the probed path.
-CARRIER_FLAP_UP_SEC = "12"
 
 
 def resolve_link_flap_params(
@@ -350,11 +241,15 @@ def backbone_link_target(ctx: InjectTargetContext) -> dict[str, str] | None:
     return {"host_name": node, "intf_name": intf, **observers}
 
 
-def access_router_victim(ctx: InjectTargetContext) -> dict[str, str]:
+def access_router_victim(
+    ctx: InjectTargetContext, *, prefer_bgp_originator: bool = False
+) -> dict[str, str]:
     """Choose a router with an attached victim host."""
-    target = ctx.net_env.access_router_target(ctx.failure, ctx.rng)
-    if target is not None:
-        return target
+    isp = ctx.net_env.isp_bgp_capability()
+    if isp is not None:
+        if prefer_bgp_originator:
+            return {"host_name": isp.originator_target(ctx.rng)}
+        return {"host_name": isp.router_target(ctx.rng)}
     victim_pool = role_subset(ctx.router_pool, ctx.roles, "access_routers")
     return {"host_name": choice(ctx.rng, victim_pool, ctx.router0)}
 

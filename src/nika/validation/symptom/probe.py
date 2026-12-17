@@ -6,6 +6,7 @@ import ipaddress
 import re
 import shlex
 from dataclasses import asdict, replace
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -24,7 +25,7 @@ from nika.probes.network import (
     ping_stats,
 )
 from nika.runtime.base import LabRuntime
-from nika.runtime.shared.execution import collect_exec_failures
+from nika.runtime.shared.execution import collect_exec_failures, is_timeout_output
 from nika.validation.symptom.compare import SymptomExpectation
 from nika.validation.symptom.gray_probes import probe_gray_packet_loss
 from nika.validation.symptom.types import (
@@ -33,8 +34,51 @@ from nika.validation.symptom.types import (
     SymptomClass,
 )
 
+ECHO_COUNT = 10
 
-def _is_endpoint_host(name: str) -> bool:
+
+def echo(
+    runtime: LabRuntime,
+    src: str,
+    dst: str,
+    *,
+    count: int = ECHO_COUNT,
+    interval_sec: float = 0.2,
+    size: int | None = None,
+    df: bool = False,
+    interface: str | None = None,
+) -> dict[str, Any]:
+    """Send ``count`` echoes and return the replies with their TTLs."""
+    size_arg = f" -s {size}" if size is not None else ""
+    bind = f" -I {shlex.quote(interface)}" if interface else ""
+    df_arg = " -M do" if df else ""
+    output = exec_or_empty(
+        runtime,
+        src,
+        f"ping -n -c {count} -i {interval_sec} -W 2{size_arg}{df_arg}{bind} {dst}",
+        timeout=count * interval_sec + 10.0,
+    )
+    replies = dict(re.findall(r"(?:icmp_)?seq=(\d+) ttl=(\d+)", output))
+    received = len(replies)
+    result = {
+        "src": src,
+        "dst": dst,
+        "sent": count,
+        "received": received,
+        "loss_percent": round(100.0 * (count - received) / count, 1),
+        "ttls": sorted({int(ttl) for ttl in replies.values()}),
+        # A ping that never ran or was cut off says nothing about the path.
+        "measured": bool(output.strip()) and not is_timeout_output(output),
+    }
+    if interface:
+        result["interface"] = interface
+        result["transmitted"] = bool(
+            re.search(rf"^{count} packets transmitted", output, re.M)
+        )
+    return result
+
+
+def is_endpoint_host(name: str) -> bool:
     """Hosts where ACL/ARP/ICMP faults are injected on the endpoint itself."""
     return (
         name.startswith(("pc", "client", "host"))
@@ -93,7 +137,7 @@ def resolve_probe_path(
     if (
         not explicit_observer
         and inject_host
-        and _is_endpoint_host(inject_host)
+        and is_endpoint_host(inject_host)
         and inject_host != path.dst_host
     ):
         src_host = inject_host

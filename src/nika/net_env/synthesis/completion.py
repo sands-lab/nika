@@ -15,9 +15,9 @@ from nika.net_env.contract import (
     ContractModel,
     ValidationContract,
 )
-from nika.net_env.isp.bgp.plan import BgpPlan
-from nika.net_env.isp.bgp.policy import BgpPolicyTerm
-from nika.net_env.isp.igp.plan import IspPlan
+from nika.net_env.routing.bgp.plan import BgpPlan
+from nika.net_env.routing.bgp.policy import BgpPolicyTerm
+from nika.net_env.routing.igp.plan import RoutingPlan
 from nika.net_env.synthesis.parameters import (
     BgpExport,
     BgpImport,
@@ -395,7 +395,7 @@ def _local_interface(env, a: AdjacencyExpectation, completion: _LinkState) -> st
                 "Link-state completion requires links wholly within the declared area"
             )
         return found[0].name
-    if isinstance(plan, IspPlan):
+    if isinstance(plan, RoutingPlan):
         if plan.igp != a.protocol or (
             isinstance(completion, OspfAreaCompletion) and completion.area != 0
         ):

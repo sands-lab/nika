@@ -11,8 +11,6 @@ from typing import ClassVar, Literal
 from Kathara.model.Lab import Lab
 
 from nika.net_env.base import LinkTargets, NetworkEnvBase, ProbePath
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER, MANAGER_DIR
-from nika.net_env.p4_dc_fabric.lab import switch_startup
 from nika.net_env.p4_dc_gateway.topology_model import (
     BASE_IMAGE,
     CLIENT_ACCESS_MTU,
@@ -23,13 +21,11 @@ from nika.net_env.p4_dc_gateway.topology_model import (
     CONTROLLER_IMAGE,
     CONTROLLER_OOB_IP,
     INT_MIRROR_PORT,
-    INT_REPORTS,
     LB_AGENT,
     LB_AGENT_CONFIG,
     LB_AGENT_STATUS,
     NGINX_IMAGE,
     POOL_UPDATE_INTERVAL_SEC,
-    SWITCH_IMAGE,
     VIP_IP,
     VIP_PORT,
     VIRTUAL_ROUTER_MAC,
@@ -39,6 +35,13 @@ from nika.net_env.p4_dc_gateway.topology_model import (
     service_gateway,
 )
 from nika.net_env.probe_intent import ProbeIntent
+from nika.net_env.utils.kathara.p4_fabric import (
+    INT_REPORTS,
+    MANAGER,
+    MANAGER_DIR,
+    SWITCH_IMAGE,
+    switch_startup,
+)
 from nika.net_env.utils.rack_workload import (
     FANOUT_PORT,
     bulk_downloads,
@@ -431,12 +434,24 @@ class P4DcGateway(NetworkEnvBase):
             icmp_ip=model.backend_pool[0].ip,
         )
 
+    def forwarding_frontend(self):
+        from nika.net_env.p4_dc_gateway.apply import PIPELINE_SOURCE
+        from nika.net_env.p4_dc_gateway.control import build_gateway_intent
+        from nika.validation.netkat.frontend import p4_frontend
+
+        return p4_frontend(self.model, build_gateway_intent, PIPELINE_SOURCE)
+
     def startup_verify_lab(self) -> dict:
         from .verify import verify_p4_dc_gateway_lab_startup
 
         return verify_p4_dc_gateway_lab_startup(
             self.get_runtime(), self.LAB_NAME, self.model
         )
+
+    def p4_gateway_capability(self):
+        from nika.net_env.p4_dc_gateway.capabilities import P4GatewayAdapter
+
+        return P4GatewayAdapter(self)
 
     def verify_lab(self) -> dict:
         from .verify import verify_p4_dc_gateway_lab

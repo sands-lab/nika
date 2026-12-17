@@ -11,11 +11,11 @@ import pytest
 from nika.net_env.verify import frr_bgp_established_peers, srl_bgp_established_peers
 from nika.runtime.base import RuntimeCapabilityError
 from nika.runtime.containerlab.runtime import ContainerlabRuntime
+from nika.runtime.kathara.docker_utils import link_neighbors
 from nika.runtime.shared.containers import isolated_container_pid, run_labelled_helper
 from nika.runtime.shared.execution import merge_exec_output
 from nika.runtime.shared.host_tc import HostTcController
 from nika.runtime.shared.link_faults import host_veth_for
-from nika.service.kathara.docker_utils import link_neighbors
 
 pytestmark = pytest.mark.unit
 

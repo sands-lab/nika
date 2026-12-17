@@ -17,7 +17,6 @@ from nika.failures.rca.inventory import (
 )
 from nika.failures.support.benchmark_targets import resolve_path_mtu_target
 from nika.failures.support.compatible_columns import (
-    LINUX_PMTU_COLUMNS,
     LINUX_PMTU_PLATFORMS,
 )
 from nika.failures.support.oracle import (
@@ -31,7 +30,7 @@ from nika.failures.support.oracle import (
     srl_cli,
     toward,
 )
-from nika.failures.support.router_ops import native_fault_ops, native_router_profile
+from nika.platforms.fault_ops import native_fault_ops, native_router_profile
 from nika.runtime.base import RuntimeCapabilityError
 from nika.utils.logger import system_logger
 
@@ -104,7 +103,7 @@ class MtuMismatch(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import path_probes as probes
+        from nika.failures.forwarding_encapsulation_policy import path_probes as probes
 
         return CustomProbes(baseline=probes.mtu_baseline, symptom=probes.mtu_reduced)
 
@@ -115,7 +114,7 @@ class MtuMismatch(Failure):
     native_router_operations = frozenset(
         {"interface_mtu", "set_interface_mtu", "save_config", "restore_config"}
     )
-    COMPATIBLE_COLUMNS = LINUX_PMTU_COLUMNS
+    required_scenario_capabilities = frozenset({"linux_pmtu"})
     COMPATIBLE_PLATFORMS = LINUX_PMTU_PLATFORMS
 
     Params = MtuMismatchParams

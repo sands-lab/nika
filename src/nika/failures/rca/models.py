@@ -10,11 +10,22 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    computed_field,
+    model_validator,
+)
+
+from nika.utils.errors import NikaFailureError
 
 
-class UnresolvedRootCauseError(ValueError):
+class UnresolvedRootCauseError(NikaFailureError, ValueError):
     """Raised when a fault resource cannot be derived without guessing."""
+
+    http_status = 500
 
 
 class ResourceKind(StrEnum):
@@ -191,3 +202,40 @@ def healthy_ground_truth() -> FailureGroundTruth:
         root_causes=[],
         failure_domain="",
     )
+
+
+def validate_root_cause_choices(
+    root_causes: list[dict],
+    *,
+    catalog_ids: set[str],
+    fault_types: set[str],
+) -> tuple[list[dict], list[str]]:
+    """Return (canonical causes, errors). Empty errors means accepted."""
+    parsed: list[dict] = []
+    errors: list[str] = []
+    for index, raw in enumerate(root_causes):
+        if not isinstance(raw, dict):
+            errors.append(f"root_causes[{index}]: must be an object")
+            continue
+        unknown = set(raw) - {"resource", "resource_id", "fault_type"}
+        if unknown:
+            errors.append(f"root_causes[{index}]: unknown fields {sorted(unknown)!r}")
+            continue
+        try:
+            cause = RootCause.model_validate(raw)
+        except (ValidationError, ValueError) as exc:
+            errors.append(f"root_causes[{index}]: {exc}")
+            continue
+        resource_id = cause.resource_id or ""
+        if resource_id not in catalog_ids:
+            errors.append(
+                f"root_causes[{index}]: resource_id {resource_id!r} is not in "
+                "the supplied canonical resource inventory."
+            )
+        if cause.fault_type not in fault_types:
+            errors.append(
+                f"root_causes[{index}]: fault_type {cause.fault_type!r} is not in "
+                "the supplied fault ontology."
+            )
+        parsed.append({"resource_id": resource_id, "fault_type": cause.fault_type})
+    return parsed, errors

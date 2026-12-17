@@ -31,12 +31,11 @@ from nika.failures.support.oracle import (
     contains,
     shell,
 )
-from nika.failures.support.p4_gateway import require_gateway_model
-from nika.failures.support.polling import wait_until
 from nika.failures.support.recovery import FileSnapshot, IPv4Snapshot, checked_exec
-from nika.failures.support.router_ops import native_fault_ops
-from nika.failures.support.wireguard import require_branch
+from nika.net_env.capabilities import require_p4_gateway
+from nika.platforms.fault_ops import native_fault_ops
 from nika.traffic.workload import NAT_SESSIONS, VIP_KEEPALIVE_SESSIONS
+from nika.utils.polling import wait_until
 
 
 class LbConnectionStateExhaustionParams(BaseModel):
@@ -58,9 +57,14 @@ class LbConnectionStateExhaustion(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import p4_gateway_probes as probes
-
-        return CustomProbes(baseline=probes.lb_race_baseline, symptom=probes.lb_race)
+        return CustomProbes(
+            baseline=lambda f, p: (
+                require_p4_gateway(f.net_env).symptom_probes().lb_race_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_p4_gateway(f.net_env).symptom_probes().lb_race(f, p)
+            ),
+        )
 
     root_cause_name = "lb_connection_state_exhaustion"
     description = "Load-balancer connection-state table is exhausted."
@@ -82,11 +86,12 @@ class LbConnectionStateExhaustion(HostFailure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        if ctx.scenario != "p4_dc_gateway":
+        gw = ctx.net_env.p4_gateway_capability()
+        if gw is None:
             return {"host_name": ctx.host0}
         # Below the keep-alive sessions one client site holds open at once.
         return {
-            "host_name": ctx.rng.choice(require_gateway_model(ctx.net_env).gateways),
+            "host_name": ctx.rng.choice(gw.model.gateways),
             "max_connections": "4",
         }
 
@@ -147,14 +152,13 @@ class LbConnectionStateExhaustion(HostFailure):
         self._lb_config = FileSnapshot.capture(
             self.runtime, params.host_name, _LB_CONFIG
         )
-        from nika.net_env.p4_dc_gateway.l4_lb import learner_status, set_agent_config
-
-        self._insert_failures = learner_status(self.runtime, params.host_name).get(
+        gw = require_p4_gateway(self.net_env)
+        self._insert_failures = gw.learner_status(self.runtime, params.host_name).get(
             "insert_failures", 0
         )
         # A connection limit sized for a much smaller site; the agent rereads
         # its configuration once a second and the site's own sessions fill it.
-        set_agent_config(
+        gw.set_agent_config(
             self.runtime, params.host_name, max_connections=params.max_connections
         )
         # Established pins stay, and the site's keep-alive sessions keep them
@@ -162,19 +166,16 @@ class LbConnectionStateExhaustion(HostFailure):
         wait_until(lambda: self.verify_fault(params)["verified"], 120, interval_s=2)
 
     def recover_fault(self, params: LbConnectionStateExhaustionParams) -> dict:
-        from nika.net_env.p4_dc_gateway.l4_lb import learner_status
-
+        gw = require_p4_gateway(self.net_env)
         snapshot = getattr(self, "_lb_config", None)
         if snapshot is None or snapshot.content is None:
             return build_verify_result(self, False, {"error": "no_recovery_snapshot"})
         # Restore only the field owned by this failure.
-        from nika.net_env.p4_dc_gateway.l4_lb import set_agent_config
-
         original = json.loads(snapshot.content)["max_connections"]
-        set_agent_config(self.runtime, params.host_name, max_connections=original)
+        gw.set_agent_config(self.runtime, params.host_name, max_connections=original)
         restored = wait_until(
             lambda: (
-                learner_status(self.runtime, params.host_name).get("max_connections")
+                gw.learner_status(self.runtime, params.host_name).get("max_connections")
                 == original
             ),
             15,
@@ -184,9 +185,8 @@ class LbConnectionStateExhaustion(HostFailure):
         )
 
     def verify_fault(self, params: LbConnectionStateExhaustionParams) -> dict:
-        from nika.net_env.p4_dc_gateway.l4_lb import learner_status
-
-        status = learner_status(self.runtime, params.host_name)
+        gw = require_p4_gateway(getattr(self, "net_env", None))
+        status = gw.learner_status(self.runtime, params.host_name)
         limit = status.get("max_connections")
         return build_verify_result(
             self,
@@ -211,9 +211,14 @@ class LbPendingConnectionUpdateRace(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import p4_gateway_probes as probes
-
-        return CustomProbes(baseline=probes.lb_race_baseline, symptom=probes.lb_race)
+        return CustomProbes(
+            baseline=lambda f, p: (
+                require_p4_gateway(f.net_env).symptom_probes().lb_race_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_p4_gateway(f.net_env).symptom_probes().lb_race(f, p)
+            ),
+        )
 
     root_cause_name = "lb_pending_connection_update_race"
     description = "Pending connection races an unsafe load-balancer pool update."
@@ -233,10 +238,11 @@ class LbPendingConnectionUpdateRace(HostFailure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        if ctx.scenario != "p4_dc_gateway":
+        gw = ctx.net_env.p4_gateway_capability()
+        if gw is None:
             return {"host_name": ctx.host0}
         return {
-            "host_name": ctx.rng.choice(require_gateway_model(ctx.net_env).gateways),
+            "host_name": ctx.rng.choice(gw.model.gateways),
             "learning_delay_ms": "8000",
             "seed": str(ctx.seed),
         }
@@ -244,15 +250,11 @@ class LbPendingConnectionUpdateRace(HostFailure):
     def oracle_playbook(
         self, params: LbPendingConnectionUpdateRaceParams
     ) -> OraclePlaybook:
-        from nika.net_env.p4_dc_gateway.topology_model import (
-            CONNECTION_LEARNING_DELAY_MS,
-            POOL_UPDATE_INTERVAL_SEC,
-        )
-
+        gw = require_p4_gateway(self.net_env)
         gateway, delay = params.host_name, params.learning_delay_ms
         # Learning that takes longer than a tenth of the configured delay
         # (and orders of magnitude above the healthy few ms) is lagging.
-        lag_ms = max(10 * CONNECTION_LEARNING_DELAY_MS, delay // 10)
+        lag_ms = max(10 * gw.connection_learning_delay_ms, delay // 10)
         steps = _lb_agent_steps(
             gateway,
             _peer_gateway(self.net_env, gateway),
@@ -269,13 +271,13 @@ class LbPendingConnectionUpdateRace(HostFailure):
                 f"learning_delay_ms is set to {delay}",
             ),
         )
-        model = require_gateway_model(self.net_env)
+        model = gw.model
         client = model.client_on_gateway(gateway)
         vip_url = model.vip_url
         # Keep opening sessions through a full scheduled update interval.
         # The ordinary workload can leave gaps with no pending connections.
         poll_sec = 5
-        update_max_sec = int(POOL_UPDATE_INTERVAL_SEC.rsplit("-", 1)[-1])
+        update_max_sec = int(gw.pool_update_interval_sec.rsplit("-", 1)[-1])
         wait_sec = update_max_sec + 2 * poll_sec
         steps.append(
             shell(
@@ -314,9 +316,8 @@ class LbPendingConnectionUpdateRace(HostFailure):
         self._lb_config = FileSnapshot.capture(
             self.runtime, params.host_name, _LB_CONFIG
         )
-        from nika.net_env.p4_dc_gateway.l4_lb import set_agent_config
-
-        set_agent_config(
+        gw = require_p4_gateway(self.net_env)
+        gw.set_agent_config(
             self.runtime, params.host_name, learning_delay_ms=params.learning_delay_ms
         )
         # The agent rereads its configuration once a second.
@@ -327,19 +328,18 @@ class LbPendingConnectionUpdateRace(HostFailure):
             time.sleep(0.5)
 
     def recover_fault(self, params: LbPendingConnectionUpdateRaceParams) -> dict:
-        from nika.net_env.p4_dc_gateway.l4_lb import learner_status
-
+        gw = require_p4_gateway(self.net_env)
         snapshot = getattr(self, "_lb_config", None)
         if snapshot is None or snapshot.content is None:
             return build_verify_result(self, False, {"error": "no_recovery_snapshot"})
         # Restore only the field owned by this failure.
-        from nika.net_env.p4_dc_gateway.l4_lb import set_agent_config
-
         original = json.loads(snapshot.content)["learning_delay_ms"]
-        set_agent_config(self.runtime, params.host_name, learning_delay_ms=original)
+        gw.set_agent_config(self.runtime, params.host_name, learning_delay_ms=original)
         restored = wait_until(
             lambda: (
-                learner_status(self.runtime, params.host_name).get("learning_delay_ms")
+                gw.learner_status(self.runtime, params.host_name).get(
+                    "learning_delay_ms"
+                )
                 == original
             ),
             15,
@@ -349,22 +349,19 @@ class LbPendingConnectionUpdateRace(HostFailure):
         )
 
     def verify_fault(self, params: LbPendingConnectionUpdateRaceParams) -> dict:
-        from nika.net_env.p4_dc_gateway.l4_lb import learner_status
-        from nika.net_env.p4_dc_gateway.topology_model import (
-            CONNECTION_LEARNING_DELAY_MS,
-        )
-
-        status = learner_status(self.runtime, params.host_name)
+        gw = require_p4_gateway(self.net_env)
+        healthy_delay = gw.connection_learning_delay_ms
+        status = gw.learner_status(self.runtime, params.host_name)
         delay = status.get("learning_delay_ms")
         return build_verify_result(
             self,
             isinstance(delay, int)
             and delay == params.learning_delay_ms
-            and delay > CONNECTION_LEARNING_DELAY_MS
+            and delay > healthy_delay
             and status.get("age_sec", 99) < 5,
             {
                 "gateway": params.host_name,
-                "healthy_learning_delay_ms": CONNECTION_LEARNING_DELAY_MS,
+                "healthy_learning_delay_ms": healthy_delay,
                 "learner": status,
             },
         )
@@ -385,7 +382,7 @@ class SnatPortPoolExhaustion(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import nat_probes as probes
+        from nika.failures.service_networking import nat_probes as probes
 
         return CustomProbes(
             baseline=probes.snat_pool_baseline, symptom=probes.snat_pool_exhaustion
@@ -409,25 +406,11 @@ class SnatPortPoolExhaustion(HostFailure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        if ctx.scenario != "enterprise_branch":
+        branch = ctx.net_env.branch_overlay_capability()
+        if branch is None:
             return {"host_name": ctx.host0}
-        from nika.net_env.enterprise_branch.addressing import (
-            edge_name_for,
-            nat_public_ip,
-        )
-
-        site, guest = ctx.rng.choice(
-            [
-                (site, lan)
-                for site in require_branch(ctx.net_env).spec.sites.values()
-                for lan in site.lans
-                if lan.role == "guest"
-            ]
-        )
         return {
-            "host_name": edge_name_for(site.name),
-            "source_prefix": guest.prefix,
-            "public_ip": nat_public_ip(site.site_id),
+            **branch.snat_pool_target(ctx.rng),
             "port_start": "40000",
             "port_end": "40063",
         }
@@ -571,7 +554,7 @@ class NatMappingRemovedWithoutDrain(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import nat_probes as probes
+        from nika.failures.service_networking import nat_probes as probes
 
         return CustomProbes(
             baseline=probes.nat_flow_baseline, symptom=probes.nat_mapping_removed
@@ -606,16 +589,10 @@ class NatMappingRemovedWithoutDrain(HostFailure):
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        if ctx.scenario != "enterprise_branch":
+        branch = ctx.net_env.branch_overlay_capability()
+        if branch is None:
             return {"host_name": ctx.host0}
-        # Only br1 owns two routed public aliases for the address transition.
-        return {
-            "host_name": "br1_edge",
-            "source_prefix": "10.1.40.0/24",
-            "nat_ip_a": "198.18.1.10",
-            "nat_ip_b": "198.18.1.11",
-            "wan_interface": require_branch(ctx.net_env).primary_wan_interface(),
-        }
+        return branch.nat_drain_target()
 
     def oracle_playbook(
         self, params: NatMappingRemovedWithoutDrainParams

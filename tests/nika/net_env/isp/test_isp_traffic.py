@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
-from nika.net_env.isp.traffic import (
-    attach_traffic_stubs,
+from nika.net_env.isp.traffic_stubs import attach_traffic_stubs
+from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
+from nika.topology import load_topology
+from nika.traffic.matrix import (
     dynamic_cache_dir,
     resolve_traffic_series,
     series_from_demands,
@@ -16,12 +17,11 @@ from nika.net_env.isp.traffic import (
     stub_host_name,
     write_normalized_series,
 )
-from nika.net_env.isp.traffic.models import (
+from nika.traffic.matrix.models import (
     TrafficFlow,
     TrafficInterval,
     TrafficMatrixSeries,
 )
-from nika.topology import load_topology
 
 pytestmark = pytest.mark.unit
 
@@ -78,7 +78,7 @@ def test_cache_round_trip(tmp_path: Path) -> None:
 
 
 def test_attach_stubs_and_od_mapping() -> None:
-    plan = compile_isp_plan(IspConfig(topology="polska"))
+    plan = compile_routing_plan(IgpConfig(topology="polska"))
     series = resolve_traffic_series("polska", "demands")
     assert series is not None
     attachment = attach_traffic_stubs(plan, series, scale=2.0)
@@ -98,7 +98,7 @@ def test_attach_stubs_and_od_mapping() -> None:
 
 
 def test_frr_passive_edge_no_ospf_neighbor() -> None:
-    plan = compile_isp_plan(IspConfig(topology="polska", igp="ospf"))
+    plan = compile_routing_plan(IgpConfig(topology="polska", igp="ospf"))
     series = resolve_traffic_series("polska", "demands")
     assert series is not None
     attachment = attach_traffic_stubs(plan, series)
@@ -111,7 +111,7 @@ def test_frr_passive_edge_no_ospf_neighbor() -> None:
 
 
 def test_frr_isis_passive_edge_is_interface_scoped() -> None:
-    plan = compile_isp_plan(IspConfig(topology="polska", igp="isis"))
+    plan = compile_routing_plan(IgpConfig(topology="polska", igp="isis"))
     series = resolve_traffic_series("polska", "demands")
     assert series is not None
     attachment = attach_traffic_stubs(plan, series)

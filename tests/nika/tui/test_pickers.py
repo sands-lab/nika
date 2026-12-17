@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from nika.agents.registry import BUILTIN_AGENTS
-from nika.tui import pickers
 from nika.tui.pickers import resolve_param_provider
 
 pytestmark = pytest.mark.unit
@@ -49,18 +46,3 @@ def test_agent_type_picker_uses_registry_without_cli_command_import() -> None:
     assert choices == [(agent_id, agent_id) for agent_id in expected]
     assert current == "byo.langgraph"
     assert picked == expected[0]
-
-    tree = ast.parse(Path(pickers.__file__).read_text(encoding="utf-8"))
-    cli_command_imports = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            cli_command_imports.extend(
-                a.name for a in node.names if a.name.startswith("nika.cli.commands")
-            )
-        elif (
-            isinstance(node, ast.ImportFrom)
-            and node.module
-            and node.module.startswith("nika.cli.commands")
-        ):
-            cli_command_imports.append(node.module)
-    assert cli_command_imports == []

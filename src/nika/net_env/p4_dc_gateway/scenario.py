@@ -1,3 +1,9 @@
+from nika.net_env.capabilities import (
+    CAP_ARP_ACL_HOST,
+    CAP_P4_GATEWAY,
+    CAP_P4_INCAST_FABRIC,
+    CAP_PMTU_FRAG_FILTER,
+)
 from nika.net_env.scenario import NetEnvSpec
 
 SCENARIOS = (
@@ -8,6 +14,14 @@ SCENARIOS = (
         class_name="P4DcGateway",
         family="p4",
         coverage_major=True,
+        capabilities=frozenset(
+            {
+                CAP_ARP_ACL_HOST,
+                CAP_P4_GATEWAY,
+                CAP_P4_INCAST_FABRIC,
+                CAP_PMTU_FRAG_FILTER,
+            }
+        ),
         tags=(
             "link",
             "pc",

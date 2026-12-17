@@ -7,7 +7,7 @@ import pytest
 
 from nika.failures.forwarding_encapsulation_policy import acl
 from nika.failures.support.nft_recovery import NftDropRecovery
-from nika.failures.support.router_ops import RouterFaultOps
+from nika.platforms.fault_ops import RouterFaultOps
 
 pytestmark = pytest.mark.unit
 
@@ -159,3 +159,51 @@ def test_srl_recovery_uses_only_this_attempts_entries(
     runtime.srl_run_script.assert_called_once()
     host, commands = runtime.srl_run_script.call_args.args
     assert host == "r1" and "delete /acl acl-filter cpm type ipv4 entry 12" in commands
+
+
+def test_nft_recovery_concurrent_and_reused_handle() -> None:
+    import json
+    from types import SimpleNamespace
+
+    from nika.failures.support.nft_recovery import NftDropRecovery
+
+    rules: dict[int, str] = {}
+
+    def execute(node, command):
+        if "delete rule" in command:
+            del rules[int(command.split()[-1])]
+            return ""
+        if "list chain" in command:
+            return "\n".join(f"{rule} # handle {h}" for h, rule in rules.items())
+        return json.dumps(
+            {
+                "nftables": [
+                    {
+                        "rule": {
+                            "chain": "input",
+                            "table": "filter",
+                            "family": "inet",
+                            "handle": h,
+                            "expr": [rule],
+                        }
+                    }
+                    for h, rule in rules.items()
+                ]
+            }
+        )
+
+    runtime = SimpleNamespace(
+        exec=execute,
+        add_nft_drop_rule=lambda node, rule, **kw: rules.update(
+            {101: rule, 202: "accept"}
+        ),
+    )
+    recovery = NftDropRecovery()
+    recovery.add(runtime, "node", "drop")
+    assert recovery.restore(runtime)
+    assert rules == {202: "accept"}
+    recovery = NftDropRecovery()
+    recovery.add(runtime, "node", "drop")
+    rules[101] = "accept"
+    assert not recovery.restore(runtime)
+    assert rules == {101: "accept", 202: "accept"}

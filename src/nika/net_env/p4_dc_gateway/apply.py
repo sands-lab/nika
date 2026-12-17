@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
+from nika.net_env.p4_dc_gateway.control import build_gateway_intent
+from nika.net_env.p4_dc_gateway.topology_model import GatewayFabricModel
+from nika.net_env.utils.kathara.p4_fabric import (
     FABRIC_DIR,
     INTENT_PATH,
     JSON_PATH,
@@ -16,8 +18,6 @@ from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
     switch_exec,
     wait_for_switch_grpc,
 )
-from nika.net_env.p4_dc_gateway.control import build_gateway_intent
-from nika.net_env.p4_dc_gateway.topology_model import GatewayFabricModel
 from nika.runtime.base import LabRuntime
 
 PIPELINE_SOURCE = Path(__file__).resolve().with_name("gateway.p4")

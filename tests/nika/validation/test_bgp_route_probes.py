@@ -5,7 +5,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from nika.validation.symptom import bgp_route_probes as probes
+from nika.failures.routing_control_plane import bgp_route_probes as probes
+from nika.failures.security import bgp_probes as hijack_probes
+from nika.failures.support import bgp_routes
 
 pytestmark = pytest.mark.unit
 
@@ -29,9 +31,9 @@ def _failure(profile, output):
 )
 def test_failed_route_reads_are_unreadable(profile, output):
     failure = _failure(profile, output)
-    assert probes.prefix_paths(failure, "observer", "203.0.113.0/24") is None
-    assert probes._table(failure, "observer") is None
-    assert probes._local_asn(failure, "observer") is None
+    assert bgp_routes.prefix_paths(failure, "observer", "203.0.113.0/24") is None
+    assert bgp_routes.bgp_table(failure, "observer") is None
+    assert bgp_routes.local_asn(failure, "observer") is None
 
 
 @pytest.mark.parametrize(
@@ -49,8 +51,8 @@ def test_only_a_pod_without_bgp_sessions_can_be_ignored(
     params = SimpleNamespace(host_name="origin", symptom_host=None, prefix=None)
     monkeypatch.setattr(probes, "bgp_speakers_of", lambda *_: ["observer", observer])
     monkeypatch.setattr(probes, "bgp_neighbors", lambda *_: neighbors)
-    monkeypatch.setattr(probes, "_router_addresses", lambda *_: {"192.0.2.1"})
-    monkeypatch.setattr(probes, "_local_asn", lambda *_: 65001)
+    monkeypatch.setattr(probes, "router_addresses", lambda *_: {"192.0.2.1"})
+    monkeypatch.setattr(probes, "local_asn", lambda *_: 65001)
     monkeypatch.setattr(
         probes,
         "_advertised_by",
@@ -82,7 +84,7 @@ def test_metallb_routes_are_read_in_the_frr_pod_container():
         )
     )
     router = "pod:controller/metallb-system/speaker-abc"
-    table = probes._table(failure, router)
+    table = bgp_routes.bgp_table(failure, router)
     assert table["203.0.113.0/24"][0]["aspath"] == "65001"
     failure.runtime.lab_api.kubectl.assert_called_once_with(
         "controller",
@@ -93,7 +95,7 @@ def test_metallb_routes_are_read_in_the_frr_pod_container():
     failure.runtime.lab_api.kubectl.return_value.stdout = "{}"
     assert probes._advertised_by(failure, router, {"192.0.2.1"}, 65001) == []
     failure.runtime.lab_api.kubectl.return_value.stdout = "[TIMEOUT]"
-    assert probes._table(failure, router) is None
+    assert bgp_routes.bgp_table(failure, router) is None
 
 
 def test_unreadable_withdrawal_is_not_a_lost_route():
@@ -117,8 +119,8 @@ def test_network_withdrawal_does_not_require_redistributed_loopbacks_to_disappea
     failure = _failure("frr", "")
     params = SimpleNamespace(host_name="origin", symptom_host="observer", prefix=None)
     failure.withdrawal_prefixes = lambda _: {"203.0.113.0/24"}
-    monkeypatch.setattr(probes, "_router_addresses", lambda *_: {"192.0.2.1"})
-    monkeypatch.setattr(probes, "_local_asn", lambda *_: 65001)
+    monkeypatch.setattr(probes, "router_addresses", lambda *_: {"192.0.2.1"})
+    monkeypatch.setattr(probes, "local_asn", lambda *_: 65001)
     learned = ["192.0.2.1/32", "203.0.113.0/24"]
     monkeypatch.setattr(probes, "_advertised_by", lambda *_: learned)
     assert probes.advertisement_baseline(failure, params)[0]
@@ -136,9 +138,9 @@ def test_unreadable_hijacker_identity_is_not_a_healthy_baseline(monkeypatch):
         target_network="203.0.113.0/24",
         observer_host=None,
     )
-    monkeypatch.setattr(probes, "_router_addresses", lambda *_: {"192.0.2.1"})
-    monkeypatch.setattr(probes, "prefix_paths", lambda *_: [])
-    ok, reading = probes.hijack_baseline(failure, params)
+    monkeypatch.setattr(hijack_probes, "router_addresses", lambda *_: {"192.0.2.1"})
+    monkeypatch.setattr(hijack_probes, "prefix_paths", lambda *_: [])
+    ok, reading = hijack_probes.hijack_baseline(failure, params)
     assert not ok
     assert reading["error"] == "bgp_query_failed_on_origin"
 
@@ -203,16 +205,16 @@ def test_srl_hijack_uses_best_path_origin_beyond_a_transit_next_hop(monkeypatch)
         observer_host=None,
         probe_dst_ip="203.0.113.1",
     )
-    monkeypatch.setattr(probes, "_router_addresses", lambda *_: {"192.0.2.1"})
+    monkeypatch.setattr(hijack_probes, "router_addresses", lambda *_: {"192.0.2.1"})
     # Forwarding through the hijacker does not prove it originated the route.
-    reading = probes._hijack_reading(failure, params)
+    reading = hijack_probes._hijack_reading(failure, params)
     assert reading["best_via_hijacker"] is False
     attrs["as-path"]["segment"][0]["member"] = [65001]
-    assert probes._hijack_reading(failure, params)["best_via_hijacker"] is True
+    assert hijack_probes._hijack_reading(failure, params)["best_via_hijacker"] is True
     rib["afi-safi"][0]["ipv4-unicast"]["local-rib"]["route"][0]["best-route"] = False
-    assert probes._hijack_reading(failure, params)["best_via_hijacker"] is False
+    assert hijack_probes._hijack_reading(failure, params)["best_via_hijacker"] is False
     failure.runtime.lab_api.srl_exec_cli = lambda *_: "Parsing error"
-    ok, reading = probes.hijack_baseline(failure, params)
+    ok, reading = hijack_probes.hijack_baseline(failure, params)
     assert not ok
     assert reading["error"] == "bgp_query_failed_on_observer"
 
@@ -237,7 +239,7 @@ def test_frr_platform_route_reads_preserve_origin_and_best_path(profile):
             }
         ),
     )
-    assert probes.prefix_paths(failure, "observer", prefix) == [
+    assert bgp_routes.prefix_paths(failure, "observer", prefix) == [
         {
             "aspath": "65003",
             "best": True,
@@ -249,15 +251,15 @@ def test_frr_platform_route_reads_preserve_origin_and_best_path(profile):
     failure.runtime.exec.return_value = json.dumps(
         {"routes": {prefix: [{"path": "65003", "bestpath": True, "nexthops": [hop]}]}}
     )
-    assert probes._table(failure, "observer")[prefix][0]["aspath"] == "65003"
-    assert probes._table(failure, "observer")[prefix][0]["best"]
+    assert bgp_routes.bgp_table(failure, "observer")[prefix][0]["aspath"] == "65003"
+    assert bgp_routes.bgp_table(failure, "observer")[prefix][0]["best"]
 
 
 @pytest.mark.parametrize("profile", ["frr", "sonic"])
 def test_bgp_observers_are_read_when_igps_are_not_running(profile):
     import json
 
-    from nika.validation.symptom.routing_adjacencies import _read_view
+    from nika.failures.support.routing_adjacencies import read_view
 
     failure = _failure(profile, "")
     failure.runtime.backend = "containerlab" if profile == "sonic" else "kathara"
@@ -273,5 +275,5 @@ def test_bgp_observers_are_read_when_igps_are_not_running(profile):
         "isis": ["observer"],
         "bgp": ["observer"],
     }
-    states, _, _ = _read_view(failure, "origin", plan)
+    states, _, _ = read_view(failure, "origin", plan)
     assert states == {"bgp|observer|192.0.2.1": "Established"}

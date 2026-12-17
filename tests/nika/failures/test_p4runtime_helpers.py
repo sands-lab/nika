@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from nika.failures.support.p4_runtime import (
+from nika.failures.forwarding_encapsulation_policy.p4_runtime_helpers import (
     fabric_misconfig_group_id,
     fabric_table_entry_prefix,
     lpm_prefix_for_dst,
@@ -81,12 +81,14 @@ def test_table_full_requires_a_device_resource_error(codes, messages, accepted):
 def test_tcam_oracle_builds_offline_and_requires_only_the_changed_match(size, switch):
     import ipaddress
     import json
+    from types import SimpleNamespace
 
     from nika.agents.oracle.plan import fault_plan
     from nika.failures.forwarding_encapsulation_policy.p4_gateway import (
         P4TcamEntryCorruptionParams,
         _tcam_row,
     )
+    from nika.net_env.p4_dc_gateway.capabilities import P4GatewayAdapter
     from nika.net_env.p4_dc_gateway.control import build_gateway_intent
     from nika.net_env.p4_dc_gateway.topology_model import build_gateway_fabric_model
 
@@ -103,7 +105,12 @@ def test_tcam_oracle_builds_offline_and_requires_only_the_changed_match(size, sw
         params,
         offline=True,
     )
-    row = _tcam_row(build_gateway_intent(model), P4TcamEntryCorruptionParams(**params))
+    stub_env = SimpleNamespace(
+        p4_gateway_capability=lambda: P4GatewayAdapter(SimpleNamespace(model=model))
+    )
+    row = _tcam_row(
+        stub_env, build_gateway_intent(model), P4TcamEntryCorruptionParams(**params)
+    )
     net = ipaddress.IPv4Network(row["prefix"])
     normal = {
         "match": {"dstAddr": [int(net.network_address), int(net.netmask)]},
@@ -132,7 +139,7 @@ def test_tcam_oracle_builds_offline_and_requires_only_the_changed_match(size, sw
 
 
 def test_tcam_mask_rejects_targets_that_cannot_be_isolated_from_peers():
-    from nika.failures.support.p4_gateway import ternary_miss_row
+    from nika.net_env.p4_dc_gateway.fault_writes import ternary_miss_row
 
     with pytest.raises(ValueError, match="No mask bit isolates"):
         ternary_miss_row("10.0.1.0/24", "10.0.1.3", ["10.0.1.1", "10.0.1.2"])
@@ -164,8 +171,8 @@ def test_gateway_spine_probe_sweeps_flows_and_keeps_a_healthy_control(problem_na
     from types import SimpleNamespace
 
     from nika.failures.registry import create_failure
+    from nika.probes.network import HTTP_FLOW_PORTS
     from nika.validation.symptom import evaluate_symptom
-    from nika.validation.symptom.path_probes import HTTP_FLOW_PORTS
     from nika.validation.symptom.probe import resolve_probe_path, run_probe_snapshot
 
     problem = create_failure(

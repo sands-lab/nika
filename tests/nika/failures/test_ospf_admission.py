@@ -4,12 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from nika.failures.routing_control_plane import ospf_probes as probes
 from nika.failures.routing_control_plane.ospf import OSPFAreaMisconfig
 from nika.failures.routing_control_plane.ospf_duplicate_router_id import (
     OSPFDuplicateRouterId,
 )
 from nika.net_env.campus_lan.lab import CampusLan
-from nika.validation.symptom import ospf_probes as probes
 
 pytestmark = pytest.mark.unit
 

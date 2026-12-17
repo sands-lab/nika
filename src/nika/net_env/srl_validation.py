@@ -12,8 +12,8 @@ from nika.net_env.contract import (
     ValidationIntent,
     ValidationReport,
 )
-from nika.net_env.isp.fib import SRL_FIB_COMMAND, srl_fib
-from nika.net_env.isp.igp.ifaces import srl_subinterface
+from nika.net_env.routing.fib import SRL_FIB_COMMAND, srl_fib
+from nika.net_env.routing.igp.ifaces import srl_subinterface
 from nika.net_env.vendor_validation import (
     check_next_hops,
     check_selected_paths,

@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from nika.net_env.enterprise_branch.lab import EnterpriseBranch
+from nika.net_env.experiment_spec import ScenarioExperiment
 from nika.validation.batfish.kathara import build_kathara_snapshot
-from nika.workflows.validation.scenario_spec import ScenarioExperiment
 
 pytestmark = pytest.mark.contract
 
@@ -42,7 +42,7 @@ def test_vrf_requires_explicit_static_underlay_scope(tmp_path):
 def test_runtime_counterexample_requires_a_real_expected_violation():
     from pydantic import ValidationError
 
-    from nika.workflows.validation.scenario_spec import RoutingRuntimeMutation
+    from nika.net_env.experiment_spec import RoutingRuntimeMutation
 
     with pytest.raises(ValidationError):
         RoutingRuntimeMutation(

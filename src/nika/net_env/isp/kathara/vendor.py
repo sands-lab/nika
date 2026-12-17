@@ -6,17 +6,20 @@ from pathlib import Path
 
 from Kathara.model.Lab import Lab
 
-from nika.net_env.isp.bgp import normalize_bgp_mode
 from nika.net_env.isp.brief import design_notes
 from nika.net_env.isp.contract import build_isp_validation_contract
 from nika.net_env.isp.environment import IspEnvironment
-from nika.net_env.isp.igp.config import IgpProtocol, MetricStrategy
 from nika.net_env.isp.kathara.validation import KatharaIspValidation
-from nika.net_env.isp.profiles import normalize_device_profile, validate_backend_profile
-from nika.net_env.isp.traffic.stubs import attach_router_stubs
+from nika.net_env.isp.traffic_stubs import attach_router_stubs
+from nika.net_env.routing.bgp import normalize_bgp_mode
+from nika.net_env.routing.igp.config import IgpProtocol, MetricStrategy
 from nika.net_env.utils.kathara.docker_files.docker_images import (
     image_exists,
     nika_image,
+)
+from nika.platforms.registry import (
+    normalize_device_profile,
+    validate_backend_profile,
 )
 from nika.runtime.spec import NodeRole
 
@@ -46,7 +49,7 @@ class IspVendor(KatharaIspValidation, IspEnvironment):
         **kwargs,
     ):
         super().__init__(**kwargs)
-        self.device_profile = normalize_device_profile(device_profile)
+        self.device_profile: str = normalize_device_profile(device_profile)
         validate_backend_profile(self.backend, self.device_profile)
         if self.device_profile not in {"iosxr", "routeros"}:
             raise ValueError("Native ISP requires iosxr or routeros")
@@ -83,17 +86,22 @@ class IspVendor(KatharaIspValidation, IspEnvironment):
             scenario=scenario_id,
         )
         if self.device_profile == "iosxr":
-            from nika.net_env.isp.iosxr import iosxr_interface, render_iosxr_isp
-            from nika.net_env.utils.iosxr.common import CONFIG_FILE_PATH, IMAGE
+            from nika.net_env.isp.iosxr import render_iosxr_isp
+            from nika.net_env.utils.iosxr.common import (
+                CONFIG_FILE_PATH,
+                IMAGE,
+                iosxr_interface,
+            )
 
             native_interface = iosxr_interface
             self.deployment_configs = render_iosxr_isp(self.plan, self.bgp_plan)
         else:
-            from nika.net_env.isp.routeros import (
-                render_routeros_isp,
+            from nika.net_env.isp.routeros import render_routeros_isp
+            from nika.net_env.utils.routeros.common import (
+                CONFIG_FILE_PATH,
+                IMAGE,
                 routeros_interface,
             )
-            from nika.net_env.utils.routeros.common import CONFIG_FILE_PATH, IMAGE
 
             native_interface = routeros_interface
             self.deployment_configs = render_routeros_isp(self.plan, self.bgp_plan)
@@ -222,11 +230,11 @@ class IspVendor(KatharaIspValidation, IspEnvironment):
         )
 
     def _memory_inputs(self) -> dict[str, int]:
-        from nika.net_env.native_routers import native_platform
+        from nika.platforms.registry import require_platform
 
         return {
             "routers": len(self.plan.nodes),
-            "per_router": native_platform(self.device_profile).memory_per_router,
+            "per_router": require_platform(self.device_profile).router_memory_bytes,
             "hosts": len(self.traffic.hosts)
             + int(
                 self.bgp_plan is not None and self.bgp_plan.customer_site is not None
@@ -306,10 +314,8 @@ class IspVendor(KatharaIspValidation, IspEnvironment):
             )
         elif self.plan.igp == "isis":
             # ISP contracts declare OSPF adjacencies only; check IS-IS natively.
-            from nika.net_env.isp.iosxr import (
-                ISIS_ADJACENCY_COMMAND,
-                iosxr_isis_adjacency_checks,
-            )
+            from nika.net_env.isp.iosxr import iosxr_isis_adjacency_checks
+            from nika.net_env.utils.iosxr.isis import ISIS_ADJACENCY_COMMAND
             from nika.probes.collection import (
                 VerifyCommand,
                 collect_verify_commands,

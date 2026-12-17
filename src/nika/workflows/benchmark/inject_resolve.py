@@ -28,17 +28,18 @@ from nika.failures.support.benchmark_targets import (
 from nika.failures.support.benchmark_targets import (
     device_interfaces as _device_interfaces,
 )
-from nika.failures.support.router_ops import (
+from nika.net_env.deploy_options import PROTOCOL_KEYS
+from nika.net_env.net_env_pool import (
+    get_net_env_instance,
+    scenario_selects_protocols,
+    topology_size_kwargs,
+)
+from nika.platforms.fault_ops import (
     TARGET_PARAM_KEYS,
     unsupported_native_targets,
 )
-from nika.net_env.isp.identity import (
-    ISP_PROTOCOL_KEYS,
-    is_isp_base_topology,
-    is_isp_scenario,
-)
-from nika.net_env.net_env_pool import get_net_env_instance
 from nika.runtime.spec import MachineInventory, NodeRole
+from nika.utils.errors import NikaFailureError
 
 if TYPE_CHECKING:
     from nika.net_env.base import NetworkEnvBase
@@ -56,25 +57,22 @@ class TargetInventory:
         scenario: str,
         topo_size: str = "",
         *,
-        isp_options: dict[str, str] | None = None,
+        deploy_options: dict[str, str] | None = None,
         net_env: NetworkEnvBase | None = None,
     ) -> TargetInventory:
         """Prepare target roles once for all faults on the same deployment."""
         if net_env is None:
-            options = isp_options or {}
+            options = deploy_options or {}
             kwargs: dict[str, str] = {
-                "backend": _resolve_benchmark_backend(scenario, isp_options)
+                "backend": _resolve_benchmark_backend(scenario, deploy_options)
             }
             if (profile := options.get("device_profile")) not in (None, "", "-"):
                 kwargs["device_profile"] = str(profile)
-            # Named ISP scenarios have fixed protocols, and all ISPs bake
-            # the topology into their scenario ID.
-            if is_isp_base_topology(scenario):
-                for key in ISP_PROTOCOL_KEYS:
+            if scenario_selects_protocols(scenario):
+                for key in PROTOCOL_KEYS:
                     if options.get(key) not in (None, "", "-"):
                         kwargs[key] = options[key]
-            elif topo_size and not is_isp_scenario(scenario):
-                kwargs["topo_size"] = topo_size
+            kwargs.update(topology_size_kwargs(scenario, topo_size or None))
             net_env = get_net_env_instance(scenario, **kwargs)
         _load_inventory(net_env)
         return cls(net_env)
@@ -96,7 +94,7 @@ class TargetInventory:
 DEFAULT_SEED = 42
 
 
-class UnsupportedNativeTargetError(ValueError):
+class UnsupportedNativeTargetError(NikaFailureError, ValueError):
     """A case targets a native router whose platform cannot run the failure."""
 
 
@@ -105,45 +103,45 @@ def _case_rng(
     scenario: str,
     failure: str,
     topo_size: str,
-    isp_key: str = "",
+    deploy_key: str = "",
 ) -> random.Random:
     key = f"{seed}|{scenario}|{failure}|{topo_size}"
-    if isp_key:
-        key = f"{key}|{isp_key}"
+    if deploy_key:
+        key = f"{key}|{deploy_key}"
     digest = int.from_bytes(
         hashlib.blake2b(key.encode(), digest_size=8).digest(), "big"
     )
     return random.Random(digest)
 
 
-def _deploy_rng_key(isp_options: dict[str, str] | None) -> str:
+def _deploy_rng_key(deploy_options: dict[str, str] | None) -> str:
     """Deployment part of a case's RNG key (empty for default deployments)."""
-    if not isp_options:
+    if not deploy_options:
         return ""
     return (
-        f"{isp_options.get('igp', '')}|"
-        f"{isp_options.get('bgp_mode', '')}|"
-        f"{isp_options.get('rpki', False)}|"
-        f"{isp_options.get('backend', '')}|"
-        f"{isp_options.get('device_profile', '')}"
+        f"{deploy_options.get('igp', '')}|"
+        f"{deploy_options.get('bgp_mode', '')}|"
+        f"{deploy_options.get('rpki', False)}|"
+        f"{deploy_options.get('backend', '')}|"
+        f"{deploy_options.get('device_profile', '')}"
     )
 
 
 def _resolve_benchmark_backend(
-    scenario: str, isp_options: dict[str, str] | None
+    scenario: str, deploy_options: dict[str, str] | None
 ) -> str:
-    from nika.net_env.isp.profiles import DEFAULT_BACKEND_FOR_ISP
     from nika.net_env.net_env_pool import resolve_scenario_backend
+    from nika.platforms.registry import DEFAULT_BACKEND
 
     requested = None
-    if isp_options:
-        raw = isp_options.get("backend")
+    if deploy_options:
+        raw = deploy_options.get("backend")
         if raw not in (None, "", "-"):
             requested = str(raw)
     return resolve_scenario_backend(
         scenario,
         backend=requested,
-        default_when_ambiguous=DEFAULT_BACKEND_FOR_ISP,
+        default_when_ambiguous=DEFAULT_BACKEND,
     )
 
 
@@ -206,7 +204,7 @@ def _resolve(
     topo_size: str,
     *,
     seed: int,
-    isp_options: dict[str, str] | None,
+    deploy_options: dict[str, str] | None,
     inventory: TargetInventory,
 ) -> tuple[dict[str, str], InjectTargetContext]:
     rng = _case_rng(
@@ -214,10 +212,10 @@ def _resolve(
         scenario,
         failure,
         topo_size,
-        _deploy_rng_key(isp_options),
+        _deploy_rng_key(deploy_options),
     )
     net_env = inventory.net_env
-    backend = _resolve_benchmark_backend(scenario, isp_options)
+    backend = _resolve_benchmark_backend(scenario, deploy_options)
 
     hosts = net_env.hosts or []
     routers = net_env.routers or []
@@ -241,7 +239,7 @@ def _resolve(
         scenario=scenario,
         topo_size=topo_size,
         seed=seed,
-        isp_options=isp_options,
+        deploy_options=deploy_options,
         net_env=net_env,
         rng=rng,
         backend=backend,
@@ -261,9 +259,10 @@ def _resolve(
         web0=web0,
         lb0=lb0,
     )
-    params = _benchmark_failure_class(failure).benchmark_inject_params(ctx)
+    failure_cls = _benchmark_failure_class(failure)
+    params = failure_cls.benchmark_inject_params(ctx)
 
-    net_env.enrich_symptom_params(failure, params)
+    failure_cls.enrich_benchmark_symptom_params(ctx, params)
     return params, ctx
 
 
@@ -273,7 +272,7 @@ def resolve_inject_params(
     topo_size: str = "",
     *,
     seed: int = DEFAULT_SEED,
-    isp_options: dict[str, str] | None = None,
+    deploy_options: dict[str, str] | None = None,
     net_env=None,
 ) -> dict[str, str]:
     """Return inject params for one benchmark row."""
@@ -282,9 +281,9 @@ def resolve_inject_params(
         scenario,
         topo_size,
         seed=seed,
-        isp_options=isp_options,
+        deploy_options=deploy_options,
         inventory=TargetInventory.from_deployment(
-            scenario, topo_size, isp_options=isp_options, net_env=net_env
+            scenario, topo_size, deploy_options=deploy_options, net_env=net_env
         ),
     )
     return params
@@ -296,7 +295,7 @@ def validate_benchmark_case(
     inject: dict[str, str],
     topo_size: str = "",
     *,
-    isp_options: dict[str, str] | None = None,
+    deploy_options: dict[str, str] | None = None,
     net_env=None,
     inventory: TargetInventory | None = None,
 ) -> None:
@@ -312,18 +311,18 @@ def validate_benchmark_case(
     if failure_cls is None:
         raise ValueError(f"Unknown failure {failure!r}")
 
-    backend = _resolve_benchmark_backend(canonical, isp_options)
+    backend = _resolve_benchmark_backend(canonical, deploy_options)
     if not failure_cls.is_compatible(
         canonical,
-        (isp_options or {}).get("device_profile"),
+        (deploy_options or {}).get("device_profile"),
         backend=backend,
     ):
-        compatible_columns = failure_cls.COMPATIBLE_COLUMNS
+        req_caps = failure_cls.required_scenario_capabilities
         raise ValueError(
             f"Incompatible {failure} on {scenario}: failure tags "
             f"{sorted(failure_cls.TAGS)}, scenario tags {sorted(registered_tags)}, "
-            f"compatible columns "
-            f"{sorted(compatible_columns) if compatible_columns is not None else 'any'}"
+            f"required capabilities "
+            f"{sorted(req_caps) if req_caps else 'none'}"
         )
 
     if inventory is None:
@@ -331,7 +330,7 @@ def validate_benchmark_case(
             TargetInventory(net_env)
             if net_env is not None
             else TargetInventory.from_deployment(
-                canonical, topo_size, isp_options=isp_options
+                canonical, topo_size, deploy_options=deploy_options
             )
         )
     elif net_env is not None and net_env is not inventory.net_env:
@@ -376,7 +375,7 @@ def validate_benchmark_case(
         and intf_name
         and not tunnel_iface
     ):
-        from nika.failures.rca.inventory import links_at_endpoint
+        from nika.topology.inventory import links_at_endpoint
 
         needle = f"{host_name}:{intf_name}"
         links = links_at_endpoint(net_env, needle)
@@ -405,7 +404,7 @@ def validate_benchmark_case(
         scenario=scenario,
         canonical=canonical,
         topo_size=topo_size,
-        isp_options=isp_options,
+        deploy_options=deploy_options,
         net_env=net_env,
         devices=devices,
         ifaces_by_device=ifaces_by_device,
@@ -434,13 +433,13 @@ def resolve_multi_inject_params(
     topo_size: str = "",
     *,
     seed: int = DEFAULT_SEED,
-    isp_options: dict[str, str] | None = None,
+    deploy_options: dict[str, str] | None = None,
 ) -> dict[str, dict[str, str]]:
     """Return per-failure inject params for a coordinated multi-fault case."""
     if len(failures) < 2:
         raise ValueError("resolve_multi_inject_params requires at least two failures.")
     inventory = TargetInventory.from_deployment(
-        scenario, topo_size, isp_options=isp_options
+        scenario, topo_size, deploy_options=deploy_options
     )
     resolved: dict[str, dict[str, str]] = {}
     for failure in failures:
@@ -449,7 +448,7 @@ def resolve_multi_inject_params(
             scenario,
             topo_size,
             seed=seed,
-            isp_options=isp_options,
+            deploy_options=deploy_options,
             inventory=inventory,
         )
     rng = _case_rng(
@@ -457,13 +456,13 @@ def resolve_multi_inject_params(
         scenario,
         "+".join(sorted(failures)),
         topo_size,
-        _deploy_rng_key(isp_options),
+        _deploy_rng_key(deploy_options),
     )
     ctx = MultiInjectContext(
         scenario=scenario,
         topo_size=topo_size,
         net_env=inventory.net_env,
         rng=rng,
-        backend=_resolve_benchmark_backend(scenario, isp_options),
+        backend=_resolve_benchmark_backend(scenario, deploy_options),
     )
     return _coordinate_multi_inject_params(failures, resolved, ctx)

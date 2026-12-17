@@ -15,7 +15,7 @@ from nika.failures.support.oracle import (
     shell,
 )
 from nika.net_env.net_env_pool import get_probe_path
-from nika.net_env.utils.routeros.parse import routeros_filter_rules
+from nika.platforms.routeros.parse import routeros_filter_rules
 
 
 class _NftAcl(Failure):

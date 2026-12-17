@@ -4,12 +4,12 @@
 MCP tools from Python. Run it as agent type ``custom.nooa``.
 """
 
-from nooa import Agent, set_default_strategy
-from nooa.config import CodeActConfig
-from nooa.errors import GenerationError
-from nooa.mcp import MCPManager, MCPTool
-from nooa.strategies import CodeActStrategy
-from nooa.unifiedllm.registry import get_llm_client
+from nooa import Agent, set_default_strategy  # type: ignore[import-not-found]
+from nooa.config import CodeActConfig  # type: ignore[import-not-found]
+from nooa.errors import GenerationError  # type: ignore[import-not-found]
+from nooa.mcp import MCPManager, MCPTool  # type: ignore[import-not-found]
+from nooa.strategies import CodeActStrategy  # type: ignore[import-not-found]
+from nooa.unifiedllm.registry import get_llm_client  # type: ignore[import-not-found]
 
 from agent.base import DiagnosisAgent, max_steps_report
 from agent.protocols import DIAGNOSIS
@@ -23,7 +23,7 @@ class NetworkInvestigator(Agent):
         super().__init__(**kwargs)
         self.servers: dict[str, MCPTool] = servers
 
-    async def investigate(self, task: str) -> str:
+    async def investigate(self, task: str) -> str:  # type: ignore[return]
         """Find the root cause of the incident described in `task`.
 
         `self.servers` maps MCP server names to tool objects, and `tools` lists

@@ -12,14 +12,10 @@ from Kathara.foundation.manager.stats.ILinkStats import ILinkStats
 from Kathara.manager.Kathara import Kathara
 
 import nika.runtime.kathara.patch  # noqa: F401  # agent shell output and exec errors
+from nika.runtime.kathara.docker_utils import link_neighbors
 from nika.runtime.shared.containers import isolated_container_pid
 from nika.runtime.shared.execution import EXEC_TIMEOUT_MARKER, merge_exec_output
-from nika.runtime.spec import MachineInventory, NodeRole
-from nika.service.kathara.docker_utils import link_neighbors
-from nika.service.lab.reachability import PingReachabilityMixin
-from nika.service.lab.semantic_mixin import VM_MGMT_IFACES, SemanticOpsMixin
-from nika.service.lab.tc_api import TCMixin
-from nika.service.shell import (
+from nika.runtime.shared.shell import (
     ShellResolver,
     curl_web_test_command,
     iperf_arguments,
@@ -28,6 +24,10 @@ from nika.service.shell import (
     validate_curl_times,
     validate_iperf_duration,
 )
+from nika.runtime.spec import MachineInventory, NodeRole
+from nika.service.lab.reachability import PingReachabilityMixin
+from nika.service.lab.semantic_mixin import VM_MGMT_IFACES, SemanticOpsMixin
+from nika.service.lab.tc_api import TCMixin
 
 # systemctl start/stop/restart return once the job is queued or done; poll
 # the unit state for up to this long instead of sleeping a fixed 5 s.
@@ -75,6 +75,21 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
             )
         self.machine_inventory.validate(set(self.lab.machines))
         return self.machine_inventory
+
+    def resolve_role_node(
+        self,
+        *,
+        role: NodeRole | None = None,
+        capability: str | None = None,
+        default: str,
+    ) -> str:
+        """Resolve a node by declared role/capability, falling back to ``default``."""
+        inventory = getattr(self, "machine_inventory", None)
+        if inventory is not None:
+            return inventory.resolve_node(
+                role=role, capability=capability, fallback=default
+            )
+        return default
 
     def _get_lab_link_stats(self) -> dict[str, ILinkStats]:
         """Get the link stats of the lab."""

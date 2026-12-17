@@ -229,7 +229,7 @@ def test_gateway_mounts_the_servers_of_the_deployed_backend(
 def test_unregister_failure_still_shuts_down_gateway_manager(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    """P1.15e: _shutdown_manager always runs even if unregister_session raises."""
+    """_shutdown_manager always runs even if unregister_session raises."""
     from unittest.mock import Mock
 
     from nika.utils.session_store import SessionStore
@@ -262,7 +262,7 @@ def test_unregister_failure_still_shuts_down_gateway_manager(
 def test_gateway_leases_serialize_same_session_and_parallelize_distinct(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P1.15e: per-session serialization without leaking stacks; distinct IDs run concurrently."""
+    """Per-session serialization without leaking stacks; distinct IDs run concurrently."""
     import threading
     from contextlib import contextmanager
 
@@ -360,7 +360,7 @@ def test_shared_session_mcp_server_selection_matches_diagnosis_servers(
     telemetry: list[str],
     device_profile: str | None,
 ) -> None:
-    """P1.17b: gateway diagnosis selection and engine advertised servers share one source."""
+    """Gateway diagnosis selection and engine advertised servers share one source."""
     from nika.mcp.registry import SUBMISSION_SERVER
 
     row = {

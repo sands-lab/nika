@@ -16,8 +16,8 @@ from nika.failures.base import (
 )
 from nika.failures.rca import node_resource
 from nika.failures.support.oracle import Check, OraclePlaybook, OracleStep, shell
-from nika.failures.support.p4_gateway import require_gateway_model
 from nika.failures.support.process_identity import NEUTRAL_PROBE_NAME, exec_as
+from nika.net_env.capabilities import CAP_P4_GATEWAY, require_p4_gateway
 
 _COLLECTOR_FRESH_SEC = 30.0
 
@@ -43,10 +43,13 @@ class TcpSynFloodAttack(Failure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.validation.symptom import p4_gateway_probes as probes
-
         return CustomProbes(
-            baseline=probes.syn_flood_baseline, symptom=probes.syn_flood
+            baseline=lambda f, p: (
+                require_p4_gateway(f.net_env).symptom_probes().syn_flood_baseline(f, p)
+            ),
+            symptom=lambda f, p: (
+                require_p4_gateway(f.net_env).symptom_probes().syn_flood(f, p)
+            ),
         )
 
     dynamic_artifact = True
@@ -56,14 +59,15 @@ class TcpSynFloodAttack(Failure):
         "Deterministic SYN-only flows create half-open pressure on one HTTP service."
     )
     TAGS = ["flow_tracking", "http", "telemetry"]
-    COMPATIBLE_COLUMNS = frozenset({"p4_dc_gateway"})
+    required_scenario_capabilities = frozenset({CAP_P4_GATEWAY})
     Params = TcpSynFloodAttackParams
 
     @classmethod
     def benchmark_inject_params(cls, ctx):
-        if ctx.scenario != "p4_dc_gateway":
+        gw = ctx.net_env.p4_gateway_capability()
+        if gw is None:
             return {"host_name": ctx.host0}
-        model = require_gateway_model(ctx.net_env)
+        model = gw.model
         service = ctx.rng.choice(model.services)
         return {
             "attacker_device": ctx.rng.choice(model.clients).name,
@@ -216,7 +220,7 @@ class TcpSynFloodAttack(Failure):
 
     def verify_fault(self, params: TcpSynFloodAttackParams) -> dict:
         """Verify SYN flood processes and that INT collection is still live."""
-        from nika.net_env.p4_dc_gateway.topology_model import INT_REPORTS
+        from nika.net_env.utils.kathara.p4_fabric import INT_REPORTS
 
         # Bracket the first character so pgrep does not match its own shell.
         pattern = (

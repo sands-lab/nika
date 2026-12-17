@@ -298,6 +298,15 @@ def test_editing_exported_task_cannot_change_its_identity():
         Task.model_validate(payload)
 
 
+def test_validate_inject_values_rejects_booleans():
+    from nika.task import validate_inject_values
+
+    for bad in (True, False):
+        with pytest.raises(ValueError, match="scalar"):
+            validate_inject_values({"flag": bad}, "link_down")
+    validate_inject_values({"host_name": "pc1", "delay_ms": 10, "loss": 0.5}, "link")
+
+
 def test_schedule_keeps_its_published_id_and_rejects_runner_fields():
     raw = _task()
     del raw["traffic"]
