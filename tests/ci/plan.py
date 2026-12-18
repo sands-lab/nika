@@ -61,6 +61,13 @@ _SCENARIO_JOBS: dict[str, dict[str, tuple[str, ...]]] = {
     "p4_dc_fabric": {"startup": ("p4_dc_fabric",), "engine": ("p4",)},
     "p4_dc_gateway": {"startup": ("p4_dc_gateway",), "engine": ("p4",)},
 }
+# Environments without a startup or pipeline job start through a failure check.
+# llmd_lab is one shared LAN, so it has no point-to-point link for link_flap.
+_SCENARIO_FAILURES = {
+    "k8s_lab": "link_flap",
+    "llmd_lab": "k8s_service_selector_mismatch",
+    "isp_abilene": "link_flap",
+}
 # Environments that need a licensed vendor image GitHub-hosted runners lack.
 _VENDOR_SCENARIOS = ("iosxr_simple_bgp", "routeros_simple_bgp")
 _DOCKERFILE_DIR = "src/nika/net_env/utils/kathara/docker_files/"
@@ -107,10 +114,11 @@ class Plan:
         jobs = _SCENARIO_JOBS.get(name)
         if jobs is None:
             self.unit = True
-            if name in {"k8s_lab", "llmd_lab"} or name.startswith("isp"):
-                # Start the environment through a failure check.
-                lab = name if name.endswith("_lab") else "isp_abilene"
-                self.failures.append({"problem": "link_flap", "scenario": lab})
+            lab = "isp_abilene" if name.startswith("isp") else name
+            if lab in _SCENARIO_FAILURES:
+                self.failures.append(
+                    {"problem": _SCENARIO_FAILURES[lab], "scenario": lab}
+                )
             elif name in _VENDOR_SCENARIOS:
                 self.notes.append(
                     f"`{name}` needs a licensed vendor image; PR CI does not start it."

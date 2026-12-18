@@ -41,6 +41,25 @@ def test_fan_in_receiver_has_several_workers(
     assert front.args.count("--worker") >= 2
 
 
+def test_campus_load_balancer_scheduling_is_set_at_deploy(monkeypatch):
+    from unittest.mock import MagicMock
+    from nika.net_env.native_routers import NativeRouterEnv
+
+    env = get_net_env_instance("campus_lan", topo_size="s")
+    assert env.lab.machines["load_balancer"].get_cpu(1000) == 500
+    assert "nice -n 19 /usr/sbin/nginx" in env.lab.fs.readtext("load_balancer.startup")
+    runtime = MagicMock()
+    runtime.exec.return_value = "Cpus_allowed_list:\t2-5,8\n"
+    monkeypatch.setattr(NativeRouterEnv, "deploy", lambda self: None)
+    monkeypatch.setattr(env, "_build_runtime", lambda: runtime)
+    env.deploy()
+    runtime.get_container.assert_called_once_with("load_balancer")
+    runtime.get_container.return_value.update.assert_called_once_with(cpuset_cpus="2")
+    runtime.exec.return_value = "[TIMEOUT]"
+    with pytest.raises(RuntimeError, match="allowed CPUs"):
+        env.deploy()
+
+
 def test_campus_lab_pcs_refresh_the_catalog_with_gzip() -> None:
     workload = get_net_env_instance("campus_lan", topo_size="l").business_workload()
     syncing = {p.node for p in workload.processes if "--gzip" in p.args}

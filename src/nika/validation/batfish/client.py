@@ -323,6 +323,19 @@ class BatfishClient:
 
         from pybatfish.client import asserts
 
+        expected_ids = self._snapshot_metadata.get("expected_ospf_router_ids")
+        if expected_ids:
+            # An injected collision requires an exact OSPF process inventory.
+            # Additional, absent or misplaced duplicates must still fail.
+            started = time.monotonic()
+            try:
+                rows = _records(
+                    self._session.q.ospfProcessConfiguration().answer(snapshot).frame()
+                )
+                checks.append(_check_ospf_router_ids(rows, expected_ids, started))
+            except Exception as exc:  # noqa: BLE001 - recorded as verifier evidence
+                checks.append(_sanity_error("ospf_router_ids", started, exc))
+
         assertion_checks: tuple[
             tuple[str, Callable[..., bool], dict[str, Any]], ...
         ] = (
@@ -330,7 +343,7 @@ class BatfishClient:
             (
                 "duplicate_router_ids",
                 asserts.assert_no_duplicate_router_ids,
-                {"protocols": ["bgp", "ospf"]},
+                {"protocols": ["bgp"] if expected_ids else ["bgp", "ospf"]},
             ),
             ("forwarding_loops", asserts.assert_no_forwarding_loops, {}),
         )
@@ -368,6 +381,21 @@ class BatfishClient:
         if self._snapshot_name is None:
             raise RuntimeError("Batfish snapshot has not been initialized")
         return self._snapshot_name
+
+
+def _check_ospf_router_ids(rows, expected_ids, started) -> ValidationSanityResult:
+    actual = sorted(
+        (r["Node"], r["VRF"], r["Process_ID"], r["Router_ID"]) for r in rows
+    )
+    expected = sorted(
+        (node, "default", "default", rid) for node, rid in expected_ids.items()
+    )
+    return ValidationSanityResult(
+        check="ospf_router_ids",
+        status="passed" if actual == expected else "failed",
+        evidence={"expected": expected, "actual": actual},
+        duration_ms=_elapsed(started),
+    )
 
 
 def _sanity_error(name: str, started: float, exc: Exception) -> ValidationSanityResult:

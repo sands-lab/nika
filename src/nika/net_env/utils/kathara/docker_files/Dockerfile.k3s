@@ -28,3 +28,4 @@ FROM rancher/k3s:v1.34.1-k3s1@sha256:5e0707cfd1239b358ef73f3254bc3eadc027dd30cd5
 # and the python3 runtime used by active TCP probes. node_exporter and socat
 # serve Prometheus telemetry and stay idle unless a case enables it.
 COPY --from=tools /out/ /
+COPY tcp_responder.py /usr/local/lib/tcp_responder.py

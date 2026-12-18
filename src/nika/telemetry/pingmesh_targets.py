@@ -48,7 +48,9 @@ def all_targets(endpoints: dict, partitions: list) -> list[dict]:
             ("icmp", dst["address"]),
         ]
         if dst.get("service") == "web" or dst.get("http"):
-            probes.append(("http", f"http://{dst['address']}/"))
+            probes.append(
+                ("http", f"http://{dst['address']}{dst.get('http_path', '/')}")
+            )
         if dst.get("service") == "dns":
             probes.append(("dns", f"{dst['address']}:53"))
         bucket = buckets.setdefault((src["group"], dst["group"]), [])

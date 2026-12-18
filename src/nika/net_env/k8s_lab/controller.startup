@@ -21,7 +21,7 @@ stage_wait "k3s API" 600 kubectl --request-timeout=5s get --raw=/readyz
 echo "[startup] k3s API ready; waiting for host image preload"
 
 # Wait for the host-side preload orchestrator to finish all k3s nodes.
-stage_wait "host image preload" 900 test -f /var/run/images-preloaded
+preload_wait 900
 
 # Cluster add-ons (CoreDNS) run on the control plane, as in a typical k3s
 # deployment, so cluster DNS has one well-known home.

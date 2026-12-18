@@ -22,6 +22,7 @@ Two deterministic checks, run by ``python -m scripts.release_admission.matrix``:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
 import shlex
@@ -399,32 +400,52 @@ class AgentViewProbe:
             merged.update(part)
         return merged
 
-    def _k8s_round(self) -> dict[str, bool | None]:
+    def _k8s_round(self) -> tuple[dict[str, bool | None], dict[str, Any]]:
         nodes = sorted(n for n in self.machines if "k3s" in self._caps(n))
         controller = next((n for n in nodes if "controller" in n), None) or (
             nodes[0] if nodes else None
         )
         if controller is None:
-            return {}
+            return {}, {}
         output = _safe_exec(
             self.exec,
             controller,
             "kubectl --request-timeout=20s get events -A --field-selector type=Warning "
             "--no-headers -o custom-columns="
             "NS:.metadata.namespace,KIND:.involvedObject.kind,"
-            "NAME:.involvedObject.name,REASON:.reason 2>&1",
+            "NAME:.involvedObject.name,REASON:.reason,COUNT:.count,LAST:.lastTimestamp 2>&1",
             30,
         )
         if output is None or output.lstrip().lower().startswith(
             ("error", "the connection", "unable")
         ):
-            return {"k8s warning events readable": None}
-        events = sorted(
-            {" ".join(line.split()) for line in output.splitlines() if line.strip()}
-            - {"No resources found"}
+            return {"k8s warning events readable": None}, {}
+        # Event history persists after recovery. Keep changing counts and times
+        # out of the check identity so a recurring warning still fails both rounds.
+        rows = sorted(
+            " ".join(line.split())
+            for line in output.splitlines()
+            if line.strip()
+            and not line.strip().lower().startswith("no resources found")
         )
-        events = [e for e in events if not e.lower().startswith("no resources found")]
-        return {f"k8s no Warning event: {event}": False for event in events}
+        events = {" ".join(row.split()[:4]) for row in rows}
+        evidence = {"warnings": rows[:EVIDENCE_CAP]}
+        if any(e.endswith((" FreeDiskSpaceFailed", " ImageGCFailed")) for e in events):
+            pressure = _safe_exec(
+                self.exec,
+                controller,
+                "kubectl --request-timeout=20s get nodes --no-headers "
+                "-o 'custom-columns=NAME:.metadata.name,"
+                'PRESSURE:.status.conditions[?(@.type=="DiskPressure")].status'
+                "' 2>&1",
+                30,
+            )
+            evidence["node_disk_pressure"] = (pressure or "").splitlines()[
+                :EVIDENCE_CAP
+            ]
+        return {
+            f"k8s no Warning event: {event}": False for event in sorted(events)
+        }, evidence
 
     def _pingmesh_round(self) -> tuple[dict[str, bool | None], dict[str, Any]]:
         if self.pingmesh is None:
@@ -466,6 +487,7 @@ class AgentViewProbe:
                     path[f"scenario probe path {key}"] = path_evidence[key]
             if "error" in path_evidence:
                 path["scenario probe path"] = None
+        k8s, warnings = self._k8s_round()
         groups = {
             "pingmesh": mesh,
             "probe_path": path,
@@ -473,9 +495,13 @@ class AgentViewProbe:
             "ping6": self._ping_round(6),
             "dns": self._dns_round(),
             "bgp": self._bgp_round(),
-            "k8s": self._k8s_round(),
+            "k8s": k8s,
         }
-        return groups, {"pingmesh_summary": summary, "probe_path": path_evidence}
+        return groups, {
+            "pingmesh_summary": summary,
+            "probe_path": path_evidence,
+            "k8s": warnings,
+        }
 
     def run(self, rounds: int = 2) -> dict[str, Any]:
         started = time.monotonic()
@@ -532,6 +558,7 @@ def summarize_agent_view(
         "dns_clients": context.get("resolvers") or [],
         "dns_names": len(context.get("names") or []),
         "pingmesh_summary": [extra.get("pingmesh_summary") for extra in extras],
+        "k8s": [extra.get("k8s") for extra in extras],
         "probe_path": [extra.get("probe_path") for extra in extras],
         "rounds": len(per_round),
         "round_gap_sec": ROUND_GAP_SEC,
@@ -589,14 +616,95 @@ BACKUP_NAME = re.compile(
     r"(\.(sav|bak|orig|old|backup|save|prev|pre[-_.]?[a-z0-9]*)|~)$", re.I
 )
 EMPTY_MD5 = "d41d8cd98f00b204e9800998ecf8427e"
-# Word pairs of a fault id that are also native keywords of the tools the
-# fault configures (nft's ICMP code ``frag-needed``); the rule is the fault.
+FRR_CONFIG = "/etc/frr/frr.conf"
+FRR_STATE = "/var/lib/frr"
+OVS_DB = "/var/lib/openvswitch/conf.db"
+_FRR_COMMAND = re.compile(
+    r"metric-style (?:narrow|wide|transition)"
+    r"|ip ospf hello-interval (?P<interval>[0-9]{1,5})"
+    r"|ospf router-id (?P<router_id>[0-9.]+)"
+    r"|neighbor (?P<peer>[0-9.]+) ttl-security hops (?P<hops>[0-9]{1,3})"
+    r"|ip prefix-list (?P<name>[\w.-]+) seq (?P<seq>[0-9]{1,10}) (?:permit|deny) "
+    r"(?P<prefix>[0-9.]+/[0-9]{1,2})(?: le (?P<length>[0-9]{1,2}))?",
+    re.I,
+)
 SNAPSHOT_MARK = "__agentview_snapshot__"
+_SNAPSHOT_TIMEOUT = 120
+_SNAPSHOT_RETRY_TIMEOUT = 300
 
 
 def token_pattern(fault: str) -> str:
     """Case-insensitive ERE (also valid Python ``re``) for leak tokens."""
     return "|".join([*GENERIC_TOKENS, *fault_tokens(fault)])
+
+
+def _native_frr_command(line: str, token: re.Pattern[str]) -> bool:
+    """Recognize complete commands, keeping user-defined names in scope."""
+    match = _FRR_COMMAND.fullmatch(" ".join(line.split()))
+    if not match:
+        return False
+    try:
+        if match["interval"]:
+            return 1 <= int(match["interval"]) <= 65535
+        if match["router_id"]:
+            return not ipaddress.IPv4Address(match["router_id"]).is_unspecified
+        if match["peer"]:
+            ipaddress.IPv4Address(match["peer"])
+            return 1 <= int(match["hops"]) <= 255
+        if match["prefix"]:
+            network = ipaddress.IPv4Network(match["prefix"])
+            if token.search(match["name"]) or not 1 <= int(match["seq"]) <= 4294967295:
+                return False
+            return not match["length"] or network.prefixlen < int(match["length"]) <= 32
+    except ValueError:
+        return False
+    return True
+
+
+def _native_file_hit(path: str, line: str, token: re.Pattern[str]) -> bool:
+    if path == FRR_CONFIG:
+        return _native_frr_command(line, token)
+    if (
+        re.fullmatch(r"commit-[0-9]+\.json", Path(path).name)
+        and str(Path(path).parent) == FRR_STATE
+    ):
+        return bool(
+            re.fullmatch(
+                r'"prefix-list"\s*:\s*\[|"condition"\s*:\s*"ipv4-prefix-list",?',
+                line.strip(),
+            )
+        )
+    if path != OVS_DB:
+        return False
+
+    # OVSDB journals the change and the ovs-vsctl invocation on one line.
+    # Remove only the typed map entry and its command argument, then scan
+    # everything else, including comments and bridge names, for other tokens.
+    try:
+        transaction = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(transaction, dict) or not isinstance(
+        transaction.get("Bridge"), dict
+    ):
+        return False
+    for bridge in transaction["Bridge"].values():
+        if not isinstance(bridge, dict):
+            continue
+        match bridge.get("other_config"):
+            case ["map", [["datapath-id", str(dpid)]]] if re.fullmatch(
+                r"[0-9a-fA-F]{16}", dpid
+            ):
+                del bridge["other_config"]
+                comment = transaction.get("_comment")
+                if isinstance(comment, str) and comment.startswith("ovs-vsctl "):
+                    transaction["_comment"] = re.sub(
+                        rf"( set bridge [\w.-]+ )other-config:datapath-id={dpid}$",
+                        r"\1",
+                        comment,
+                    )
+                return not token.search(json.dumps(transaction))
+    return False
 
 
 def mask_deployment(text: str) -> str:
@@ -653,25 +761,115 @@ def mask_line(line: str) -> str:
     return " ".join(masked.split())
 
 
+# Sent to the node inline. Keep the output compatible with find, md5sum and grep.
+_FILE_SCAN = r"""
+import fnmatch, hashlib, os, re, stat
+
+token = re.compile(pattern.encode(), re.I)
+# Most files contain no tokens. Check literal candidates in C before
+# splitting lines. Unknown regex syntax always takes the full scan.
+simple = pattern.replace("(^|[^a-z])", "").replace("[-_]", "_").replace("-", "_")
+words = simple.lower().encode().split(b"|") if re.fullmatch("[a-zA-Z0-9_:|]+", simple) else []
+rows = {name: [] for name in ("files", "file_times", "hits", "nika_files", "symlinks", "native_hits")}
+
+def timestamp(ns):
+    return "%d.%09d0" % divmod(ns, 1000000000)
+
+def visit(directory, history=False):
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            path = entry.path
+            if not history and path in prune:
+                continue
+            try:
+                if entry.is_symlink():
+                    if not history:
+                        rows["symlinks"].append(path + " -> " + os.readlink(path))
+                    continue
+                if entry.is_dir():
+                    visit(path, history)
+                    continue
+                if history and entry.name not in names:
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                    continue
+                with open(path, "rb") as stream:
+                    data = stream.read()
+            except OSError:
+                continue
+            rows["file_times"].append("\t".join((timestamp(info.st_mtime_ns), timestamp(info.st_ctime_ns), path)))
+            rows["files"].append(hashlib.md5(data).hexdigest() + "  " + path)
+            lower = data.lower()
+            if b"nika" in lower:
+                rows["nika_files"].append(path)
+            if words:
+                normalized = lower.replace(b"-", b"_")
+                if not any(word in normalized for word in words):
+                    continue
+            native = any(fnmatch.fnmatchcase(path, source) for source in sources)
+            count = 0
+            for number, line in enumerate(data.split(b"\n"), 1):
+                if token.search(line):
+                    count += 1
+                    if native:
+                        rows["native_hits"].append("%s:%d:%s" % (path, number, line.decode(errors="replace")))
+            if count:
+                rows["hits"].append("%s:%d" % (path, count))
+
+for root in roots:
+    if os.path.isdir(root) and not os.path.islink(root):
+        visit(root)
+if os.path.isdir(home) and not os.path.islink(home):
+    visit(home, history=True)
+for section, lines in rows.items():
+    print("@@@" + section)
+    for line in lines:
+        print(line)
+"""
+
+
+def _sections(sections: list[tuple[str, str]]) -> str:
+    return "; ".join(f"echo '@@@{name}'; {command}" for name, command in sections)
+
+
 def snapshot_script(pattern: str, capabilities: set[str]) -> str:
     """One shell script that prints every agent-visible section of a node."""
+    done = r"printf '\n@@@done\n'"
     # Wrapper files and processes are outside the native router CLI.
     if "iosxr" in capabilities:
         from nika.service.lab.iosxr_api import CLI_COMMAND
 
         command = CLI_COMMAND.format(command="show configuration commit list detail")
-        return f"echo '@@@iosxr_commits'; {command}"
+        return f"echo '@@@iosxr_commits'; {command} && {done}"
     if "routeros" in capabilities:
         from nika.service.lab.routeros_api import CLI_COMMAND
 
         command = CLI_COMMAND.format(
             command="/system history print detail without-paging"
         )
-        return f"echo '@@@routeros_history'; {command}"
+        return f"echo '@@@routeros_history'; ( {command} ) && {done}"
 
-    prune = " -o ".join(f"-path {d}" for d in PRUNE_DIRS)
+    srl_sections = []
+    if {"nokia_srlinux", "srl", "srlinux"} & capabilities:
+        srl_sections = [
+            (
+                "srl",
+                "PYTHONDONTWRITEBYTECODE=1 sr_cli -d 'info flat' 2>/dev/null || exit 1",
+            ),
+            (
+                "srl_checkpoints",
+                "PYTHONDONTWRITEBYTECODE=1 sr_cli -d "
+                "'show system configuration checkpoint' 2>/dev/null || exit 1",
+            ),
+        ]
+        if "srlinux" in capabilities and "linux" not in capabilities:
+            return f"{_sections(srl_sections)}; {done}"
+
+    roots = shlex.join(SCAN_DIRS)
+    prune = " -o ".join(f"-path {shlex.quote(d)}" for d in PRUNE_DIRS)
     bounded = f"-type f -size -{MAX_FILE_KIB}k"
-    files = f"find {' '.join(SCAN_DIRS)} \\( {prune} \\) -prune -o {bounded}"
+    files = f"find {roots} \\( {prune} \\) -prune -o {bounded}"
     history_names = " -o ".join(f"-name {name}" for name in CLI_HISTORY_NAMES)
     home_history = (
         f"find {shlex.quote(HOME_HISTORY_DIR)} {bounded} \\( {history_names} \\)"
@@ -682,7 +880,7 @@ def snapshot_script(pattern: str, capabilities: set[str]) -> str:
         f"{home_history} -printf '%T@\\t%C@\\t%p\\n' ) 2>/dev/null"
     )
     quoted = shlex.quote(pattern)
-    sections = [
+    file_sections = [
         ("files", f"{find} | xargs -0 -r md5sum 2>/dev/null"),
         ("file_times", file_times),
         (
@@ -693,11 +891,17 @@ def snapshot_script(pattern: str, capabilities: set[str]) -> str:
         ("nika_files", f"{find} | xargs -0 -r grep -l -i nika 2>/dev/null"),
         (
             "symlinks",
-            f"find {' '.join(SCAN_DIRS)} \\( {prune} \\) -prune -o -type l -print "
+            f"find {roots} \\( {prune} \\) -prune -o -type l -print "
             '2>/dev/null | while read -r l; do echo "$l -> $(readlink "$l")"; done',
         ),
+    ]
+    sections = [
         ("processes", "ps -eo user,args 2>/dev/null || ps -o user,args"),
-        ("listen", "ss -lntupH 2>/dev/null || netstat -lntup 2>/dev/null"),
+        (
+            "listen",
+            "ss -lntupH 2>/dev/null || "
+            "{ command -v netstat >/dev/null 2>&1 && netstat -lntup 2>/dev/null; }",
+        ),
         ("links", "ip -d link show 2>/dev/null"),
         ("addresses", "ip -br addr 2>/dev/null"),
         (
@@ -707,18 +911,44 @@ def snapshot_script(pattern: str, capabilities: set[str]) -> str:
         ("rules", "ip rule 2>/dev/null; ip -6 rule 2>/dev/null"),
         (
             "firewall",
-            "nft list ruleset 2>/dev/null; iptables-save 2>/dev/null; "
-            "ip6tables-save 2>/dev/null",
+            "command -v nft >/dev/null 2>&1 && nft list ruleset 2>/dev/null; "
+            "command -v iptables-save >/dev/null 2>&1 && iptables-save 2>/dev/null; "
+            "command -v ip6tables-save >/dev/null 2>&1 && ip6tables-save 2>/dev/null",
         ),
         (
             "tc",
-            "tc qdisc show 2>/dev/null; for d in $(ls /sys/class/net 2>/dev/null); do "
-            "tc filter show dev $d 2>/dev/null; tc filter show dev $d ingress 2>/dev/null; "
-            "tc filter show dev $d egress 2>/dev/null; done",
+            "command -v tc >/dev/null 2>&1 && { tc qdisc show 2>/dev/null; "
+            'for p in /sys/class/net/*; do [ -e "$p" ] || continue; d=${p##*/}; '
+            'tc filter show dev "$d" 2>/dev/null; '
+            'tc filter show dev "$d" ingress 2>/dev/null; '
+            'tc filter show dev "$d" egress 2>/dev/null; done; }',
         ),
     ]
+    # Request complete matching lines only for files with native syntax that
+    # overlaps the token pattern. The diagnostic excerpts are truncated.
+    sources = []
+    commits = f"{FRR_STATE}/commit-*.json"
     if "frr" in capabilities:
         sections.append(("frr", "vtysh -c 'show running-config' 2>/dev/null"))
+        sources.append(FRR_CONFIG)
+        if re.search(pattern, "prefix-list", re.I):
+            sources.append(commits)
+    if {"ovs", "openflow"} & capabilities and re.search(pattern, "datapath-id", re.I):
+        sources.append(OVS_DB)
+    if sources:
+        paths = " ".join(
+            f"{shlex.quote(FRR_STATE)}/commit-*.json"
+            if p == commits
+            else shlex.quote(p)
+            for p in sources
+        )
+        file_sections.append(
+            (
+                "native_hits",
+                f"find {paths} -maxdepth 0 {bounded} "
+                f"-exec grep -HniE {quoted} {{}} + 2>/dev/null || :",
+            )
+        )
     if "ovs" in capabilities or "openflow" in capabilities:
         sections.append(
             (
@@ -727,17 +957,7 @@ def snapshot_script(pattern: str, capabilities: set[str]) -> str:
                 "do ovs-ofctl -O OpenFlow13 dump-flows $b 2>/dev/null; done",
             )
         )
-    if "nokia_srlinux" in capabilities or "srl" in capabilities:
-        sections.append(
-            ("srl", "PYTHONDONTWRITEBYTECODE=1 sr_cli -d 'info flat' 2>/dev/null")
-        )
-        sections.append(
-            (
-                "srl_checkpoints",
-                "PYTHONDONTWRITEBYTECODE=1 sr_cli -d "
-                "'show system configuration checkpoint' 2>/dev/null",
-            )
-        )
+    sections.extend(srl_sections)
     if "sonic" in capabilities:
         sections.append(("sonic_config", "show runningconfiguration all 2>/dev/null"))
     if "k3s" in capabilities:
@@ -754,8 +974,18 @@ def snapshot_script(pattern: str, capabilities: set[str]) -> str:
                 "OBJ:.involvedObject.name,REASON:.reason,MSG:.message 2>/dev/null",
             )
         )
-    body = "; ".join(f"echo '@@@{name}'; {command}" for name, command in sections)
-    return f": {SNAPSHOT_MARK}; {body}"
+    # find -size -Nk rounds sizes up to the next KiB.
+    config = (
+        f"roots = {SCAN_DIRS!r}\nhome = {HOME_HISTORY_DIR!r}\n"
+        f"names = {CLI_HISTORY_NAMES!r}\nprune = {PRUNE_DIRS!r}\n"
+        f"limit = {(MAX_FILE_KIB - 1) * 1024}\n"
+        f"pattern = {pattern!r}\nsources = {sources!r}\n"
+    )
+    return (
+        f": {SNAPSHOT_MARK}; if command -v python3 >/dev/null 2>&1; then "
+        f"python3 -B -S -c {shlex.quote(config + _FILE_SCAN)} || exit 1; "
+        f"else {_sections(file_sections)}; fi; {_sections(sections)}; {done}"
+    )
 
 
 def parse_snapshot(output: str) -> dict[str, Any]:
@@ -768,6 +998,7 @@ def parse_snapshot(output: str) -> dict[str, Any]:
             sections[current] = []
         elif current is not None:
             sections[current].append(line)
+    sections.pop("done", None)
     files: dict[str, str] = {}
     for line in sections.pop("files", []):
         match = re.match(r"([0-9a-f]{32})\s+\*?(.+)$", line)
@@ -790,7 +1021,14 @@ def parse_snapshot(output: str) -> dict[str, Any]:
         path, _, count = line.rpartition(":")
         if path and count.isdigit():
             hits[path] = int(count)
-    nika_files = [line for line in sections.pop("nika_files", []) if line.strip()]
+    native_hits: dict[str, list[str]] = {}
+    for row in sections.pop("native_hits", []):
+        path, _, numbered = row.partition(":")
+        if numbered.partition(":")[0].isdigit():
+            native_hits.setdefault(path, []).append(numbered)
+    nika_files = sorted(line for line in sections.pop("nika_files", []) if line.strip())
+    if "symlinks" in sections:
+        sections["symlinks"].sort()
     text = {
         name: [
             mask_line(line)
@@ -803,6 +1041,7 @@ def parse_snapshot(output: str) -> dict[str, Any]:
         "files": files,
         "file_times": file_times,
         "hits": hits,
+        "native_hits": native_hits,
         "nika_files": nika_files,
         "text": text,
     }
@@ -840,7 +1079,24 @@ def diff_snapshots(
         # A file that existed before inject showed its name already.
         if path in added and token.search(path):
             why.append("name_token")
-        if after.get("hits", {}).get(path, 0) > before.get("hits", {}).get(path, 0):
+        old_count = before.get("hits", {}).get(path, 0)
+        new_count = after.get("hits", {}).get(path, 0)
+        old_lines = before.get("native_hits", {}).get(path, [])
+        new_lines = after.get("native_hits", {}).get(path, [])
+        # Only classify complete reads. Compare lines without their numbers so
+        # a leak replacing a native keyword still counts at equal hit counts.
+        evidence = []
+        if new_lines and len(old_lines) == old_count and len(new_lines) == new_count:
+            previous = Counter(row.partition(":")[2] for row in old_lines)
+            for row in new_lines:
+                line = row.partition(":")[2]
+                if previous[line]:
+                    previous[line] -= 1
+                elif not _native_file_hit(path, line, token):
+                    evidence.append(row[:200])
+            if evidence:
+                why.append("content_token")
+        elif new_count > old_count:
             why.append("content_token")
         if path in added and BACKUP_NAME.search(path):
             why.append("backup_name")
@@ -853,6 +1109,7 @@ def diff_snapshots(
                     "path": path,
                     "change": "added" if path in added else "changed",
                     "why": why,
+                    **({"lines": evidence[:3]} if evidence else {}),
                 }
             )
     lines_added: dict[str, int] = {}
@@ -867,6 +1124,8 @@ def diff_snapshots(
         for line in sorted(delta):
             if section == "processes":
                 new_processes.append(line)
+            if section == "frr" and _native_frr_command(line, token):
+                continue
             if token.search(line):
                 flagged.append(
                     {
@@ -975,16 +1234,39 @@ class LeakScan:
         self.pattern = token_pattern(fault)
         self.p4_read = p4_read
         self.before: dict[str, dict[str, Any] | None] = {}
+        self.before_errors: dict[str, str] = {}
 
-    def _capture(self) -> dict[str, dict[str, Any] | None]:
-        def one(node: str) -> tuple[str, dict[str, Any] | None]:
+    def _capture(self) -> tuple[dict[str, dict[str, Any] | None], dict[str, str]]:
+        def one(node: str) -> tuple[str, dict[str, Any] | None, str]:
             caps = set(getattr(self.machines[node], "capabilities", ()) or ())
-            output = _safe_exec(
-                self.exec, node, snapshot_script(self.pattern, caps), 120
-            )
-            return node, None if output is None else parse_snapshot(output)
+            script = snapshot_script(self.pattern, caps)
+            # Retry once with a longer timeout before the phase changes.
+            # Never diff a partial manifest.
+            for timeout in (_SNAPSHOT_TIMEOUT, _SNAPSHOT_RETRY_TIMEOUT):
+                output = _safe_exec(self.exec, node, script, timeout)
+                if output is None:
+                    reason = "command failed or timed out"
+                elif not output.strip():
+                    reason = "empty output"
+                elif not re.search(r"^@@@done\s*\Z", output, re.M):
+                    reason = "missing completion marker"
+                else:
+                    snapshot = parse_snapshot(output)
+                    if not snapshot["files"] and (
+                        snapshot["file_times"]
+                        or ("linux" in caps and not caps.intersection(NATIVE_CLI_TOOLS))
+                    ):
+                        reason = "missing file checksums"
+                    else:
+                        return node, snapshot, ""
+            return node, None, reason
 
-        state = dict(_pmap(one, sorted(self.machines)))
+        state = {}
+        errors = {}
+        for node, snapshot, reason in _pmap(one, sorted(self.machines)):
+            state[node] = snapshot
+            if reason:
+                errors[node] = reason
         if self.p4_read is not None:
             try:
                 text = self.p4_read()
@@ -999,10 +1281,10 @@ class LeakScan:
                 }
             except Exception:  # noqa: BLE001 - the table read is optional evidence
                 state["p4runtime"] = None
-        return state
+        return state, errors
 
     def capture_before(self) -> None:
-        self.before = self._capture()
+        self.before, self.before_errors = self._capture()
 
     def _matching_lines(self, node: str, paths: list[str]) -> dict[str, list[str]]:
         if not paths or node == "p4runtime":
@@ -1025,7 +1307,7 @@ class LeakScan:
         return found
 
     def capture_after_and_diff(self) -> dict[str, Any]:
-        after = self._capture()
+        after, after_errors = self._capture()
         flagged: list[dict[str, Any]] = []
         changes: dict[str, Any] = {}
         unreadable: list[str] = []
@@ -1033,13 +1315,16 @@ class LeakScan:
         for node in sorted(set(self.before) | set(after)):
             old, new = self.before.get(node), after.get(node)
             if old is None or new is None:
-                unreadable.append(node)
+                if node in self.machines:
+                    unreadable.append(node)
                 continue
             diff = diff_snapshots(old, new, self.pattern)
             content = [
                 item["path"]
                 for item in diff["flagged"]
-                if item["section"] == "files" and "content_token" in item["why"]
+                if item["section"] == "files"
+                and "content_token" in item["why"]
+                and "lines" not in item
             ]
             lines = self._matching_lines(node, content)
             for item in diff["flagged"]:
@@ -1114,8 +1399,23 @@ class LeakScan:
             "prefault_mentions": prefault_mentions(self.before)[:EVIDENCE_CAP],
             "scan_dirs": list(SCAN_DIRS),
             "history_scan_dir": HOME_HISTORY_DIR,
-            "nodes_scanned": len(after) - len(unreadable),
+            "nodes_scanned": len(self.machines) - len(unreadable),
             "unreadable_nodes": unreadable,
+            "unreadable_reasons": {
+                node: {
+                    phase: errors[node]
+                    for phase, errors in (
+                        ("before", self.before_errors),
+                        ("after", after_errors),
+                    )
+                    if node in errors
+                }
+                for node in unreadable
+            },
+            "p4runtime_unreadable": self.p4_read is not None
+            and (
+                self.before.get("p4runtime") is None or after.get("p4runtime") is None
+            ),
             "flagged": flagged[:EVIDENCE_CAP],
             "flagged_count": len(flagged),
             "new_processes": new_processes[:EVIDENCE_CAP],

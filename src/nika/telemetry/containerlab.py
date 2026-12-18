@@ -346,6 +346,7 @@ def configure(runtime: Any, plan: dict[str, Any]) -> dict[str, Any]:
     probe_plan = plan.get("probe_plan", {})
     probe_endpoints = {}
     if PINGMESH in kinds:
+        _supply_missing_probers(runtime, plan, versions[PINGMESH])
         for name in list(versions[PINGMESH]):
             endpoint = probe_plan.get("endpoints", {}).get(name)
             address = (
@@ -494,6 +495,35 @@ def configure(runtime: Any, plan: dict[str, Any]) -> dict[str, Any]:
         "addresses": addresses,
         "kinds": {kind: {"versions": versions[kind]} for kind in kinds},
     }
+
+
+def _supply_missing_probers(runtime: Any, plan: dict, versions: dict[str, str]) -> None:
+    """Use the collector's tools on Linux stubs with an older base image."""
+    archives = {}
+    for name in plan.get("probe_plan", {}).get("endpoints", {}):
+        if name in versions or plan["devices"].get(name, {}).get("kind") != "linux":
+            continue
+        host = runtime.get_container(name)
+        if host.attrs["Config"]["Image"] != nika_image("base"):
+            continue
+        # The collector derives from the same base. Transfer each tool once
+        # from the collector and preserve its executable mode on the stubs.
+        for path in (
+            "/usr/bin/prometheus-blackbox-exporter",
+            "/usr/local/lib/tcp_responder.py",
+        ):
+            if (
+                runtime.exec(name, f"test -f {path} && echo present").strip()
+                == "present"
+            ):
+                continue
+            if path not in archives:
+                collector = runtime.get_container(plan["collector"])
+                chunks, _ = collector.get_archive(path)
+                archives[path] = b"".join(chunks)
+            host.put_archive(posixpath.dirname(path), archives[path])
+        if version := pingmesh.probe(runtime, name):
+            versions[name] = version
 
 
 def _start_linux(

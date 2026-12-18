@@ -37,6 +37,9 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
     TOPO_LEVEL = "easy"
     DESC = "3-node CLOS fabric with Nokia SR Linux (Containerlab min-clos / clos01)."
     ROUTERS: ClassVar[tuple[str, ...]] = ("leaf1", "leaf2", "spine")
+    PINGMESH_HTTP_PATHS: ClassVar[dict[str, str]] = {
+        "client2": "/static/index.html?kb=1"
+    }
     GNMI_WAIT_TIMEOUT_SEC: ClassVar[int] = 300
 
     def __init__(
@@ -317,6 +320,18 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
                 f"min3clos setup.sh failed (exit {result.returncode}):\n"
                 f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
             )
+
+        # PingMesh starts before the normal, idempotent workload launch.
+        if "pingmesh" in self.metadata.get("telemetry", {}).get("kinds", {}):
+            from nika.net_env.verify import http_ok
+            from nika.problems.support.polling import wait_until
+
+            self.start_business_workload(services_only=True)
+            runtime = self._build_runtime()
+            for node, path in self.PINGMESH_HTTP_PATHS.items():
+                url = f"http://127.0.0.1{path}"
+                if not wait_until(lambda: http_ok(runtime, node, url), 30):
+                    raise RuntimeError(f"HTTP service on {node} did not serve {path}")
 
     def target_roles(self) -> dict[str, list[str]]:
         roles = super().target_roles()

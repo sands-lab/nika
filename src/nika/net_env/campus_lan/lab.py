@@ -57,6 +57,17 @@ class CampusLan(NativeRouterEnv, NetworkEnvBase):
 
             use_rendered_configs(self)
 
+    def deploy(self) -> None:
+        super().deploy()
+        # Keep NGINX and diagnostic commands on the same CPU in every trial.
+        # Kathara sets the quota at creation but does not expose CPU affinity.
+        runtime = self._build_runtime()
+        status = runtime.exec("load_balancer", "cat /proc/1/status")
+        allowed = re.search(r"^Cpus_allowed_list:\s*(\d+)", status, re.M)
+        if not allowed:
+            raise RuntimeError("Cannot determine the load balancer's allowed CPUs")
+        runtime.get_container("load_balancer").update(cpuset_cpus=allowed.group(1))
+
     def post_deploy(self) -> None:
         from nika.net_env.utils.archive_jobs import prepare_archive_jobs
 

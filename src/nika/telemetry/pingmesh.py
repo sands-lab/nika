@@ -85,6 +85,7 @@ def topology_plan(env) -> dict:
             else identity.service_type,
             "http": identity.role == NodeRole.SERVICE
             and "http" in identity.capabilities,
+            "http_path": getattr(env, "PINGMESH_HTTP_PATHS", {}).get(name, "/"),
             "pod_image": getattr(env, "TRAFFIC_POD_IMAGE", None)
             if "k3s" in identity.capabilities
             else None,
@@ -135,9 +136,23 @@ def endpoint_address(runtime, name: str, interfaces: list[str]) -> str | None:
     try:
         rows = json.loads(raw)
     except ValueError:
+        # Minimal node images can have an ip applet without JSON output.
+        for interface in interfaces:
+            output = exec_or_empty(
+                runtime, name, f"ip -4 addr show dev {shlex.quote(interface)}"
+            )
+            for line in output.splitlines():
+                fields = line.split()
+                if (
+                    len(fields) >= 2
+                    and fields[0] == "inet"
+                    and "global" in fields
+                    and _is_service_ipv4(fields[1])
+                ):
+                    return fields[1].split("/")[0]
         return None
     for row in rows:
-        if row.get("ifname") not in interfaces:
+        if row.get("ifname", "").split("@", 1)[0] not in interfaces:
             continue
         for addr in row.get("addr_info", []):
             if addr.get("scope") == "global" and _is_service_ipv4(
@@ -203,7 +218,8 @@ def collector_lines(*_args, **_kwargs) -> list[str]:
 
 def running(runtime, collector: str, exporters: dict[str, str]) -> bool:
     return (
-        process_running(runtime, collector, "prometheus")
+        bool(exporters)
+        and process_running(runtime, collector, "prometheus")
         and bool(
             exec_or_empty(
                 runtime,
@@ -222,7 +238,7 @@ def running(runtime, collector: str, exporters: dict[str, str]) -> bool:
             == "200"
             for name in exporters
         )
-        and (not exporters or _scrapes_running(runtime, collector))
+        and _scrapes_running(runtime, collector)
     )
 
 
@@ -286,7 +302,9 @@ def start_kubernetes_probers(runtime, controller: str, endpoints: dict) -> None:
                                 "tcpSocket": {
                                     "port": targets.PROBER_PORT,
                                     "host": "127.0.0.1",
-                                }
+                                },
+                                "initialDelaySeconds": 5,
+                                "timeoutSeconds": 5,
                             },
                             "resources": {"requests": {"cpu": "10m", "memory": "16Mi"}},
                         },
@@ -306,6 +324,14 @@ def start_kubernetes_probers(runtime, controller: str, endpoints: dict) -> None:
                                     "readOnly": True,
                                 }
                             ],
+                            "readinessProbe": {
+                                "tcpSocket": {
+                                    "host": endpoint["address"],
+                                    "port": targets.TCP_PORT,
+                                },
+                                "initialDelaySeconds": 5,
+                                "timeoutSeconds": 5,
+                            },
                             "resources": {"requests": {"cpu": "1m", "memory": "8Mi"}},
                         },
                     ],

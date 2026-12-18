@@ -5,7 +5,7 @@ stage_wait "default route" 60 sh -c 'ip route show default | grep -q .'
 mkdir -p /var/run
 touch /var/run/net-ready
 stage_wait "k3s API" 600 kubectl --request-timeout=5s get --raw=/readyz
-stage_wait "host image preload" 900 test -f /var/run/images-preloaded
+preload_wait 900
 
 chmod +x /usr/local/bin/helm
 # Cluster add-ons (CoreDNS) run on the control plane, as in a typical k3s

@@ -32,6 +32,20 @@ A = {
 B = {**A, "problem": "host_ip_conflict"}
 
 
+@pytest.mark.parametrize("flagged,expected", [(0, "no_evidence"), (1, "fail")])
+def test_leak_stage_requires_every_node_unless_a_leak_is_confirmed(flagged, expected):
+    evidence = {
+        "nodes_scanned": 1,
+        "unreadable_nodes": ["busy"],
+        "flagged_count": flagged,
+    }
+    result = live._leak_stage(lambda: evidence)
+    assert result.status == expected
+    assert result.evidence == evidence
+    if not flagged:
+        assert "1" in result.reason and "busy" in result.reason
+
+
 def receipt(*rows):
     return AdmissionReceipt(
         version=1,
