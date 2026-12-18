@@ -21,7 +21,6 @@ from nika.mcp.gateway.session_registry import (
     transport_session_matches,
 )
 from nika.mcp.tool_output import (
-    jsonrpc_method,
     rewrite_http_body,
     MAX_CHARS,
 )
@@ -45,7 +44,10 @@ class PhaseGateMiddleware:
             await self.app(scope, receive, send)
             return
 
-        headers = {name.lower(): value for name, value in scope.get("headers", [])}
+        # FastMCP reads the first value of a repeated header.
+        headers = {
+            name.lower(): value for name, value in reversed(scope.get("headers", []))
+        }
         session_id = headers.get(SESSION_HEADER.lower().encode(), b"").decode().strip()
 
         if not session_id:
@@ -143,43 +145,57 @@ class PhaseGateMiddleware:
             return
 
         body = await _read_body(receive)
-        method = jsonrpc_method(body)
+        # Refuse what cannot be checked. FastMCP also decodes UTF-16 and UTF-32,
+        # so forwarding an unreadable body would skip the policy and the log.
+        try:
+            message = _parse_message(body)
+        except ValueError as exc:
+            await _send_json(
+                send,
+                status=400,
+                payload={
+                    "jsonrpc": "2.0",
+                    "error": {"code": -32600, "message": str(exc)},
+                    "id": None,
+                },
+            )
+            return
+        method = message.get("method")
+        tool_name, arguments = "", {}
         if method == "tools/call":
-            tool_name, arguments, request_id = _tool_call(body)
-            if tool_name is not None:
-                if entry.phase != DIAGNOSIS:
-                    allowed = (
-                        self.server_name == "task_mcp_server" and tool_name == "submit"
-                    )
-                    reason = "" if allowed else "submission_network_access_denied"
-                elif not is_server_allowed(session_id, self.server_name):
-                    allowed, reason = False, "diagnosis_server_not_allowed"
-                else:
-                    decision = decide_diagnosis_access(
-                        policy=entry.access_policy,
-                        tool_name=tool_name,
-                        arguments=arguments,
-                        node_roles=entry.node_roles,
-                    )
-                    allowed, reason = decision.allowed, decision.reason
-                if not allowed:
-                    record_tool_call(
-                        entry.session_dir if entry else "",
-                        phase=entry.phase if entry else "",
-                        server=self.server_name,
-                        tool=tool_name,
-                        arguments=arguments,
-                        is_error=True,
-                        output=f"Access denied: {reason}",
-                        denied=reason,
-                    )
-                    await _tool_denied(send, request_id, reason)
-                    return
+            tool_name, arguments = _tool_call(message)
+            if entry.phase != DIAGNOSIS:
+                allowed = (
+                    self.server_name == "task_mcp_server" and tool_name == "submit"
+                )
+                reason = "" if allowed else "submission_network_access_denied"
+            elif not is_server_allowed(session_id, self.server_name):
+                allowed, reason = False, "diagnosis_server_not_allowed"
+            else:
+                decision = decide_diagnosis_access(
+                    policy=entry.access_policy,
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    node_roles=entry.node_roles,
+                )
+                allowed, reason = decision.allowed, decision.reason
+            if not allowed:
+                record_tool_call(
+                    entry.session_dir if entry else "",
+                    phase=entry.phase if entry else "",
+                    server=self.server_name,
+                    tool=tool_name,
+                    arguments=arguments,
+                    is_error=True,
+                    output=f"Access denied: {reason}",
+                    denied=reason,
+                )
+                await _tool_denied(send, message.get("id"), reason)
+                return
 
         rewrite = method in {"tools/call", "tools/list"}
         on_result = None
         if method == "tools/call" and entry is not None:
-            call_name, call_args, _ = _tool_call(body)
             # The phase the call started in, even if it ends after the switch.
             call_phase = entry.phase
 
@@ -189,8 +205,8 @@ class PhaseGateMiddleware:
                     entry.session_dir,
                     phase=call_phase,
                     server=self.server_name,
-                    tool=call_name or "",
-                    arguments=call_args,
+                    tool=tool_name,
+                    arguments=arguments,
                     is_error=is_error,
                     output=output,
                 )
@@ -327,21 +343,28 @@ def _replay_body(body: bytes):
     return receive
 
 
-def _tool_call(body: bytes) -> tuple[str | None, dict, object]:
+def _parse_message(body: bytes) -> dict:
+    """Return the one UTF-8 JSON-RPC message of an MCP POST body."""
     try:
-        payload = json.loads(body.decode() or "{}")
-    except json.JSONDecodeError:
-        return None, {}, None
-    if not isinstance(payload, dict) or payload.get("method") != "tools/call":
-        return None, {}, payload.get("id") if isinstance(payload, dict) else None
-    params = payload.get("params") or {}
-    if not isinstance(params, dict):
-        return None, {}, payload.get("id")
-    return (
-        str(params.get("name") or ""),
-        dict(params.get("arguments") or {}),
-        payload.get("id"),
-    )
+        message = json.loads(body.decode("utf-8"))
+    except ValueError as exc:
+        raise ValueError("The request body must be UTF-8 JSON.") from exc
+    if not isinstance(message, dict) or not isinstance(message.get("method", ""), str):
+        raise ValueError("The request body must be one JSON-RPC message.")
+    if message.get("method") == "tools/call":
+        params = message.get("params")
+        if (
+            not isinstance(params, dict)
+            or not isinstance(params.get("name"), str)
+            or not isinstance(params.get("arguments"), dict | None)
+        ):
+            raise ValueError("tools/call needs a tool name and an arguments object.")
+    return message
+
+
+def _tool_call(message: dict) -> tuple[str, dict]:
+    params = message["params"]
+    return params["name"], dict(params.get("arguments") or {})
 
 
 async def _tool_denied(send, request_id: object, reason: str) -> None:

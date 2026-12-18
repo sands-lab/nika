@@ -6,6 +6,7 @@ import base64
 import re
 
 from nika.service.lab.protocols import SupportsExec
+from nika.service.shell import router_cli_argument
 
 CLI_COMMAND = "/pkg/bin/xr_cli '{command}'"
 
@@ -31,7 +32,9 @@ class IOSXRAPIMixin:
         self: SupportsExec, device_name: str, command: str, timeout: float = 60
     ) -> str:
         return self.exec_cmd(
-            device_name, CLI_COMMAND.format(command=command), timeout=timeout
+            device_name,
+            CLI_COMMAND.format(command=router_cli_argument(command)),
+            timeout=timeout,
         )
 
     def iosxr_get_bgp_conf(self: SupportsExec, device_name: str) -> str:

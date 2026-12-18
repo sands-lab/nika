@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import uuid
 from typing import Protocol
 
@@ -16,6 +17,16 @@ def escape_for_shell_c(command: str) -> str:
     # Only single quotes need escaping inside '...'; backslashes there are
     # literal, so escaping double quotes would split quoted arguments.
     return command.replace("'", "'\\''")
+
+
+def program_arguments(args: str) -> str:
+    """Quote each word of *args*, so they reach the program as arguments only."""
+    return shlex.join(shlex.split(args))
+
+
+def router_cli_argument(command: str) -> str:
+    """Escape a router CLI command for the single-quoted slot of its wrapper."""
+    return escape_for_shell_c(command)
 
 
 def wrap_shell_command(shell: str, command: str) -> str:
@@ -46,7 +57,7 @@ def curl_web_test_command(url: str) -> str:
         "total:%{time_total}, "
         "http_code:%{http_code}, "
         "size_download:%{size_download}\\n' "
-        f"-o /dev/null -s {url}"
+        f"-o /dev/null -s -- {shlex.quote(url)}"
     )
 
 
@@ -57,7 +68,7 @@ def iperf_server_commands(server_args: str = "") -> tuple[str, str]:
     iperf3 processes that scenario traffic generators run in the background.
     """
     pidfile = f"/tmp/iperf3-{uuid.uuid4().hex[:12]}.pid"
-    start = f"iperf3 -s -D -I {pidfile} {server_args}".rstrip()
+    start = f"iperf3 -s -D -I {pidfile} {program_arguments(server_args)}".rstrip()
     stop = (
         f'[ -s {pidfile} ] && kill "$(cat {pidfile})" 2>/dev/null; '
         f"rm -f {pidfile}; true"

@@ -8,6 +8,7 @@ import re
 
 from nika.net_env.isp.igp.ifaces import srl_e1_name
 from nika.service.containerlab.protocols import SupportsSRL
+from nika.service.shell import router_cli_argument
 
 BGP_ACL_DESCRIPTION = "cpm-protect"
 BGP_EXPORT_POLICY = "CLOS01-OUT"
@@ -84,8 +85,9 @@ class SRLAPIMixin:
         timeout: float = 30.0,
     ) -> str:
         """Run a one-shot ``sr_cli`` command on ``device_name``."""
-        escaped = command.replace("\\", "\\\\").replace('"', '\\"')
-        return self.exec_cmd(device_name, f'sr_cli "{escaped}"', timeout=timeout)
+        return self.exec_cmd(
+            device_name, f"sr_cli '{router_cli_argument(command)}'", timeout=timeout
+        )
 
     def srl_get_bgp_as(self: SupportsSRL, device_name: str) -> int:
         output = self.srl_exec_cli(
