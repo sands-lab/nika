@@ -469,6 +469,18 @@ class LinkInventoryHelpersTest:
         with pytest.raises(UnresolvedRootCauseError, match="No link contains"):
             link_containing_endpoint(env, "ghost", "eth0")
 
+    def test_kathara_default_link_target_excludes_management_port(self) -> None:
+        from nika.telemetry import management
+
+        env = load_offline_net_env("dc_clos", "s")
+        target = select_host_interface(env, "leaf_1", last=True)
+        plan = management.attach(env, ("prometheus",))
+        mgmt = plan["devices"]["leaf_1"]["mgmt_iface"]
+        assert mgmt != target
+        assert select_host_interface(env, "leaf_1", last=True) == target
+        with pytest.raises(UnresolvedRootCauseError, match="No link contains"):
+            link_containing_endpoint(env, "leaf_1", mgmt)
+
     @pytest.mark.parametrize("device_profile", ["nokia_srlinux", "sonic"])
     def test_containerlab_default_interface_is_the_first_data_port(
         self, device_profile: str

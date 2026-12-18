@@ -511,9 +511,7 @@ def test_wipe_cleans_fault_helpers_before_backend_labs() -> None:
         helpers.assert_called_once_with(all_labs=True)
 
     with (
-        patch(
-            "nika.service.containerlab.host_tc.HostTcController.cleanup_lab"
-        ) as workers,
+        patch("nika.runtime.shared.host_tc.HostTcController.cleanup_lab") as workers,
         patch("nika.workflows.session.close.subprocess.run") as run,
     ):
         run.return_value.returncode = 0

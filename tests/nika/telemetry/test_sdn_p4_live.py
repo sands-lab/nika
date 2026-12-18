@@ -322,13 +322,14 @@ class TestP4GatewayTelemetryYamlLive(_YamlTelemetryLive):
                     time.monotonic() + 30,
                     2,
                     lambda: asyncio.run(
-                        _prom(query="p4_int_hop_latency_seconds", limit=100)
+                        _prom(query="int_hop_latency_nanoseconds_sum", limit=100)
                     ),
                 )
                 self._assert_syslog(runtime, config, "fabric_mgr")
             assert counters
             assert traces
             assert int_metrics
+            assert any(row["value"] > 0 for row in int_metrics)
             assert all("flow_id" not in row["metric"] for row in int_metrics)
             assert any(
                 row.get("trace_complete") and row.get("hop_sequence") for row in traces

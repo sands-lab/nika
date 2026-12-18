@@ -2,25 +2,28 @@
 
 from __future__ import annotations
 
+import shutil
 import time
 from typing import TYPE_CHECKING, Any
 
 import nika.runtime.kathara.patch  # noqa: F401
 from Kathara.manager.Kathara import Kathara
+from Kathara.model.Link import BRIDGE_LINK_NAME
 
-from nika.runtime.base import LabRuntime
-from nika.runtime.kathara.tap import (
-    cleanup_host_taps,
-    owned_host_taps,
-    record_lab_taps,
-)
+from nika.runtime.base import LabRuntime, RuntimeCapabilityError
+from nika.runtime.kathara.bridge import sandbox_key
 from nika.runtime.shared.containers import (
+    docker_client,
     isolated_container_pid,
+    lab_helpers,
     lift_cpu_cap,
     pause_container,
+    remove_lab_helpers,
+    run_labelled_helper,
     unpause_container,
 )
 from nika.utils.parallel import bounded_parallel_map
+from nika.runtime.shared.host_tc import HostTcController
 from nika.runtime.shared.settings import lab_settings as _lab_settings
 from nika.runtime.shared.execution import (
     exec_with_timeout,
@@ -42,6 +45,38 @@ if TYPE_CHECKING:
     from nika.net_env.base import NetworkEnvBase
 
 
+# One privileged call per lab. Pin each Docker sandbox before checking that it
+# belongs to the running node and differs from the host's network namespace.
+_PREPARE_SANDBOXES = r"""
+printf '%s\0' "$@" | xargs -0 -P 8 -n 3 sh -ec '
+    exec 3< "$1"
+    test /proc/self/fd/3 -ef /proc/"$2"/ns/net
+    test -e /proc/1/ns/net
+    test ! /proc/self/fd/3 -ef /proc/1/ns/net
+    exec nsenter --net=/proc/self/fd/3 -- sh -ec "$3"
+' sh
+"""
+
+
+def _prepare_from_host(jobs: list[tuple[Container, str]]) -> bool:
+    """Try one local batch before falling back to Docker exec."""
+    if not (shutil.which("ethtool") and shutil.which("nsenter")):
+        return False
+    pids = bounded_parallel_map(isolated_container_pid, (c for c, _ in jobs))
+    args = []
+    for (container, script), pid in zip(jobs, pids, strict=True):
+        key = sandbox_key(container)
+        if not key:
+            return False
+        args.extend((key, str(pid), script))
+    try:
+        HostTcController._run("sh", "-ec", _PREPARE_SANDBOXES, "sh", *args)
+    except RuntimeCapabilityError:
+        # Remote Docker or no local privileges. Reapplying tx off is safe.
+        return False
+    return True
+
+
 class KatharaRuntime(LabRuntime):
     """Wrap existing Kathara deploy/exec behavior without changing semantics."""
 
@@ -49,6 +84,9 @@ class KatharaRuntime(LabRuntime):
         self._net_env = net_env
         self._instance = net_env.instance or Kathara.get_instance()
         self._shell = ShellResolver()
+        # Deploy mutates link metadata. Remember which bridges NIKA chose so
+        # a fresh deployment of this lab gets the same forwarding behavior.
+        self._implicit_bridges = set()
 
     @property
     def backend(self) -> str:
@@ -84,22 +122,15 @@ class KatharaRuntime(LabRuntime):
     def _machine_containers(self) -> list[Container]:
         return list(self._instance.get_machines_api_objects(lab_name=self.lab_name))
 
-    def _machine_count(self, *, running_only: bool) -> int:
-        """Number of this lab's machine containers (optionally only running)."""
-        containers = self._machine_containers()
-        if not running_only:
-            return len(containers)
-        return sum(1 for container in containers if container.status == "running")
-
     def _link_count(self) -> int:
         """Number of this lab's collision-domain networks still on the host."""
         return len(self._instance.get_links_api_objects(lab_name=self.lab_name))
 
     def has_leftover_resources(self) -> bool:
-        # Links without machines remain after an interrupted deploy or teardown.
-        return self._link_count() > 0 or bool(owned_host_taps(self.lab_name))
+        # A host-network controller can outlive both machines and bridges.
+        return self._link_count() > 0 or bool(lab_helpers(self.lab_name))
 
-    def _wait_deploy_ready(self, timeout: float) -> None:
+    def _wait_deploy_ready(self, timeout: float) -> list[Container]:
         """Poll until every expected machine has a running container.
 
         Replaces hoping that a fixed sleep was long enough: on a loaded host
@@ -109,19 +140,95 @@ class KatharaRuntime(LabRuntime):
         lab = self._net_env.lab
         expected = len(lab.machines) if lab and lab.machines else 0
         if expected == 0:
-            return
+            return []
         deadline = time.monotonic() + timeout
         running = 0
         while time.monotonic() < deadline:
-            running = self._machine_count(running_only=True)
+            containers = self._machine_containers()
+            running = sum(c.status == "running" for c in containers)
             if running >= expected:
-                return
+                return containers
             time.sleep(2.0)
         raise RuntimeError(
             f"Lab {self.lab_name}: only {running}/{expected} machines running "
             f"after {timeout:.0f}s (raise nika.lab.deploy_ready_timeout_sec "
             "in config/nika.yaml on slow hosts)"
         )
+
+    def _prepare_interfaces(self, containers: list[Container]) -> None:
+        """Complete checksums before packets reach the bridge."""
+        lab = self._net_env.lab
+
+        jobs = []
+        for container in containers:
+            machine = lab.machines[container.labels["name"]]
+            # A veth can defer the TCP checksum until after an injected bit
+            # flip. Complete it at the sender, before any host-side classifier.
+            script = "\n".join(
+                f"ethtool -K eth{int(number)} tx off"
+                for number, interface in machine.interfaces.items()
+                if interface is not None
+                and interface.link.name != BRIDGE_LINK_NAME
+                and interface.link.is_bridge()
+            )
+            if script:
+                jobs.append((container, script))
+        if not jobs or _prepare_from_host(jobs):
+            return
+
+        def prepare(job: tuple[Container, str]) -> None:
+            container, script = job
+            isolated_container_pid(container)
+            command = ["/bin/sh", "-ec", script]
+            if not container.exec_run(command).exit_code:
+                return
+            # Some vendor images do not ship ethtool.
+            isolated_container_pid(container)
+            from nika.net_env.utils.kathara.docker_files.docker_images import (
+                ensure_nika_docker_images,
+                nika_image,
+            )
+
+            ensure_nika_docker_images([nika_image("base")])
+            run_labelled_helper(
+                docker_client(),
+                nika_image("base"),
+                command,
+                lab_name=self.lab_name,
+                network_mode=f"container:{container.id}",
+                cap_add=["NET_ADMIN"],
+            )
+
+        bounded_parallel_map(prepare, jobs)
+
+    def _prepare_links(self) -> set[str]:
+        """Select the Docker driver for every link before each SDK attempt."""
+        wires = set()
+        for link in self._net_env.lab.links.values():
+            # Kathará adds the host bridge after deployment, then includes
+            # it in plugin discovery on retry even though it skips creation.
+            if link.name == BRIDGE_LINK_NAME:
+                link.add_meta("type", "bridge")
+                continue
+            if link.is_hub():
+                link.add_meta("type", "bridge")
+                link.add_meta("ageing_time", 0)
+                continue
+            if not link.meta["type"]:
+                link.add_meta("type", "bridge")
+                self._implicit_bridges.add(link)
+            if (
+                link.meta["external"]
+                or not link.is_bridge()
+                or link not in self._implicit_bridges
+            ):
+                continue
+            if len(link.machines) == 2:
+                wires.add(link.name)
+            elif len(link.machines) > 2:
+                # Preserve flooding on shared LANs by disabling MAC learning.
+                link.add_meta("ageing_time", 0)
+        return wires
 
     def deploy(self) -> bool:
         """Deploy the lab, verify readiness, retry transient host failures.
@@ -134,7 +241,6 @@ class KatharaRuntime(LabRuntime):
         # Strict probe: a Docker/Kathara API error must surface here instead
         # of being mistaken for "lab exists" and silently skipping deploy.
         if self._lab_present():
-            record_lab_taps(self._machine_containers(), self.lab_name, tx_queue_len=100)
             log_event(
                 "lab_deploy_skipped",
                 f"Lab {self.lab_name} already exists; skipping deploy",
@@ -148,11 +254,13 @@ class KatharaRuntime(LabRuntime):
         last_error: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:
+                wires = self._prepare_links()
                 Kathara.get_instance().deploy_lab(lab=self._net_env.lab)
-                self._wait_deploy_ready(lab.deploy_ready_timeout_sec)
-                record_lab_taps(
-                    self._machine_containers(), self.lab_name, tx_queue_len=100
-                )
+                containers = self._wait_deploy_ready(lab.deploy_ready_timeout_sec)
+                self._prepare_interfaces(containers)
+                from nika.runtime.kathara.wires import connect_wires
+
+                connect_wires(self, containers, wires)
                 return True
             except Exception as exc:  # noqa: BLE001 - includes docker APIError
                 last_error = exc
@@ -174,18 +282,15 @@ class KatharaRuntime(LabRuntime):
 
     def destroy(self) -> None:
         """Undeploy the lab and VERIFY its containers are gone."""
-        # Dynamic fault proxies are intentionally outside the Kathara lab
-        # inventory, so remove only resources explicitly labelled for this lab.
         try:
-            from nika.runtime.kathara.vde_proxy import KatharaVdeFaultProxy
-
-            KatharaVdeFaultProxy.cleanup_lab(self.lab_name)
-        except Exception as exc:  # cleanup must not prevent normal teardown
+            HostTcController.cleanup_lab(self.lab_name)
+        except Exception as exc:
             log_error_event(
                 "lab_undeploy_error",
-                f"Could not clean VDE fault proxies for {self.lab_name}: {exc}",
+                f"Could not stop link flaps for {self.lab_name}: {exc}",
                 lab_name=self.lab_name,
             )
+        remove_lab_helpers(self.lab_name)
         # undeploy_lab runs shutdown commands via an untimed docker exec in
         # each machine; under an injected CPU cap runc init starves forever.
         running = [
@@ -202,15 +307,6 @@ class KatharaRuntime(LabRuntime):
                 lab_name=self.lab_name,
             )
 
-        def _tap_error(_container, exc: BaseException) -> None:
-            log_error_event(
-                "tap_ownership_error",
-                f"Could not record TAPs before closing {self.lab_name}: {exc}",
-                lab_name=self.lab_name,
-            )
-
-        # Enroll older sessions after lifting CPU caps so Docker exec can run.
-        record_lab_taps(running, self.lab_name, on_error=_tap_error)
         try:
             self._instance.undeploy_lab(lab_name=self.lab_name)
         except Exception as exc:
@@ -223,11 +319,10 @@ class KatharaRuntime(LabRuntime):
         deadline = time.monotonic() + _lab_settings().undeploy_verify_timeout_sec
         retried = False
         while time.monotonic() < deadline:
-            machines = self._machine_count(running_only=False)
+            machines = len(self._machine_containers())
             # undeploy_lab removes links only after every machine call succeeds;
             # a failed machine removal leaves collision domains behind.
             if machines == 0 and self._link_count() == 0:
-                cleanup_host_taps(self.lab_name)
                 return
             if not retried or machines == 0:
                 # one forced second attempt before we give up
@@ -246,7 +341,7 @@ class KatharaRuntime(LabRuntime):
         log_warning_event(
             "lab_undeploy_leaked",
             f"Lab {self.lab_name} still has "
-            f"{self._machine_count(running_only=False)} container(s) and "
+            f"{len(self._machine_containers())} container(s) and "
             f"{self._link_count()} collision domain(s) after undeploy. It is "
             "leaked and keeps consuming resources. Clean it up with "
             "`nika session close <session_id>` for the session that owns it.",
@@ -256,13 +351,7 @@ class KatharaRuntime(LabRuntime):
 
     def _lab_present(self) -> bool:
         """Return whether the lab has machines; raise on API errors."""
-        try:
-            tmp_lab = self._instance.get_lab_from_api(lab_name=self.lab_name)
-        except KeyError:
-            # A dynamically inserted controller-only VDE proxy replaces a lab
-            # network, and Kathara's live parser then raises KeyError. The
-            # lab is deployed in that case.
-            return True
+        tmp_lab = self._instance.get_lab_from_api(lab_name=self.lab_name)
         if tmp_lab is None:
             return False
         return bool(tmp_lab.machines)

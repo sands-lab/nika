@@ -206,7 +206,7 @@ def load_session_meta_for_close(
 
 def wipe_all_containerlab_labs() -> None:
     """Remove all Containerlab labs and their orphaned Docker networks."""
-    from nika.service.containerlab.host_tc import HostTcController
+    from nika.runtime.shared.host_tc import HostTcController
 
     HostTcController.cleanup_lab(all_labs=True)
     try:

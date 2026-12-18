@@ -6,7 +6,7 @@ agent can see it. NIKA instead deploys each node-to-node link as two veths
 into the host namespace and joins their host ends with a ``tc mirred``
 redirect in each direction. Node interfaces keep their names and addresses;
 the host ends give link failures a place outside every node, as Kathara's
-bridges do (see ``nika.service.containerlab.host_tc``).
+bridges do (see ``nika.runtime.shared.host_tc``).
 """
 
 from __future__ import annotations
@@ -19,6 +19,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from nika.runtime.shared.host_tc import HostTcController
+from nika.runtime.shared.link_faults import redirect_batch
 
 WIRED_SUFFIX = ".wired.clab.yml"
 _HOST_CMD_TIMEOUT_SEC = 120.0
@@ -148,21 +151,31 @@ def delete_script(ends: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def join_script(wires: list[tuple[str, str]]) -> str:
+def join_script(
+    wires: list[tuple[str, str]], *, existing: HostTcController | None = None
+) -> str:
     """Shell that brings each host end up and redirects it to its partner."""
-    lines = ["set -e"]
-    for pair in wires:
-        for source, target in (pair, pair[::-1]):
-            src, dst = shlex.quote(source), shlex.quote(target)
-            lines += [
-                f"ip link set dev {src} up",
-                # clsact (not ingress) leaves the egress hook free for
-                # failures that act on what a wire end delivers.
-                f"tc qdisc replace dev {src} clsact",
-                f"tc filter replace dev {src} ingress prio 1 matchall "
-                f"action mirred egress redirect dev {dst}",
-            ]
-    return "\n".join(lines) + "\n"
+    directions = [pair for wire in wires for pair in (wire, wire[::-1])]
+    if existing is not None:
+        # matchall rejects even an identical replacement. Keep live ports
+        # (including a fault's down state) and repair only missing directions.
+        missing = []
+        for src, dst in directions:
+            current = existing.ingress_redirect(src)
+            if current is None:
+                missing.append((src, dst))
+            elif current != dst:
+                raise RuntimeError(f"{src} redirects to {current}, expected {dst}")
+        directions = missing
+        if not directions:
+            return ""
+    filters = redirect_batch(directions, action="replace")
+    links = "".join(f"link set dev {src} up\n" for src, _ in directions)
+    return (
+        "set -e\n"
+        f"ip -batch - <<'LINKS'\n{links}LINKS\n"
+        f"tc -batch - <<'FILTERS'\n{filters}FILTERS\n"
+    )
 
 
 def join_timeout_sec(wire_count: int) -> float:
@@ -186,7 +199,9 @@ def _run_host_script(script: str, *, timeout: float, what: str) -> None:
         raise RuntimeError(f"{what} failed: {result.stderr}")
 
 
-def join_wires(wires: list[tuple[str, str]]) -> None:
+def join_wires(
+    wires: list[tuple[str, str]], *, existing: HostTcController | None = None
+) -> None:
     """Forward every frame between the two host ends of each wire.
 
     The script is passed on stdin. Linux caps one argv string at
@@ -195,8 +210,11 @@ def join_wires(wires: list[tuple[str, str]]) -> None:
     """
     if not wires:
         return
+    script = join_script(wires, existing=existing)
+    if not script:
+        return
     _run_host_script(
-        join_script(wires),
+        script,
         timeout=join_timeout_sec(len(wires)),
         what="Joining Containerlab wires",
     )

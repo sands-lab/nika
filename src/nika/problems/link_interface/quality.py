@@ -20,7 +20,7 @@ from nika.problems.support.benchmark_targets import (
     isp_link_target,
     resolve_link_corruption_params,
 )
-from nika.problems.link_interface.link import _probe_ends
+from nika.problems.link_interface.link import _link_peer, _probe_ends
 from nika.problems.support.oracle import (
     addr_step,
     toward,
@@ -30,8 +30,7 @@ from nika.problems.support.oracle import (
     carrier_read,
     shell,
 )
-from nika.runtime.kathara.vde_proxy import KatharaVdeFaultProxy
-from nika.service.containerlab.host_tc import HostTcController
+from nika.runtime.shared.host_tc import HostTcController
 
 # Receive-side integrity counters: IP header checksum failures and transport
 # checksum failures.
@@ -107,10 +106,8 @@ class LinkPacketCorruption(ProblemBase):
     minimum_path_rate_kbps = 10_000
     description = "A faulty link corrupts a fraction of the frames it carries."
     TAGS: str = ["link"]
-    # Acts on the link outside the router OS: a Kathara proxy or a Containerlab
-    # host-side wire end.
+    # Acts on the host veth, outside the router OS.
     native_router_operations = frozenset()
-    BENCHMARK_LINK_PROXY = True
     supported_backends = ("kathara", "containerlab")
 
     Params = LinkPacketCorruptionParams
@@ -135,31 +132,30 @@ class LinkPacketCorruption(ProblemBase):
             host0=ctx.host0,
         )
 
-    def __init__(self, scenario_name: str | None, **kwargs):
-        super().__init__(scenario_name, **kwargs)
-
-    def root_cause_resources(self, params: LinkPacketCorruptionParams):
-        intf = params.intf_name or select_host_interface(
+    def _target_intf(self, params: LinkPacketCorruptionParams) -> str:
+        return params.intf_name or select_host_interface(
             self.net_env, params.host_name, last=True
         )
+
+    def root_cause_resources(self, params: LinkPacketCorruptionParams):
+        intf = self._target_intf(params)
         return [link_containing_endpoint(self.net_env, params.host_name, intf)]
 
     def inject_fault(self, params: LinkPacketCorruptionParams):
-        intf_name = self._target_intf(params.host_name, params.intf_name, last=True)
-        if self.lab_backend == "containerlab":
-            self._wire_dev = HostTcController(self.runtime).set_corrupt(
-                params.host_name, intf_name, params.corruption_percentage
-            )
-            return
-        controller = KatharaVdeFaultProxy(self.runtime)
-        self._proxy = controller.insert(params.host_name, intf_name)
-        controller.set_netem_corrupt(self._proxy, params.corruption_percentage)
+        intf_name = self._target_intf(params)
+        HostTcController(self.runtime).set_corrupt(
+            params.host_name, intf_name, params.corruption_percentage
+        )
 
     def verify_fault(self, params: LinkPacketCorruptionParams) -> dict:
         """Verify the hidden corrupt qdisc while both link ends stay up."""
-        intf = self._target_intf(params.host_name, params.intf_name, last=True)
-        artifact_ok, artifact_details = self._verify_artifact(params, intf)
-        link_ok, link_details = self._link_up(params, intf)
+        intf = self._target_intf(params)
+        controller = HostTcController(self.runtime)
+        states = {}
+        dev = controller.egress_dev(params.host_name, intf, states=states)
+        artifact_ok = controller.corrupt_configured(dev)
+        artifact_details = {"host": params.host_name, "intf": intf, "wire_end": dev}
+        link_ok, link_details = self._link_up(params, intf, states)
         return build_verify_result(
             fault_type=self.root_cause_name,
             verified=artifact_ok and link_ok,
@@ -172,7 +168,7 @@ class LinkPacketCorruption(ProblemBase):
 
     def oracle_playbook(self, params: LinkPacketCorruptionParams) -> OraclePlaybook:
         host = params.host_name
-        intf = params.intf_name or select_host_interface(self.net_env, host, last=True)
+        intf = self._target_intf(params)
         steps = [
             carrier_read(
                 self.net_env,
@@ -237,56 +233,26 @@ class LinkPacketCorruption(ProblemBase):
 
     def recover_fault(self, params: LinkPacketCorruptionParams) -> dict:
         """Remove controller-only injection and restore the logical link."""
-        intf = self._target_intf(params.host_name, params.intf_name, last=True)
-        if self.lab_backend == "containerlab":
-            controller = HostTcController(self.runtime)
-            dev = getattr(self, "_wire_dev", None) or controller.egress_dev(
-                params.host_name, intf
-            )
-            controller.clear(dev)
-            return {
-                "verified": not controller.corrupt_configured(dev),
-                "details": {"host": params.host_name, "intf": intf},
-            }
-        controller = KatharaVdeFaultProxy(self.runtime)
-        proxy = getattr(self, "_proxy", None) or controller.discover(
-            params.host_name, intf
-        )
-        if proxy is not None:
-            controller.remove(proxy)
-        restored = proxy is None or controller.discover(params.host_name, intf) is None
+        intf = self._target_intf(params)
+        controller = HostTcController(self.runtime)
+        dev = controller.egress_dev(params.host_name, intf)
         return {
-            "verified": restored,
+            "verified": "netem" not in controller.clear(dev),
             "details": {"host": params.host_name, "intf": intf},
         }
 
-    def _verify_artifact(
-        self, params: LinkPacketCorruptionParams, intf: str
-    ) -> tuple[bool, dict]:
-        if self.lab_backend == "containerlab":
-            controller = HostTcController(self.runtime)
-            dev = getattr(self, "_wire_dev", None) or controller.egress_dev(
-                params.host_name, intf
-            )
-            return controller.corrupt_configured(dev), {
-                "host": params.host_name,
-                "intf": intf,
-                "wire_end": dev,
-            }
-        controller = KatharaVdeFaultProxy(self.runtime)
-        proxy = getattr(self, "_proxy", None) or controller.discover(
-            params.host_name, intf
-        )
-        verified = proxy is not None and controller.netem_corrupt_configured(proxy)
-        return verified, {"host": params.host_name, "intf": intf}
-
     def _link_up(
-        self, params: LinkPacketCorruptionParams, intf: str
+        self,
+        params: LinkPacketCorruptionParams,
+        intf: str,
+        states: dict[tuple[str, str], str],
     ) -> tuple[bool, dict]:
-        host_operstate = self.runtime.get_interface_operstate(params.host_name, intf)
-        peer_ep = self._link_peer_endpoint(params.host_name, intf)
+        host_operstate = states.get(
+            (params.host_name, intf)
+        ) or self.runtime.get_interface_operstate(params.host_name, intf)
+        peer_ep = _link_peer(self.net_env, params.host_name, intf)
         peer_operstate = (
-            self.runtime.get_interface_operstate(peer_ep[0], peer_ep[1])
+            states.get(peer_ep) or self.runtime.get_interface_operstate(*peer_ep)
             if peer_ep is not None
             else "unknown"
         )
@@ -296,26 +262,3 @@ class LinkPacketCorruption(ProblemBase):
             "peer_operstate": peer_operstate,
             "link_up": link_up,
         }
-
-    def _link_peer_endpoint(
-        self, host_name: str, intf_name: str
-    ) -> tuple[str, str] | None:
-        if self.lab_backend == "containerlab":
-            from nika.problems.link_interface.link import _link_peer
-
-            return _link_peer(self.net_env, host_name, intf_name)
-        controller = KatharaVdeFaultProxy(self.runtime)
-        state = getattr(self, "_proxy", None) or controller.discover(
-            host_name, intf_name
-        )
-        if state is None:
-            return None
-        if state.endpoint.node == host_name and state.endpoint.intf == intf_name:
-            return state.peer.node, state.peer.intf
-        return state.endpoint.node, state.endpoint.intf
-
-    def _target_intf(self, host_name: str, requested: str | None, *, last: bool) -> str:
-        if requested:
-            return requested
-        interfaces = self.runtime.get_host_interfaces(host_name)
-        return interfaces[-1] if last else interfaces[0]

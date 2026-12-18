@@ -59,7 +59,8 @@ labs and neighbor table limits for large or concurrent labs, and loads and persi
 and config/nika.yaml from examples when missing, and enables the repo git
 hooks that copy config/custom/ into new worktrees.
 
-Then builds and pulls every Docker image the non-vendor scenarios use and
+Then installs the Kathara bridge and P2P Docker network plugins,
+builds and pulls every Docker image the non-vendor scenarios use and
 caches the Kubernetes workload images and Helm charts, so benchmarks start
 without image builds. Re-running upgrades an outdated gnmic or Containerlab,
 rebuilds nika/* images whose Dockerfiles changed, and removes images and
@@ -103,12 +104,12 @@ Options:
       KVM access, half of host memory as huge pages (reserved now and at
       boot), the userfaultfd device for the kvm group, a btrfs loop file of
       the free disk minus 20 GiB (60-150 GiB) mounted at runtime/firecracker
-      (installs btrfs-progs with apt when mkfs.btrfs is missing), and the
-      Kathara network plugin. Needs x86-64 and /dev/kvm. Prints what is left
+      (installs btrfs-progs with apt when mkfs.btrfs is missing).
+      Needs x86-64 and /dev/kvm. Prints what is left
       to do by hand, such as a reboot.
 
   --skip-images
-      Skip building/pulling runtime images (labs then prepare them on first deploy).
+      Defer runtime images and network plugins to the first lab deployment.
 
   -h, --help        Show this help
 
@@ -418,6 +419,9 @@ bootstrap_config() {
 }
 
 check_host_tools() {
+  if ! PATH="${PATH}:/usr/sbin:/sbin" command -v iptables >/dev/null; then
+    warn "Kathara bridge links need iptables on the Docker host"
+  fi
   # Containerlab link faults run the host's tc, ip, and nsenter through sudo.
   local cmd missing=()
   for cmd in tc ip nsenter; do
@@ -964,14 +968,22 @@ ensure_firecracker_root() {
   log "Mounted a btrfs loop file at ${root} (persisted in /etc/fstab)"
 }
 
-ensure_kathara_plugin() {
-  # Lab images get this host's Kathara network plugin: they have no network.
-  if docker plugin ls --format '{{.Name}}' | grep -q '^kathara/katharanp'; then
-    log "Kathara network plugin already installed"
-    return
-  fi
-  log "Installing the Kathara network plugin"
-  docker plugin install --grant-all-permissions "kathara/katharanp_vde:$(host_arch)" >/dev/null
+ensure_kathara_plugins() {
+  local arch installed driver plugin
+  arch="$(host_arch)"
+  installed="$(docker plugin ls --format '{{.Name}} {{.Enabled}}')"
+  for driver in katharanp katharanp_p2p; do
+    plugin="kathara/${driver}:${arch}"
+    if grep -Fxq "${plugin} true" <<<"${installed}"; then
+      continue
+    elif grep -Fxq "${plugin} false" <<<"${installed}"; then
+      log "Enabling ${plugin}"
+      docker plugin enable "${plugin}" >/dev/null
+    else
+      log "Installing ${plugin}"
+      docker plugin install --grant-all-permissions "${plugin}" >/dev/null
+    fi
+  done
 }
 
 setup_firecracker() {
@@ -988,7 +1000,6 @@ setup_firecracker() {
   ensure_userfaultfd
   ensure_hugepages
   ensure_firecracker_root
-  ensure_kathara_plugin
   uv run nika config set nika.execution.mode=firecracker >/dev/null
   log "config/nika.yaml now runs benchmark trials in Firecracker; the first run builds the base image (about 20 min)"
 }
@@ -1006,6 +1017,7 @@ prepare_images() {
     log "Skipping runtime image preparation (--skip-images)"
     return
   fi
+  ensure_kathara_plugins
   log "Preparing runtime images and caches (first run: ~20 min, ~16 GB; later runs only update what changed)"
   uv run nika images prepare
 }

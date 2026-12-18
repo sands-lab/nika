@@ -28,7 +28,7 @@ Removes everything NIKA set up on this host:
     and the AgentENV container (${AGENTENV_CONTAINER}) with its sandboxes
   - Docker images NIKA built or pulled (nika/*, kathara/*, k3s, srlinux,
     vendor router images, build parents, legacy tags) unless a non-NIKA
-    container still uses them, and the Kathara Docker network plugin
+    container still uses them, and the Kathara Docker network plugins
   - the inotify and neighbor table sysctl files (original values restored),
     ${SUDOERS_FILE}, ${VRF_MODULES_CONF}, and the AgentENV ublk_drv module
     files

@@ -529,10 +529,10 @@ def _build(build: Path, key: str, params: dict[str, Any]) -> None:
 
             prepare_engine(uds, **engine)
         guest_exec(uds, "sync")
-        session_id, native_hub = "", None
+        session_id = ""
     else:
         session_id = f"image-{key}"
-        native_hub = _deploy_lab(uds, session_id, params)
+        _deploy_lab(uds, session_id, params)
     guest_memory = _guest_memory_mib(uds)
     if (
         session_id
@@ -567,23 +567,13 @@ def _build(build: Path, key: str, params: dict[str, Any]) -> None:
                 "created": time.time(),
                 "base": manifest["id"],
                 "guest_memory_mib": guest_memory,
-                "native_hub": native_hub,
                 **({"fib": fib} if fib is not None else {}),
             }
         )
     )
 
 
-def _deploy_lab(uds: Path, session_id: str, params: dict[str, Any]) -> dict[str, Any]:
-    native_hub = json.loads(
-        guest_exec(
-            uds,
-            f"cd {GUEST_REPO} && PYTHONPATH=src .venv/bin/python -c "
-            "'import json; from nika.runtime.kathara.native_hub import "
-            "prepare_guest_native_hub; print(json.dumps(prepare_guest_native_hub()))'",
-        )
-    )
-
+def _deploy_lab(uds: Path, session_id: str, params: dict[str, Any]) -> None:
     from nika.remote.client import RemoteClient
     from nika.remote.config import RemoteConfig
     from nika.remote.protocol import EnvStartRequest
@@ -608,7 +598,6 @@ def _deploy_lab(uds: Path, session_id: str, params: dict[str, Any]) -> dict[str,
         )
     finally:
         forwarder.close()
-    return native_hub
 
 
 def _guest_memory_mib(uds: Path) -> dict[str, int]:

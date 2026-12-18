@@ -19,6 +19,7 @@ from nika.problems.link_interface.link import (
     fabric_echo_command,
     fabric_echo_patterns,
     fabric_flap_paths,
+    routeros_flap_peer,
 )
 from nika.problems.rca.inventory import (
     iter_link_termination_points,
@@ -27,6 +28,7 @@ from nika.problems.rca.inventory import (
     resolve_default_intf,
 )
 from nika.problems.support.oracle import is_ip_node
+from nika.problems.support.router_ops import native_router_profile
 from nika.runtime.base import LabRuntime
 from nika.validation.symptom.addressing_probes import iface_ipv4
 from nika.validation.symptom.path_probes import echo
@@ -80,9 +82,23 @@ def _direct_peer_probe(problem: Any, params: Any) -> tuple[str, str] | None:
     """Return the outgoing interface and an on-link peer's IPv4 address."""
     env = problem.net_env
     host = params.host_name
+    intf = resolve_default_intf(params.intf_name, env, host)
+    if peer := routeros_flap_peer(env, host, intf):
+        from nika.net_env.utils.routeros.common import routeros_port
+        from nika.service.lab.routeros_api import CLI_COMMAND
+
+        # RouterOS holds the IP in the VM. Traffic between remote hosts can
+        # follow a different ECMP path and never encounter this port.
+        command = f"/ip/address/print terse where interface={routeros_port(env, *peer)}"
+        output = exec_or_empty(
+            problem.runtime, peer[0], CLI_COMMAND.format(command=command), timeout=30
+        )
+        address = re.search(r"\baddress=([0-9.]+)/", output)
+        if address:
+            return routeros_port(env, host, intf), address[1]
+        return None
     if not is_ip_node(env, host):
         return None
-    intf = resolve_default_intf(params.intf_name, env, host)
     interface = kernel_data_interface(env, host, intf)
     endpoint = f"{host}:{intf}"
     for _link, members in iter_link_termination_points(env):
@@ -114,10 +130,35 @@ def _echo_train(
     count: int = TRAIN_COUNT,
     separate_pings: bool = False,
     interface: str | None = None,
+    routeros: bool = False,
 ) -> dict[str, Any]:
     """Answered (``!``) and lost (``.``) echoes in send order, and their runs."""
     deadline = round(count * TRAIN_INTERVAL_SEC) + 2
-    if separate_pings or interface:
+    if routeros and interface:
+        from nika.service.lab.routeros_api import CLI_COMMAND
+
+        command = (
+            f"/ping {dst} interface={interface} count={count} "
+            f"interval={round(TRAIN_INTERVAL_SEC * 1000)}ms"
+        )
+        output = exec_or_empty(
+            runtime, src, CLI_COMMAND.format(command=command), timeout=deadline + 15
+        )
+        if f"sent={count} " not in output:
+            return {"src": src, "dst": dst, "error": output[:300] or "no_ping_summary"}
+        # RouterOS numbers probes from zero. A reply lists size, TTL and RTT
+        # after the destination. Timeouts and local failures omit these fields.
+        answered = {
+            int(seq)
+            for seq in re.findall(
+                rf"^ *([0-9]+) +{re.escape(dst)} +[0-9]+ +[0-9]+ +[0-9]+(?:ms|us)",
+                output,
+                re.MULTILINE,
+            )
+        }
+        sent = count
+        pattern = "".join("!" if seq in answered else "." for seq in range(sent))
+    elif separate_pings or interface:
         bind = f" -I {shlex.quote(interface)}" if interface else ""
         # A long-lived ping socket can stop after an interface reports a local
         # unreachable error. Reopen it for each sample while keeping one exec.
@@ -197,8 +238,19 @@ def flap_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         ), problem._audit_flap_before
     if (connected := _direct_peer_probe(problem, params)) is not None:
         interface, dst = connected
-        train = _echo_train(problem.runtime, params.host_name, dst, interface=interface)
+        routeros = (
+            native_router_profile(problem.net_env, params.host_name) == "routeros"
+        )
+        train = _echo_train(
+            problem.runtime,
+            params.host_name,
+            dst,
+            interface=interface,
+            routeros=routeros,
+        )
         train["interface"] = interface
+        if routeros:
+            train["routeros"] = True
     else:
         topo_size = getattr(problem.net_env, "topo_size", None) or "s"
         path = _resolve_path(
@@ -248,6 +300,7 @@ def evaluate_link_flap_symptom(
         count=count,
         separate_pings=problem.lab_backend == "containerlab",
         interface=before.get("interface"),
+        routeros=before.get("routeros", False),
     )
     if "error" in train:
         return False, {"error": "flap_probe_failed", "after": train}

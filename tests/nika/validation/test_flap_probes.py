@@ -78,3 +78,29 @@ def test_ovs_flap_requires_bursts_on_one_flow_from_affected_rack():
     assert not evaluate_link_flap_symptom(problem, params)[0]
     patterns["10.0.3.11"] = ("!" * 10 + "." * 10) * 7 + "!" * 10
     assert evaluate_link_flap_symptom(problem, params)[0]
+
+
+def test_routeros_flap_counts_native_timeouts_across_intermediate_summaries():
+    from nika.validation.symptom.flap_probes import _echo_train
+
+    def exec_in_lab(node, command, *, timeout):
+        assert "/ping 10.0.0.1 interface=ether2" in command
+        return """  SEQ HOST            SIZE TTL TIME       STATUS
+    0 10.0.0.1          56  64 705us
+    1 10.0.0.1                                timeout
+    sent=2 received=1 packet-loss=50%
+  SEQ HOST            SIZE TTL TIME       STATUS
+    2 10.0.0.1                                timeout
+    3 10.0.0.1          56  64 2ms123us
+    sent=4 received=2 packet-loss=50%"""
+
+    result = _echo_train(
+        SimpleNamespace(exec=exec_in_lab),
+        "edge",
+        "10.0.0.1",
+        count=4,
+        interface="ether2",
+        routeros=True,
+    )
+    assert result["pattern"] == "!..!"
+    assert result["loss_percent"] == 50

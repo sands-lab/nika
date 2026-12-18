@@ -25,7 +25,7 @@ from nika.problems.support.oracle import (
     p4rt,
     shell,
 )
-from nika.runtime.kathara.vde_proxy import KatharaVdeFaultProxy
+from nika.runtime.shared.host_tc import HostTcController
 
 
 # A dedicated DSCP identifies the probe packets even after INT adds headers.
@@ -147,31 +147,21 @@ class SilentEgressPacketLoss(ProblemBase):
         return basis_points / 100
 
     def inject_fault(self, params: SilentEgressPacketLossParams):
-        # Lossy transmit path on the wire side of the port, outside every
-        # lab node: the proxy drops toward the peer only.
-        controller = KatharaVdeFaultProxy(self.runtime)
-        self._proxy = controller.insert(params.host_name, params.intf_name)
-        controller.set_netem_loss(
-            self._proxy, self.loss_percent(params.loss_basis_points)
+        HostTcController(self.runtime).set_netem_loss(
+            params.host_name,
+            params.intf_name,
+            self.loss_percent(params.loss_basis_points),
         )
-
-    def _proxy_state(self, params: SilentEgressPacketLossParams):
-        controller = KatharaVdeFaultProxy(self.runtime)
-        state = getattr(self, "_proxy", None) or controller.discover(
-            params.host_name, params.intf_name
-        )
-        return controller, state
 
     def verify_fault(self, params: SilentEgressPacketLossParams) -> dict:
         """Read the loss on the transmit side of the port, outside the switch."""
-        controller, state = self._proxy_state(params)
-        qdisc = controller.qdisc_show(state) if state is not None else ""
+        controller = HostTcController(self.runtime)
+        dev = controller.egress_dev(params.host_name, params.intf_name)
+        qdisc = controller.qdisc(dev)
         expected = f"loss {self.loss_percent(params.loss_basis_points):g}%"
         return build_verify_result(
             fault_type=self.root_cause_name,
-            verified=state is not None
-            and state.endpoint.node == params.host_name
-            and expected in qdisc,
+            verified=expected in qdisc,
             details={
                 "interface": params.intf_name,
                 "bmv2_port": params.bmv2_port,
@@ -181,12 +171,10 @@ class SilentEgressPacketLoss(ProblemBase):
         )
 
     def recover_fault(self, params: SilentEgressPacketLossParams) -> dict:
-        controller, state = self._proxy_state(params)
-        if state is not None:
-            controller.remove(state)
-        self._proxy = None
+        controller = HostTcController(self.runtime)
+        dev = controller.egress_dev(params.host_name, params.intf_name)
         return {
-            "verified": controller.discover(params.host_name, params.intf_name) is None,
+            "verified": "netem" not in controller.clear(dev),
             "details": {"host": params.host_name, "intf": params.intf_name},
         }
 

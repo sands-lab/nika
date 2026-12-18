@@ -179,6 +179,8 @@ class ContainerlabRuntime(LabRuntime):
         )
 
         if self.exists():
+            from nika.runtime.shared.host_tc import HostTcController
+
             print(f"Lab {self._lab_name} exists")
             # Host wires sit outside Containerlab's inventory. Re-join them
             # from the wired topology next to this file when the lab is reused.
@@ -188,7 +190,7 @@ class ContainerlabRuntime(LabRuntime):
             else:
                 _, wires = write_wired_topology(self._topology_file, self._lab_name)
             print(f"Rejoining host wires for {self._lab_name} ({len(wires)} pairs)")
-            join_wires(wires)
+            join_wires(wires, existing=HostTcController(self))
             self._refresh_node_map()
             return False
         last_error = ""
@@ -256,7 +258,7 @@ class ContainerlabRuntime(LabRuntime):
             wire_ends_for_topology,
         )
         from nika.runtime.shared.containers import remove_lab_helpers
-        from nika.service.containerlab.host_tc import HostTcController
+        from nika.runtime.shared.host_tc import HostTcController
 
         self._remember_netns(
             self._docker.containers.list(

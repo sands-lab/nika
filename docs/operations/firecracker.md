@@ -51,7 +51,7 @@ The installer makes these changes, which persist across reboots:
 | Huge pages | Reserves half of the host's memory as 2 MiB huge pages, now and at boot (`/etc/sysctl.d/99-nika-hugepages.conf`), or keeps a larger reservation the host already has. |
 | userfaultfd | Gives the `kvm` group access to `/dev/userfaultfd` (`/etc/udev/rules.d/99-nika-userfaultfd.rules`). The page server that restores copies onto huge pages uses it. |
 | Firecracker root | Mounts a btrfs loop file, `runtime/firecracker.img`, at `runtime/firecracker` through `/etc/fstab`, unless the root is already on btrfs or XFS. It installs `btrfs-progs` with apt when `mkfs.btrfs` is missing. |
-| Kathara network plugin | Installs it in the host's Docker. The base image copies it, with the runtime images and the k8s and Helm caches that the installer prepares, because the VM has no network of its own. |
+| Kathará network plugins | The [default installation](installation.md#default-install) prepares the bridge and P2P plugins on the host. NIKA installs both in the base image while it has registry access. |
 | Run config | Sets `nika.execution.mode: firecracker` in `config/nika.yaml`. |
 
 [Uninstalling NIKA](installation.md#uninstall) unmounts and deletes the loop
@@ -251,7 +251,7 @@ The guest resumes its saved UTC clock, uptime and protocol timers. Advancing the
 
 ## Manage lab images
 
-Lab images and restored trials record the native VDE helper image ID so you can identify their forwarding implementation. Fresh guests install the helper before deployment; existing snapshots use their saved hub. The helper reduces forwarding overhead while preserving Kathará’s port capacity and flooding behavior.
+Snapshots retain the network drivers and interfaces present at capture. When the set of network plugins changes, NIKA automatically rebuilds the base image and creates new lab images on the next run. A [pinned benchmark engine](installation.md#runtime-images) still uses the drivers its release requires.
 
 | Command | Effect |
 |---|---|

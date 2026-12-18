@@ -116,13 +116,17 @@ def lift_cpu_cap(container: Any) -> None:
     api._raise_for_status(resp)
 
 
+def lab_helpers(lab_name: str | None = None, *, all_labs: bool = False) -> list[Any]:
+    """Find controller helpers by the label assigned at creation."""
+    if not lab_name and not all_labs:
+        return []
+    label = "nika.lab_name" if all_labs else f"nika.lab_name={lab_name}"
+    return docker_client().containers.list(all=True, filters={"label": label})
+
+
 def remove_lab_helpers(lab_name: str | None = None, *, all_labs: bool = False) -> None:
     """Remove labeled controller helpers for one lab, or explicitly for all labs."""
-    if not lab_name and not all_labs:
-        return
-    client = docker_client()
-    label = "nika.lab_name" if all_labs else f"nika.lab_name={lab_name}"
-    for container in client.containers.list(all=True, filters={"label": label}):
+    for container in lab_helpers(lab_name, all_labs=all_labs):
         container.remove(force=True)
 
 

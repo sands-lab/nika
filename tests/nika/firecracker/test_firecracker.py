@@ -832,13 +832,20 @@ def test_guest_plugin_does_not_require_activation_in_image_only_store(monkeypatc
         base.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="")
     )
     monkeypatch.setattr(base.platform, "machine", lambda: "x86_64")
-    assert base._host_plugins() == ["kathara/katharanp_vde:amd64"]
+    required = [
+        "kathara/katharanp:amd64",
+        "kathara/katharanp_p2p:amd64",
+    ]
+    assert base._host_plugins() == required
     monkeypatch.setattr(
         base.subprocess,
         "run",
-        lambda *a, **k: SimpleNamespace(stdout="kathara/katharanp_vde:pinned true\n"),
+        lambda *a, **k: SimpleNamespace(
+            stdout="kathara/katharanp:amd64 true\nkathara/katharanp_p2p:pinned true\n"
+            "kathara/katharanp_vde:amd64 true\n"
+        ),
     )
-    assert base._host_plugins() == ["kathara/katharanp_vde:pinned"]
+    assert base._host_plugins() == [*required, "kathara/katharanp_p2p:pinned"]
 
 
 def test_pinned_trials_share_images_by_engine_and_size_and_keep_deploy_limits(

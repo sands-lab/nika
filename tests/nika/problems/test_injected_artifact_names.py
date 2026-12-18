@@ -39,10 +39,8 @@ def test_problem_artifact_paths_do_not_name_the_tool() -> None:
 
 
 # Lab and tooling code whose paths and names agents can read on a node. Host-side
-# files (the containerlab host's flap pidfiles, the host state-directory hint in
-# an error message) are not visible to agents.
+# files (the host state-directory hint in an error message) are not visible to agents.
 _HOST_SIDE = {
-    "service/containerlab/host_tc.py",
     "net_env/utils/k8s_workload_cache.py",
 }
 _NODE_TEXT = re.compile(

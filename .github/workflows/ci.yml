@@ -159,6 +159,10 @@ jobs:
           uv --version
           nika --help >/dev/null
           python -c 'import Kathara, docker, kubernetes'
+          arch="$(dpkg --print-architecture)"
+          for driver in katharanp katharanp_p2p; do
+            docker plugin inspect --format '{{.Enabled}}' "kathara/${driver}:${arch}" | grep -Fx true
+          done
           clab version
           gnmic version
           cmp --silent .env .env.example

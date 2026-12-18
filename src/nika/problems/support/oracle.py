@@ -484,7 +484,7 @@ def carrier_read(net_env, node, intf, *, up, purpose, evidence=True, attempts=1)
     if srl_cli(net_env, node):
         pattern = rf"oper-state\s+{state}\b"
     elif profile == "routeros":
-        pattern = r"^true$" if up else r"^false$"
+        pattern = r"^true\r?$" if up else r"^false\r?$"
     elif profile == "iosxr":
         pattern = rf"line protocol is {state}\b"
     elif profile == "sonic":

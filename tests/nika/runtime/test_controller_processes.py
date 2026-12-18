@@ -11,6 +11,7 @@ import time
 import pytest
 
 from nika.runtime.shared.processes import (
+    _record,
     owned_pidfd,
     process_command,
     process_identity,
@@ -55,7 +56,7 @@ def test_stale_worker_record_does_not_signal_live_process(tmp_path, worker, reco
 def test_recorded_worker_can_be_checked_and_stopped(tmp_path, worker):
     path = tmp_path / "worker.pid"
     identity = process_identity(worker.pid)
-    subprocess.run(process_command("record", str(path), str(worker.pid)), check=True)
+    _record(str(path), worker.pid)
     assert json.loads(path.read_text()) == process_identity(worker.pid)
     running = subprocess.run(
         process_command("running", str(path)),
@@ -77,27 +78,6 @@ def test_node_namespace_command_refuses_host_before_execution(tmp_path):
             os.getpid(), [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"]
         )
     assert not marker.exists()
-
-
-def test_splice_payload_has_its_process_helpers_without_nika_installed():
-    from nika.runtime.kathara.vde_proxy import _SPLICE_SOURCE
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-S",
-            "-c",
-            "import os, sys; scope = {'__name__': 'controller'}; "
-            "exec(sys.stdin.read(), scope); "
-            "print(scope['_PROCESS_HELPERS']['process_identity'](os.getpid())[0])",
-        ],
-        input=_SPLICE_SOURCE,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().isdigit()
 
 
 def test_exited_group_leader_does_not_block_child_cleanup():

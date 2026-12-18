@@ -3,19 +3,44 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+import re
 from typing import Any
 
+from docker.errors import NotFound
 from docker.models.containers import Container
+from Kathara import utils
 from Kathara.exceptions import MachineNotFoundError
 from Kathara.manager.Kathara import Kathara
+from Kathara.manager.docker.DockerManager import DockerManager
 
 
 def get_machine_container(*, lab_name: str, host_name: str) -> Container:
     """Return the Docker container for ``host_name`` inside ``lab_name``."""
+    kathara = Kathara.get_instance()
+    manager = kathara.manager
+    if isinstance(manager, DockerManager):
+        # Docker inspect by name avoids listing all machines for every command.
+        # Check the same labels as Kathará's lookup, even on a name match.
+        lab_hash = utils.generate_urlsafe_hash(lab_name)
+        name = manager.docker_machine.get_container_name(host_name, lab_hash)
+        if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name):
+            try:
+                container = manager.client.containers.get(name)
+            except NotFound:
+                pass
+            else:
+                expected = {
+                    "app": "kathara",
+                    "lab_hash": lab_hash,
+                    "name": host_name,
+                    "user": utils.get_current_user_name(),
+                }
+                if all(container.labels.get(k) == v for k, v in expected.items()):
+                    return container
+
+    # A machine can still be discoverable by labels after a rename.
     try:
-        return Kathara.get_instance().get_machine_api_object(
-            machine_name=host_name, lab_name=lab_name
-        )
+        return kathara.get_machine_api_object(machine_name=host_name, lab_name=lab_name)
     except MachineNotFoundError as exc:
         raise ValueError(
             f"No container found for host {host_name!r} in lab {lab_name!r}."

@@ -956,7 +956,7 @@ def link_target_options(
 ) -> list[dict[str, str]]:
     """One row per topology link, keeping the canonical auxiliary knobs.
 
-    ``point_to_point`` keeps only 2-endpoint links (Kathara VDE proxy faults).
+    ``point_to_point`` keeps only links with two endpoints.
     On ISP scenarios each row gets per-link symptom observers.
     """
     from nika.net_env.isp.identity import is_isp_scenario

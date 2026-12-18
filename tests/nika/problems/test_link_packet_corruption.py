@@ -1,4 +1,4 @@
-"""Docker E2E for link_packet_corruption (VDE/host-veth corrupt + partial degradation)."""
+"""Docker E2E for link_packet_corruption (host-veth corrupt + partial degradation)."""
 
 from __future__ import annotations
 
@@ -10,8 +10,7 @@ from nika.workflows.benchmark.inject_resolve import resolve_inject_params
 from nika.problems.rca.inventory import resolve_default_intf
 from nika.problems.link_interface.link import _link_peer
 from nika.problems.registry import get_problem_class, list_avail_problem_names
-from nika.runtime.kathara.runtime import KatharaRuntime
-from nika.runtime.kathara.vde_proxy import KatharaVdeFaultProxy
+from nika.runtime.shared.host_tc import HostTcController
 from tests.support.integration_base import IntegrationTestCase
 from tests.support.prerequisites import (
     containerlab_prerequisites,
@@ -137,7 +136,8 @@ class TestLinkPacketCorruptionE2E(IntegrationTestCase):
             )
             host_qdisc = _qdisc(runtime, parsed.host_name, resolved_intf)
             peer = _link_peer(problem.net_env, parsed.host_name, resolved_intf)
-            peer_qdisc = _qdisc(runtime, *peer) if peer else None
+            assert peer is not None
+            peer_qdisc = _qdisc(runtime, *peer)
 
             try:
                 problem.inject_fault(parsed)
@@ -147,13 +147,11 @@ class TestLinkPacketCorruptionE2E(IntegrationTestCase):
                 assert verify["details"]["symptom"]["verified"] is True
                 assert _qdisc(runtime, parsed.host_name, resolved_intf) == host_qdisc
 
-                if isinstance(runtime, KatharaRuntime):
-                    controller = KatharaVdeFaultProxy(runtime)
-                    proxy = controller.discover(parsed.host_name, resolved_intf)
-                    assert proxy is not None
-                    assert controller.netem_corrupt_configured(proxy)
-                    assert peer == (proxy.peer.node, proxy.peer.intf)
-                    assert _qdisc(runtime, *peer) == peer_qdisc
+                controller = HostTcController(runtime)
+                dev = controller.egress_dev(parsed.host_name, resolved_intf)
+                assert dev == controller.peer_name(*peer)
+                assert controller.corrupt_configured(dev)
+                assert _qdisc(runtime, *peer) == peer_qdisc
 
                 ok, symptom = evaluate_symptom(
                     runtime,

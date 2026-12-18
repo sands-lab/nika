@@ -656,6 +656,108 @@ failure:
       load_mbps: 1.0
     inject:
       down_time: '1'
+      host_name: router_core_1
+      intf_name: eth0
+      observer_device: pc_1_1_1_1
+      probe_dst_ip: 172.16.0.1
+      up_time: '3'
+    root_causes:
+    - resource:
+        kind: link
+        name: router_core_1:eth0--router_core_2:eth0
+      fault_type: link_flap
+  - topo_size: s
+    device_profile: routeros
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      down_time: '1'
+      host_name: router_core_1
+      intf_name: eth1
+      observer_device: pc_1_1_1_1
+      probe_dst_ip: 10.200.0.3
+      up_time: '3'
+    root_causes:
+    - resource:
+        kind: link
+        name: router_core_1:eth1--router_core_3:eth0
+      fault_type: link_flap
+  - topo_size: s
+    device_profile: routeros
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      down_time: '1'
+      host_name: router_core_1
+      intf_name: eth2
+      observer_device: pc_1_1_1_1
+      probe_dst_ip: 10.200.0.3
+      up_time: '3'
+    root_causes:
+    - resource:
+        kind: link
+        name: router_core_1:eth2--router_dist_1_1:eth0
+      fault_type: link_flap
+  - topo_size: s
+    device_profile: routeros
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      down_time: '1'
+      host_name: router_core_2
+      intf_name: eth1
+      observer_device: pc_2_1_1_1
+      probe_dst_ip: 10.200.0.3
+      up_time: '3'
+    root_causes:
+    - resource:
+        kind: link
+        name: router_core_2:eth1--router_core_3:eth1
+      fault_type: link_flap
+  - topo_size: s
+    device_profile: routeros
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      down_time: '1'
+      host_name: router_core_2
+      intf_name: eth2
+      observer_device: pc_2_1_1_1
+      probe_dst_ip: 10.200.0.3
+      up_time: '3'
+    root_causes:
+    - resource:
+        kind: link
+        name: router_core_2:eth2--router_dist_2_1:eth0
+      fault_type: link_flap
+  - topo_size: s
+    device_profile: routeros
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      down_time: '1'
+      host_name: router_core_3
+      intf_name: eth2
+      observer_device: pc_1_1_1_1
+      probe_dst_ip: 10.200.0.3
+      up_time: '3'
+    root_causes:
+    - resource:
+        kind: link
+        name: router_core_3:eth2--server_access_router:eth7
+      fault_type: link_flap
+  - topo_size: s
+    device_profile: routeros
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      down_time: '1'
       host_name: router_dist_1_1
       intf_name: eth1
       observer_device: pc_1_1_1_1

@@ -109,6 +109,25 @@ def prepare_engine(
 set -eu
 mkdir -p /root/.docker
 cat > /root/.docker/config.json
+# Older engines use their SDK's default driver. Install it in the guest while
+# Docker still has registry access, before the snapshot goes offline.
+python - <<'PY'
+import docker
+from Kathara import utils
+from Kathara.setting.Setting import Setting
+from nika.runtime import kathara
+
+plugins = docker.from_env().plugins
+drivers = getattr(kathara, "NETWORK_PLUGINS", None) or [Setting.get_instance().network_plugin]
+for driver in drivers:
+    ref = f"{driver}:{utils.get_architecture()}"
+    try:
+        plugin = plugins.get(ref)
+    except docker.errors.NotFound:
+        plugin = plugins.install(ref)
+    if not plugin.enabled:
+        plugin.enable()
+PY
 if nika images list --help >/dev/null 2>&1; then
     nika images list > /tmp/runtime-images
     set -- "$@" $(cat /tmp/runtime-images)

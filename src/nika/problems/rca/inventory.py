@@ -13,6 +13,7 @@ from typing import Any
 
 from nika.net_env.isp.profiles import DEFAULT_BACKEND_FOR_ISP
 from nika.net_env.net_env_pool import get_net_env_instance, resolve_scenario_backend
+from nika.telemetry import is_telemetry_link
 from nika.problems.rca.models import (
     FaultResource,
     UnresolvedRootCauseError,
@@ -81,7 +82,7 @@ def iter_link_termination_points(net_env: Any) -> list[tuple[str, tuple[str, ...
             for intf_num, intf in interfaces.items():
                 link_obj = getattr(intf, "link", None)
                 link_name = getattr(link_obj, "name", None)
-                if not link_name:
+                if not link_name or is_telemetry_link(link_name):
                     continue
                 by_link[str(link_name)].append(f"{machine}:eth{intf_num}")
         for name, tps in sorted(by_link.items()):
