@@ -114,6 +114,8 @@ TOOL_VIEWS = {
     "p4rt_exec": ("p4runtime", "p4runtime_read"),
     "sdn_onos_rest": ("onos", "onos_rest"),
 }
+# Tools that run a vendor CLI on the named device; all its output is one view.
+DEVICE_CLI_VIEWS = {"srl_exec_cli": "srl"}
 CONTROLLER_FILES = {
     "p4runtime_read.json": ("p4runtime", "p4runtime_read"),
     "p4runtime_counters.json": ("p4runtime", "p4runtime_counters"),
@@ -227,6 +229,12 @@ class Task:
                     cap_name, view = TOOL_VIEWS[step.tool]
                     dev = self.cap_devices.get(cap_name)
                     if dev and view in self.views[dev]:
+                        pairs.append((dev, view))
+                    continue
+                if step.tool in DEVICE_CLI_VIEWS:
+                    dev = args.get("device_name") or args.get("host_name")
+                    view = DEVICE_CLI_VIEWS[step.tool]
+                    if view in self.views.get(dev, {}):
                         pairs.append((dev, view))
                     continue
                 dev, command = args.get("host_name"), str(args.get("command", ""))
