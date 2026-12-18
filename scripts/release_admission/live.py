@@ -35,6 +35,7 @@ from nika.net_env.verify import (
     ping_ok,
     verify_lab_with_retry,
 )
+from nika.problems.compat import is_published_legacy_release
 from nika.problems.rca.inventory import (
     canonical_link_name,
     iter_link_termination_points,
@@ -235,7 +236,7 @@ def _independent_control_ip(
         for net in nets
         if ipaddress.ip_address(dst_ip).version == net.version
     )
-    siblings: list[tuple[set[str], list[str]]] = []
+    siblings: list[tuple[bool, set[str], list[str]]] = []
     for eps in links:
         hit = [ep for ep in eps if ep in faulted]
         if not hit:
@@ -280,11 +281,47 @@ def _independent_control_ip(
             if far and "/" in far:
                 iface = ipaddress.ip_interface(far)
                 net = iface.network
-                pair = list(net) if net.prefixlen == 31 else list(net.hosts())
-                if net.prefixlen >= 30:
-                    found = next((str(ip) for ip in pair if ip != iface.ip), None)
+                if net.version == 4 and net.prefixlen >= 30:
+                    found = next(
+                        (str(ip) for ip in net.hosts() if ip != iface.ip), None
+                    )
             addresses[endpoint] = found
         return addresses[endpoint]
+
+    def crosses_fault(start: str, ip: str) -> bool:
+        """Whether the live forwarding walk from ``start`` to ``ip`` uses the root cause.
+
+        Static and policy routes can send traffic over a failed node that an
+        intact link would bypass, so follow each node's kernel route lookup.
+        A node that cannot be read ends the walk without a verdict.
+        """
+        run = getattr(runtime, "exec", None)
+        node, seen = start, set()
+        while run is not None and node and node not in seen and len(seen) < 16:
+            seen.add(node)
+            try:
+                route = run(node, f"ip -4 route get {ip}", timeout=10)
+            except Exception:  # noqa: BLE001 - unreadable nodes end the walk
+                return False
+            words = str(route).split()
+            if not words or words[0] == "local" or "dev" not in words[:-1]:
+                return False
+            egress = f"{node}:{words[words.index('dev') + 1]}"
+            if egress in faulted:
+                return True
+            hop = words[words.index("via") + 1] if "via" in words[:-1] else ip
+            link = next((eps for eps in links if egress in eps), [])
+            node = next(
+                (
+                    _node(ep)
+                    for ep in link
+                    if ep != egress and (len(link) == 2 or address(ep) == hop)
+                ),
+                "",
+            )
+            if node in dead_nodes:
+                return True
+        return False
 
     # A host inside a prefix the fault withdraws or hijacks loses its replies too.
     if nets:
@@ -303,18 +340,77 @@ def _independent_control_ip(
         for ep in eps
         if _node(ep) in endpoints
     )
+    intent = getattr(problem.net_env, "probe_intent", lambda: None)()
+    isolated = intent.isolation_matcher() if intent else lambda _a, _b: False
     if source in behind_nodes or source in dead_nodes:
+        # If both ends depend on a failed hub, two spokes may still route
+        # through it. Prefer two mutually reachable hosts on one other edge.
+        if in_fault_prefix or any(address(ep) == dst_ip for ep in behind):
+            by_device: dict[str, list[str]] = {}
+            for ep in unaffected:
+                if _node(ep) not in behind_nodes and not isolated(source, _node(ep)):
+                    by_device.setdefault(_node(peers[ep]), []).append(ep)
+            for ports in by_device.values():
+                for start in ports:
+                    for end in ports:
+                        if _node(start) == _node(end) or isolated(
+                            _node(start), _node(end)
+                        ):
+                            continue
+                        ip = address(end)
+                        if ip and ip != dst_ip and address(start) not in (None, ip):
+                            return _node(start), ip
         source = next(
             (
                 _node(ep)
                 for ep in unaffected
                 if _node(ep) not in behind_nodes | dead_nodes
+                and not isolated(source, _node(ep))
                 and address(ep) not in (None, dst_ip)
             ),
             "",
         )
         if not source:
             return None
+    # A failed transit router can cut off a whole access network, including
+    # hosts behind switches that are not directly attached to that router.
+    if faulted and not in_fault_prefix:
+        adjacent: dict[str, set[str]] = {}
+        for eps in links:
+            nodes = {_node(ep) for ep in eps if ep not in faulted} - dead_nodes
+            for node in nodes:
+                adjacent.setdefault(node, set()).update(nodes - {node})
+
+        def component(start):
+            reached = {start}
+            pending = [start]
+            while pending:
+                new = adjacent.get(pending.pop(), set()) - reached
+                reached.update(new)
+                pending.extend(new)
+            return reached
+
+        def peer_in(nodes, owner):
+            for other in unaffected:
+                node = _node(other)
+                if node in nodes and node != owner and not isolated(node, owner):
+                    ip = address(other)
+                    if ip and ip != dst_ip:
+                        return node, ip
+            return None
+
+        reachable = component(source) - behind_nodes
+        for ep in unaffected:
+            owner = _node(ep)
+            if owner in reachable or owner in behind_nodes or address(ep) != dst_ip:
+                continue
+            # Keep the destination if a peer can reach it. Otherwise use
+            # two endpoints on the source side of the cut.
+            far = peer_in(component(owner) - behind_nodes, owner)
+            if far:
+                return far[0], dst_ip
+            near = peer_in(reachable, source)
+            return (source, near[1]) if near else None
     attached = {_node(ep) for eps in links if source in map(_node, eps) for ep in eps}
     # From the far end of a faulted link, the device's other ports are normally
     # reached across that same link. Segment members only count from inside it.
@@ -327,18 +423,28 @@ def _independent_control_ip(
     own = [ep for eps in links for ep in eps if _node(ep) == source]
     if not in_fault_prefix and not any(address(ep) in (None, dst_ip) for ep in behind):
         if not any(address(ep) == dst_ip for ep in own):
-            return source, dst_ip
-        neighbors += [ep for eps in links if set(own) & set(eps) for ep in eps]
+            if not crosses_fault(source, dst_ip):
+                return source, dst_ip
+        else:
+            neighbors += [ep for eps in links if set(own) & set(eps) for ep in eps]
     neighbors += unaffected
     # Address the neighbor on the interface that shares the device or segment.
     for endpoint in dict.fromkeys(neighbors):
         candidate, intf = parse_endpoint(endpoint)
         if not candidate or not intf or candidate in behind_nodes:
             continue
-        if candidate == source or candidate in dead_nodes:
+        if (
+            candidate == source
+            or candidate in dead_nodes
+            or isolated(source, candidate)
+        ):
             continue
         candidate_ip = address(endpoint)
-        if candidate_ip and candidate_ip != dst_ip:
+        if (
+            candidate_ip
+            and candidate_ip != dst_ip
+            and not crosses_fault(source, candidate_ip)
+        ):
             return source, candidate_ip
     return None
 
@@ -848,7 +954,7 @@ def _confusable_plans(
     Each look-alike starts from its own target on this scenario and takes the
     task's inject fields it shares, so its playbook inspects the same place.
     """
-    from nika.problems.support.benchmark_targets import NoValidTargetError
+    from nika.problems.support.benchmark_targets import NoValidTargetError, role_nodes
     from nika.problems.support.router_ops import (
         target_nodes,
         unsupported_native_targets,
@@ -930,12 +1036,39 @@ def _confusable_plans(
             isp_options=isp_options or None,
             net_env=net_env,
         )
-        for params in chain((aimed, base), options):
+        # A control-plane object has no host_name to copy. Prefer a legal
+        # target directly attached to its control node over an unrelated leaf.
+        control = identity.inject.get("control_node")
+        nearby = []
+        if control and "host_name" in fields and "host_name" not in identity.inject:
+            attached = {
+                _node(ep)
+                for _, ends in iter_link_termination_points(net_env)
+                if control in map(_node, ends)
+                for ep in ends
+            }
+            nearby = [p for p in options if p.get("host_name") in attached]
+        # The copied task target must fill a role this failure can target, for
+        # example a host for a host-only failure, not a router.
+        roles = {
+            node
+            for row in (base, *options)
+            for target in target_nodes(row)
+            for node in role_nodes(net_env, target)
+        }
+        if not set(target_nodes(aimed)) <= roles:
+            aimed = base
+        validate_target = getattr(cls, "validate_confusable_target", None)
+        for params in chain(nearby, (aimed, base), options):
             unsupported = unsupported_native_targets(cls, net_env, target_nodes(params))
             if unsupported:
                 skipped[other] = f"No native implementation for {unsupported}"
                 continue
             try:
+                if validate_target and not is_published_legacy_release(
+                    scenario_params.get("release")
+                ):
+                    validate_target(net_env, params)
                 validate_benchmark_case(
                     identity.scenario,
                     other,

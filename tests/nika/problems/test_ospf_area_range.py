@@ -100,3 +100,59 @@ def test_iosxr_range_preserves_configured_area_spelling(configured_area):
     assert [line.strip() for line in applied if line.startswith(" area ")] == [
         f"area {configured_area}"
     ]
+
+
+def test_suppression_checks_the_branch_after_dhcp_renewal_is_cut_off(monkeypatch):
+    from types import SimpleNamespace
+
+    from nika.problems.routing_control_plane.ospf import OspfAreaRangeSuppression
+    from nika.validation.symptom import ospf_range_probes as probes
+
+    problem = OspfAreaRangeSuppression.__new__(OspfAreaRangeSuppression)
+    problem.net_env = CampusLan()
+    params = problem.Params(host_name="router_core_1", area="1")
+    branch = problem.branch(params)
+    injected = False
+    control_down = False
+
+    def apply(*args):
+        nonlocal injected
+        injected = True
+
+    problem._set_ranges = apply
+    problem._ranges = lambda *_: {}
+    problem.runtime = SimpleNamespace()
+    monkeypatch.setattr(
+        probes,
+        "_ospf_routes",
+        lambda _, host: (
+            set(branch["prefixes"])
+            if not injected or host in branch["members"]
+            else set()
+        ),
+    )
+    monkeypatch.setattr(probes, "_connected_routes", lambda *_: set())
+    monkeypatch.setattr(probes, "_ospf_intf_neighbor_full", lambda *_: True)
+    monkeypatch.setattr(
+        probes,
+        "_summary_ids",
+        lambda *_: set() if injected else {"10.1.1.0", "172.16.0.6"},
+    )
+    monkeypatch.setattr(probes, "wait_until", lambda ready, *a, **kw: ready())
+
+    def ping(runtime, src, dst, **kwargs):
+        reachable = not injected or (
+            src == params.host_name and dst == "10.1.1.1" and not control_down
+        )
+        return SimpleNamespace(loss_percent=0 if reachable else 100)
+
+    monkeypatch.setattr(probes, "ping_stats", ping)
+    healthy, baseline = probes.area_range_baseline(problem, params)
+    assert healthy and baseline["control_src"] == params.host_name
+    assert baseline["before"]["lease_path_loss_percent"] == 0
+    assert not probes.area_range_suppressed(problem, params)[0]
+    problem.inject_fault(params)
+    for _ in range(3):
+        assert probes.area_range_suppressed(problem, params)[0]
+    control_down = True
+    assert not probes.area_range_suppressed(problem, params)[0]

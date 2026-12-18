@@ -352,3 +352,60 @@ def test_parse_ip_route_json_and_restore_surfaces_replace_failure() -> None:
     runtime.exec = lambda host, cmd: "NIKA_ROUTE_OK"
     problem._restore_l3_state("client1", "eth1")
     assert problem._saved_routes == []
+
+
+def test_link_down_uses_selected_backbone_and_restores_both_xrd_ports(monkeypatch):
+    from nika.problems.registry import get_problem_instance
+    from nika.validation.symptom.probe import _resolve_path
+
+    problem = get_problem_instance(
+        ["link_down"],
+        "isp_dfn-bwin",
+        offline=True,
+        backend="kathara",
+        device_profile="iosxr",
+        igp="isis",
+    )
+    params = problem.resolve_params(
+        dict(
+            host_name="berlin",
+            intf_name="eth7",
+            symptom_host="pc_berlin",
+            probe_dst_ip="10.254.0.34",
+            peer_host="pc_nuernberg",
+        )
+    )
+    path = _resolve_path(problem.scenario_name, params, net_env=problem.net_env)
+    assert (path.src_host, path.dst_ip) == ("pc_berlin", "10.254.0.34")
+
+    runtime = MagicMock(backend="kathara")
+    problem.runtime = runtime
+    runtime.exec.return_value = "XR_COMMIT_OK\n"
+    runtime.get_interface_operstate.return_value = "down"
+    ops = MagicMock()
+    monkeypatch.setattr(link_mod, "native_fault_ops", lambda *_: ops)
+    problem.inject_fault(params)
+    assert [call.args[0] for call in runtime.exec.call_args_list] == [
+        "berlin",
+        "nuernberg",
+    ]
+    assert all(" shutdown" in call.args[1] for call in runtime.exec.call_args_list)
+    ops.interface_up.return_value = True
+    assert not problem.verify_fault(params)["verified"]
+    ops.interface_up.return_value = False
+    assert problem.verify_fault(params)["verified"]
+    step = problem.oracle_playbook(params).steps[0]
+    assert step.args["command"] == "show interfaces GigabitEthernet0/0/0/7"
+    assert not step.expect("GigabitEthernet0/0/0/7 is Up, ipv4 protocol is Up")
+    assert step.expect(
+        "GigabitEthernet0/0/0/7 is administratively down, line protocol is down"
+    )
+    ops.interface_up.return_value = True
+    runtime.get_interface_operstate.return_value = "up"
+    runtime.exec.reset_mock()
+    assert problem.recover_fault(params)["verified"]
+    assert [
+        call.args[0]
+        for call in runtime.exec.call_args_list
+        if "no shutdown" in call.args[1]
+    ] == ["berlin", "nuernberg"]

@@ -85,6 +85,13 @@ def web_server_for(net_env, website: str, domain: str) -> str | None:
             continue
         if re.search(rf"(?<!\d){index}(?!\d)", rest):
             return node
+    # A published service can terminate on a VIP instead of a web backend.
+    balancers = (getattr(net_env, "servers", None) or {}).get("load_balancer") or []
+    if len(balancers) == 1 and any(
+        _parse_web_url(url) == (website, domain)
+        for url in getattr(net_env, "web_urls", None) or []
+    ):
+        return balancers[0]
     return None
 
 
@@ -295,6 +302,8 @@ class DNSRecordError(ProblemBase):
         name = f"{params.target_website}.{params.target_domain}"
         zone = f"/etc/bind/db.{params.target_domain}"
         web = web_server_for(self.net_env, params.target_website, params.target_domain)
+        if not web:
+            raise ValueError(f"No declared address owner for {name}")
         client = next(iter(self.net_env.hosts or []), None)
         steps = []
         if client:
@@ -323,41 +332,40 @@ class DNSRecordError(ProblemBase):
                 save_as="answer",
             )
         )
-        if web:
 
-            def ownership(out):
-                ip = answer_ip(out.get("answer", ""), name) or "0.0.0.0"
-                return {
-                    "host_name": web,
-                    "command": (
-                        "ip -4 -o addr show scope global | awk '{print $2, $4}'; "
-                        f"ip -4 -o addr show scope global | grep -qw '{ip}' "
-                        f"&& echo OWNS={ip} || echo NOT_OWNED={ip}; "
-                        "curl -s -o /dev/null -m 3 -w 'http_local=%{http_code}\\n' "
-                        f"-H 'Host: {name}' http://127.0.0.1/; "
-                        # The server still runs the address it was provisioned with.
-                        "A=$(ip -4 -o addr show dev eth0 scope global "
-                        "| awk '{print $4}' | head -1); "
-                        'grep -qF "addr add $A" /var/log/startup.log '
-                        "&& echo BOOT_MATCH=$A || echo BOOT_DRIFT=$A"
-                    ),
-                    "timeout": 15,
-                }
+        def ownership(out):
+            ip = answer_ip(out.get("answer", ""), name) or "0.0.0.0"
+            return {
+                "host_name": web,
+                "command": (
+                    "ip -4 -o addr show scope global | awk '{print $2, $4}'; "
+                    f"ip -4 -o addr show scope global | grep -qw '{ip}' "
+                    f"&& echo OWNS={ip} || echo NOT_OWNED={ip}; "
+                    "curl -s -o /dev/null -m 3 -w 'http_local=%{http_code}\\n' "
+                    f"-H 'Host: {name}' http://127.0.0.1/; "
+                    # The server still runs the address it was provisioned with.
+                    "A=$(ip -4 -o addr show dev eth0 scope global "
+                    "| awk '{print $4}' | head -1); "
+                    'grep -qF "addr add $A" /var/log/startup.log '
+                    "&& echo BOOT_MATCH=$A || echo BOOT_DRIFT=$A"
+                ),
+                "timeout": 15,
+            }
 
-            steps.append(
-                OracleStep(
-                    f"Check that the web server {web} for {name} holds the "
-                    "published address and serves HTTP.",
-                    "exec_shell",
-                    ownership,
-                    all_of(
-                        contains(r"^NOT_OWNED=", "the A record is not its address"),
-                        contains(r"^http_local=[23]\d\d", "its web service is up"),
-                        contains(r"^BOOT_MATCH=", "it runs its provisioned address"),
-                    ),
-                    evidence=True,
-                )
+        steps.append(
+            OracleStep(
+                f"Check that the web server {web} for {name} holds the "
+                "published address and serves HTTP.",
+                "exec_shell",
+                ownership,
+                all_of(
+                    contains(r"^NOT_OWNED=", "the A record is not its address"),
+                    contains(r"^http_local=[23]\d\d", "its web service is up"),
+                    contains(r"^BOOT_MATCH=", "it runs its provisioned address"),
+                ),
+                evidence=True,
             )
+        )
         return OraclePlaybook(
             finding=(
                 f"The zone on {dns} publishes a wrong A record for {name}, so "

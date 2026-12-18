@@ -193,6 +193,7 @@ from nika.validation.symptom.corruption_probes import (
 from nika.validation.symptom.path_probes import (
     blackhole_baseline,
     blackhole_dropped,
+    link_detach_baseline,
     link_path_baseline,
     link_path_lost,
     mtu_baseline,
@@ -499,7 +500,7 @@ _CUSTOM_BASELINE: dict[str, Any] = {
     "sdn_controller_crash": controller_serving,
     "switch_datapath_id_conflict": controller_serving,
     "link_down": link_path_baseline,
-    "link_detach": link_path_baseline,
+    "link_detach": link_detach_baseline,
     "link_flap": flap_baseline,
     "link_packet_corruption": link_corruption_baseline,
     "device_forwarding_packet_corruption": forwarding_corruption_baseline,

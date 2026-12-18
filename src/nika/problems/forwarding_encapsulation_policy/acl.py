@@ -826,7 +826,11 @@ class OSPFAclBlock(_AclRecovery, ProblemBase):
                 shell(
                     host,
                     vtysh("show ip ospf interface")
-                    + " | grep -E 'is up|Area|Hello|Neighbor Count' | head -40",
+                    + (
+                        ""
+                        if profile == "sonic"
+                        else " | grep -E 'is up|Area|Hello|Neighbor Count' | head -40"
+                    ),
                     f"Confirm OSPF is still enabled on {host}'s interfaces with its configured area and timers.",
                     contains(r"Area \S+", "OSPF runs on the interfaces"),
                     timeout=20,

@@ -83,31 +83,50 @@ def _discover(runtime: LabRuntime, host: str) -> dict[str, Any] | None:
     }
 
 
+def _lease_complete(state: dict[str, Any] | None) -> bool:
+    return bool(state and state["address"] and state["gateway"] and state["dns"])
+
+
 def _healthy(problem: Any, params: Any, *, discover: bool) -> tuple[bool, dict]:
     runtime = problem.runtime
     client = _client(params)
+    evidence: dict[str, Any] = {"client": client}
     state = _client_state(runtime, client)
-    if not state or not state["address"] or not state["gateway"] or not state["dns"]:
-        return False, {
-            "client": client,
-            "error": "client_lease_unreadable",
-            "state": state,
-        }
-    evidence: dict[str, Any] = {
-        "client": client,
-        "state": state,
-        "gateway_replies": _ping(runtime, client, state["gateway"]),
-        "dns_server_replies": _ping(runtime, client, state["dns"][0]),
-        "resolved": _resolve(runtime, client),
-    }
+    # A lease renewal briefly removes the route and rewrites resolv.conf.
+    for _ in range(_RENEWAL_REREADS):
+        if _lease_complete(state):
+            break
+        evidence.setdefault("first_state", state)
+        time.sleep(_RENEWAL_REREAD_SEC)
+        state = _client_state(runtime, client)
+    evidence["state"] = state
+    if not _lease_complete(state):
+        return False, {**evidence, "error": "client_lease_unreadable"}
+    evidence["gateway_replies"] = _ping(runtime, client, state["gateway"])
+    evidence["dns_server_replies"] = _ping(runtime, client, state["dns"][0])
+    evidence["resolved"] = _resolve(runtime, client)
+    # One lost query must not become the reference answer for every later
+    # check. Only the baseline retries; the injected symptom is read once.
+    for _ in range(_RENEWAL_REREADS):
+        if evidence["resolved"] != []:
+            break
+        evidence.setdefault("first_resolved", [])
+        time.sleep(_RENEWAL_REREAD_SEC)
+        evidence["resolved"] = _resolve(runtime, client)
     ok = bool(
         evidence["gateway_replies"]
         and evidence["dns_server_replies"]
         and evidence["resolved"]
     )
     if discover:
-        evidence["discover"] = _discover(runtime, client)
-        ok = ok and bool(evidence["discover"] and evidence["discover"]["offer"])
+        observed = _discover(runtime, client)
+        # Retry a completed but unanswered baseline exchange once. Never
+        # infer an offer from an existing lease or retry the injected symptom.
+        if observed is not None and not observed["offer"]:
+            evidence["first_discover"] = observed
+            observed = _discover(runtime, client)
+        evidence["discover"] = observed
+        ok = ok and bool(observed and observed["offer"])
     problem._audit_dhcp_baseline = evidence
     return ok, evidence
 
@@ -184,7 +203,7 @@ def dhcp_spoofed_dns(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     if resolved is None or control is None:
         return False, {**details, "error": "dig_unparsed"}
     changed = details["state"]["dns"] != base["state"]["dns"]
-    control_ok = control == base["resolved"]
+    control_ok = bool(base["resolved"]) and control == base["resolved"]
     return _result(
         problem,
         changed and not resolved and control_ok,

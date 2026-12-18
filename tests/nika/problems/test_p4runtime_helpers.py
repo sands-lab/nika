@@ -129,3 +129,78 @@ def test_tcam_mask_rejects_targets_that_cannot_be_isolated_from_peers():
 
     with pytest.raises(ValueError, match="No mask bit isolates"):
         ternary_miss_row("10.0.1.0/24", "10.0.1.3", ["10.0.1.1", "10.0.1.2"])
+
+
+def test_gateway_leaf_http_probe_exercises_the_misrouted_client_prefix():
+    from nika.problems.registry import get_problem_instance
+    from nika.validation.symptom.probe import _resolve_path
+
+    problem = get_problem_instance(
+        ["p4_table_entry_misconfig"], "p4_dc_gateway", offline=True, topo_size="s"
+    )
+    # The failure tests parse params without resolve_params.
+    params = problem.parse_params({"host_name": "leaf_2"})
+    assert problem.resolve_params({"host_name": "leaf_2"}) == params
+    path = _resolve_path(problem.scenario_name, params, net_env=problem.net_env)
+    assert path.peer_host == "service_1_1"
+    assert (path.src_host, path.dst_ip, path.http_url) == (
+        "client_1",
+        "10.0.2.11",
+        "http://10.0.2.11/",
+    )
+
+
+@pytest.mark.parametrize(
+    "problem_name", ["p4_table_entry_misconfig", "p4_table_entry_missing"]
+)
+def test_gateway_spine_probe_sweeps_flows_and_keeps_a_healthy_control(problem_name):
+    from types import SimpleNamespace
+
+    from nika.problems.registry import get_problem_instance
+    from nika.validation.symptom import evaluate_symptom
+    from nika.validation.symptom.path_probes import HTTP_FLOW_PORTS
+    from nika.validation.symptom.probe import _resolve_path, run_probe_snapshot
+
+    problem = get_problem_instance(
+        [problem_name], "p4_dc_gateway", offline=True, topo_size="s"
+    )
+    # A leaf sees every flow to its own services, a spine only its ECMP share.
+    assert not problem.parse_params({"host_name": "leaf_1"}).probe_flows
+    params = problem.parse_params({"host_name": "spine_2"})
+    assert (params.observer_device, params.probe_dst_ip, params.probe_flows) == (
+        "client_1",
+        "10.0.1.11",
+        True,
+    )
+    path = _resolve_path(problem.scenario_name, params, net_env=problem.net_env)
+    assert (path.src_host, path.http_url) == ("client_1", "http://10.0.1.11/")
+
+    answered = list(HTTP_FLOW_PORTS)
+
+    def run(node, command, timeout):
+        assert node == "client_1" and "10.0.1.11 80 /" in command
+        return "answered " + " ".join(map(str, answered))
+
+    runtime = SimpleNamespace(exec=run)
+    before = run_probe_snapshot(runtime, "path_http", path, params=params)
+    assert (before.http_ok, before.control_ok) == (True, True)
+
+    def observe():
+        return evaluate_symptom(
+            runtime,
+            problem_name,
+            params,
+            scenario=problem.scenario_name,
+            before=before,
+            problem=problem,
+        )
+
+    assert observe()[0] is False
+    # Flows hashed to the faulted spine fail while the other spine serves.
+    answered = list(HTTP_FLOW_PORTS[::2])
+    ok, symptom = observe()
+    assert ok is True and symptom["after"]["control_ok"] is True
+    assert symptom["after"]["failed_ports"] == list(HTTP_FLOW_PORTS[1::2])
+    answered = []
+    ok, symptom = observe()
+    assert symptom["after"]["control_ok"] is False

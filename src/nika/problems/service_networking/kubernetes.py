@@ -189,6 +189,39 @@ def _oracle_port_mismatches(output: str, params) -> list[tuple[dict, dict, int, 
     return matches
 
 
+def _oracle_port_probe(output: str, params) -> tuple[dict, dict, int, int] | None:
+    """Pick the Pod and ports to probe: a mismatched Pod, else any Ready selected Pod.
+
+    The fallback lets a healthy Service complete the probe on its resolved
+    targetPort, so the reference diagnosis observes and rejects it.
+    """
+    mismatches = _oracle_port_mismatches(output, params)
+    if mismatches:
+        return mismatches[0]
+    for svc in _oracle_services(output, params):
+        service_port = svc["spec"]["ports"][0]
+        target = service_port.get("targetPort", service_port.get("port"))
+        for pod in _oracle_service_items(output, "Pod"):
+            labels = pod["metadata"].get("labels", {})
+            if not (
+                pod["metadata"]["namespace"] == svc["metadata"]["namespace"]
+                and _oracle_ready(pod)
+                and pod["status"].get("podIP")
+                and all(labels.get(k) == v for k, v in svc["spec"]["selector"].items())
+            ):
+                continue
+            named = {
+                p["name"]: p["containerPort"]
+                for c in pod["spec"]["containers"]
+                for p in c.get("ports", [])
+                if p.get("name") and p.get("protocol", "TCP") == "TCP"
+            }
+            port = named.get(target) if isinstance(target, str) else target
+            if isinstance(port, int):
+                return svc, pod, port, port
+    return None
+
+
 def _oracle_selector_mismatch(output: str, params) -> bool:
     pods = _oracle_service_items(output, "Pod")
     deployments = _oracle_service_items(output, "Deployment")
@@ -696,9 +729,12 @@ class ServiceTargetPortMismatch(K8sProblemBase):
         control = self.control_node(params)
 
         def probe(outputs):
-            svc, pod, target, served = _oracle_port_mismatches(
-                outputs["port_inventory"], params
-            )[0]
+            selected = _oracle_port_probe(outputs.get("port_inventory", ""), params)
+            if selected is None:
+                raise ValueError(
+                    "no matching Kubernetes Service with a Ready Pod to probe"
+                )
+            svc, pod, target, served = selected
             ip = pod["status"]["podIP"]
             ref = f"{svc['metadata']['namespace']}/{svc['metadata']['name']}"
             named_target = next(
@@ -744,6 +780,7 @@ class ServiceTargetPortMismatch(K8sProblemBase):
                         "The application port accepts TCP. The targetPort either fails TCP or maps to another named listener, distinguishing port mismatch from readiness failure.",
                         lambda o: bool(
                             re.search(r"^declared CONNECTED$", o, re.M)
+                            and not re.search(r" target (\d+) declared \1 ", o)
                             and (
                                 re.search(r"^target NO_CONNECT$", o, re.M)
                                 or (

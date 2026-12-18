@@ -1,3 +1,5 @@
+import ipaddress
+
 from pydantic import BaseModel, Field
 
 from nika.problems.base import FailureDomain, ProblemBase, build_verify_result
@@ -52,12 +54,79 @@ def _fabric_table_entry_options(ctx):
     return rows
 
 
-class P4TableEntryMissingParams(BaseModel):
-    """Parameters for removing a P4Runtime forwarding entry."""
-
+class _TableEntryParams(BaseModel):
     host_name: str = Field(description="Target BMv2 switch name.")
     observer_device: str | None = None
     probe_dst_ip: str | None = None
+    peer_host: str | None = None
+    probe_flows: bool = Field(
+        default=False,
+        description="Probe with fixed-port flows that cover every ECMP path.",
+    )
+
+    @property
+    def probe_url(self) -> str | None:
+        return f"http://{self.probe_dst_ip}/" if self.probe_dst_ip else None
+
+
+def _gateway_table_entry_probe(problem, parsed):
+    """Fill a client-to-service HTTP probe through the faulted entry.
+
+    One end of the pair sits in the faulted prefix. A switch attached to
+    neither end carries only the flows its neighbors hash onto it, so the
+    probe then uses several fixed-port flows.
+    """
+    switch = parsed.host_name
+    # Only a fabric that declares clients and services has this probe pair.
+    model = getattr(problem.net_env, "model", None)
+    if (
+        parsed.probe_dst_ip
+        or parsed.observer_device
+        or not getattr(model, "clients", None)
+        or not getattr(model, "services", None)
+        or switch not in model.fabric_switches()
+    ):
+        return parsed
+    prefix = fabric_table_entry_prefix(
+        declared_intent(problem.net_env), switch, problem.scenario_name
+    )
+    if not prefix:
+        return parsed
+    network = ipaddress.ip_network(prefix)
+    covered = [e for e in model.endpoints if ipaddress.ip_address(e.ip) in network]
+    near = [e for e in model.endpoints if e.attached_switch == switch]
+    client = next((e for e in covered if e in model.clients), None)
+    if client is not None:
+        # The VIP can select a different leaf. Request a service directly.
+        service = next((e for e in near if e in model.services), model.services[0])
+    else:
+        service = next((e for e in covered if e in model.services), None)
+        if service is None:
+            return parsed
+        client = next((e for e in near if e in model.clients), model.clients[0])
+    # Clients are isolated from one another. A service on another leaf can
+    # reach this client independently.
+    peer = parsed.peer_host or next(
+        (
+            e.name
+            for e in model.services
+            if e.attached_switch != switch and e not in covered
+        ),
+        None,
+    )
+    return parsed.model_copy(
+        update={
+            "observer_device": client.name,
+            "probe_dst_ip": service.ip,
+            "peer_host": peer,
+            "probe_flows": switch
+            not in {client.attached_switch, service.attached_switch},
+        }
+    )
+
+
+class P4TableEntryMissingParams(_TableEntryParams):
+    """Parameters for removing a P4Runtime forwarding entry."""
 
 
 class P4TableEntryMissing(ProblemBase):
@@ -82,6 +151,12 @@ class P4TableEntryMissing(ProblemBase):
     def __init__(self, scenario_name: str | None, **kwargs):
         super().__init__(scenario_name, **kwargs)
         self._cleared_prefix: str | None = None
+
+    def parse_params(self, params=None, **overrides):
+        # The failure tests parse their params without resolve_params.
+        return _gateway_table_entry_probe(
+            self, super().parse_params(params, **overrides)
+        )
 
     def root_cause_resources(self, params: P4TableEntryMissingParams):
         return [node_resource(params.host_name)]
@@ -207,12 +282,8 @@ class P4TableEntryMissing(ProblemBase):
         )
 
 
-class P4TableEntryMisconfigParams(BaseModel):
+class P4TableEntryMisconfigParams(_TableEntryParams):
     """Parameters for changing a P4Runtime forwarding entry."""
-
-    host_name: str = Field(description="Target BMv2 switch name.")
-    observer_device: str | None = None
-    probe_dst_ip: str | None = None
 
 
 class P4TableEntryMisconfig(ProblemBase):
@@ -237,6 +308,12 @@ class P4TableEntryMisconfig(ProblemBase):
     def __init__(self, scenario_name: str | None, **kwargs):
         super().__init__(scenario_name, **kwargs)
         self._misconfig_details: dict | None = None
+
+    def parse_params(self, params=None, **overrides):
+        # The failure tests parse their params without resolve_params.
+        return _gateway_table_entry_probe(
+            self, super().parse_params(params, **overrides)
+        )
 
     def root_cause_resources(self, params: P4TableEntryMisconfigParams):
         return [node_resource(params.host_name)]

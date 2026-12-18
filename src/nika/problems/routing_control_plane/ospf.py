@@ -239,9 +239,12 @@ def _ospf_ifaces(output: str) -> dict[str, dict]:
             )
         elif current is None:
             continue
-        elif m := re.search(r"\bArea (\S+)", line):
-            current["area"] = m.group(1)
-        elif m := re.search(r"Adjacent neighbor count is (\d+)", line):
+        elif m := re.search(r"\bArea (?:ID[: ]+)?([0-9.]+)\b", line, re.I):
+            area = m[1]
+            current["area"] = str(
+                ipaddress.IPv4Address(int(area) if area.isdigit() else area)
+            )
+        elif m := re.search(r"Adjacent neighbor count is (\d+)", line, re.I):
             current["adjacent"] = int(m.group(1))
         elif "Passive" in line:
             current["passive"] = True
@@ -540,18 +543,43 @@ class OSPFAreaMisconfig(ProblemBase):
                 and info["adjacent"] == 0
             ]
 
-        def peer_args(outputs) -> dict:
+        def selected_link(outputs):
             lone = lone_ifaces(outputs.get("host_ospf", ""))
-            _, peer, peer_intf = next(
-                (link for link in links if link[0] in lone), links[0]
-            )
+            return next((link for link in links if link[0] in lone), links[0])
+
+        xr_peer = all(
+            native_router_profile(self.net_env, peer) == "iosxr" for _, peer, _ in links
+        )
+
+        def peer_args(outputs) -> dict:
+            _, peer, peer_intf = selected_link(outputs)
+            if xr_peer:
+                return {"router_name": peer, "command": "show ospf interface"}
             return _peer_ospf_args(peer, peer_intf)
 
         def area_differs(output, outputs):
             local = _ospf_ifaces(outputs.get("host_ospf", ""))
-            lone = lone_ifaces(outputs.get("host_ospf", ""))
-            intf = next((link[0] for link in links if link[0] in lone), links[0][0])
+            intf, _, peer_intf = selected_link(outputs)
             area = (local.get(intf) or {}).get("area")
+            if xr_peer:
+                from nika.net_env.utils.iosxr.common import container_interface
+
+                interfaces = _ospf_ifaces(output)
+                peer = next(
+                    (
+                        info
+                        for name, info in interfaces.items()
+                        if container_interface(name) == peer_intf
+                    ),
+                    {},
+                )
+                return bool(
+                    area
+                    and peer.get("area")
+                    and peer["area"] != area
+                    and peer["adjacent"] == 0
+                    and any(info["adjacent"] for info in interfaces.values())
+                )
             return bool(area) and _area_differs(f"host_area={area}\n{output}")
 
         return OraclePlaybook(
@@ -578,7 +606,7 @@ class OSPFAreaMisconfig(ProblemBase):
                 ),
                 OracleStep(
                     "Compare the OSPF area on the neighbor's side of that link.",
-                    "exec_shell",
+                    "iosxr_exec" if xr_peer else "exec_shell",
                     peer_args,
                     compare(
                         "the neighbor's interface is in another area and has no adjacency while other adjacencies are Full",
@@ -1701,21 +1729,19 @@ class OSPFDuplicateRouterId(ProblemBase):
             candidates = component - {host}
         else:
             sketches = router_sketches(net_env)
-            areas, ids = {}, {}
+            ids = {}
             for name, (config, _) in sketches.items():
-                networks, interfaces = _ospf_area_bindings(config)
-                areas[name] = {
-                    str(ipaddress.IPv4Address(int(area) if area.isdigit() else area))
-                    for _, area in networks + interfaces
-                }
                 match = re.search(r"(?:ospf )?router-id ([0-9.]+)", config)
                 if match:
                     ids[name] = match[1]
-            candidates = {
-                name
-                for name in ids
-                if name != host and areas.get(host, set()) & areas[name]
-            }
+            # Router LSAs stay within one connected component of an area.
+            # Separate branches can reuse the same numeric area ID.
+            bindings = _ospf_area_subnets(net_env, sketches)
+            candidates = set()
+            for area in {area for _, area in bindings.get(host, ())}:
+                component, _ = _ospf_area_component(bindings, area, host)
+                candidates.update(component)
+            candidates = (candidates & ids.keys()) - {host}
         candidates = (candidates - peers) or (candidates & peers)
         if not candidates:
             raise RuntimeCapabilityError(
@@ -2523,13 +2549,10 @@ class OSPFHelloIntervalMismatch(ProblemBase):
 # ==================================================================
 
 
-def ospf_area_branches(net_env) -> dict[tuple[str, str], dict]:
-    """Non-backbone components with exactly one ABR and an exact prefix cover."""
-    from nika.net_env.native_routers import router_sketches
-
+def _ospf_area_subnets(net_env, sketches):
     bindings = {}
     design = getattr(net_env, "routing_design", None)
-    for host, (config, startup) in router_sketches(net_env).items():
+    for host, (config, startup) in sketches.items():
         router = design.routers.get(host) if design is not None else None
         addresses = (
             [interface.address for interface in router.interfaces]
@@ -2556,6 +2579,28 @@ def ospf_area_branches(net_env) -> dict[tuple[str, str], dict]:
             for network, area in networks
             if ipaddress.IPv4Interface(address).ip in ipaddress.IPv4Network(network)
         }
+    return bindings
+
+
+def _ospf_area_component(bindings, area, host):
+    component = {host}
+    while True:
+        prefixes = {p for r in component for p, a in bindings[r] if a == area}
+        expanded = {
+            r
+            for r, rows in bindings.items()
+            if any(a == area and p in prefixes for p, a in rows)
+        }
+        if expanded == component:
+            return component, prefixes
+        component = expanded
+
+
+def ospf_area_branches(net_env) -> dict[tuple[str, str], dict]:
+    """Non-backbone components with exactly one ABR and an exact prefix cover."""
+    from nika.net_env.native_routers import router_sketches
+
+    bindings = _ospf_area_subnets(net_env, router_sketches(net_env))
     areas = {area for rows in bindings.values() for _, area in rows} - {"0.0.0.0"}
     result = {}
     for area in sorted(areas):
@@ -2563,19 +2608,7 @@ def ospf_area_branches(net_env) -> dict[tuple[str, str], dict]:
             host for host, rows in bindings.items() if any(a == area for _, a in rows)
         }
         while remaining:
-            component = {min(remaining)}
-            while True:
-                prefixes = {
-                    p for host in component for p, a in bindings[host] if a == area
-                }
-                expanded = component | {
-                    host
-                    for host in remaining
-                    if any(a == area and p in prefixes for p, a in bindings[host])
-                }
-                if expanded == component:
-                    break
-                component = expanded
+            component, prefixes = _ospf_area_component(bindings, area, min(remaining))
             remaining -= component
             abrs = [
                 host

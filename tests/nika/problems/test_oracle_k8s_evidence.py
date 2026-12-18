@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import io
 import json
 import shlex
 import subprocess
 import sys
+from dataclasses import asdict, replace
+from itertools import count
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from nika.agents.oracle.agent import FaultVerdict, OracleAgent
 from nika.problems.management_orchestration_plane.kubernetes import (
     DeploymentReplicasZero,
     NodeNoExecuteTaint,
@@ -22,6 +27,8 @@ from nika.problems.service_networking.kubernetes import (
     ServiceSelectorMismatch,
     ServiceTargetPortMismatch,
 )
+from nika.problems.support.oracle import tcp_connect_cmd
+from scripts.release_admission import live
 
 pytestmark = pytest.mark.unit
 
@@ -160,6 +167,74 @@ def test_target_port_evidence_requires_ready_endpoints_and_a_working_application
     assert probe.expect("target NO_CONNECT\ndeclared CONNECTED\n")
     assert not probe.expect("target NO_CONNECT\ndeclared NO_CONNECT\n")
     assert not probe.expect("target CONNECTED\ndeclared CONNECTED\n")
+
+
+def test_target_port_probe_completes_and_rejects_a_healthy_service():
+    output = json.dumps({"items": _inventory()})
+    problem = ServiceTargetPortMismatch(None)
+    plan = problem.oracle_playbook(problem.Params(control_node="controller"))
+    assert not plan.steps[0].expect(output)
+    command = plan.steps[1].args({"port_inventory": output})["command"]
+    assert "pod 10.42.1.2 target 8080 declared 8080 " in command
+    assert tcp_connect_cmd("10.42.1.2", 8080) in command
+    assert not plan.steps[1].expect(
+        "Service business/app pod 10.42.1.2 target 8080 declared 8080 "
+        "target_name=http service_port_name=web\n"
+        "target CONNECTED\ndeclared CONNECTED\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [("empty", "no_evidence"), ("unready", "no_evidence"), ("healthy", "pass")],
+)
+def test_target_port_sham_requires_a_completed_probe(monkeypatch, case, expected):
+    items = [] if case == "empty" else _inventory()
+    if case == "unready":
+        items[2]["status"]["conditions"][0]["status"] = "False"
+        items[3]["endpoints"][0]["conditions"]["ready"] = False
+    inventory = json.dumps({"items": items})
+    problem = ServiceTargetPortMismatch(None)
+    plan = problem.oracle_playbook(problem.Params(control_node="controller"))
+    connected = (
+        "Service business/app pod 10.42.1.2 target 8080 declared 8080 "
+        "target_name=unnamed service_port_name=unnamed\n"
+        "target CONNECTED\ndeclared CONNECTED\n"
+    )
+    shell = Mock(ainvoke=AsyncMock(side_effect=[inventory, connected]))
+    agent = OracleAgent.__new__(OracleAgent)
+    agent._session_env = None
+    verdict = FaultVerdict(problem.root_cause_name, plan.finding, plan.anomaly, [])
+    outputs = {}
+    tools = {"exec_shell": shell}
+    logger, calls = Mock(), count(1)
+    with asyncio.Runner() as runner:
+        for index, step in enumerate(plan.steps, 1):
+            step = replace(step, attempts=1)
+            result = runner.run(
+                agent._run_step(index, step, tools, outputs, logger, calls)
+            )
+            verdict.steps.append(result)
+
+    first, probe = verdict.steps
+    assert first.passed is False and first.attempts == 1
+    assert probe.passed is False
+    if case == "healthy":
+        assert probe.attempts == 1 and probe.excerpt == connected
+    else:
+        with pytest.raises(
+            ValueError, match="no matching Kubernetes Service with a Ready Pod to probe"
+        ):
+            plan.steps[1].args(outputs)
+        assert probe.attempts == 0
+        assert probe.excerpt.startswith("step_error: cannot build arguments:")
+        shell.ainvoke.assert_awaited_once()
+
+    fault = {**asdict(verdict), "confirmed": verdict.confirmed}
+    monkeypatch.setattr(
+        live, "_run_oracle", Mock(return_value=(None, {"faults": [fault]}))
+    )
+    assert live._sham_oracle_stage("lab", verdict.fault_type, {}).status == expected
 
 
 def test_loadbalancer_requires_allocated_ips_and_no_advertisement_of_a_real_pool():

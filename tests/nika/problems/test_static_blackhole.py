@@ -115,3 +115,41 @@ def test_blackhole_recovery_restores_a_static_route_exactly(monkeypatch):
     result = problem.recover_fault(StaticBlackHoleParams(host_name="r1"))
     assert result["verified"] is True
     assert problem.runtime.tables["main"] == ["10.0.10.0/24 via 10.0.0.1 dev eth0"]
+
+
+@pytest.mark.parametrize("protocol", ["ospf", "isis"])
+def test_blackhole_uses_installed_access_route_when_bgp_only_carries_services(
+    monkeypatch, protocol
+):
+    from nika.runtime.base import RuntimeCapabilityError
+
+    monkeypatch.setattr(StaticBlackHole, "init_runtime", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "nika.problems.forwarding_encapsulation_policy.static_route.native_fault_ops",
+        lambda *_: None,
+    )
+    problem = StaticBlackHole("isp_geant_ebgp_rpki")
+    addresses = {
+        "pc_at1_at": "10.254.0.2/30",
+        "pc_be1_be": "10.254.0.6/30",
+        "pc_ch1_ch": "10.254.0.10/30",
+    }
+    problem.net_env = SimpleNamespace(
+        hosts=list(addresses),
+        servers={},
+        machine_identities={},
+        inventory={"igp": protocol},
+    )
+    service = "198.51.100.0/24 via 10.255.0.2 proto bgp"
+    access = f"10.254.0.8/30 nhid 4 via 10.0.0.1 dev eth0 proto {protocol}"
+    problem.runtime = SimpleNamespace(
+        backend="kathara",
+        get_connected_devices=lambda _: ["pc_at1_at"],
+        get_host_ip=lambda host, **_: addresses[host],
+        exec=Mock(side_effect=[service, access, service, ""]),
+    )
+    params = StaticBlackHoleParams(host_name="at1_at")
+    assert problem.blackhole_network(params) == "10.254.0.8/30"
+    assert f"proto {protocol}" in problem.runtime.exec.call_args.args[1]
+    with pytest.raises(RuntimeCapabilityError, match="No learned route"):
+        problem.blackhole_network(params)

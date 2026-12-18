@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import shlex
 import time
 from typing import Any
 
@@ -50,25 +51,99 @@ def echo(
     interval_sec: float = 0.2,
     size: int | None = None,
     df: bool = False,
+    interface: str | None = None,
 ) -> dict[str, Any]:
     """Send ``count`` echoes and return the replies with their TTLs."""
     size_arg = f" -s {size}" if size is not None else ""
+    bind = f" -I {shlex.quote(interface)}" if interface else ""
     df_arg = " -M do" if df else ""
     output = exec_or_empty(
         runtime,
         src,
-        f"ping -n -c {count} -i {interval_sec} -W 2{size_arg}{df_arg} {dst}",
+        f"ping -n -c {count} -i {interval_sec} -W 2{size_arg}{df_arg}{bind} {dst}",
         timeout=count * interval_sec + 10.0,
     )
     replies = dict(re.findall(r"(?:icmp_)?seq=(\d+) ttl=(\d+)", output))
     received = len(replies)
-    return {
+    result = {
         "src": src,
         "dst": dst,
         "sent": count,
         "received": received,
         "loss_percent": round(100.0 * (count - received) / count, 1),
         "ttls": sorted({int(ttl) for ttl in replies.values()}),
+    }
+    if interface:
+        result["interface"] = interface
+        result["transmitted"] = bool(
+            re.search(rf"^{count} packets transmitted", output, re.M)
+        )
+    return result
+
+
+# Fixed client ports for ECMP flow sweeps. Each port is its own 5-tuple, so a
+# selector hashes every flow to the same member on every read.
+HTTP_FLOW_PORTS = tuple(10007 + 211 * index for index in range(32))
+_HTTP_FLOWS = r"""
+import socket, struct, sys, threading
+host, port, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+answered = []
+def fetch(local):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    # Reset on close, so the next read can reuse the same port at once.
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    sock.settimeout(4)
+    try:
+        sock.bind(("0.0.0.0", local))
+        sock.connect((host, port))
+        sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+        if sock.recv(64).split(b" ")[1:2] == [b"200"]:
+            answered.append(local)
+    except OSError:
+        pass
+    finally:
+        sock.close()
+workers = [threading.Thread(target=fetch, args=(int(p),)) for p in sys.argv[4].split(",")]
+for worker in workers:
+    worker.start()
+for worker in workers:
+    worker.join()
+print("answered", *sorted(answered))
+"""
+
+
+def http_flows(
+    runtime: LabRuntime, src: str, url: str, ports: tuple[int, ...] = HTTP_FLOW_PORTS
+) -> dict[str, Any]:
+    """Fetch ``url`` from ``src`` once per fixed client port.
+
+    ``http_ok`` holds when every flow answered. ``control_ok`` holds when some
+    flow answered, so the endpoints and the other ECMP paths still serve.
+    """
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    output = exec_or_empty(
+        runtime,
+        src,
+        f"python3 -c {shlex.quote(_HTTP_FLOWS)} {shlex.quote(parsed.hostname or '')} "
+        f"{parsed.port or 80} {shlex.quote(parsed.path or '/')} "
+        f"{','.join(map(str, ports))}",
+        timeout=30,
+    )
+    line = next(
+        (row for row in output.splitlines() if row.startswith("answered")), None
+    )
+    if line is None:
+        return {"error": f"flow sweep did not report: {output[-300:]}"}
+    answered = {int(port) for port in line.split()[1:]}
+    return {
+        "http_ok": answered == set(ports),
+        "control_ok": bool(answered),
+        "flows": len(ports),
+        "answered": len(answered & set(ports)),
+        "failed_ports": sorted(set(ports) - answered),
     }
 
 
@@ -114,6 +189,36 @@ def link_path_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]
     return before["loss_percent"] == 0.0, {"mode": "transit", **before}
 
 
+def link_detach_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
+    """Echo replies across a detached link from its intact peer, bound to its data port.
+
+    A surviving ECMP path can have the same hop count, so a numbered transit
+    attachment is probed from the peer directly. End hosts and other links use
+    :func:`link_path_baseline`.
+    """
+    from nika.problems.link_interface.link import _link_peer
+    from nika.problems.support.oracle import is_ip_node
+
+    host = params.host_name
+    intf = resolve_default_intf(params.intf_name, problem.net_env, host)
+    peer = _link_peer(problem.net_env, host, intf)
+    if (
+        not _is_end_host(problem, host)
+        and peer
+        and all(is_ip_node(problem.net_env, node) for node in (host, peer[0]))
+        and (dst := _link_ipv4(problem, host, intf))
+        and _link_ipv4(problem, *peer)
+    ):
+        interface = kernel_data_interface(problem.net_env, *peer)
+        before = echo(problem.runtime, peer[0], dst, interface=interface)
+        problem._audit_link_path = {"mode": "transit", "before": before}
+        return before["transmitted"] and before["loss_percent"] == 0, {
+            "mode": "transit",
+            **before,
+        }
+    return link_path_baseline(problem, params)
+
+
 def link_path_lost(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Traffic no longer crosses the link.
 
@@ -133,9 +238,14 @@ def link_path_lost(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     for attempt in range(LINK_READS):
         if attempt:
             time.sleep(LINK_READ_GAP_SEC)
-        after = echo(problem.runtime, before["src"], before["dst"])
+        after = echo(
+            problem.runtime,
+            before["src"],
+            before["dst"],
+            interface=before.get("interface"),
+        )
         reads.append(after)
-        cut = after["received"] == 0
+        cut = after["received"] == 0 and after.get("transmitted", True)
         rerouted = (
             after["received"] == after["sent"]
             and bool(before["ttls"])

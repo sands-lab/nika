@@ -753,7 +753,8 @@ def ospf_stub_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]
         }
         if seen := {prefix: obs for prefix, obs in seen.items() if obs}:
             stubs[owner] = seen
-    router_ids = {owner: _ospf_router_id(problem, owner) for owner in stubs}
+    # A transit router can share the ID without owning any stub routes.
+    router_ids = {router: _ospf_router_id(problem, router) for router in routers}
     problem._audit_ospf_stubs = {"stubs": stubs, "router_ids": router_ids}
     ok = params.host_name in stubs
     return ok, {"host": params.host_name, "stub_routes": stubs}
@@ -775,11 +776,11 @@ def ospf_stubs_withdrawn(problem: Any, params: Any) -> tuple[bool, dict[str, Any
         (
             owner
             for owner, owner_id in (audit.get("router_ids") or {}).items()
-            if owner != host and owner_id == router_id
+            if router_id and owner != host and owner_id == router_id
         ),
         None,
     )
-    owners = [owner for owner in (host, twin) if owner]
+    owners = [owner for owner in (host, twin) if owner in stubs]
     observers = sorted(
         {r for owner in owners for obs in stubs[owner].values() for r in obs}
     )
@@ -1005,11 +1006,12 @@ def ospf_timer_mismatch(problem: Any, params: Any) -> tuple[bool, dict[str, Any]
     """Both adjacencies expire, the destination route withdraws, and host pings fail."""
     if not getattr(problem, "_audit_ospf_cut_link", None):
         return False, {"error": "no_healthy_cut_edge_baseline"}
-    return _ospf_cut_edge_lost(
-        problem,
-        params,
-        max(problem._original_timers[1], problem.injected_timers[1]) + 60,
-    )
+    # The healthy control runs before injection has saved either timer pair.
+    original = getattr(problem, "_original_timers", None)
+    if original is None:
+        original = problem._timers(params.host_name, params.intf_name)
+    injected = getattr(problem, "injected_timers", original)
+    return _ospf_cut_edge_lost(problem, params, max(original[1], injected[1]) + 60)
 
 
 def ospf_stub_area_mismatch(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:

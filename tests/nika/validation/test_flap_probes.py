@@ -40,3 +40,41 @@ def test_flap_peer_requires_a_kernel_probe_path(capabilities, next_hop, expected
 
     problem = SimpleNamespace(net_env=env, runtime=SimpleNamespace(exec=exec_in_lab))
     assert _direct_peer_probe(problem, params) == expected
+
+
+def test_ovs_flap_requires_bursts_on_one_flow_from_affected_rack():
+    from nika.problems.registry import get_problem_instance
+    from nika.validation.symptom.flap_probes import (
+        flap_baseline,
+        evaluate_link_flap_symptom,
+    )
+
+    problem = get_problem_instance(
+        ["link_flap"], "sdn_l3_clos", topo_size="s", offline=True
+    )
+    params = problem.resolve_params(
+        dict(
+            host_name="leaf_2",
+            intf_name="eth3",
+            observer_device="client_1_1",
+            probe_dst_ip="10.0.3.11",
+        )
+    )
+    step = problem.oracle_playbook(params).steps[-1]
+    assert step.args["host_name"] == "client_2_1"
+    single = "!" * 110 + "." * 10
+    assert not step.expect(f"10.0.1.11 {single}\n10.0.3.11 {single}")
+    assert step.expect("10.0.1.11 " + ("!" * 10 + "." * 10) * 6)
+    patterns = {
+        e.ip: "!" * 150 for e in problem.net_env.model.endpoints if e.leaf_id != 2
+    }
+
+    def sample(node, cmd, timeout):
+        assert node == step.args["host_name"]
+        return "\n".join(f"{ip} {pattern}" for ip, pattern in patterns.items())
+
+    problem.runtime = SimpleNamespace(exec=sample, backend="kathara")
+    assert flap_baseline(problem, params)[0]
+    assert not evaluate_link_flap_symptom(problem, params)[0]
+    patterns["10.0.3.11"] = ("!" * 10 + "." * 10) * 7 + "!" * 10
+    assert evaluate_link_flap_symptom(problem, params)[0]

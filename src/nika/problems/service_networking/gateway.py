@@ -192,13 +192,15 @@ class LbConnectionStateExhaustion(ProblemBase):
                 attempts=6,
                 interval_sec=10,
             ),
+            # Lowering the limit keeps established pins, so the site's
+            # long-lived sessions can hold the table above the new cap.
             OracleStep(
-                f"Read lb_conn_table on {gateway} through P4Runtime: it holds only the capped entries.",
+                f"Read lb_conn_table on {gateway} through P4Runtime: it is full at the cap.",
                 "p4rt_exec",
                 {"args": f"read-table --switch {gateway} --table lb_conn_table"},
                 Check(
-                    f"lb_conn_table holds between 1 and {limit} entries",
-                    lambda o: 1 <= o.count('"set_lb_dip"') <= limit,
+                    f"lb_conn_table holds at least {limit} entries",
+                    lambda o: o.count('"set_lb_dip"') >= limit,
                 ),
                 evidence=True,
             ),
@@ -216,18 +218,19 @@ class LbConnectionStateExhaustion(ProblemBase):
         self._lb_config = FileSnapshot.capture(
             self.runtime, params.host_name, _LB_CONFIG
         )
-        from nika.net_env.p4_dc_gateway.l4_lb import set_agent_config
+        from nika.net_env.p4_dc_gateway.l4_lb import learner_status, set_agent_config
 
+        self._insert_failures = learner_status(self.runtime, params.host_name).get(
+            "insert_failures", 0
+        )
         # A connection limit sized for a much smaller site; the agent rereads
         # its configuration once a second and the site's own sessions fill it.
         set_agent_config(
             self.runtime, params.host_name, max_connections=params.max_connections
         )
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            if self.verify_fault(params)["verified"]:
-                return
-            time.sleep(1.0)
+        # Established pins stay, and the site's keep-alive sessions keep them
+        # from idling out. Wait until the learner refuses a new connection.
+        wait_until(lambda: self.verify_fault(params)["verified"], 120, interval_s=2)
 
     def recover_fault(self, params: LbConnectionStateExhaustionParams) -> dict:
         from nika.net_env.p4_dc_gateway.l4_lb import learner_status
@@ -264,6 +267,7 @@ class LbConnectionStateExhaustion(ProblemBase):
             self.root_cause_name,
             limit == params.max_connections
             and status.get("learned", 0) >= limit
+            and status.get("insert_failures", 0) > getattr(self, "_insert_failures", 0)
             and status.get("age_sec", 99) < 5,
             {"gateway": params.host_name, "learner": status},
         )

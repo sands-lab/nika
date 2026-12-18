@@ -83,3 +83,53 @@ def test_resolved_ecmp_divergence_excludes_other_route_causes():
             )
             == {}
         )
+
+
+def test_oracle_compares_a_live_prefix_even_when_no_endpoint_route_is_suspicious():
+    import shlex
+    import subprocess
+    import sys
+
+    from nika.net_env.campus_lan.lab import CampusLan
+    from nika.problems.forwarding_encapsulation_policy.rib_fib import (
+        RibFibInconsistency,
+    )
+
+    problem = RibFibInconsistency.__new__(RibFibInconsistency)
+    problem.net_env = CampusLan()
+    fib, rib = problem.oracle_playbook(
+        problem.Params(host_name="router_dist_1_1")
+    ).steps
+    script = shlex.split(fib.args["command"])[-1]
+    prefix = "10.200.0.0/24"
+    transit = {
+        "dst": prefix,
+        "protocol": "ospf",
+        "gateway": "172.16.0.6",
+        "dev": "eth0",
+    }
+    stale = {**transit, "gateway": "10.1.1.10", "dev": "br0"}
+    best = {
+        "protocol": "ospf",
+        "selected": True,
+        "nexthops": [{"active": True, "ip": "172.16.0.6", "interfaceName": "eth0"}],
+    }
+    output = json.dumps({prefix: [best]})
+
+    def evidence(rows, response=output):
+        observed = subprocess.check_output(
+            [sys.executable, "-c", script], input=json.dumps(rows), text=True
+        )
+        saved = {fib.save_as: observed}
+        command = rib.args(saved)["command"]
+        assert "show ip route" in command
+        if rows:
+            assert prefix in command
+        return rib.expect(response, saved)
+
+    assert not evidence([])
+    assert not evidence([transit])
+    assert not evidence([{**transit, "gateway": "172.16.0.4"}])
+    assert evidence([{**transit, "dst": "10.1.0.0/24"}, stale])
+    assert not evidence([stale], json.dumps({"10.2.0.0/24": [best]}))
+    assert not evidence([stale], json.dumps({prefix: [{**best, "protocol": "bgp"}]}))

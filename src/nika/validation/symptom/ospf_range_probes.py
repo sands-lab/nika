@@ -12,7 +12,7 @@ from nika.problems.base import build_verify_result
 from nika.problems.routing_control_plane.ospf import ospf_area_prefixes
 from nika.problems.support.benchmark_targets import hosts_behind_router
 from nika.problems.support.polling import wait_until
-from nika.problems.support.router_ops import native_fault_ops
+from nika.problems.support.router_ops import native_fault_ops, native_router_profile
 from nika.validation.symptom.routing_probes import (
     _connected_routes,
     _ospf_intf_neighbor_full,
@@ -139,11 +139,28 @@ def _healthy(branch, snapshot):
 def area_range_baseline(problem, params):
     branch = problem.branch(params)
     ends = _probe_ends(problem, branch, params.host_name)
+    # Suppression can block DHCP renewal. Check the lease path at baseline,
+    # then use the Linux ABR and access gateway for every control observation.
+    source = problem.net_env.machine_identities.get(ends["control_src"])
+    lease_path = None
+    if (
+        source
+        and "dhcp_client" in source.capabilities
+        and native_router_profile(problem.net_env, params.host_name) is None
+    ):
+        lease_path = ends["control_src"], ends["control_dst"]
+        ends.update(control_src=params.host_name, control_dst=ends["dst"])
     latest = {}
 
     def ready():
         latest.update(_snapshot(problem, branch, ends))
-        return _healthy(branch, latest)
+        if lease_path:
+            latest["lease_path_loss_percent"] = ping_stats(
+                problem.runtime, *lease_path, count=3, interval_sec=0.2
+            ).loss_percent
+        return (
+            _healthy(branch, latest) and latest.get("lease_path_loss_percent", 0) == 0
+        )
 
     ok = wait_until(ready, 180, interval_s=3)
     if ok:

@@ -289,6 +289,15 @@ def _probe_snapshot(
         return snap
     if probe_kind in {"path_http", "degradation_http"} and path.http_url:
         if probe_kind == "path_http":
+            if str(_params_get(params, "probe_flows")).lower() == "true":
+                # Several fixed-port flows cover every member of an ECMP group.
+                from nika.validation.symptom.path_probes import http_flows
+
+                sweep = http_flows(runtime, src, path.http_url)
+                snap.http_ok = sweep.pop("http_ok", None)
+                snap.control_ok = sweep.pop("control_ok", None)
+                snap.extra.update(sweep)
+                return snap
             snap.http_ok = http_ok(runtime, src, path.http_url)
             snap.http_time_ms = http_time_ms(runtime, src, path.http_url)
             return snap

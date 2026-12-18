@@ -653,3 +653,349 @@ def test_freeze_tools_allowlist_covers_every_case_server():
     assert allowed == [name for name in MCP_SERVER_SPECS if name in allowed]
     assert "task_mcp_server" in allowed
     _verify_mcp_policy(rows, tools, version="9.9.9")
+
+
+@pytest.mark.parametrize(
+    "scenario,router,source,dst,owner",
+    [
+        ("campus_lan", "router_dist_2_1", "pc_2_1_1_1", "10.200.0.3", "web_server_0"),
+        ("k8s_lab", "as1r1", "as2r1", "201.1.1.2", "controller"),
+    ],
+)
+def test_control_stays_on_destination_side_of_cut_router(
+    scenario, router, source, dst, owner
+):
+    from types import SimpleNamespace
+    from nika.problems.rca import node_resource
+
+    env, _ = live.load_neighbor_environment(dict(scenario=scenario, topo_size="s"))
+    problem = SimpleNamespace(
+        net_env=env, root_cause_resources=lambda _: [node_resource(router)]
+    )
+    runtime = SimpleNamespace(
+        get_host_ip=lambda node, *a, **kw: dst if node == owner else "192.0.2.1"
+    )
+    other, ip = live._independent_control_ip(problem, {}, runtime, source, dst)
+    assert ip == dst
+    assert other not in {source, router, owner, "client"}
+    assert other in (
+        set(env.hosts)
+        | {n for group in env.servers.values() for n in group}
+        | set(getattr(env, "kubernetes_nodes", []) or [])
+    )
+
+
+def test_control_uses_source_side_when_cut_leaves_destination_alone():
+    from types import SimpleNamespace
+    from nika.problems.rca import node_resource
+
+    links = [
+        ("a", ("src:eth0", "left:eth0")),
+        ("b", ("peer:eth0", "left:eth1")),
+        ("c", ("left:eth2", "hub:eth0")),
+        ("d", ("hub:eth1", "right:eth0")),
+        ("e", ("dst:eth0", "right:eth1")),
+    ]
+    problem = SimpleNamespace(
+        net_env=SimpleNamespace(_target_links=links),
+        root_cause_resources=lambda _: [node_resource("hub")],
+    )
+    ips = {"src": "192.0.2.1", "peer": "192.0.2.2", "dst": "192.0.2.3"}
+    runtime = SimpleNamespace(get_host_ip=lambda node, *a, **kw: ips.get(node))
+    assert live._independent_control_ip(problem, {}, runtime, "src", ips["dst"]) == (
+        "src",
+        ips["peer"],
+    )
+
+
+def test_pending_neighbors_never_replace_missing_or_failed_evidence():
+    pending = StageResult(
+        stage="neighbor_oracle",
+        status="no_evidence",
+        reason="pending matrix observation",
+    )
+    result = CaseResult(
+        identity=identity_from_row(A),
+        stages=[
+            StageResult(stage=name, status="pass")
+            for name in required_stages(False) | {"deployed_effect"}
+            if name != "neighbor_oracle"
+        ]
+        + [live.neighbor_stage({"target": pending}, {})],
+    )
+    assert result.admission() == "no_evidence"
+    assert matrix.diagnose(result).startswith("pending:")
+    omitted = result.stages.pop(0)
+    assert matrix.diagnose(result) == "no_evidence"
+    result.stages.insert(0, omitted)
+    result.stages[0].status = "no_evidence"
+    assert matrix.diagnose(result) == "no_evidence"
+    result.stages[0].status = "fail"
+    assert result.admission() == "fail"
+
+
+@pytest.mark.parametrize("url", ["/word", "/weather"])
+def test_ingress_sham_reads_route_and_backends_before_injection(monkeypatch, url):
+    from types import SimpleNamespace
+    from nika.validation.symptom import k8s_probes
+
+    rule = {
+        "host": "datacenter.com",
+        "http": {"paths": [{"path": url, "backend": {"service": {"name": "app"}}}]},
+    }
+    ingress = {"spec": {"rules": [rule]}}
+    problem = SimpleNamespace(
+        root_cause_name="k8s_ingress_class_mismatch",
+        ingress_ref="ns/app",
+        live_ingress=lambda _: ingress,
+    )
+    route = "http://datacenter.com" + url
+    sample = {
+        "codes": {route: "200"},
+        "backends": {"ns/app": {"endpoints": ["10.0.0.1"], "reachable": True}},
+    }
+    monkeypatch.setattr(k8s_probes, "_ingress_class_sample", lambda _: sample)
+    monkeypatch.setattr(k8s_probes, "_wait_for", lambda check: check())
+    assert k8s_probes.ingress_class_baseline(problem, None)[0]
+
+    def observe():
+        return k8s_probes.ingress_class_broken(problem, None)
+
+    assert live._sham_stage(observe).status == "pass"
+    problem._original = ingress
+    sample = {**sample, "codes": {route: "404"}}
+    assert observe()[0]
+    assert live._sham_stage(observe).status == "fail"
+
+
+@pytest.mark.parametrize("offer", [None, "10.2.3.21"])
+def test_dhcp_baseline_requires_an_observed_offer_after_missed_discover(
+    monkeypatch, offer
+):
+    from types import SimpleNamespace
+    from nika.validation.symptom import dhcp_probes as dhcp
+
+    state = {"address": "10.2.3.21/24", "gateway": "10.2.3.1", "dns": ["10.200.0.2"]}
+    monkeypatch.setattr(dhcp, "_client_state", lambda *_: state)
+    monkeypatch.setattr(dhcp, "_ping", lambda *_: 2)
+    monkeypatch.setattr(dhcp, "_resolve", lambda *_: ["10.200.0.3"])
+    replies = iter(
+        [
+            {"offer": None, "offer_from": None},
+            {"offer": offer, "offer_from": "10.2.3.1" if offer else None},
+        ]
+    )
+    monkeypatch.setattr(dhcp, "_discover", lambda *_: next(replies))
+    ok, evidence = dhcp.dhcp_offer_baseline(SimpleNamespace(runtime=None), None)
+    assert ok is bool(offer)
+    assert evidence["first_discover"]["offer"] is None
+
+
+class _DhcpClient:
+    """Replays the client's lease and dig output. The last entry repeats."""
+
+    def __init__(self, leases, answers, resolver_answers=("10.200.0.3",)):
+        self.leases, self.answers = list(leases), list(answers)
+        self.resolver_answers = list(resolver_answers)
+        self.lease_reads = self.queries = 0
+
+    def exec(self, host, command, timeout):
+        def step(replies):
+            return replies.pop(0) if len(replies) > 1 else replies[0]
+
+        if command.startswith("ip -4"):
+            self.lease_reads += 1
+            gateway, dns = step(self.leases)
+            route = f"default via {gateway} dev eth0" if gateway else ""
+            return (
+                "2: eth0 inet 10.2.3.23/24 scope global eth0\n"
+                f"@route\n{route}\n@dns\n{f'nameserver {dns}' if dns else ''}\n"
+            )
+        if command.startswith("ping"):
+            return "2 packets transmitted, 2 received"
+        if command.startswith("dig @"):
+            answer = step(self.resolver_answers)
+        else:
+            self.queries += 1
+            answer = step(self.answers)
+        if answer is None:
+            return ";; no servers could be reached"
+        return f";; status: NOERROR\nweb0.local.\t60\tIN\tA\t{answer}\n"
+
+
+_LEASE = ("10.2.3.1", "10.200.0.2")
+_SPOOFED_DNS = ("10.2.3.1", "10.200.0.12")
+
+
+def _dhcp_problem(monkeypatch, client):
+    from types import SimpleNamespace
+    from nika.validation.symptom import dhcp_probes as dhcp
+
+    monkeypatch.setattr(dhcp.time, "sleep", lambda _: None)
+    return dhcp, SimpleNamespace(runtime=client, root_cause_name="dhcp_spoofed_dns")
+
+
+def test_dhcp_baseline_recovers_from_a_lost_query(monkeypatch):
+    client = _DhcpClient([_LEASE], [None, "10.200.0.3"])
+    dhcp, problem = _dhcp_problem(monkeypatch, client)
+    ok, evidence = dhcp.dhcp_client_baseline(problem, None)
+    assert ok
+    assert evidence["first_resolved"] == []
+    assert evidence["resolved"] == ["10.200.0.3"]
+
+    assert not dhcp.dhcp_spoofed_dns(problem, None)[0]
+    client.leases, client.answers = [_SPOOFED_DNS], [None]
+    ok, result = dhcp.dhcp_spoofed_dns(problem, None)
+    assert ok and result["details"]["control_ok"]
+
+
+@pytest.mark.parametrize("control", [None, "10.200.0.3"])
+def test_dhcp_unresolved_baseline_never_supports_a_symptom(monkeypatch, control):
+    client = _DhcpClient([_LEASE], [None], [control])
+    dhcp, problem = _dhcp_problem(monkeypatch, client)
+    ok, evidence = dhcp.dhcp_client_baseline(problem, None)
+    assert not ok
+    assert evidence["resolved"] == []
+    assert client.queries == 1 + dhcp._RENEWAL_REREADS
+
+    client.leases = [_SPOOFED_DNS]
+    ok, result = dhcp.dhcp_spoofed_dns(problem, None)
+    assert not ok
+    assert result["details"]["control_ok"] is False
+
+
+def test_dhcp_injected_symptom_queries_the_client_once(monkeypatch):
+    client = _DhcpClient([_LEASE], ["10.200.0.3"])
+    dhcp, problem = _dhcp_problem(monkeypatch, client)
+    ok, evidence = dhcp.dhcp_client_baseline(problem, None)
+    assert ok
+    assert "first_resolved" not in evidence and "first_state" not in evidence
+    assert client.queries == client.lease_reads == 1
+
+    client.leases, client.answers = [_SPOOFED_DNS], [None, "10.200.0.3"]
+    ok, result = dhcp.dhcp_spoofed_dns(problem, None)
+    assert ok and result["details"]["resolved"] == []
+    assert client.queries == 2
+
+
+@pytest.mark.parametrize("partial", [(None, "10.200.0.2"), ("10.2.3.1", None)])
+def test_dhcp_baseline_rereads_a_lease_during_renewal(monkeypatch, partial):
+    client = _DhcpClient([partial, _LEASE], ["10.200.0.3"])
+    dhcp, problem = _dhcp_problem(monkeypatch, client)
+    ok, evidence = dhcp.dhcp_client_baseline(problem, None)
+    assert ok
+    assert evidence["first_state"]["gateway"] == partial[0]
+    assert evidence["state"]["gateway"] == _LEASE[0]
+
+    client = _DhcpClient([partial], ["10.200.0.3"])
+    dhcp, problem = _dhcp_problem(monkeypatch, client)
+    ok, evidence = dhcp.dhcp_client_baseline(problem, None)
+    assert not ok
+    assert evidence["error"] == "client_lease_unreadable"
+    assert client.lease_reads == 1 + dhcp._RENEWAL_REREADS
+    assert client.queries == 0
+
+
+@pytest.mark.parametrize(
+    "fault,host,size,extra",
+    [
+        ("ospf_area_range_suppression", "router_core_2", "m", {"area": "0.0.0.1"}),
+        (
+            "ospf_hello_interval_mismatch",
+            "server_access_router",
+            "s",
+            {"intf_name": "eth7"},
+        ),
+    ],
+)
+def test_campus_control_avoids_the_failing_transit_resource(fault, host, size, extra):
+    from types import SimpleNamespace
+    from nika.problems.registry import get_problem_instance
+
+    problem = get_problem_instance([fault], "campus_lan", offline=True, topo_size=size)
+    params = problem.resolve_params({"host_name": host, **extra})
+    runtime = SimpleNamespace(
+        get_host_ip=lambda node, *a, **kw: (
+            "10.200.0.3" if node == "web_server_0" else "192.0.2.1"
+        )
+    )
+    source, ip = live._independent_control_ip(
+        problem, params, runtime, "pc_2_1_1_1", "10.200.0.3"
+    )
+    assert ip == "10.200.0.3" and source != "web_server_0"
+    assert source in {n for group in problem.net_env.servers.values() for n in group}
+
+
+def test_snat_control_stays_off_the_hub_and_out_of_isolated_guest_vrfs():
+    from types import SimpleNamespace
+    from nika.problems.registry import get_problem_instance
+
+    problem = get_problem_instance(
+        ["snat_port_pool_exhaustion"], "enterprise_branch", offline=True, topo_size="s"
+    )
+    params = problem.resolve_params(
+        dict(
+            host_name="hq_edge",
+            source_prefix="10.0.40.0/24",
+            public_ip="198.18.0.10",
+            port_start="40000",
+            port_end="40063",
+        )
+    )
+    addresses = {name: host.ip for name, host in problem.net_env._hosts.items()}
+    addresses["internet_web"] = "198.51.100.10"
+    runtime = SimpleNamespace(get_host_ip=lambda node, *a, **kw: addresses.get(node))
+    assert live._independent_control_ip(
+        problem, params, runtime, "hq_corp_pc", "10.0.20.2"
+    ) == ("dc2_corp_pc", addresses["dc2_srv"])
+
+
+@pytest.mark.parametrize("exit_leaf", ["eth1", "eth2"])
+def test_control_follows_static_routes_through_a_failed_router(monkeypatch, exit_leaf):
+    from types import SimpleNamespace
+
+    from nika.problems.registry import get_problem_instance
+
+    problem = get_problem_instance(["bgp_asn_misconfig"], "k8s_lab", offline=True)
+    params = problem.resolve_params({"host_name": "leaf_2_1"})
+    addresses = {"controller": "201.1.1.2", "client": "203.0.113.2"}
+    # The exit router uses its first static route into the DC: eth1 reaches
+    # the failed leaf_2_1, eth2 reaches the intact leaf_2_2.
+    routes = {
+        "as2r1": lambda ip: "dev eth0" if ip == addresses["client"] else "dev eth1",
+        "as1r1": lambda ip: "dev eth0",
+        "dc_exit": lambda ip: f"dev {exit_leaf}",
+        "client": lambda ip: "local",
+    }
+
+    def run(node, command, timeout):
+        ip = command.split()[-1]
+        if node not in routes:
+            raise RuntimeError("unreadable")
+        return f"{ip} {routes[node](ip)}" if node != "client" else f"local {ip}"
+
+    runtime = SimpleNamespace(
+        exec=run, get_host_ip=lambda node, *a, **kw: addresses.get(node)
+    )
+    control = live._independent_control_ip(
+        problem, params, runtime, "as2r1", addresses["controller"]
+    )
+    if exit_leaf == "eth2":
+        assert control == ("as2r1", addresses["controller"])
+        return
+    assert control == ("as2r1", addresses["client"])
+    # The independent control still has to answer.
+    monkeypatch.setattr(live, "ping_ok", lambda *a, **kw: False)
+    monkeypatch.setattr(
+        live,
+        "_resolve_path",
+        lambda *a, **kw: SimpleNamespace(
+            peer_host="as2r1",
+            src_host="client",
+            dst_ip=addresses["controller"],
+            http_url=None,
+        ),
+    )
+    noted = live._note_sibling_control(runtime, "k8s_lab", params, "", {}, problem)
+    assert noted["control_path"]["destination_ip"] == addresses["client"]
+    assert live._control_stage("bgp_asn_misconfig", noted).status == "fail"
