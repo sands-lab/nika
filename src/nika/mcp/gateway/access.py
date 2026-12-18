@@ -83,6 +83,12 @@ NATIVE_CLI_TOOLS: dict[str, str] = {
     "routeros": "routeros_exec",
 }
 
+# Tools that start programs in a node's container, with caller-supplied
+# arguments. They are for hosts; native routers accept only their own CLI.
+CONTAINER_SHELL_TOOLS = frozenset(
+    {"exec_shell", "curl_web_test", "iperf_test", "active_tcp_probe"}
+)
+
 
 @dataclass(frozen=True)
 class AccessDecision:
@@ -139,7 +145,7 @@ def decide_diagnosis_access(
     # APIs. Callers cannot select a collector as a direct target.
     if collector_nodes.intersection(names):
         return AccessDecision(False, "collector_target_denied", tuple(names))
-    if tool_name == "exec_shell":
+    if tool_name in CONTAINER_SHELL_TOOLS:
         for name in names:
             if cli := (native_cli_nodes or {}).get(name):
                 (argument,) = TOOL_NODE_ARGUMENTS[cli]
@@ -148,7 +154,7 @@ def decide_diagnosis_access(
                     "native_cli_required",
                     tuple(names),
                     hint=(
-                        f"{name} is a native router; exec_shell reaches its "
+                        f"{name} is a native router; {tool_name} reaches its "
                         f"container, not the router OS. Use {cli} with "
                         f"{argument}={name!r}."
                     ),

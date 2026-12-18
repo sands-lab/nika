@@ -393,3 +393,40 @@ def test_pinned_engine_capabilities_preflight_for_010_and_020(
                 check_run_settings(release_020, agent_type="byo.langgraph")
             with pytest.raises(ReleaseError, match=r"e0d61cc7be62.*tool_call_limits"):
                 check_run_settings(release_020, agent_type="oracle")
+
+    # An engine that answers without capabilities and is not a published pin gets none.
+    from nika.engine_protocol import EngineDescription
+    from nika.workflows.benchmark.run_settings import pinned_engine_capabilities
+
+    old = EngineDescription(
+        api_versions=[1],
+        release_id="nika-0.2.0",
+        release_version="0.2.0",
+        engine_commit="deadbeef1234",
+    )
+    pin, caps = pinned_engine_capabilities(None, description=old)
+    assert pin == "deadbeef1234"
+    assert not caps.native_oracle and not caps.phase_tool_limits
+
+    # An unknown image-only pin with absent commit must not inherit release_version capabilities.
+    no_commit = EngineDescription(
+        api_versions=[1],
+        release_id="nika-0.2.0",
+        release_version="0.2.0",
+    )
+    pin, caps = pinned_engine_capabilities(
+        {"image": "private/other:local", "api": {"version": 1}},
+        release_version="0.2.0",
+        description=no_commit,
+    )
+    assert pin == "0.2.0"
+    assert not caps.native_oracle and not caps.phase_tool_limits
+
+    # Digest-only image refs still resolve published capabilities from release_version.
+    pin, caps = pinned_engine_capabilities(
+        {"image": "sha256:" + "a" * 64},
+        release_version="0.2.0",
+        description=no_commit,
+    )
+    assert pin == "e0d61cc7be62"
+    assert caps.native_oracle and not caps.phase_tool_limits

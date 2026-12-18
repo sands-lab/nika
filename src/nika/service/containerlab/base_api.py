@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shlex
 from typing import Literal
 
 from nika.runtime.base import LabRuntime
@@ -11,8 +12,11 @@ from nika.service.lab.reachability import PingReachabilityMixin
 from nika.service.shell import (
     ShellResolver,
     curl_web_test_command,
+    iperf_arguments,
     iperf_server_commands,
     ping_exec_timeout,
+    validate_curl_times,
+    validate_iperf_duration,
 )
 
 
@@ -109,6 +113,7 @@ class ContainerlabBaseAPI(PingReachabilityMixin):
         return self.exec_cmd(host_name, f"tc -s qdisc show dev {intf_name}")
 
     def curl_web_test(self, host_name: str, url: str, times: int = 5) -> str:
+        times = validate_curl_times(times)
         command = curl_web_test_command(url)
         res = ""
         for _ in range(times):
@@ -123,13 +128,15 @@ class ContainerlabBaseAPI(PingReachabilityMixin):
         client_args: str = "",
         server_args: str = "",
     ) -> str:
+        duration = validate_iperf_duration(duration)
         start, stop = iperf_server_commands(server_args)
-        self.exec_cmd(server_host_name, start)
+        quoted_client_args = iperf_arguments(client_args, role="client")
         server_ip = self._data_plane_ip(server_host_name)
-        result = self.exec_cmd(
-            client_host_name,
-            f"iperf3 -c {server_ip} -t {duration} {client_args}",
-            timeout=duration + 15,
-        )
-        self.exec_cmd(server_host_name, stop)
-        return result
+        if not server_ip:
+            return f"Cannot get IP address of host {server_host_name}."
+        client = f"iperf3 -c {shlex.quote(server_ip)} -t {duration} {quoted_client_args}".rstrip()
+        try:
+            self.exec_cmd(server_host_name, start)
+            return self.exec_cmd(client_host_name, client, timeout=duration + 15)
+        finally:
+            self.exec_cmd(server_host_name, stop)

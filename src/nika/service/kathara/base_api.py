@@ -15,15 +15,18 @@ import nika.runtime.kathara.patch  # noqa: F401  # agent shell output and exec e
 from nika.runtime.shared.containers import isolated_container_pid
 from nika.runtime.shared.execution import EXEC_TIMEOUT_MARKER, merge_exec_output
 from nika.runtime.spec import MachineInventory, NodeRole
-from nika.service.kathara.docker_utils import link_members, link_neighbors
+from nika.service.kathara.docker_utils import link_neighbors
 from nika.service.lab.reachability import PingReachabilityMixin
 from nika.service.lab.semantic_mixin import VM_MGMT_IFACES, SemanticOpsMixin
 from nika.service.lab.tc_api import TCMixin
 from nika.service.shell import (
     ShellResolver,
     curl_web_test_command,
+    iperf_arguments,
     iperf_server_commands,
     ping_exec_timeout,
+    validate_curl_times,
+    validate_iperf_duration,
 )
 
 # systemctl start/stop/restart return once the job is queued or done; poll
@@ -140,14 +143,6 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
             f"attempts ({timeout}s each): {last_output}"
         )
 
-    def get_hosts(self) -> list[str]:
-        """Get explicitly declared host machines."""
-        return self._require_machine_inventory().names_for_role(NodeRole.HOST)
-
-    def get_base_hosts(self) -> list[str]:
-        """Get machines explicitly declaring the generic Linux capability."""
-        return self._require_machine_inventory().names_for_capability("linux")
-
     def get_host_net_config(self, host_name: str) -> dict:
         """
         Get the network configuration of a host, including ifconfig, ip addr, and ip route.
@@ -228,17 +223,6 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
                     return format_ip(ip, prefix)
 
         return None
-
-    def get_links(self) -> dict:
-        """
-        Get the links of the network.
-        """
-        links = self._get_lab_link_stats()
-        return {
-            name: link_members(link)
-            for link in links.values()
-            if (name := getattr(link, "name", None))
-        }
 
     async def exec_cmd_async(
         self, host_name: str, command: str, timeout: float = 10
@@ -342,16 +326,19 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
         """
         Run an iperf test between two hosts.
         """
+        duration = validate_iperf_duration(duration)
         start, stop = iperf_server_commands(server_args)
-        self.exec_cmd(server_host_name, start)
-        result = self.exec_cmd(
-            client_host_name,
-            f"iperf3 -c {self.get_host_ip(server_host_name)} -t {duration} {client_args}",
-            timeout=duration + 15,
-        )
-        # Stop only this server; scenario background iperf3 keeps running.
-        self.exec_cmd(server_host_name, stop)
-        return result
+        quoted_client_args = iperf_arguments(client_args, role="client")
+        server_ip = self.get_host_ip(server_host_name)
+        if not server_ip:
+            return f"Cannot get IP address of host {server_host_name}."
+        client = f"iperf3 -c {shlex.quote(server_ip)} -t {duration} {quoted_client_args}".rstrip()
+        try:
+            self.exec_cmd(server_host_name, start)
+            return self.exec_cmd(client_host_name, client, timeout=duration + 15)
+        finally:
+            # Stop only this server; scenario background iperf3 keeps running.
+            self.exec_cmd(server_host_name, stop)
 
     def systemctl_ops(
         self,
@@ -424,6 +411,7 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
         """
         Perform a curl web test to a URL for several times and return timing statistics.
         """
+        times = validate_curl_times(times)
         command = curl_web_test_command(url)
         res = ""
         for _ in range(times):
@@ -436,11 +424,4 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
         Example: aux for all processes.
         """
         command = f"ps {args}"
-        return self.exec_cmd(host_name, command)
-
-    def show_dns_config(self, host_name: str) -> str:
-        """
-        Show DNS configuration of a host.
-        """
-        command = "cat /etc/resolv.conf"
         return self.exec_cmd(host_name, command)

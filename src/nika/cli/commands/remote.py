@@ -10,9 +10,9 @@ remote_app = typer.Typer(help="NIKA Remote lab-host control plane.")
 @remote_app.command("serve")
 def remote_serve(
     host: str = typer.Option(
-        "0.0.0.0",
+        "127.0.0.1",
         "--host",
-        help="Bind address for the remote daemon.",
+        help="Bind address. Set this host's private address to serve other machines.",
     ),
     port: int = typer.Option(
         8700,

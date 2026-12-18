@@ -88,32 +88,35 @@ class PinnedEngineCapabilities:
     phase_tool_limits: bool = True
 
 
-# Immutable release pins whose Contract B/C support differs from the current
-# engine. Unknown or newer pins default to full capability so forward-compatible
-# engines keep their existing behavior.
-PINNED_ENGINE_CAPABILITIES: dict[str, PinnedEngineCapabilities] = {
-    # 0.1.0: The gateway rejects nonempty caps. The image also predates
+# What the engines of published releases support. They predate capability
+# advertisement, so each published pin of a release (``PUBLISHED_COMMITS``)
+# gets its release's entry.
+RELEASE_ENGINE_CAPABILITIES: dict[str, PinnedEngineCapabilities] = {
+    # The gateway rejects nonempty caps. The image also predates
     # nika.agents.oracle and benchmark_engine.use_engine/EngineClient.
-    "489acb5e74e4": PinnedEngineCapabilities(
-        native_oracle=False, phase_tool_limits=False
-    ),
-    # 0.2.0 (current pin, then earlier ones): ships native Oracle, but its
-    # GatewayRequest (extra="forbid") and AgentSettings do not accept
-    # per-phase tool_call_limits.
-    "e0d61cc7be62": PinnedEngineCapabilities(
-        native_oracle=True, phase_tool_limits=False
-    ),
-    "5abbbbc3d90f": PinnedEngineCapabilities(
-        native_oracle=True, phase_tool_limits=False
-    ),
-    "543fcae713ea": PinnedEngineCapabilities(
-        native_oracle=True, phase_tool_limits=False
-    ),
+    "0.1.0": PinnedEngineCapabilities(native_oracle=False, phase_tool_limits=False),
+    # Ships native Oracle, but its GatewayRequest (extra="forbid") and
+    # AgentSettings do not accept per-phase tool_call_limits.
+    "0.2.0": PinnedEngineCapabilities(native_oracle=True, phase_tool_limits=False),
 }
+# An engine that answers ``describe`` without capabilities and is not a
+# published pin gets none of the optional features.
+_UNKNOWN_ENGINE = PinnedEngineCapabilities(native_oracle=False, phase_tool_limits=False)
+
+
+def published_engine_capabilities() -> dict[str, PinnedEngineCapabilities]:
+    """Capabilities of every published pin, keyed by its 12-character prefix."""
+    from nika.release.official import PUBLISHED_COMMITS
+
+    return {
+        commit[:12]: caps
+        for version, caps in RELEASE_ENGINE_CAPABILITIES.items()
+        for commit in PUBLISHED_COMMITS[version]
+    }
 
 
 def _normalize_pin_key(pin_ref: Any) -> str | None:
-    """Resolve an engine tag, commit SHA, or image ref to a known pin key."""
+    """Resolve an engine tag, commit SHA, or image ref to a published pin key."""
     if not isinstance(pin_ref, str):
         return None
     raw = pin_ref.strip()
@@ -125,16 +128,11 @@ def _normalize_pin_key(pin_ref: Any) -> str | None:
         if ":" in without_digest
         else without_digest
     )
-    if candidate in PINNED_ENGINE_CAPABILITIES:
-        return candidate
-    prefix = candidate[:12]
-    if candidate in {
-        "489acb5e74e4607f5c1bde180dd3431485a17509",
-        "543fcae713ea58f3c3021ac6a5f74333a180cad1",
-        "5abbbbc3d90f4f0a11f27e5c75cefe96338c0745",
-        "e0d61cc7be6251a49a863e43386cedb194ca81ca",
-    }:
-        return prefix
+    from nika.release.official import PUBLISHED_COMMITS
+
+    published = {commit for commits in PUBLISHED_COMMITS.values() for commit in commits}
+    if candidate in published or candidate in {c[:12] for c in published}:
+        return candidate[:12]
     return None
 
 
@@ -148,6 +146,12 @@ def pinned_engine_tag(
     if isinstance(engine, Mapping):
         if engine.get("tag") or engine.get("commit"):
             explicit_tag = True
+        else:
+            raw_image = engine.get("image")
+            if isinstance(raw_image, str):
+                image_ref = raw_image.strip()
+                if image_ref and not image_ref.startswith("sha256:"):
+                    explicit_tag = True
         for field in ("tag", "commit", "image"):
             key = _normalize_pin_key(engine.get(field))
             if key is not None:
@@ -173,7 +177,12 @@ def pinned_engine_capabilities(
     release_version: str | None = None,
     description: EngineDescription | None = None,
 ) -> tuple[str | None, PinnedEngineCapabilities]:
-    """Return ``(pin_key, capabilities)`` for a pinned engine, or defaults if unknown."""
+    """Return ``(pin_key, capabilities)`` for a pinned engine.
+
+    A published pin gets its release's capabilities, and an engine that answered
+    ``describe`` without advertising any gets none. Without a description, an
+    unknown reference is the current engine, which supports everything.
+    """
     if description is not None:
         advertised = description.capabilities
         if advertised is not None:
@@ -187,9 +196,11 @@ def pinned_engine_capabilities(
         pin_ref = description.engine_commit or pin_ref
         release_version = description.release_version
     key = pinned_engine_tag(pin_ref, release_version=release_version)
-    if key is None:
-        return None, PinnedEngineCapabilities()
-    return key, PINNED_ENGINE_CAPABILITIES[key]
+    if key is not None:
+        return key, published_engine_capabilities()[key]
+    if description is not None:
+        return description.engine_commit or description.release_version, _UNKNOWN_ENGINE
+    return None, PinnedEngineCapabilities()
 
 
 def check_pinned_engine_capabilities(

@@ -1138,7 +1138,7 @@ def _published_020_pins() -> list[str]:
 @pytest.mark.parametrize("pin", _published_020_pins())
 def test_oracle_worker_uses_pinned_engine_compatible_imports(pin: str, sources) -> None:
     """_oracle_worker.py is sent as source into pinned 0.2.0+ engine containers."""
-    from nika.workflows.benchmark.run_settings import PINNED_ENGINE_CAPABILITIES
+    from nika.workflows.benchmark.run_settings import published_engine_capabilities
 
     path = SRC_ROOT / "nika" / "workflows" / "benchmark" / "_oracle_worker.py"
     post_020_modules = (
@@ -1189,10 +1189,11 @@ def test_oracle_worker_uses_pinned_engine_compatible_imports(pin: str, sources) 
     assert expected_020_unconditional <= nika_imports
 
     # Capability table must reflect that 0.1.0 lacks native Oracle while 0.2.0 ships it.
-    assert PINNED_ENGINE_CAPABILITIES["489acb5e74e4"].native_oracle is False
-    assert PINNED_ENGINE_CAPABILITIES["489acb5e74e4"].phase_tool_limits is False
-    assert PINNED_ENGINE_CAPABILITIES[pin].native_oracle is True
-    assert PINNED_ENGINE_CAPABILITIES[pin].phase_tool_limits is False
+    capabilities = published_engine_capabilities()
+    assert capabilities["489acb5e74e4"].native_oracle is False
+    assert capabilities["489acb5e74e4"].phase_tool_limits is False
+    assert capabilities[pin].native_oracle is True
+    assert capabilities[pin].phase_tool_limits is False
 
     # When the 0.2.0 commit is present in local Git, verify every unconditional module exists there.
     has_020 = (

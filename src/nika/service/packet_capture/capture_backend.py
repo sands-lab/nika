@@ -14,7 +14,10 @@ from nika.net_env.utils.sonic.common import container_iface
 from nika.runtime.base import LabRuntime
 from nika.service.containerlab.sonic_api import uses_sonic_router
 from nika.service.containerlab.srl_api import srl_linux_intf
-from nika.service.packet_capture.artifact import remote_meta_path
+from nika.service.packet_capture.artifact import (
+    remote_meta_path,
+    validate_capture_id,
+)
 from nika.service.packet_capture.models import (
     CaptureBackendKind,
     CaptureLimits,
@@ -38,8 +41,9 @@ def detect_capture_backend(runtime: LabRuntime, device: str) -> CaptureBackendKi
 
 
 def remote_paths(capture_id: str) -> tuple[str, str]:
-    remote_path = f"/tmp/capture-{capture_id}.pcapng"
-    pid_path = f"/tmp/capture-{capture_id}.pid"
+    cid = validate_capture_id(capture_id)
+    remote_path = f"/tmp/capture-{cid}.pcapng"
+    pid_path = f"/tmp/capture-{cid}.pid"
     return remote_path, pid_path
 
 

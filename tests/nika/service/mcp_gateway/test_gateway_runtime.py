@@ -122,6 +122,30 @@ def test_sync_tool_runs_off_loop_with_session_binding(gateway: TestClient) -> No
     assert payload == {"session": "sess-a", "on_loop": False}
 
 
+@pytest.mark.parametrize("params", [{}, {"arguments": None}])
+def test_calls_without_arguments_reach_the_tool(gateway, params) -> None:
+    register_session(
+        "host-a",
+        agent_session_id="sess-a",
+        scenario_name="simple_bgp",
+        access_policy=_OPEN,
+    )
+    transport_id = _initialize(gateway, "sess-a")
+    response = gateway.post(
+        _URL,
+        headers=_headers("sess-a", **{"mcp-session-id": transport_id}),
+        json=_rpc(
+            {
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "nika_test_probe_binding", **params},
+            }
+        ),
+    )
+    payload = json.loads(_result(response)["result"]["content"][0]["text"])
+    assert payload["session"] == "sess-a"
+
+
 def test_requests_need_their_session_token(gateway: TestClient) -> None:
     register_session(
         "host-a",
@@ -238,6 +262,52 @@ def test_native_router_shell_denial_names_its_cli(gateway, tmp_path) -> None:
     assert calls[-1]["denied"] == "native_cli_required"
 
 
+@pytest.mark.parametrize(
+    "encode",
+    [
+        lambda call: json.dumps(call).encode("utf-8-sig"),
+        lambda call: json.dumps(call).encode("utf-16"),
+        lambda call: json.dumps(call).encode("utf-16-le"),
+        lambda call: json.dumps(call).encode("utf-32"),
+        lambda call: json.dumps([call]).encode(),
+        lambda call: json.dumps({**call, "method": ["tools/call"]}).encode(),
+        lambda call: json.dumps({**call, "params": {"name": 1}}).encode(),
+        lambda call: json.dumps({**call, "params": None}).encode(),
+        lambda call: json.dumps(
+            {**call, "params": {"name": "nika_test_probe_binding", "arguments": ""}}
+        ).encode(),
+    ],
+)
+def test_uncheckable_calls_never_reach_a_tool(gateway, encode) -> None:
+    """The MCP server decodes more than the policy, budget and log can read."""
+    register_session(
+        "host-a",
+        agent_session_id="sess-a",
+        access_policy={**_OPEN, "tools": ["nika_test_probe_binding"]},
+        scenario_name="simple_bgp",
+        diagnosis_servers=["kathara_prometheus_mcp_server"],
+        tool_call_limits={"diagnosis": 0},
+    )
+    transport_id = _initialize(gateway, "sess-a")
+    call = _rpc(
+        {
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "nika_test_probe_binding", "arguments": {}},
+        }
+    )
+    response = gateway.post(
+        _URL,
+        headers={
+            **_headers("sess-a", **{"mcp-session-id": transport_id}),
+            "Content-Type": "application/json",
+        },
+        content=encode(call),
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == -32600
+
+
 def test_unknown_session_is_an_error_not_an_empty_tool_list(
     gateway: TestClient,
 ) -> None:
@@ -293,3 +363,132 @@ def test_metered_primitive_keeps_raw_protocol_and_denies_next_call(gateway, tmp_
     assert rows[0]["call_id"] and rows[0]["duration_ms"] >= 0
     assert '"result"' in rows[0]["raw_output"]
     assert rows[1]["denied"] == "primitive_tool_budget_exhausted"
+
+
+def test_phase_gate_rechecks_phase_and_registration_after_body_read(tmp_path) -> None:
+    from nika.mcp.gateway.middleware import PhaseGateMiddleware
+    from nika.mcp.gateway.session_registry import reserve_tool_call, unregister_session
+
+    clear_sessions()
+    register_session(
+        "host-race",
+        agent_session_id="race",
+        scenario_name="simple_bgp",
+        session_dir=str(tmp_path),
+        access_policy=_OPEN,
+    )
+    token = get_session("race").access_token
+    routed: list[str] = []
+
+    async def allowed_app(scope, receive, send):
+        routed.append("allowed")
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    async def blocked_app(scope, receive, send):
+        routed.append("blocked")
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    mw = PhaseGateMiddleware(
+        allowed_app,
+        server_name="kathara_prometheus_mcp_server",
+        blocked_app=blocked_app,
+    )
+
+    def make_scope():
+        return {
+            "type": "http",
+            "method": "POST",
+            "headers": [
+                (b"x-session-id", b"race"),
+                (b"x-session-token", token.encode()),
+                (b"content-type", b"application/json"),
+            ],
+        }
+
+    async def run_post(payload: dict, on_body_read):
+        sent: list[dict] = []
+        raw = json.dumps(payload).encode()
+        done = False
+
+        async def receive():
+            nonlocal done
+            if not done:
+                done = True
+                on_body_read()
+                return {"type": "http.request", "body": raw, "more_body": False}
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(msg):
+            sent.append(msg)
+
+        await mw(make_scope(), receive, send)
+        return sent
+
+    # 1. Phase advances while POST tools/list body is in flight -> blocked_app.
+    asyncio.run(
+        run_post(
+            _rpc({"id": 1, "method": "tools/list"}),
+            lambda: advance_phase("race", "submission"),
+        )
+    )
+    assert routed == ["blocked"]
+
+    # 2. Phase advances while POST tools/call body is in flight -> denied.
+    clear_sessions()
+    register_session(
+        "host-race2",
+        agent_session_id="race",
+        scenario_name="simple_bgp",
+        session_dir=str(tmp_path),
+        access_policy=_OPEN,
+    )
+    token = get_session("race").access_token
+    routed.clear()
+    sent = asyncio.run(
+        run_post(
+            _rpc(
+                {
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "prometheus_query", "arguments": {}},
+                }
+            ),
+            lambda: advance_phase("race", "submission"),
+        )
+    )
+    assert routed == []
+    body = json.loads(b"".join(m.get("body", b"") for m in sent))
+    assert "submission_network_access_denied" in body["error"]["message"]
+
+    # 3. Session unregisters while POST body is in flight -> 403.
+    clear_sessions()
+    register_session(
+        "host-race3",
+        agent_session_id="race",
+        scenario_name="simple_bgp",
+        session_dir=str(tmp_path),
+        access_policy=_OPEN,
+    )
+    token = get_session("race").access_token
+    sent = asyncio.run(
+        run_post(
+            _rpc({"id": 3, "method": "tools/list"}),
+            lambda: unregister_session("race"),
+        )
+    )
+    assert sent[0]["status"] == 403
+
+    # 4. reserve_tool_call handles unregistered session and phase mismatch cleanly.
+    res = reserve_tool_call("missing", expected_phase="diagnosis")
+    assert not res.allowed and res.reason == "session_not_registered"
+    register_session(
+        "host-race4",
+        agent_session_id="race4",
+        tool_call_limits={"diagnosis": 5},
+    )
+    advance_phase("race4", "submission")
+    res = reserve_tool_call("race4", expected_phase="diagnosis")
+    assert not res.allowed and res.reason == "phase_changed"
+    clear_sessions()

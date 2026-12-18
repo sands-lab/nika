@@ -7,6 +7,7 @@ import json
 import re
 
 from nika.service.lab.protocols import CommandExecutor
+from nika.service.shell import router_cli_argument
 
 BGP_ACL_DESCRIPTION = "cpm-protect"
 BGP_EXPORT_POLICY = "CLOS01-OUT"
@@ -20,6 +21,7 @@ _CPM_IPV4_ENTRY_RE = re.compile(
 )
 # OSPF is IP protocol 89; the default CPM filter accepts it by number.
 _OSPF_ACL_MATCHES = {"match ipv4 protocol 89", "match ipv4 protocol ospf"}
+_SRL_SHELL = re.compile(r"(?:^|[;|])\s*bash(?=[\s;|]|$)", re.IGNORECASE)
 _SRL_OSPF_INTERFACE_RE = re.compile(
     r"^(?:set )?/ network-instance default protocols ospf instance (\S+) area (\S+) "
     r"interface (\S+)\s*(.*)$",
@@ -183,10 +185,13 @@ class SRLAPIMixin(CommandExecutor):
         timeout: float = 30.0,
     ) -> str:
         """Run a one-shot ``sr_cli`` command on ``device_name``."""
-        escaped = command.replace("\\", "\\\\").replace('"', '\\"')
+        if command.lstrip().startswith("-"):
+            raise ValueError("srl_exec_cli does not accept leading option flags.")
+        if _SRL_SHELL.search(command):
+            raise ValueError("srl_exec_cli runs SR Linux CLI commands, not bash.")
         return self.exec_cmd(
             device_name,
-            f'PYTHONDONTWRITEBYTECODE=1 sr_cli "{escaped}"',
+            f"PYTHONDONTWRITEBYTECODE=1 sr_cli '{router_cli_argument(command)}'",
             timeout=timeout,
         )
 

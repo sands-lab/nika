@@ -311,3 +311,10 @@ class CliSmokeTest:
         assert options["continue_on_error"] is True
         assert options["model"] == "mock-v1"
         assert options["max_steps"] == 17
+
+
+def test_remote_serve_binds_loopback_by_default() -> None:
+    with patch("nika.remote.server.serve_remote") as serve:
+        result = _RUNNER.invoke(app, ["remote", "serve"])
+    assert result.exit_code == 0, result.output
+    serve.assert_called_once_with(host="127.0.0.1", port=8700)

@@ -730,6 +730,61 @@ class TestCaptureLifecycle:
             CaptureManager(runtime=runtime).start(device="client1", interface="eth9")
         assert not any("nohup" in command for _node, command in runtime.commands)
 
+    @pytest.mark.parametrize("bad_id", ["../etc/passwd", "short", "A" * 32, "g" * 32])
+    def test_rejects_invalid_capture_id(self, bad_id: str) -> None:
+        runtime = FakeRuntime()
+        manager = CaptureManager(runtime=runtime)
+        with pytest.raises(ValueError, match="Invalid capture_id"):
+            read_meta(runtime, bad_id)
+        with pytest.raises(ValueError, match="Invalid capture_id"):
+            manager.stop(bad_id)
+        with pytest.raises(ValueError, match="Invalid capture_id"):
+            manager.inspect(bad_id, view="summary")
+
+    def test_rejects_forged_cross_node_device_in_meta(self) -> None:
+        runtime = FakeRuntime()
+        manager = CaptureManager(runtime=runtime)
+        capture_id = manager.start(device="client1", interface="eth0")["capture_id"]
+        meta_path = remote_meta_path(capture_id)
+        forged = json.loads(runtime.files[("client1", meta_path)])
+        forged["device"] = "router1"
+        runtime.files[("client1", meta_path)] = json.dumps(forged)
+        with pytest.raises(ValueError, match="does not match capture"):
+            read_meta(runtime, capture_id)
+        with pytest.raises(ValueError, match="does not match capture"):
+            manager.stop(capture_id)
+
+    def test_stop_and_inspect_ignore_forged_paths_in_meta(self) -> None:
+        runtime = FakeRuntime(size="24", count="0")
+        manager = CaptureManager(runtime=runtime)
+        capture_id = manager.start(device="client1", interface="eth0")["capture_id"]
+        meta_path = remote_meta_path(capture_id)
+        forged = json.loads(runtime.files[("client1", meta_path)])
+        forged["pid_path"] = "/etc/passwd"
+        forged["remote_path"] = "/etc/shadow"
+        runtime.files[("client1", meta_path)] = json.dumps(forged)
+
+        stopped = manager.stop(capture_id)
+        expected_remote = f"/tmp/capture-{capture_id}.pcapng"
+        assert stopped["artifact"]["remote_path"] == expected_remote
+        assert not any(
+            "/etc/passwd" in cmd or "/etc/shadow" in cmd for _, cmd in runtime.commands
+        )
+
+        # Even if metadata is tampered again after stop, inspect uses canonical remote_path.
+        forged2 = json.loads(runtime.files[("client1", meta_path)])
+        forged2["remote_path"] = "/etc/shadow"
+        runtime.files[("client1", meta_path)] = json.dumps(forged2)
+        seen_paths: list[str] = []
+
+        def fake_inspect(_rt, _dev, rpath, **_kw):
+            seen_paths.append(rpath)
+            return {"view": "summary", "data": {}}
+
+        with patch.object(inspect, "inspect_capture", side_effect=fake_inspect):
+            manager.inspect(capture_id, view="summary")
+        assert seen_paths == [expected_remote]
+
 
 @pytest.mark.unit
 @pytest.mark.parametrize(

@@ -257,7 +257,7 @@ uv run nika leaderboard validate PACKAGE [--format text|json|markdown] [--releas
 
 ## `nika remote`
 
-`serve [--host 0.0.0.0] [-p 8700]` starts the optional lab-host control plane and `health [--url URL]` probes `/health`. Only the health check is public. Configure `NIKA_REMOTE_TOKEN` on the agent host and use a private network or VPN. See [Remote lab execution](remote.md).
+`serve [--host 127.0.0.1] [-p 8700]` starts the optional lab-host control plane. Set `--host` to the lab host's private address so that another machine can connect. `health [--url URL]` probes `/health`. Only the health check is public. Configure `NIKA_REMOTE_TOKEN` on the agent host and use a private network or VPN. See [Remote lab execution](remote.md).
 
 ## `nika engine`
 

@@ -15,6 +15,7 @@ from nika.runtime.spec import (
     ROUTEROS_MGMT_USER as MGMT_USER,
 )
 from nika.service.lab.protocols import CommandExecutor
+from nika.service.shell import router_cli_argument
 
 __all__ = [
     "CLI_COMMAND",
@@ -29,6 +30,7 @@ class RouterOSAPIMixin(CommandExecutor):
     """RouterOS operations via ``exec_cmd`` over an internal, docker-exec-only SSH hop."""
 
     def routeros_exec(self, device_name: str, command: str) -> str:
-        # The command is single-quoted for ssh, so it must not contain single
-        # quotes; double quotes reach RouterOS unchanged.
-        return self.exec_cmd(device_name, CLI_COMMAND.format(command=command))
+        """Run one RouterOS command; it cannot reach the wrapper's shell."""
+        return self.exec_cmd(
+            device_name, CLI_COMMAND.format(command=router_cli_argument(command))
+        )

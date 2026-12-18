@@ -172,7 +172,7 @@ Only confirmed engine teardown can close a running engine trial. Agent completio
 
 Pass the selected engine API version into the [Oracle subprocess](../src/nika/workflows/benchmark/_oracle_worker.py) before its first request. A historical client without a version parameter can only serve v1. [Protocol negotiation tests](../tests/benchmark/test_protocol_negotiation.py) check the worker's client independently of the default.
 
-Claim initial trial `run.json` exclusively, including failed starts. On conflict, close only the lab this worker started while preserving the existing record and sandbox; the parent suppresses crash cleanup and retries when ownership is lost.
+Claim initial trial `run.json` exclusively, including failed starts. On conflict, close only the lab this worker started while preserving the existing record and sandbox; the parent suppresses crash cleanup and stops the batch when ownership is lost. A failed start whose handle has no agent session ID is checked only against the launcher nonce, so a leftover runtime record from an engine without one still lets the frontend record the error.
 
 The frontend owns [trial records](../src/nika/workflows/benchmark/trial_record.py), writing `run.json` with engine identity under `engine`. It copies `benchmark_fingerprint` into `run.json` when the engine returns it and omits the field otherwise. Reject in-process agents for pinned remote and VM runs before launch. Resume with the recorded engine image and execution mode, rejecting switches between VM and native execution or a different remote host before touching metadata or cleaning trials, and verifying the configured remote host address before sending credentials.
 

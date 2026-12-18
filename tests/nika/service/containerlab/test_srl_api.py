@@ -91,7 +91,7 @@ class SrlApiTest:
         assert adapter.srl_get_bgp_as("leaf1") == 65001
         runtime.exec.assert_called_once()
         assert (
-            'sr_cli "show network-instance default protocols bgp summary"'
+            "sr_cli 'show network-instance default protocols bgp summary'"
             in runtime.exec.call_args.args[1]
         )
 

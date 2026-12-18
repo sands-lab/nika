@@ -60,6 +60,9 @@ class CaptureManager:
 
     def stop(self, capture_id: str) -> dict:
         meta = CaptureMeta.from_dict(artifact.read_meta(self.runtime, capture_id))
+        remote_path, pid_path = capture_backend.remote_paths(capture_id)
+        meta.remote_path = remote_path
+        meta.pid_path = pid_path
         if meta.status == "failed":
             raise RuntimeError(f"Capture {capture_id!r} failed to produce an artifact")
         if meta.status == "stopped":
@@ -69,8 +72,8 @@ class CaptureManager:
             stats = capture_backend.stop_capture(
                 self.runtime,
                 device=meta.device,
-                pid_path=meta.pid_path,
-                remote_path=meta.remote_path,
+                pid_path=pid_path,
+                remote_path=remote_path,
                 capture_backend=meta.capture_backend,
             )
         except FileNotFoundError:
@@ -102,13 +105,16 @@ class CaptureManager:
         offset: int = 0,
     ) -> dict:
         meta = CaptureMeta.from_dict(artifact.read_meta(self.runtime, capture_id))
+        remote_path, pid_path = capture_backend.remote_paths(capture_id)
+        meta.remote_path = remote_path
+        meta.pid_path = pid_path
         if meta.status == "failed":
             raise RuntimeError(f"Capture {capture_id!r} failed; start a new capture")
         if meta.status != "stopped":
             raise RuntimeError(
                 f"Capture {capture_id!r} is not stopped yet; call packet_capture_stop first"
             )
-        quoted_remote = shlex.quote(meta.remote_path)
+        quoted_remote = shlex.quote(remote_path)
         exists = self.runtime.exec(
             meta.device,
             f"test -f {quoted_remote} && echo yes || echo no",
@@ -116,7 +122,7 @@ class CaptureManager:
         ).strip()
         if exists != "yes":
             raise FileNotFoundError(
-                f"Capture file missing on {meta.device!r}: {meta.remote_path}"
+                f"Capture file missing on {meta.device!r}: {remote_path}"
             )
 
         if display_filter and display_filter not in meta.inspect_display_filters:
@@ -126,7 +132,7 @@ class CaptureManager:
         payload = inspect.inspect_capture(
             self.runtime,
             meta.device,
-            meta.remote_path,
+            remote_path,
             view=view,
             display_filter=display_filter,
             protocol=protocol,

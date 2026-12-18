@@ -241,10 +241,6 @@ class KatharaApiSmokeTest(KatharaScenarioApiSmokeTest):
             expect_type=list,
         )
         assert peers
-        links = self.smoke(
-            "KatharaBaseAPI.get_links", lambda: api.get_links(), expect_type=dict
-        )
-        assert links
         self.smoke("KatharaBaseAPI.netstat", lambda: api.netstat(HOST), min_len=1)
         self.smoke(
             "KatharaBaseAPI.ip_addr_statistics",
@@ -253,13 +249,6 @@ class KatharaApiSmokeTest(KatharaScenarioApiSmokeTest):
         )
         self.smoke("KatharaBaseAPI.ethtool", lambda: api.ethtool(HOST, INTF), min_len=1)
         self.smoke("KatharaBaseAPI.ps", lambda: api.ps(HOST), min_len=1)
-        hosts = self.smoke("KatharaBaseAPI.get_hosts", api.get_hosts, expect_type=list)
-        assert HOST in hosts
-        assert HOST2 in hosts
-        base_hosts = self.smoke(
-            "KatharaBaseAPI.get_base_hosts", api.get_base_hosts, expect_type=list
-        )
-        assert HOST in base_hosts
         self.smoke("KatharaBaseAPI.load_machines", api.load_machines)
         assert HOST in api.hosts
         assert ROUTER in api.routers
@@ -272,11 +261,6 @@ class KatharaApiSmokeTest(KatharaScenarioApiSmokeTest):
             "KatharaBaseAPI.systemctl_ops(status)",
             lambda: api.systemctl_ops(ROUTER, "frr", "status"),
             min_len=1,
-        )
-        self.smoke(
-            "KatharaBaseAPI.show_dns_config",
-            lambda: api.show_dns_config(HOST),
-            expect_type=str,
         )
         gateway = api.get_default_gateway(HOST)
         assert gateway is not None

@@ -40,7 +40,7 @@ def configure_host_logging() -> None:
 
 def serve_remote(
     *,
-    host: str = "0.0.0.0",
+    host: str = "127.0.0.1",
     port: int = 8700,
 ) -> None:
     """Start the remote control-plane HTTP server (blocking)."""

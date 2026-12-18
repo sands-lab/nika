@@ -10,8 +10,17 @@ from nika.runtime.shared.iosxr_config import (
     rewrite_router_bgp_asn as _rewrite_router_bgp_asn,
 )
 from nika.service.lab.protocols import CommandExecutor
+from nika.service.shell import router_cli_argument
 
 CLI_COMMAND = "/pkg/bin/xr_cli '{command}'"
+
+# ``run`` and ``bash`` leave the XR CLI for the container's Linux shell. XR
+# accepts abbreviations, ``do`` may precede either word, and `;` or `|` can
+# chain another command.
+_XR_SHELL = re.compile(
+    r"(?:^|[;|])\s*(?:do\s+)?(?:run?|bash?|ba)(?=[\s;|]|$)",
+    re.IGNORECASE,
+)
 
 _ASN_FROM_SUMMARY = re.compile(r"local AS number\s+(\d+)", re.IGNORECASE)
 _ASN_FROM_RUN = re.compile(r"^router bgp\s+(\d+)\b", re.MULTILINE)
@@ -28,8 +37,15 @@ class IOSXRAPIMixin(CommandExecutor):
     """XRd Control Plane operations via ``exec_cmd``."""
 
     def iosxr_exec(self, device_name: str, command: str, timeout: float = 60) -> str:
+        """Run one XR CLI command; it cannot reach the container's shell."""
+        if command.lstrip().startswith("-"):
+            raise ValueError("iosxr_exec does not accept leading option flags.")
+        if _XR_SHELL.search(command):
+            raise ValueError("iosxr_exec runs XR CLI commands, not a Linux shell.")
         return self.exec_cmd(
-            device_name, CLI_COMMAND.format(command=command), timeout=timeout
+            device_name,
+            CLI_COMMAND.format(command=router_cli_argument(command)),
+            timeout=timeout,
         )
 
     def iosxr_get_bgp_conf(self, device_name: str) -> str:

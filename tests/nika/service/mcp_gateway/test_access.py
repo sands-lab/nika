@@ -132,6 +132,22 @@ def test_native_router_shell_points_to_its_cli(
         )
         assert (denied.allowed, denied.reason) == (False, "native_cli_required")
         assert f"Use {tool} with router_name={node!r}" in denied.hint
+    # The traffic tools take caller-supplied arguments for the same shell.
+    for traffic_tool, arguments in (
+        ("curl_web_test", {"host_name": node, "url": "http://web1"}),
+        ("iperf_test", {"client_host_name": "pc1", "server_host_name": node}),
+        ("active_tcp_probe", {"source": node, "destination": "pc1"}),
+        ("active_tcp_probe", {"source": "pc1", "destination": node}),
+    ):
+        assert (
+            decide_diagnosis_access(
+                policy=AccessPolicy().model_dump(),
+                tool_name=traffic_tool,
+                arguments=arguments,
+                **deployed_node_access,
+            ).reason
+            == "native_cli_required"
+        )
     assert decide_diagnosis_access(
         policy=AccessPolicy().model_dump(),
         tool_name=tool,

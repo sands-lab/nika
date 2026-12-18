@@ -5,7 +5,7 @@ from __future__ import annotations
 import secrets
 from dataclasses import dataclass, field
 from threading import Lock
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from agent.protocols import DIAGNOSIS, SUBMISSION
 from nika.utils.agent_session_id import resolve_agent_session_id
@@ -164,16 +164,28 @@ def advance_phase(session_id: str, phase: Phase) -> None:
         entry.phase = phase
 
 
-def reserve_tool_call(session_id: str) -> tuple[bool, int]:
+class ToolCallReservation(NamedTuple):
+    allowed: bool
+    used: int
+    reason: str = ""
+
+
+def reserve_tool_call(
+    session_id: str, *, expected_phase: Phase | None = None
+) -> ToolCallReservation:
     """Atomically count a primitive call across connections and server mounts."""
     with _lock:
-        entry = _sessions[session_id]
+        entry = _sessions.get(session_id)
+        if entry is None:
+            return ToolCallReservation(False, 0, "session_not_registered")
+        if expected_phase is not None and entry.phase != expected_phase:
+            return ToolCallReservation(False, 0, "phase_changed")
         used = entry.tool_call_counts.get(entry.phase, 0)
         limit = entry.tool_call_limits.get(entry.phase)
         if limit is not None and used >= limit:
-            return False, used
+            return ToolCallReservation(False, used, "primitive_tool_budget_exhausted")
         entry.tool_call_counts[entry.phase] = used + 1
-        return True, used + 1
+        return ToolCallReservation(True, used + 1, "")
 
 
 def _resolve_canonical_session_id_hook(session_id: str) -> str:
