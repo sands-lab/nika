@@ -77,6 +77,7 @@ BALANCE_GAP = 0.15
 # Oracle command families -> recorded device views. Order does not matter; a
 # command that chains several reads maps to all matching views.
 COMMAND_VIEWS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"\bsr_cli\b"), "srl"),  # Nokia SR Linux CLI: one view holds its state
     (re.compile(r"\bvtysh\b.*running-config", re.S), "frr_config"),
     (re.compile(r"\bvtysh\b.*\bbgp\b", re.S), "frr_bgp"),
     (re.compile(r"\bvtysh\b.*\b(ospf|isis)\b", re.S), "frr_igp"),
