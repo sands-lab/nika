@@ -294,19 +294,42 @@ VIEWS: tuple[View, ...] = (
         _vtysh("show rpki cache-connection", "show rpki prefix-table"),
         _cap("rpki", "rov", "rtr"),
     ),
+    # Nokia SR Linux CLI, one view per command like the FRR views above, so a
+    # cut keeps each command's start rather than a slice of all of them.
+    View("srl_interfaces", "sr_cli 'show interface' 2>&1", _tool("sr_cli"), timeout=60),
     View(
-        "srl",
-        "; ".join(
-            f"echo '### {c}'; sr_cli '{c}' 2>&1; echo"
-            for c in (
-                "show interface",
-                "show network-instance default route-table",
-                "show network-instance default protocols bgp neighbor",
-                "show network-instance default protocols isis adjacency",
-                "show acl",
-                "info from running /network-instance default protocols",
-            )
+        "srl_routes",
+        "sr_cli 'show network-instance default route-table' 2>&1",
+        _tool("sr_cli"),
+        timeout=60,
+    ),
+    View(
+        "srl_bgp",
+        "sr_cli 'show network-instance default protocols bgp neighbor' 2>&1",
+        _tool("sr_cli"),
+        timeout=60,
+    ),
+    View(
+        "srl_igp",
+        _sections(
+            (
+                "isis adjacency",
+                "sr_cli 'show network-instance default protocols isis adjacency'",
+            ),
+            (
+                "ospf neighbor",
+                "sr_cli 'show network-instance default protocols ospf neighbor'",
+            ),
         ),
+        _tool("sr_cli"),
+        timeout=60,
+    ),
+    View(
+        "srl_acl", "sr_cli 'info from running /acl' 2>&1", _tool("sr_cli"), timeout=60
+    ),
+    View(
+        "srl_config",
+        "sr_cli 'info from running /network-instance default protocols' 2>&1",
         _tool("sr_cli"),
         timeout=60,
     ),

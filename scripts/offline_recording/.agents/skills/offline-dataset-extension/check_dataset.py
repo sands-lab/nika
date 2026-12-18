@@ -118,7 +118,13 @@ def oracle_commands(index, tasks) -> None:
                         f"| {t.id} | {step.tool} | ? | (built from earlier outputs) | - | check by hand |"
                     )
                     continue
-                dev, command = args.get("host_name", "-"), str(args.get("command", ""))
+                command = str(args.get("command", ""))
+                dev = args.get("device_name") or args.get("host_name", "-")
+                table = b.DEVICE_CLI_VIEWS.get(step.tool) or (
+                    b.SRL_COMMAND_VIEWS
+                    if re.search(r"\bsr_cli\b", command)
+                    else b.COMMAND_VIEWS
+                )
                 if step.tool in b.TOOL_VIEWS:
                     cap_name, view = b.TOOL_VIEWS[step.tool]
                     holder = t.cap_devices.get(cap_name)
@@ -127,11 +133,11 @@ def oracle_commands(index, tasks) -> None:
                         f"| {t.id} | {step.tool} | {holder or '-'} | - | {view} | {'-' if ok else 'view not recorded'} |"
                     )
                     continue
-                views = [v for p, v in b.COMMAND_VIEWS if p.search(command)]
+                views = [v for p, v in table if p.search(command)]
                 recorded = [v for v in views if v in t.views.get(dev, {})]
                 problem = (
                     "tool not mapped"
-                    if step.tool != "exec_shell"
+                    if step.tool != "exec_shell" and step.tool not in b.DEVICE_CLI_VIEWS
                     else "no recorded view (probe or unmapped command)"
                     if not views
                     else f"not recorded on {dev}: {views}"

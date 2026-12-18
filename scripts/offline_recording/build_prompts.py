@@ -77,7 +77,6 @@ BALANCE_GAP = 0.15
 # Oracle command families -> recorded device views. Order does not matter; a
 # command that chains several reads maps to all matching views.
 COMMAND_VIEWS: list[tuple[re.Pattern, str]] = [
-    (re.compile(r"\bsr_cli\b"), "srl"),  # Nokia SR Linux CLI: one view holds its state
     (re.compile(r"\bvtysh\b.*running-config", re.S), "frr_config"),
     (re.compile(r"\bvtysh\b.*\bbgp\b", re.S), "frr_bgp"),
     (re.compile(r"\bvtysh\b.*\b(ospf|isis)\b", re.S), "frr_igp"),
@@ -114,8 +113,17 @@ TOOL_VIEWS = {
     "p4rt_exec": ("p4runtime", "p4runtime_read"),
     "sdn_onos_rest": ("onos", "onos_rest"),
 }
-# Tools that run a vendor CLI on the named device; all its output is one view.
-DEVICE_CLI_VIEWS = {"srl_exec_cli": "srl"}
+# Nokia SR Linux CLI commands -> recorded SR Linux views.
+SRL_COMMAND_VIEWS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"isis adjacency|ospf neighbor"), "srl_igp"),
+    (re.compile(r"bgp neighbor"), "srl_bgp"),
+    (re.compile(r"route-table"), "srl_routes"),
+    (re.compile(r"\bacl\b"), "srl_acl"),
+    (re.compile(r"\binterface\b"), "srl_interfaces"),
+    (re.compile(r"protocols"), "srl_config"),
+]
+# Tools that run a vendor CLI on the named device, and how its commands map.
+DEVICE_CLI_VIEWS = {"srl_exec_cli": SRL_COMMAND_VIEWS}
 CONTROLLER_FILES = {
     "p4runtime_read.json": ("p4runtime", "p4runtime_read"),
     "p4runtime_counters.json": ("p4runtime", "p4runtime_counters"),
@@ -231,16 +239,19 @@ class Task:
                     if dev and view in self.views[dev]:
                         pairs.append((dev, view))
                     continue
+                command = str(args.get("command", ""))
                 if step.tool in DEVICE_CLI_VIEWS:
                     dev = args.get("device_name") or args.get("host_name")
-                    view = DEVICE_CLI_VIEWS[step.tool]
-                    if view in self.views.get(dev, {}):
-                        pairs.append((dev, view))
+                    table = DEVICE_CLI_VIEWS[step.tool]
+                else:
+                    dev = args.get("host_name")
+                    srl = re.search(r"\bsr_cli\b", command)
+                    table = SRL_COMMAND_VIEWS if srl else COMMAND_VIEWS
+                if step.tool not in DEVICE_CLI_VIEWS and step.tool != "exec_shell":
                     continue
-                dev, command = args.get("host_name"), str(args.get("command", ""))
-                if step.tool != "exec_shell" or dev not in self.views:
+                if dev not in self.views:
                     continue
-                for pattern, view in COMMAND_VIEWS:
+                for pattern, view in table:
                     if pattern.search(command) and view in self.views[dev]:
                         pairs.append((dev, view))
         # The faulty components' own devices show the same kinds of views.
