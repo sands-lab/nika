@@ -116,6 +116,25 @@ def test_sync_tool_runs_off_loop_with_session_binding(gateway: TestClient) -> No
     assert payload == {"session": "sess-a", "on_loop": False}
 
 
+@pytest.mark.parametrize("params", [{}, {"arguments": None}])
+def test_calls_without_arguments_reach_the_tool(gateway, params) -> None:
+    register_session("sess-a", scenario_name="simple_bgp", access_policy=_OPEN)
+    transport_id = _initialize(gateway, "sess-a")
+    response = gateway.post(
+        _URL,
+        headers=_headers("sess-a", **{"mcp-session-id": transport_id}),
+        json=_rpc(
+            {
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "nika_test_probe_binding", **params},
+            }
+        ),
+    )
+    payload = json.loads(_result(response)["result"]["content"][0]["text"])
+    assert payload["session"] == "sess-a"
+
+
 def test_requests_need_their_session_token(gateway: TestClient) -> None:
     register_session("sess-a", scenario_name="simple_bgp", access_policy=_OPEN)
     register_session("sess-b", scenario_name="simple_bgp", access_policy=_OPEN)
@@ -154,6 +173,63 @@ def test_unselected_diagnosis_server_is_denied(gateway: TestClient) -> None:
     response = _call(gateway, "sess-a", transport_id, "nika_test_probe_binding")
     body = _result(response)
     assert body["error"]["message"] == ("Access denied: diagnosis_server_not_allowed")
+
+
+@pytest.mark.parametrize(
+    "encode",
+    [
+        lambda call: json.dumps(call).encode("utf-8-sig"),
+        lambda call: json.dumps(call).encode("utf-16"),
+        lambda call: json.dumps(call).encode("utf-16-le"),
+        lambda call: json.dumps(call).encode("utf-32"),
+        lambda call: json.dumps([call]).encode(),
+        lambda call: json.dumps({**call, "method": ["tools/call"]}).encode(),
+        lambda call: json.dumps({**call, "params": {"name": 1}}).encode(),
+        lambda call: json.dumps({**call, "params": None}).encode(),
+        lambda call: json.dumps(
+            {**call, "params": {"name": "nika_test_probe_binding", "arguments": ""}}
+        ).encode(),
+    ],
+)
+def test_uncheckable_calls_never_reach_a_tool(gateway, encode) -> None:
+    """The MCP server decodes more than the policy and log can read."""
+    register_session(
+        "sess-a", scenario_name="simple_bgp", access_policy={**_OPEN, "tools": []}
+    )
+    transport_id = _initialize(gateway, "sess-a")
+    call = _rpc(
+        {
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "nika_test_probe_binding", "arguments": {}},
+        }
+    )
+    response = gateway.post(
+        _URL,
+        headers={
+            **_headers("sess-a", **{"mcp-session-id": transport_id}),
+            "Content-Type": "application/json",
+        },
+        content=encode(call),
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == -32600
+
+
+def test_repeated_transport_header_cannot_hide_the_session_used(gateway) -> None:
+    for name in ("sess-a", "sess-b"):
+        register_session(name, scenario_name="simple_bgp", access_policy=_OPEN)
+    used, own = (_initialize(gateway, name) for name in ("sess-a", "sess-b"))
+    response = gateway.post(
+        _URL,
+        headers=[
+            *_headers("sess-b").items(),
+            ("mcp-session-id", used),
+            ("mcp-session-id", own),
+        ],
+        json=_rpc({"id": 2, "method": "tools/list"}),
+    )
+    assert response.status_code == 403
 
 
 def test_unknown_session_is_an_error_not_an_empty_tool_list(

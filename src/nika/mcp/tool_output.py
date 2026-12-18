@@ -242,15 +242,3 @@ def _rewrite_sse_body(
         else:
             out_lines.append(line)
     return "".join(out_lines).encode("utf-8")
-
-
-def jsonrpc_method(body: bytes) -> str | None:
-    """Return the JSON-RPC method name for an MCP POST body, if any."""
-    try:
-        payload = json.loads(body.decode("utf-8") or "{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    method = payload.get("method")
-    return str(method) if method else None

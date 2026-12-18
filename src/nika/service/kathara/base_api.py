@@ -23,6 +23,7 @@ from nika.service.shell import (
     curl_web_test_command,
     iperf_server_commands,
     ping_exec_timeout,
+    program_arguments,
 )
 
 # systemctl start/stop/restart return once the job is queued or done; poll
@@ -358,15 +359,13 @@ class KatharaBaseAPI(TCMixin, SemanticOpsMixin, PingReachabilityMixin):
         Run an iperf test between two hosts.
         """
         start, stop = iperf_server_commands(server_args)
+        client = f"iperf3 -c {self.get_host_ip(server_host_name)} -t {duration} {program_arguments(client_args)}"
         self.exec_cmd(server_host_name, start)
-        result = self.exec_cmd(
-            client_host_name,
-            f"iperf3 -c {self.get_host_ip(server_host_name)} -t {duration} {client_args}",
-            timeout=duration + 15,
-        )
-        # Stop only this server; scenario background iperf3 keeps running.
-        self.exec_cmd(server_host_name, stop)
-        return result
+        try:
+            return self.exec_cmd(client_host_name, client, timeout=duration + 15)
+        finally:
+            # Stop only this server; scenario background iperf3 keeps running.
+            self.exec_cmd(server_host_name, stop)
 
     def systemctl_ops(
         self,

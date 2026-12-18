@@ -13,6 +13,7 @@ from nika.service.shell import (
     curl_web_test_command,
     iperf_server_commands,
     ping_exec_timeout,
+    program_arguments,
 )
 
 
@@ -124,15 +125,13 @@ class ContainerlabBaseAPI(PingReachabilityMixin):
         server_args: str = "",
     ) -> str:
         start, stop = iperf_server_commands(server_args)
-        self.exec_cmd(server_host_name, start)
         server_ip = self._data_plane_ip(server_host_name)
-        result = self.exec_cmd(
-            client_host_name,
-            f"iperf3 -c {server_ip} -t {duration} {client_args}",
-            timeout=duration + 15,
-        )
-        self.exec_cmd(server_host_name, stop)
-        return result
+        client = f"iperf3 -c {server_ip} -t {duration} {program_arguments(client_args)}"
+        self.exec_cmd(server_host_name, start)
+        try:
+            return self.exec_cmd(client_host_name, client, timeout=duration + 15)
+        finally:
+            self.exec_cmd(server_host_name, stop)
 
     def intf_on_off(
         self, host_name: str, interface: str, state: Literal["up", "down"]

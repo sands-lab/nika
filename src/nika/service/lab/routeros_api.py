@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from nika.service.lab.protocols import SupportsExec
+from nika.service.shell import router_cli_argument
 
 # RouterOS's mgmt IP lives on vrnetlab's internal bridge, reachable only from
 # inside the container's network namespace. `vrnetlab`/`VR-netlab9` are
@@ -30,9 +31,9 @@ class RouterOSAPIMixin:
         return "yes" in output
 
     def routeros_exec(self: SupportsExec, device_name: str, command: str) -> str:
-        # The command is single-quoted for ssh, so it must not contain single
-        # quotes; double quotes reach RouterOS unchanged.
-        return self.exec_cmd(device_name, CLI_COMMAND.format(command=command))
+        return self.exec_cmd(
+            device_name, CLI_COMMAND.format(command=router_cli_argument(command))
+        )
 
     def routeros_show_interfaces(self: SupportsExec, device_name: str) -> str:
         return self.routeros_exec(device_name, "/interface print")

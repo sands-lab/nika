@@ -124,7 +124,7 @@ class SrlApiTest:
         runtime.exec.assert_called_once()
         cmd = runtime.exec.call_args[0][1]
 
-        assert 'sr_cli "show version"' in cmd
+        assert "sr_cli 'show version'" in cmd
 
     def test_srl_bgp_acl_entries_precede_default_bgp_accept(self) -> None:
         api = _SRLStub()
