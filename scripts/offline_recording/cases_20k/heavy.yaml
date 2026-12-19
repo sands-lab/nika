@@ -1,0 +1,648 @@
+cases:
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: icmp_acl_block
+      inject:
+        host_name: pc_n1
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_circuit_level_mismatch
+      inject:
+        host_name: n15
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_authentication_mismatch
+      inject:
+        host_name: n1
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_metric_style_mismatch
+      inject:
+        host_name: n4
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: n1
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: icmp_acl_block
+      inject:
+        host_name: pc_n10
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_circuit_level_mismatch
+      inject:
+        host_name: n2
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_authentication_mismatch
+      inject:
+        host_name: n10
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_metric_style_mismatch
+      inject:
+        host_name: n5
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: n11
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: icmp_acl_block
+      inject:
+        host_name: pc_n11
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_circuit_level_mismatch
+      inject:
+        host_name: n3
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_authentication_mismatch
+      inject:
+        host_name: n11
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_metric_style_mismatch
+      inject:
+        host_name: n6
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: n13
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: icmp_acl_block
+      inject:
+        host_name: pc_n12
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_circuit_level_mismatch
+      inject:
+        host_name: n4
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_authentication_mismatch
+      inject:
+        host_name: n12
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_metric_style_mismatch
+      inject:
+        host_name: n7
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: n15
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: icmp_acl_block
+      inject:
+        host_name: pc_n13
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_circuit_level_mismatch
+      inject:
+        host_name: n5
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_authentication_mismatch
+      inject:
+        host_name: n13
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_metric_style_mismatch
+      inject:
+        host_name: n8
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: n3
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: icmp_acl_block
+      inject:
+        host_name: pc_n14
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_circuit_level_mismatch
+      inject:
+        host_name: n6
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_authentication_mismatch
+      inject:
+        host_name: n14
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_metric_style_mismatch
+      inject:
+        host_name: n9
+      at: 120s
+- scenario: isp_atlanta
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: containerlab
+  device_profile: sonic
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: n5
+      at: 120s

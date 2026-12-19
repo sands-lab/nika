@@ -1,0 +1,994 @@
+cases:
+- scenario: dc_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: sdn_l3_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: p4_dc_fabric
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: campus_lan
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: p4_dc_gateway
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: isp_nobel-germany
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events: []
+- scenario: dc_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: host_incorrect_gateway
+      inject:
+        host_name: client_2_1
+      at: 120s
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: arp_acl_block
+      inject:
+        host_name: br1_corp_pc
+      at: 120s
+- scenario: sdn_l3_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: flow_rule_loop
+      inject:
+        host_name: leaf_3
+        host_name_2: spine_1
+        port_name: eth3
+        port_name_2: eth2
+      at: 120s
+- scenario: p4_dc_fabric
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: bmv2_switch_down
+      inject:
+        host_name: leaf_2
+      at: 120s
+- scenario: campus_lan
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: ospf_acl_block
+      inject:
+        host_name: router_core_1
+      at: 120s
+- scenario: p4_dc_gateway
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: tcp_syn_flood_attack
+      inject:
+        attacker_device: client_1
+        duration: '3600'
+        flows: '100'
+        rate_pps: '1000'
+        seed: '42'
+        target_ip: 10.0.1.11
+        target_port: '80'
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: icmp_acl_block
+      inject:
+        host_name: pc_bialystok
+      at: 120s
+- scenario: isp_nobel-germany
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: ospf_acl_block
+      inject:
+        host_name: berlin
+      at: 120s
+- scenario: dc_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: host_incorrect_dns
+      inject:
+        host_name: client_2_1
+      at: 120s
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: link_detach
+      inject:
+        host_name: br1_corp_pc
+        intf_name: eth0
+      at: 120s
+- scenario: sdn_l3_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: link_detach
+      inject:
+        host_name: client_4_1
+        intf_name: eth0
+      at: 120s
+- scenario: p4_dc_fabric
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: http_acl_block
+      inject:
+        host_name: client_1_1
+      at: 120s
+- scenario: campus_lan
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: router_core_1
+      at: 120s
+- scenario: p4_dc_gateway
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: tcp_syn_flood_attack
+      inject:
+        attacker_device: client_2
+        duration: '3600'
+        flows: '100'
+        rate_pps: '1000'
+        seed: '42'
+        target_ip: 10.0.1.11
+        target_port: '80'
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_metric_style_mismatch
+      inject:
+        host_name: bialystok
+      at: 120s
+- scenario: isp_nobel-germany
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: icmp_acl_block
+      inject:
+        host_name: pc_hamburg
+      at: 120s
+- scenario: dc_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: receiver_resource_contention
+      inject:
+        duration: '3600'
+        host_name: client_1_2
+        large_url: http://10.0.1.11/large.bin
+        peer_host: web_1
+        stress_cpus: '4'
+      at: 120s
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: br1_edge
+      at: 120s
+- scenario: sdn_l3_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: receiver_resource_contention
+      inject:
+        duration: '3600'
+        host_name: client_2_1
+      at: 120s
+- scenario: p4_dc_fabric
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: http_acl_block
+      inject:
+        host_name: client_3_1
+      at: 120s
+- scenario: campus_lan
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: ospf_acl_block
+      inject:
+        host_name: router_dist_1_1
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_authentication_mismatch
+      inject:
+        host_name: bydgoszcz
+      at: 120s
+- scenario: isp_nobel-germany
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: mannheim
+      at: 120s
+- scenario: dc_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: dns_service_down
+      inject:
+        host_name: web_2
+      at: 120s
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: host_static_blackhole
+      inject:
+        host_name: br1_edge
+      at: 120s
+- scenario: sdn_l3_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: link_detach
+      inject:
+        host_name: leaf_3
+        intf_name: eth4
+      at: 120s
+- scenario: campus_lan
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: router_dist_1_1
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_circuit_level_mismatch
+      inject:
+        host_name: lodz
+      at: 120s
+- scenario: isp_nobel-germany
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: link_detach
+      inject:
+        host_name: berlin
+        intf_name: eth0
+        peer_host: pc_hamburg
+        probe_dst_ip: 10.254.0.26
+        symptom_host: pc_berlin
+      at: 120s
+- scenario: dc_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: host_incorrect_gateway
+      inject:
+        host_name: client_3_2
+      at: 120s
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: arp_acl_block
+      inject:
+        host_name: dc2_srv
+      at: 120s
+- scenario: sdn_l3_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: receiver_resource_contention
+      inject:
+        duration: '3600'
+        host_name: client_4_1
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: link_detach
+      inject:
+        host_name: bialystok
+        intf_name: eth0
+        peer_host: pc_gdansk
+        probe_dst_ip: 10.254.0.10
+        symptom_host: pc_bialystok
+      at: 120s
+- scenario: isp_nobel-germany
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: ospf_acl_block
+      inject:
+        host_name: duesseldorf
+      at: 120s
+- scenario: dc_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: host_incorrect_dns
+      inject:
+        host_name: client_4_1
+      at: 120s
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: link_detach
+      inject:
+        host_name: dc2_edge
+        intf_name: eth2
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: icmp_acl_block
+      inject:
+        host_name: pc_katowice
+      at: 120s
+- scenario: isp_nobel-germany
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: icmp_acl_block
+      inject:
+        host_name: pc_koeln
+      at: 120s
+- scenario: dc_clos
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: receiver_resource_contention
+      inject:
+        duration: '3600'
+        host_name: client_4_1
+        large_url: http://10.0.1.11/large.bin
+        peer_host: web_1
+        stress_cpus: '4'
+      at: 120s
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: hq_edge
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_metric_style_mismatch
+      inject:
+        host_name: lodz
+      at: 120s
+- scenario: isp_nobel-germany
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: nuernberg
+      at: 120s
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: host_static_blackhole
+      inject:
+        host_name: hq_edge
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_authentication_mismatch
+      inject:
+        host_name: poznan
+      at: 120s
+- scenario: isp_nobel-germany
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: link_detach
+      inject:
+        host_name: frankfurt
+        intf_name: eth0
+        peer_host: pc_hannover
+        probe_dst_ip: 10.254.0.30
+        symptom_host: pc_frankfurt
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_circuit_level_mismatch
+      inject:
+        host_name: szczecin
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: link_detach
+      inject:
+        host_name: katowice
+        intf_name: eth0
+        peer_host: pc_wroclaw
+        probe_dst_ip: 10.254.0.46
+        symptom_host: pc_katowice
+      at: 120s

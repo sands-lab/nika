@@ -1,0 +1,112 @@
+cases:
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: arp_acl_block
+      inject:
+        host_name: dc2_srv
+      at: 120s
+- scenario: isp_nobel-germany
+  topo_size: m
+  igp: ospf
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: ospf_acl_block
+      inject:
+        host_name: duesseldorf
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: icmp_acl_block
+      inject:
+        host_name: pc_katowice
+      at: 120s
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: routing_service_down
+      inject:
+        host_name: hq_edge
+      at: 120s
+- scenario: enterprise_branch
+  topo_size: s
+  traffic:
+    pattern: uniform
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: host_static_blackhole
+      inject:
+        host_name: hq_edge
+      at: 120s
+- scenario: isp_polska
+  topo_size: s
+  igp: isis
+  bgp_mode: none
+  rpki: false
+  backend: kathara
+  device_profile: frr
+  traffic:
+    pattern: gravity
+    load_mbps: 1.0
+  telemetry:
+  - prometheus
+  - syslog
+  - netflow
+  schedule:
+    agent_start: 0s
+    events:
+    - problem: isis_circuit_level_mismatch
+      inject:
+        host_name: szczecin
+      at: 120s
