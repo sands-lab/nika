@@ -2,6 +2,7 @@ import ipaddress
 import re
 import shlex
 from typing import Optional
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -1123,12 +1124,25 @@ class HostIncorrectDNS(ProblemBase):
             },
         )
 
+    def _dns_query_target(self) -> tuple[str, str]:
+        records = getattr(self.net_env, "dns_records", None) or {}
+        for record in sorted(records):
+            if "." in record:
+                site, domain = record.split(".", 1)
+                return site, domain
+        for url in getattr(self.net_env, "web_urls", None) or []:
+            hostname = urlsplit(url if "://" in url else f"//{url}").hostname or ""
+            if not hostname:
+                continue
+            try:
+                ipaddress.ip_address(hostname)
+            except ValueError:
+                return _parse_web_url(url)
+        return "web0", "local"
+
     def oracle_playbook(self, params: HostIncorrectDNSParams) -> OraclePlaybook:
         host = params.host_name
-        site, domain = next(
-            map(_parse_web_url, getattr(self.net_env, "web_urls", None) or []),
-            ("web0", "local"),
-        )
+        site, domain = self._dns_query_target()
         name = f"{site}.{domain}"
         dns = dns_host_for_domain(self.net_env, domain)
 

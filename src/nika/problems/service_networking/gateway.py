@@ -324,22 +324,6 @@ class LbPendingConnectionUpdateRace(ProblemBase):
         # Learning that takes longer than a tenth of the configured delay
         # (and orders of magnitude above the healthy few ms) is lagging.
         lag_ms = max(10 * CONNECTION_LEARNING_DELAY_MS, delay // 10)
-        steps = _lb_agent_steps(
-            gateway,
-            _peer_gateway(self.net_env, gateway),
-            status_check=_json_check(
-                f"learning lags by about {delay} ms while lb_conn_table has room",
-                lambda f: (
-                    f["learning_delay_ms"] == delay
-                    and (f["last_learn_ms"] or 0) >= lag_ms
-                    and f["learned"] < f["max_connections"]
-                ),
-            ),
-            config_check=contains(
-                rf'"learning_delay_ms":\s*{delay}\b',
-                f"learning_delay_ms is set to {delay}",
-            ),
-        )
         client = self.net_env.model.client_on_gateway(gateway)
         vip_url = self.net_env.model.vip_url
         # Keep opening sessions through a full scheduled update interval.
@@ -347,15 +331,52 @@ class LbPendingConnectionUpdateRace(ProblemBase):
         poll_sec = 5
         update_max_sec = int(POOL_UPDATE_INTERVAL_SEC.rsplit("-", 1)[-1])
         wait_sec = update_max_sec + 2 * poll_sec
-        steps.append(
+        status_check = _json_check(
+            f"learning lags by about {delay} ms while lb_conn_table has room",
+            lambda f: (
+                f["learning_delay_ms"] == delay
+                and (f["last_learn_ms"] or 0) >= lag_ms
+                and f["learned"] < f["max_connections"]
+            ),
+        )
+        config_check = contains(
+            rf'"learning_delay_ms":\s*{delay}\b',
+            f"learning_delay_ms is set to {delay}",
+        )
+        steps = [
+            shell(
+                gateway,
+                f"cat {_LB_CONFIG}",
+                f"Read the learner configuration on {gateway}.",
+                config_check,
+                evidence=True,
+            ),
             shell(
                 client.name,
                 f"nohup timeout {wait_sec}s /usr/local/bin/portal-session {vip_url} "
                 "--keepalive --users 8 --pause 1 --lifetime 10-14 --timeout 2 "
                 ">/dev/null 2>&1 </dev/null &",
                 f"Open a stream of short VIP sessions from {client.name} during the next pool update.",
+            ),
+            shell(
+                gateway,
+                f"cat {_LB_STATUS}; echo",
+                f"Read the L4 connection learner's live status on {gateway}.",
+                status_check,
+                evidence=True,
+                attempts=5,
+                interval_sec=4,
+            ),
+        ]
+        peer = _peer_gateway(self.net_env, gateway)
+        if peer:
+            steps.append(
+                shell(
+                    peer,
+                    f"cat {_LB_STATUS}; echo",
+                    f"Compare with the learner on {peer}, a healthy gateway.",
+                )
             )
-        )
         steps.append(
             shell(
                 gateway,

@@ -36,3 +36,24 @@ def test_browsers_share_the_business_part_of_a_send_cap() -> None:
     paced = pace_browsers(processes, 1000)
     assert [p.args[-2:] for p in paced[:2]] == [("--max-kbps", "200")] * 2
     assert paced[2] == processes[2]
+
+
+def test_paused_workload_stops_and_resumes_telemetry_collector(monkeypatch) -> None:
+    from nika.traffic.workload import paused_workload
+
+    calls: list[tuple[str, str]] = []
+    slept: list[float] = []
+
+    class _Runtime:
+        def list_nodes(self):
+            return ["pc1", "telemetry_collector"]
+
+        def exec(self, node, command, timeout=None):
+            calls.append((node, command))
+            return ""
+
+    monkeypatch.setattr(time, "sleep", slept.append)
+    with paused_workload(_Runtime(), None, 2.0):
+        assert calls == [("telemetry_collector", "pkill -STOP -x prometheus || true")]
+    assert slept == [2.0]
+    assert calls[-1] == ("telemetry_collector", "pkill -CONT -x prometheus || true")

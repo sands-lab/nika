@@ -146,23 +146,30 @@ def incast_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     return ok, sample
 
 
+_INCAST_MAX_ATTEMPTS = 5
+
+
 def incast_queueing(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Synchronized fan-in overflows the shallow egress queue: the port tail-drops
     while its average send rate stays well below the port rate, and a control
     flow that avoids the port stays healthy."""
-    sample = _sample(problem, params)
-    utilization = sample["mean_utilization"]
-    tail_drops = bool(sample["drops_delta"])
-    below_rate = utilization is not None and utilization < _MAX_MEAN_UTILIZATION
-    control_ok = _control_ok(sample)
-    verified = tail_drops and below_rate and control_ok
-    return verified, build_verify_result(
-        fault_type=problem.root_cause_name,
-        verified=verified,
-        details={
-            **sample,
-            "tail_drops": tail_drops,
-            "below_port_rate": below_rate,
-            "control_ok": control_ok,
-        },
-    )
+    for attempt in range(1, _INCAST_MAX_ATTEMPTS + 1):
+        sample = _sample(problem, params)
+        utilization = sample["mean_utilization"]
+        tail_drops = bool(sample["drops_delta"] and sample["drops_delta"] > 0)
+        below_rate = utilization is not None and utilization < _MAX_MEAN_UTILIZATION
+        control_ok = _control_ok(sample)
+        verified = tail_drops and below_rate and control_ok
+        if verified or attempt == _INCAST_MAX_ATTEMPTS:
+            return verified, build_verify_result(
+                fault_type=problem.root_cause_name,
+                verified=verified,
+                details={
+                    **sample,
+                    "attempts": attempt,
+                    "tail_drops": tail_drops,
+                    "below_port_rate": below_rate,
+                    "control_ok": control_ok,
+                },
+            )
+    raise AssertionError("unreachable")

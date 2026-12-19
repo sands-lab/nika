@@ -66,6 +66,7 @@ LARGE_OBJECT_MB = 2
 # back; BMv2 forwards such a short block far faster than its sustained rate.
 # The blocks converge on the collector's leaf port at once and a normal port
 # buffer absorbs them; a 16 KB queue draining at 20 Mbit/s (5.7 ms) cannot.
+STATUS_WORKERS = 4
 STATUS_ANSWER_DATAGRAMS = 24
 STATUS_DATAGRAM_BYTES = 1400
 
@@ -352,10 +353,10 @@ class P4DcGateway(NetworkEnvBase):
         collector = self._collector()
         processes += fanout_processes(
             collector.name,
-            {client.name: client.ip for client in self.model.clients},
+            {client.name: client.ip for client in self.model.clients[:STATUS_WORKERS]},
             count=STATUS_ANSWER_DATAGRAMS,
             size=STATUS_DATAGRAM_BYTES,
-            period="2-4",
+            period="1-2",
             worker_command="site-agent",
             aggregator_command="status-collector",
         )
@@ -404,8 +405,9 @@ class P4DcGateway(NetworkEnvBase):
             http_url=f"http://{VIP_IP}/",
             control_plane_host=model.clients[0].attached_switch,
             peer_host=model.clients[1].name,
-            # The VIP answers TCP only; its first backend answers ICMP.
-            icmp_ip=model.backend_pool[0].ip,
+            # The VIP answers TCP only; probe a service on a non-collector leaf
+            # so VIP and fan-in bursts on leaf_1 do not mask ICMP reachability.
+            icmp_ip=model.services[-1].ip,
         )
 
     def startup_verify_lab(self) -> dict:

@@ -294,3 +294,55 @@ def test_int_pages_preserve_middle_evidence_within_tool_budget(monkeypatch):
         offset = page["next_offset"]
     assert len(seen) == len(set(seen)) == len(records)
     assert set(seen) == {row["packet_id"] for row in records}
+
+
+@pytest.mark.parametrize(("size", "expected_workers"), [("s", 2), ("m", 4), ("l", 4)])
+def test_gateway_fan_in_caps_workers_and_uses_frequent_bursts(
+    size: str, expected_workers: int
+) -> None:
+    from nika.net_env.p4_dc_gateway.lab import P4DcGateway, STATUS_ANSWER_DATAGRAMS
+
+    env = P4DcGateway(topo_size=size)  # type: ignore[arg-type]
+    workload = env.business_workload()
+    workers = [p for p in workload.processes if p.command == "site-agent"]
+    collectors = [p for p in workload.processes if p.command == "status-collector"]
+    assert len(workers) == expected_workers
+    assert [p.node for p in workers] == [
+        c.name for c in env.model.clients[:expected_workers]
+    ]
+    assert len(collectors) == 1
+    args = collectors[0].args
+    assert args[args.index("--period") + 1] == "1-2"
+    assert args[args.index("--count") + 1] == str(STATUS_ANSWER_DATAGRAMS)
+
+
+@pytest.mark.parametrize("size", ["s", "m", "l"])
+def test_gateway_default_probe_icmp_avoids_fan_in_collector(size: str) -> None:
+    from nika.net_env.p4_dc_gateway.lab import P4DcGateway
+
+    env = P4DcGateway(topo_size=size)  # type: ignore[arg-type]
+    path = P4DcGateway.default_probe_path(topo_size=size)
+    target = next(s for s in env.model.services if s.ip == path.icmp_ip)
+    assert path.icmp_ip == env.model.services[-1].ip
+    assert target.attached_switch != env._collector().attached_switch
+
+
+def test_path_ping_retries_once_after_transient_zero_reply(monkeypatch) -> None:
+    from nika.net_env.base import ProbePath
+    from nika.validation.symptom import probe
+
+    outputs = iter(
+        [
+            "3 packets transmitted, 0 received, 100% packet loss",
+            "3 packets transmitted, 3 received, 0% packet loss, ttl=62",
+        ]
+    )
+    sleeps: list[float] = []
+    monkeypatch.setattr(probe.time, "sleep", sleeps.append)
+    runtime = SimpleNamespace(exec=lambda *_a, **_kw: next(outputs))
+    path = ProbePath(src_host="client_1", dst_ip="10.100.0.10", icmp_ip="10.0.2.11")
+
+    snap = probe.run_probe_snapshot(runtime, "path_ping", path)
+    assert snap.ping_ok is True
+    assert snap.extra["ping_received"] == 3
+    assert sleeps == [1.0]

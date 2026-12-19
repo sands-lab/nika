@@ -214,7 +214,7 @@ When `ci-ok` failed only at the Nightly requirement, the Dev Nightly status work
 
 ### Maintain self-hosted runners
 
-Documentation review, submission review, and the Nightly `baseline-srlinux` failure artifact shard use separate GitHub Actions runner registrations. The review and audit instances can share a host with enough CPU, memory, and disk space; `heavy-lab` needs its own host, as described below. Each registration accepts one job at a time; simultaneous jobs use separate working directories.
+Documentation review, submission review, and heavy-lab workflows (Nightly SR Linux jobs and Release admission) use separate GitHub Actions runner registrations. The review and audit instances can share a host with enough CPU, memory, and disk space; `heavy-lab` needs its own host, as described below. Each registration accepts one job at a time; simultaneous jobs use separate working directories.
 
 | Instance | Repository | Routing label |
 | --- | --- | --- |
@@ -223,7 +223,7 @@ Documentation review, submission review, and the Nightly `baseline-srlinux` fail
 | `leaderboard-audit` | `sands-lab/nika-leaderboard` | `nika-audit` |
 | `heavy-lab` | `sands-lab/nika` | `nika-heavy-lab` |
 
-The `heavy-lab` instance runs the Nightly `baseline-srlinux` failure artifact shard. Each passed test shows that one SR Linux failure was injected and its artifacts verified; the shard does not check symptoms or recovery. Its SR Linux ISP labs need about 18 GiB of memory, more than a GitHub-hosted runner has, so give the host at least 32 GiB.
+The `heavy-lab` instance runs the Nightly `baseline-srlinux` and SR Linux ISP integration jobs as well as [Release admission](../../.github/workflows/release-admission.yml). Give the host at least 48 GiB of memory so Containerlab's 32 GiB admission floor and Kubernetes environments fit, and raise host inotify and neighbor-table limits to match [`scripts/install.sh`](../../scripts/install.sh) (`fs.inotify.max_user_instances=64000`, `net.ipv4.neigh.default.gc_thresh3=32768`).
 
 The `heavy-lab` runner user needs:
 
@@ -242,7 +242,7 @@ Choose a runner user and a runner root on the host's local disk that the user ow
 
 Configure each runner in `<root>/github-runners/<instance>` using GitHub's runner registration instructions. Audit and `heavy-lab` registrations use `--no-default-labels` with their routing label so ordinary self-hosted jobs cannot select them. Keep registration credentials outside the repository. Install Git, Python 3, `uv`, and GitHub CLI for the runner user. Audit runners also need Codex CLI; run `codex login status` to check model access, and authenticate GitHub CLI for audit proposal publication. The documentation runner needs the reviewer CLIs described above. Both audit registrations need the auditor's dependencies; the workflow installs its selected NIKA checkout. Model access and repository secrets remain separate from runner registration.
 
-If a reviewer CLI, `clab`, or `gnmic` is installed outside `<root>/home/.local/bin`, `/usr/local/bin`, `/usr/bin`, and `/bin`, set a complete `PATH` line in `<root>/github-runner.env`, such as `PATH=/opt/codex/bin:/srv/nika/home/.local/bin:/usr/local/bin:/usr/bin:/bin` with your runner root; it replaces the template's `PATH`. To change it later, restart each instance after its current job finishes.
+If a reviewer CLI, `clab`, or `gnmic` is installed outside `<root>/home/.local/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, and `/sbin`, set a complete `PATH` line in `<root>/github-runner.env`, such as `PATH=/opt/codex/bin:/srv/nika/home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` with your runner root; it replaces the template's `PATH`. Keep `/usr/sbin` and `/sbin` on `PATH` so `heavy-lab` finds `ip` and `tc`. To change it later, restart each instance after its current job finishes.
 
 Install the shared [systemd service template](../../config/systemd/nika-github-runner@.service) for all instances on the host. It runs as a system service, so the runners start at boot without a login session. Run this block from a NIKA checkout on the runner host:
 
@@ -260,6 +260,15 @@ rm -rf "$unit_dir"
 ```
 
 For each other instance registered on that host, run `sudo systemctl enable --now nika-github-runner@<instance>.service`.
+
+The shared template sets `UMask=0077` to protect reviewer CLI credentials on audit hosts. On a dedicated `heavy-lab` host (which holds no credentials), override `UMask` and `Nice` with a systemd drop-in so generated Kathará container files remain readable by non-root daemons such as FRR and nginx:
+
+```shell
+sudo install -d /etc/systemd/system/nika-github-runner@heavy-lab.service.d
+printf '[Service]\nNice=0\nUMask=0022\n' | sudo tee /etc/systemd/system/nika-github-runner@heavy-lab.service.d/heavy-lab.conf >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl restart nika-github-runner@heavy-lab.service
+```
 
 After registering `heavy-lab`, start Nightly with the `gh workflow run` command in [How the planner selects jobs](#how-the-planner-selects-jobs) on a reviewed branch that contains the `baseline-srlinux` shard, such as `dev`, and confirm that the pytest summary of `failure artifact e2e baseline-srlinux (nika-heavy-lab)` reports every selected test as passed. Tests skip when a prerequisite is unavailable, and a job with skipped tests still succeeds.
 

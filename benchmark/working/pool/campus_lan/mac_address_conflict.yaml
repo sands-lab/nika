@@ -16,6 +16,11 @@ failure:
         node: web_server_3
         name: eth0
       fault_type: mac_address_conflict
+    - resource:
+        kind: interface
+        node: load_balancer
+        name: eth0
+      fault_type: mac_address_conflict
   - topo_size: s
     device_profile: iosxr
     traffic:
@@ -28,6 +33,11 @@ failure:
     - resource:
         kind: interface
         node: load_balancer
+        name: eth0
+      fault_type: mac_address_conflict
+    - resource:
+        kind: interface
+        node: web_server_2
         name: eth0
       fault_type: mac_address_conflict
   - topo_size: s
@@ -44,6 +54,11 @@ failure:
         node: dns_server
         name: eth0
       fault_type: mac_address_conflict
+    - resource:
+        kind: interface
+        node: web_server_1
+        name: eth0
+      fault_type: mac_address_conflict
   - topo_size: m
     traffic:
       pattern: uniform
@@ -57,6 +72,11 @@ failure:
         node: web_server_3
         name: eth0
       fault_type: mac_address_conflict
+    - resource:
+        kind: interface
+        node: dns_server
+        name: eth0
+      fault_type: mac_address_conflict
   - topo_size: l
     traffic:
       pattern: uniform
@@ -68,5 +88,10 @@ failure:
     - resource:
         kind: interface
         node: pc_2_1_2_2
+        name: eth0
+      fault_type: mac_address_conflict
+    - resource:
+        kind: interface
+        node: pc_2_1_2_4
         name: eth0
       fault_type: mac_address_conflict

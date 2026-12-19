@@ -16,7 +16,7 @@ def ensure_batfish_service(
         return _wait_for_service(host, port, timeout_sec)
     try:
         import docker
-        from docker.errors import NotFound
+        from docker.errors import APIError, NotFound
     except ImportError as exc:
         raise RuntimeError(
             "Batfish validation requires `uv sync --extra batfish`."
@@ -36,17 +36,57 @@ def ensure_batfish_service(
             client.images.build(
                 path=str(REPO_ROOT / "scripts" / "batfish"), tag=BATFISH_IMAGE, rm=True
             )
-        container = client.containers.run(
-            BATFISH_IMAGE,
-            name=BATFISH_CONTAINER_NAME,
-            detach=True,
-            ports={"9996/tcp": ("127.0.0.1", port)},
-            environment={"JAVA_TOOL_OPTIONS": f"-Xmx{_batfish_heap()}"},
-        )
+        try:
+            container = client.containers.run(
+                BATFISH_IMAGE,
+                name=BATFISH_CONTAINER_NAME,
+                detach=True,
+                ports={"9996/tcp": ("127.0.0.1", port)},
+                environment={"JAVA_TOOL_OPTIONS": f"-Xmx{_batfish_heap()}"},
+            )
+        except APIError as exc:
+            if exc.status_code != 409:
+                raise
+            container = client.containers.get(BATFISH_CONTAINER_NAME)
+            if container.status != "running":
+                container.start()
     versions = _wait_for_service(host, port, timeout_sec)
     versions["container_id"] = container.id
     versions["container_image"] = BATFISH_IMAGE
     return versions
+
+
+def stop_batfish_service() -> bool:
+    """Stop and remove the managed Batfish container if present.
+
+    Returns ``True`` when the container was removed, or ``False`` if it was
+    absent or Docker is unavailable.
+    """
+    try:
+        import docker
+        from docker.errors import DockerException, NotFound
+    except ImportError:
+        return False
+
+    client = None
+    try:
+        client = docker.from_env()
+        container = client.containers.get(BATFISH_CONTAINER_NAME)
+        if getattr(container, "status", None) == "running":
+            try:
+                container.stop(timeout=10)
+            except DockerException:
+                pass
+        container.remove(force=True)
+        return True
+    except (NotFound, DockerException):
+        return False
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001 - best-effort client close
+                pass
 
 
 def _batfish_heap() -> str:

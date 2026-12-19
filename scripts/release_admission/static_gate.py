@@ -1,8 +1,10 @@
 """Validate the candidate's stored configurations and declared static requirements."""
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import json
+import multiprocessing
 from collections import defaultdict
 from contextlib import redirect_stderr
 from functools import cache, partial
@@ -16,8 +18,20 @@ from nika.net_env.contract import ValidationContract
 from nika.net_env.isp.identity import is_isp_scenario
 from nika.net_env.synthesis.rendered import stores_configs
 from nika.problems.rca.inventory import load_offline_net_env
+from nika.problems.rca.materialize import (
+    assert_root_causes_match,
+    ground_truth_for_case,
+    ground_truth_for_multi_case,
+)
+from nika.problems.rca.models import ProblemGroundTruth
 from nika.utils.session_artifacts import write_json_atomic
 from nika.workflows.benchmark.admission_receipt import case_id
+from nika.workflows.benchmark.healthy import is_healthy_case
+from nika.workflows.benchmark.inject_resolve import (
+    _load_inventory,
+    validate_benchmark_case,
+)
+from nika.workflows.benchmark.multi_fault import nested_inject_map, row_problems
 from nika.workflows.benchmark.release import read_git_commit
 from nika.workflows.validation.impact import assess_fault_impact
 from nika.workflows.validation.scenario import validate_scenario_design
@@ -45,12 +59,22 @@ def design_spec(env, row):
             k: getattr(env, k)
             for k in ("igp", "bgp_mode", "rpki", "backend", "device_profile")
         }
-        cases = (
-            [row]
-            if options["device_profile"] not in {"routeros", "iosxr"}
-            or row["problem"] == "link_down"
-            else []
-        )
+        problems = row_problems(row)
+        if len(problems) > 1:
+            inject_map = nested_inject_map(row)
+            cases = [
+                {**row, "problem": member, "inject": inject_map[member]}
+                for member in problems
+                if options["device_profile"] not in {"routeros", "iosxr"}
+                or member == "link_down"
+            ]
+        else:
+            cases = (
+                [row]
+                if options["device_profile"] not in {"routeros", "iosxr"}
+                or row["problem"] == "link_down"
+                else []
+            )
         return build_benchmark_isp_experiment(
             dict(
                 scenario=scenario,
@@ -191,8 +215,83 @@ def committed_checks(env, row, directory):
     return reasons, bool(reports), bool(contract and contract.intents)
 
 
+def _verify_case_contract(env, row):
+    """Validate member injections and declared ground-truth root causes offline."""
+    problem_label = str(row.get("problem") or "")
+    has_declared_gt = "root_causes" in row and row["root_causes"] is not None
+    if is_healthy_case(problem_label):
+        if row.get("root_causes"):
+            raise ValueError("Healthy case must not declare root_causes")
+        return
+    problems = row_problems(row)
+    inject_map = nested_inject_map(row)
+    topo_size = str(row.get("topo_size") or "")
+    release = row.get("_release")
+    options = deployment_options(row)
+    isp_options = {
+        key: value
+        for key, value in options.items()
+        if key not in {"topo_size", "release"}
+    }
+    if len(problems) > 1:
+        _load_inventory(env)
+        for member in problems:
+            validate_benchmark_case(
+                row["scenario"],
+                member,
+                inject_map[member],
+                topo_size,
+                isp_options=isp_options or None,
+                net_env=env,
+                release=release,
+            )
+        if release is None:
+            truth = ground_truth_for_multi_case(
+                problems=problems,
+                params=inject_map,
+                scenario=row["scenario"],
+                topo_size=topo_size,
+                net_env=env,
+                topo=row.get("topo"),
+                igp=row.get("igp"),
+                bgp_mode=row.get("bgp_mode"),
+                rpki=row.get("rpki"),
+            )
+        else:
+            causes = []
+            for member in problems:
+                piece = ground_truth_for_case(
+                    problem=member,
+                    params=inject_map[member],
+                    scenario=row["scenario"],
+                    topo_size=topo_size,
+                    net_env=env,
+                    release=release,
+                )
+                causes.extend(piece.root_causes)
+            truth = ProblemGroundTruth(
+                is_anomaly=True,
+                root_causes=causes,
+                failure_domain="multiple_faults",
+            )
+        if has_declared_gt:
+            assert_root_causes_match(truth, row["root_causes"])
+        return
+    if has_declared_gt:
+        truth = ground_truth_for_case(
+            problem=problems[0],
+            params=inject_map[problems[0]],
+            scenario=row["scenario"],
+            topo_size=topo_size,
+            net_env=env,
+            release=release,
+        )
+        assert_root_causes_match(truth, row["root_causes"])
+
+
 def verify_case(row, directory, baseline, designs, batfish):
     env = load_offline_net_env(row["scenario"], **deployment_options(row))
+    _verify_case_contract(env, row)
     spec = design_spec(env, row)
     key = deployment_key(row)
     if key not in baseline:
@@ -237,32 +336,43 @@ def verify_case(row, directory, baseline, designs, batfish):
             "static", {}
         ):
             raise ValueError("Static design verification failed")
-        params = row.get("inject") or {}
-        declared_models = [
-            f
-            for f in spec.failure_checks
-            if f.problem == row["problem"]
-            and f.params == params
-            and (f.changes or f.static_edits)
-        ]
-        if any(
-            f.name not in summary.get("failure_models", {}) for f in declared_models
-        ):
-            raise ValueError("Missing declared fault impact result")
-        modeled = any(
-            f.problem == row["problem"]
-            and f.params == params
-            and summary.get("failure_models", {})
-            .get(f.name, {})
-            .get("impact", {})
-            .get("must_fail_ids")
-            for f in spec.failure_checks
-        )
-        modeled |= row["problem"] == "link_down" and any(
-            i.host_name == params.get("host_name")
-            and i.intf_name == params.get("intf_name")
-            for i in spec.incidents
-        )
+        problems = row_problems(row)
+        if is_healthy_case(str(row.get("problem") or "")):
+            checks = [(row["problem"], row.get("inject") or {})]
+        elif len(problems) > 1:
+            inject_map = nested_inject_map(row)
+            checks = [(member, inject_map[member]) for member in problems]
+        else:
+            checks = [(row["problem"], row.get("inject") or {})]
+        member_modeled = []
+        for member, params in checks:
+            declared_models = [
+                f
+                for f in spec.failure_checks
+                if f.problem == member
+                and f.params == params
+                and (f.changes or f.static_edits)
+            ]
+            if any(
+                f.name not in summary.get("failure_models", {}) for f in declared_models
+            ):
+                raise ValueError("Missing declared fault impact result")
+            one_modeled = any(
+                f.problem == member
+                and f.params == params
+                and summary.get("failure_models", {})
+                .get(f.name, {})
+                .get("impact", {})
+                .get("must_fail_ids")
+                for f in spec.failure_checks
+            )
+            one_modeled |= member == "link_down" and any(
+                i.host_name == params.get("host_name")
+                and i.intf_name == params.get("intf_name")
+                for i in spec.incidents
+            )
+            member_modeled.append(one_modeled)
+        modeled = bool(member_modeled) and all(member_modeled)
     if reports and not spec and not intents:
         reasons["static_healthy"] = (
             "Configuration parse and sanity checked; deployment declares no healthy intents"
@@ -291,7 +401,29 @@ def _check_stored_configs(scenario):
             typer.echo(output, err=True, nl=False)
 
 
-def run_static(rows, directory):
+def _run_static_shard(shard, directory):
+    run_static(shard, directory, jobs=1)
+    return directory / "static.json"
+
+
+def run_static(rows, directory, *, jobs=1):
+    if jobs > 1:
+        shards = [shard for shard in shard_rows(rows, jobs) if shard]
+        if len(shards) > 1:
+            directory.mkdir(parents=True, exist_ok=True)
+            context = multiprocessing.get_context("spawn")
+            with ProcessPoolExecutor(
+                max_workers=len(shards), mp_context=context
+            ) as pool:
+                paths = list(
+                    pool.map(
+                        _run_static_shard,
+                        shards,
+                        [directory / f"shard-{i}" for i in range(len(shards))],
+                    )
+                )
+            return merge_records(paths, rows, directory)
+
     @cache
     def batfish():
         from nika.validation.batfish.service import ensure_batfish_service
@@ -389,16 +521,21 @@ if __name__ == "__main__":
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--shard-count", type=int, default=1)
+    parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--merge", type=Path, nargs="+", metavar="STATIC_JSON")
     args = parser.parse_args()
     if not 0 <= args.shard_index < args.shard_count:
         parser.error("require 0 <= shard-index < shard-count")
+    if args.jobs < 1:
+        parser.error("require --jobs >= 1")
     rows = admission_plan(args.release, args.cases_file)
     result = (
         merge_records(args.merge, rows, args.output)
         if args.merge
         else run_static(
-            shard_rows(rows, args.shard_count)[args.shard_index], args.output
+            shard_rows(rows, args.shard_count)[args.shard_index],
+            args.output,
+            jobs=args.jobs,
         )
     )
     raise SystemExit(

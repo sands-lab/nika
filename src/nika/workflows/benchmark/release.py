@@ -21,6 +21,7 @@ from nika.net_env.utils.kathara.docker_files.docker_images import (
     _docker_image_ref,
     ensure_nika_docker_images,
     image_repository,
+    nika_image,
 )
 from nika.problems.compat import is_task_release
 from nika.problems.rca.models import RootCause
@@ -302,6 +303,8 @@ def collect_images_for_cases(cases: list[dict[str, Any]]) -> list[str]:
             continue
         seen.add(key)
         images.update(get_net_env_instance(name, **kwargs)._collect_lab_images())
+    if any(row.get("telemetry") for row in cases):
+        images.add(nika_image("telemetry-collector"))
     return sorted(images)
 
 
@@ -814,6 +817,153 @@ def _benchmark_failures() -> set[str]:
     return {name for name in list_avail_problem_instances() if compatible_columns(name)}
 
 
+def _verify_split_root_causes(
+    rows: list[dict[str, Any]], *, release: str | None = None
+) -> None:
+    """Verify declared ``root_causes`` match materialized offline ground truth."""
+    from nika.problems.rca.inventory import load_offline_net_env
+    from nika.problems.rca.materialize import (
+        assert_root_causes_match,
+        ground_truth_for_case,
+        ground_truth_for_multi_case,
+    )
+    from nika.problems.rca.models import ProblemGroundTruth, UnresolvedRootCauseError
+    from nika.workflows.benchmark.isp_options import ISP_DEPLOY_KEYS
+    from nika.workflows.benchmark.multi_fault import nested_inject_map
+
+    env_cache: dict[tuple[Any, ...], Any] = {}
+
+    def offline_env(row: dict[str, Any]):
+        scenario = str(row["scenario"])
+        topo_size = str(row.get("topo_size") or "")
+        isp_kwargs: dict[str, Any] = {}
+        for key in ISP_DEPLOY_KEYS:
+            value = row.get(key)
+            if value in (None, "", "-"):
+                continue
+            if key == "rpki":
+                isp_kwargs[key] = (
+                    value
+                    if isinstance(value, bool)
+                    else str(value).lower() in {"1", "true", "yes", "on"}
+                )
+            else:
+                isp_kwargs[key] = str(value)
+        cache_key = (scenario, topo_size, release, *sorted(isp_kwargs.items()))
+        if cache_key not in env_cache:
+            env_cache[cache_key] = load_offline_net_env(
+                scenario, topo_size, **isp_kwargs, release=release
+            )
+        return env_cache[cache_key], topo_size, isp_kwargs
+
+    for row in rows:
+        scenario = str(row["scenario"])
+        problem_label = str(row.get("problem") or "")
+        if row.get("schedule") is not None:
+            from nika.schedule import Schedule
+
+            plan = Schedule.model_validate(row["schedule"])
+            checked_events = [
+                event
+                for event in plan.events
+                if event.problem and event.root_causes is not None
+            ]
+            if not checked_events:
+                continue
+            env, topo_size, _ = offline_env(row)
+            for event in checked_events:
+                try:
+                    truth = ground_truth_for_case(
+                        problem=event.problem,
+                        params=event.inject,
+                        scenario=scenario,
+                        topo_size=topo_size,
+                        net_env=env,
+                        release=release,
+                    )
+                    assert_root_causes_match(truth, event.root_causes)
+                except (ValueError, UnresolvedRootCauseError) as exc:
+                    raise ReleaseError(f"{scenario}/{event.problem}: {exc}") from exc
+            continue
+        if is_healthy_case(problem_label):
+            if row.get("root_causes"):
+                raise ReleaseError(
+                    f"{scenario}/{problem_label}: healthy case must not declare root_causes"
+                )
+            continue
+        if "root_causes" not in row or row["root_causes"] is None:
+            continue
+        problems = row_problems(row)
+        try:
+            env, topo_size, isp_kwargs = offline_env(row)
+            if len(problems) > 1:
+                inject_map = nested_inject_map(row)
+                if release is None:
+                    truth = ground_truth_for_multi_case(
+                        problems=problems,
+                        params=inject_map,
+                        scenario=scenario,
+                        topo_size=topo_size,
+                        net_env=env,
+                        topo=isp_kwargs.get("topo"),
+                        igp=isp_kwargs.get("igp"),
+                        bgp_mode=isp_kwargs.get("bgp_mode"),
+                        rpki=isp_kwargs.get("rpki"),
+                    )
+                else:
+                    causes = []
+                    for member in problems:
+                        piece = ground_truth_for_case(
+                            problem=member,
+                            params=inject_map[member],
+                            scenario=scenario,
+                            topo_size=topo_size,
+                            net_env=env,
+                            release=release,
+                        )
+                        causes.extend(piece.root_causes)
+                    truth = ProblemGroundTruth(
+                        is_anomaly=True,
+                        root_causes=causes,
+                        failure_domain="multiple_faults",
+                    )
+            else:
+                truth = ground_truth_for_case(
+                    problem=problems[0],
+                    params=dict(row.get("inject") or {}),
+                    scenario=scenario,
+                    topo_size=topo_size,
+                    net_env=env,
+                    release=release,
+                )
+            assert_root_causes_match(truth, row["root_causes"])
+        except (ValueError, UnresolvedRootCauseError) as exc:
+            raise ReleaseError(f"{scenario}/{problem_label}: {exc}") from exc
+
+
+def _verify_telemetry_symmetry(rows: list[dict[str, Any]]) -> None:
+    """Reject splits where healthy and fault tasks on the same scenario disagree on telemetry."""
+    from nika.telemetry import normalize_telemetry
+
+    by_scenario: dict[str, dict[str, set[tuple[str, ...]]]] = {}
+    for row in rows:
+        scenario = str(row["scenario"])
+        kind = "healthy" if is_healthy_case(str(row.get("problem") or "")) else "fault"
+        by_scenario.setdefault(scenario, {"healthy": set(), "fault": set()})[kind].add(
+            normalize_telemetry(row.get("telemetry"))
+        )
+    mismatches = sorted(
+        scenario
+        for scenario, kinds in by_scenario.items()
+        if kinds["healthy"] and kinds["fault"] and kinds["healthy"] != kinds["fault"]
+    )
+    if mismatches:
+        raise ReleaseError(
+            "Healthy and fault tasks disagree on telemetry for scenario(s): "
+            f"{mismatches}"
+        )
+
+
 def _validate_release_splits(
     dev_cases: list[dict[str, Any]],
     test_cases: list[dict[str, Any]],
@@ -821,6 +971,7 @@ def _validate_release_splits(
     expected_failures: set[str],
     frozen: bool = False,
     release: str | None = None,
+    require_unseen_networks: bool | None = None,
 ) -> None:
     """Check split isolation and failure coverage.
 
@@ -828,11 +979,17 @@ def _validate_release_splits(
     keeps its failures while the registry grows, so it only needs every failure
     it lists to still be registered.
     """
+    unseen_networks = (
+        not frozen if require_unseen_networks is None else require_unseen_networks
+    )
     verify_dev_test_isolation(
         dev_cases=dev_cases,
         test_cases=test_cases,
-        require_unseen_networks=not frozen,
+        require_unseen_networks=unseen_networks,
     )
+    _verify_telemetry_symmetry(dev_cases + test_cases)
+    if not frozen:
+        _verify_split_root_causes(dev_cases + test_cases, release=release)
     failures = {
         problem
         for row in dev_cases
@@ -1240,6 +1397,7 @@ def write_release_manifest(
     tools: dict[str, Any],
     resources: dict[str, Any],
     images: dict[str, Any],
+    revision_of: str | None = None,
 ) -> None:
     normalized_splits = {
         name: _normalize_split_meta(meta, name=name) for name, meta in splits.items()
@@ -1247,13 +1405,19 @@ def write_release_manifest(
     manifest: dict[str, Any] = {
         "id": BENCHMARK_ID,
         "version": version,
-        "splits": normalized_splits,
-        "default_split_for_release": "test",
-        "defaults": defaults,
-        "scoring": scoring,
-        "tools": tools,
-        "images": images,
     }
+    if revision_of is not None:
+        manifest["revision_of"] = revision_of
+    manifest.update(
+        {
+            "splits": normalized_splits,
+            "default_split_for_release": "test",
+            "defaults": defaults,
+            "scoring": scoring,
+            "tools": tools,
+            "images": images,
+        }
+    )
     if resources:
         manifest["resources"] = resources
     (dest / "RELEASE.yaml").write_text(
@@ -1326,6 +1490,60 @@ def _stage_split_file(source: Path, target: Path) -> None:
     )
 
 
+def _candidate_revision_of(source_dir: Path) -> str | None:
+    """Return the validated base release version if both splits declare ``revision_of``."""
+    declared: dict[str, str | None] = {}
+    for name in ("dev.yaml", "test.yaml"):
+        path = source_dir / name
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ReleaseError(
+                f"Invalid candidate split YAML (expected mapping): {path}"
+            )
+        value = raw.get("revision_of")
+        if value is None:
+            declared[name] = None
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise ReleaseError(
+                f"{name}: 'revision_of' must be a non-empty release version string, "
+                f"got {value!r}"
+            )
+        declared[name] = value.strip()
+    dev_rev, test_rev = declared["dev.yaml"], declared["test.yaml"]
+    if dev_rev != test_rev:
+        raise ReleaseError(
+            f"Candidate splits disagree on revision_of: "
+            f"dev.yaml={dev_rev!r}, test.yaml={test_rev!r}"
+        )
+    if dev_rev is None:
+        return None
+    available = list_releases()
+    if dev_rev not in available:
+        raise ReleaseError(
+            f"Unknown revision_of base release {dev_rev!r}; "
+            f"available: {', '.join(available) or '(none)'}"
+        )
+    return dev_rev
+
+
+def _release_failures(version: str, *, target_release: str | None = None) -> set[str]:
+    """Return the non-healthy failure set covered by an existing frozen release.
+
+    Failure IDs are resolved for *target_release* so a revision of a published
+    legacy release maps legacy aliases (e.g. ``frr_service_down``) to their
+    current canonical names.
+    """
+    dev_cases = load_release(version, split="dev", read_tasks=True).cases
+    test_cases = load_release(version, split="test", read_tasks=True).cases
+    return {
+        resolve_problem_name(problem, row.get("scenario"), target_release)
+        for row in dev_cases + test_cases
+        for problem in row_problems(row)
+        if not is_healthy_case(problem)
+    }
+
+
 def freeze_split_release(
     *,
     version: str,
@@ -1341,12 +1559,22 @@ def freeze_split_release(
     missing = [name for name in required if not (source_dir / name).is_file()]
     if missing:
         raise ReleaseError(f"Release candidate is missing files: {missing}")
+    revision_of = _candidate_revision_of(source_dir)
     dev = load_benchmark_yaml(source_dir / "dev.yaml", release=version)
     test = load_benchmark_yaml(source_dir / "test.yaml", release=version)
+    if revision_of is not None:
+        expected_failures = _release_failures(revision_of, target_release=version)
+        require_unseen_networks = False
+    else:
+        expected_failures = _benchmark_failures()
+        require_unseen_networks = True
     _validate_release_splits(
         dev,
         test,
-        expected_failures=_benchmark_failures(),
+        expected_failures=expected_failures,
+        frozen=False,
+        release=version,
+        require_unseen_networks=require_unseen_networks,
     )
 
     git_state = read_git_commit()
@@ -1399,6 +1627,7 @@ def freeze_split_release(
             tools=_tools_for_cases(dev + test, version=version),
             resources=dict(RESOURCES_V1),
             images={"required": required_images},
+            revision_of=revision_of,
         )
         for split_name in ("dev", "test"):
             staged = load_release_from_dir(staging, split=split_name)

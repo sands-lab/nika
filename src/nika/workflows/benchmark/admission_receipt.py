@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from nika.workflows.benchmark.multi_fault import row_problems
 from nika.workflows.benchmark.resume import benchmark_row_fingerprint
 
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -21,10 +22,25 @@ def case_id(row) -> str:
     return hashlib.sha256(benchmark_row_fingerprint(row).encode()).hexdigest()
 
 
-def required_stages(healthy, traffic=False):
+def required_stages(healthy, traffic=False, *, multi_fault=False):
     baseline = {"baseline_lab", "baseline_traffic"} if traffic else {"baseline_lab"}
     if healthy:
         return baseline | {"agent_view", "oracle", "final_lab"}
+    if multi_fault:
+        return baseline | {
+            "baseline_path",
+            "sham_symptom",
+            "baseline_agent_view",
+            "sham_oracle",
+            "inject_artifact",
+            "leak_scan",
+            "symptom",
+            "oracle",
+            "persistence_artifact",
+            "persistence_symptom",
+            "final_artifact",
+            "final_symptom",
+        }
     return baseline | {
         "baseline_path",
         "sham_symptom",
@@ -56,7 +72,10 @@ class CaseVerdict(CompactModel):
     evidence_sha256: Digest
 
     def passing(self, row):
-        required = required_stages(row["problem"] == "healthy", row.get("traffic")) | {
+        multi = len(row_problems(row)) > 1
+        required = required_stages(
+            row["problem"] == "healthy", row.get("traffic"), multi_fault=multi
+        ) | {
             "config",
             "static_healthy",
             "static_fault",
@@ -67,6 +86,15 @@ class CaseVerdict(CompactModel):
             "control_path": "no_control_path",
             "neighbor_oracle": "no_confusable_on_scenario",
         }
+        allowed_na = {
+            "config",
+            "static_healthy",
+            "static_fault",
+            "static_scope",
+            "deployed_effect",
+        }
+        if multi:
+            allowed_na.add("neighbor_oracle")
         return (
             self.verdict == "pass"
             and required <= self.stages.keys()
@@ -76,14 +104,7 @@ class CaseVerdict(CompactModel):
                     status == "not_applicable"
                     and self.reasons.get(stage)
                     and (
-                        stage
-                        in {
-                            "config",
-                            "static_healthy",
-                            "static_fault",
-                            "static_scope",
-                            "deployed_effect",
-                        }
+                        stage in allowed_na
                         or self.reasons[stage] == exemptions.get(stage)
                     )
                 )

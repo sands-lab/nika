@@ -40,6 +40,10 @@ from nika.mcp.gateway.access import NATIVE_CLI_TOOLS
 Exec = Callable[[str, str, float], str]
 
 ROUND_GAP_SEC = 15.0
+# Recorded PingMesh queries ``min_over_time(probe_success[1m])``, so when round
+# 1 reports a PingMesh failure, round 2 must wait past that 60 s window to be an
+# independent observation rather than re-reading the same stale sample.
+PINGMESH_WINDOW_GAP_SEC = 65.0
 WORKERS = 16
 MAX_PING_PAIRS = 400
 MAX_DNS_CLIENTS = 6
@@ -508,9 +512,19 @@ class AgentViewProbe:
         self.prepare()
         per_round: list[dict[str, dict[str, bool | None]]] = []
         extras: list[dict[str, Any]] = []
+        gap_used = ROUND_GAP_SEC
         for index in range(rounds):
             if index:
-                time.sleep(ROUND_GAP_SEC)
+                gap = (
+                    PINGMESH_WINDOW_GAP_SEC
+                    if any(
+                        value is False
+                        for value in per_round[-1].get("pingmesh", {}).values()
+                    )
+                    else ROUND_GAP_SEC
+                )
+                gap_used = max(gap_used, gap)
+                time.sleep(gap)
             groups, extra = self.run_round()
             per_round.append(groups)
             extras.append(extra)
@@ -521,6 +535,7 @@ class AgentViewProbe:
             addresses=self.addresses,
             resolvers=self.resolvers,
             names=self.names,
+            round_gap_sec=gap_used,
             duration=time.monotonic() - started,
         )
 
@@ -561,7 +576,7 @@ def summarize_agent_view(
         "k8s": [extra.get("k8s") for extra in extras],
         "probe_path": [extra.get("probe_path") for extra in extras],
         "rounds": len(per_round),
-        "round_gap_sec": ROUND_GAP_SEC,
+        "round_gap_sec": context.get("round_gap_sec", ROUND_GAP_SEC),
         "duration_sec": round(float(context.get("duration") or 0), 1),
     }
 
@@ -860,7 +875,7 @@ def snapshot_script(pattern: str, capabilities: set[str]) -> str:
             (
                 "srl_checkpoints",
                 "PYTHONDONTWRITEBYTECODE=1 sr_cli -d "
-                "'show system configuration checkpoint' 2>/dev/null || exit 1",
+                "'info flat from state system configuration' 2>/dev/null || exit 1",
             ),
         ]
         if "srlinux" in capabilities and "linux" not in capabilities:

@@ -503,6 +503,43 @@ def test_static_shards_keep_deployments_together_and_merge_in_any_order(
         static_gate.merge_records(files[:1], rows, tmp_path)
 
 
+def test_run_static_parallel_jobs_dispatches_disjoint_shards_and_merges(
+    tmp_path, monkeypatch
+):
+    other = {**A, "topo_size": "l"}
+    rows = [A, B, other]
+    seen_shards = []
+
+    class InlinePool:
+        def __init__(self, *, max_workers, mp_context):
+            self.max_workers = max_workers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, fn, shards, dirs):
+            seen_shards.extend(shards)
+            return [fn(shard, directory) for shard, directory in zip(shards, dirs)]
+
+    monkeypatch.setattr(static_gate, "ProcessPoolExecutor", InlinePool)
+    monkeypatch.setattr(static_gate, "read_git_commit", lambda: (COMMIT, False))
+    monkeypatch.setattr(static_gate, "stores_configs", lambda _: False)
+    monkeypatch.setattr(
+        static_gate, "verify_case", lambda row, evidence, *_: {"static_fault": "none"}
+    )
+
+    result = static_gate.run_static(rows, tmp_path / "parallel", jobs=2)
+    assert len(seen_shards) == 2
+    assert set(result["cases"]) == {case_id(row) for row in rows}
+    assert all(
+        item["stages"]["static_healthy"] == "pass" for item in result["cases"].values()
+    )
+    assert (tmp_path / "parallel" / "static.json").is_file()
+
+
 def _healthy_matrix(monkeypatch, tmp_path, image_ids, *, scenarios=("dc_clos",)):
     from scripts.release_admission import provenance
 
@@ -999,3 +1036,144 @@ def test_control_follows_static_routes_through_a_failed_router(monkeypatch, exit
     noted = live._note_sibling_control(runtime, "k8s_lab", params, "", {}, problem)
     assert noted["control_path"]["destination_ip"] == addresses["client"]
     assert live._control_stage("bgp_asn_misconfig", noted).status == "fail"
+
+
+def test_independent_control_ip_rejects_isolated_destination_owner():
+    from types import SimpleNamespace
+
+    from nika.problems.registry import get_problem_instance
+
+    problem = get_problem_instance(
+        ["p4_table_entry_missing"], "p4_dc_gateway", offline=True, topo_size="s"
+    )
+    params = problem.parse_params({"host_name": "gateway_1"})
+    addresses = {e.name: e.ip for e in problem.net_env.model.endpoints}
+    runtime = SimpleNamespace(get_host_ip=lambda node, *a, **kw: addresses.get(node))
+
+    # Gateway target picks client_2 as peer_host, which can reach service_1_1.
+    assert params.peer_host == "client_2"
+    assert live._independent_control_ip(
+        problem, params, runtime, "client_2", addresses["service_1_1"]
+    ) == ("client_2", addresses["service_1_1"])
+
+    # Even if an isolated cross-leaf service is passed as source, it must not
+    # return the isolated (service_2_1, service_1_1) pair.
+    control = live._independent_control_ip(
+        problem, params, runtime, "service_2_1", addresses["service_1_1"]
+    )
+    assert control is not None
+    assert control != ("service_2_1", addresses["service_1_1"])
+    assert control[0] == "service_2_1"
+    assert control[1] == addresses["client_2"]
+
+
+def test_split_validation_rejects_asymmetric_healthy_fault_telemetry(monkeypatch):
+    monkeypatch.setattr(release, "verify_dev_test_isolation", lambda **kwargs: None)
+    monkeypatch.setattr(
+        release,
+        "_split_coverage",
+        lambda rows: (
+            release.REQUIRED_SPLIT_FAMILIES,
+            release.REQUIRED_SPLIT_SCALES,
+            release.REQUIRED_SPLIT_BACKENDS,
+        ),
+    )
+    fault = {**A, "telemetry": ["pingmesh"]}
+    healthy = {**A, "problem": "healthy", "telemetry": ["pingmesh"]}
+    # Uniform telemetry on both healthy and fault rows passes.
+    release._validate_release_splits(
+        [fault, healthy], [fault] * 9 + [healthy], expected_failures={A["problem"]}
+    )
+
+    # Healthy with pingmesh while fault omits telemetry is rejected.
+    with pytest.raises(release.ReleaseError, match="disagree on telemetry"):
+        release._validate_release_splits(
+            [A, healthy], [A] * 9 + [healthy], expected_failures={A["problem"]}
+        )
+
+    # Fault with pingmesh while healthy omits telemetry is also rejected.
+    bare_healthy = {**A, "problem": "healthy"}
+    with pytest.raises(release.ReleaseError, match="disagree on telemetry"):
+        release._validate_release_splits(
+            [fault, bare_healthy],
+            [fault] * 9 + [bare_healthy],
+            expected_failures={A["problem"]},
+        )
+
+
+def test_collect_images_for_cases_includes_vendor_and_telemetry_images():
+    from nika.net_env.isp.containerlab.lab import LINUX_IMAGE, SRL_IMAGE
+    from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
+    from nika.net_env.utils.sonic.common import IMAGE as SONIC_IMAGE
+
+    srl_images = release.collect_images_for_cases(
+        [{"scenario": "min3clos", "problem": "healthy", "telemetry": ["pingmesh"]}]
+    )
+    assert SRL_IMAGE in srl_images
+    assert LINUX_IMAGE in srl_images
+    assert nika_image("telemetry-collector") in srl_images
+
+    plain_sonic = release.collect_images_for_cases(
+        [
+            {
+                "scenario": "min3clos",
+                "problem": "healthy",
+                "device_profile": "sonic",
+            }
+        ]
+    )
+    assert SONIC_IMAGE in plain_sonic
+    assert SRL_IMAGE not in plain_sonic
+    assert nika_image("telemetry-collector") not in plain_sonic
+
+
+def test_stop_batfish_service_handles_running_missing_and_docker_errors(monkeypatch):
+    import docker
+    from docker.errors import DockerException, NotFound
+
+    from nika.validation.batfish import service
+
+    events: list[str] = []
+
+    class _Container:
+        status = "running"
+
+        def stop(self, timeout=10):
+            events.append(f"stop:{timeout}")
+
+        def remove(self, force=False):
+            events.append(f"remove:{force}")
+
+    class _Client:
+        def __init__(self, container=None, exc=None):
+            self._container = container
+            self._exc = exc
+            self.containers = self
+
+        def get(self, name):
+            assert name == service.BATFISH_CONTAINER_NAME
+            if self._exc is not None:
+                raise self._exc
+            return self._container
+
+        def close(self):
+            events.append("close")
+
+    monkeypatch.setattr(docker, "from_env", lambda: _Client(container=_Container()))
+    assert service.stop_batfish_service() is True
+    assert events == ["stop:10", "remove:True", "close"]
+
+    events.clear()
+    monkeypatch.setattr(
+        docker, "from_env", lambda: _Client(exc=NotFound("no container"))
+    )
+    assert service.stop_batfish_service() is False
+    assert events == ["close"]
+
+    events.clear()
+    monkeypatch.setattr(
+        docker,
+        "from_env",
+        lambda: (_ for _ in ()).throw(DockerException("daemon down")),
+    )
+    assert service.stop_batfish_service() is False

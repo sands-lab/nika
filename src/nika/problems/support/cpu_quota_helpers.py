@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from typing import TYPE_CHECKING, Any
+
+from nika.utils.logger import system_logger
 
 if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
@@ -105,3 +109,66 @@ def set_nano_cpus(runtime: "LabRuntime", host: str, nano_cpus: int) -> None:
 
     period, quota = nano_cpus_to_cfs(nano_cpus)
     container.update(cpu_period=period, cpu_quota=quota)
+
+
+def expand_cpu_list(spec: str) -> list[int]:
+    """Expand a Linux CPU list string (e.g. ``'0-3,8-11'``) into sorted CPU IDs."""
+    cpus: list[int] = []
+    for part in spec.strip().split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            start_s, end_s = part.split("-", 1)
+            start, end = int(start_s), int(end_s)
+            if start > end:
+                raise ValueError(f"Invalid CPU range {part!r} in {spec!r}")
+            cpus.extend(range(start, end + 1))
+        else:
+            cpus.append(int(part))
+    return sorted(set(cpus))
+
+
+def pin_single_cpu(runtime: Any, host: str, *, seed: str = "") -> str | None:
+    """Pin ``host`` to one deterministic CPU from its allowed list.
+
+    Spreads concurrent labs across available cores using ``seed:host`` and
+    falls back cleanly when the host runtime lacks cgroup ``cpuset``
+    delegation. Returns the previous ``Cpus_allowed_list`` when changed, else
+    ``None``.
+    """
+    get_container = getattr(runtime, "get_container", None)
+    if get_container is None:
+        return None
+    try:
+        status = runtime.exec(host, "cat /proc/1/status", timeout=15)
+    except Exception as exc:  # noqa: BLE001 - best-effort affinity pinning
+        system_logger.warning(
+            "Failed to read CPU affinity for %s (%s); leaving cpuset unchanged",
+            host,
+            exc,
+        )
+        return None
+    match = re.search(r"^Cpus_allowed_list:\s*(\S+)", status, re.MULTILINE)
+    if not match:
+        return None
+    allowed = match.group(1)
+    try:
+        cpus = expand_cpu_list(allowed)
+    except ValueError:
+        return None
+    if len(cpus) <= 1:
+        return None
+    index = int(hashlib.sha256(f"{seed}:{host}".encode()).hexdigest(), 16) % len(cpus)
+    cpu = cpus[index]
+    try:
+        get_container(host).update(cpuset_cpus=str(cpu))
+    except Exception as exc:  # noqa: BLE001 - hosts without cpuset delegation
+        system_logger.warning(
+            "Failed to pin %s to CPU %d (%s); leaving cpuset unchanged",
+            host,
+            cpu,
+            exc,
+        )
+        return None
+    return allowed

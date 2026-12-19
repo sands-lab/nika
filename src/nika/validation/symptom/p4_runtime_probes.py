@@ -305,14 +305,20 @@ def _transit_ping(problem: Any, intent: dict[str, Any], switch: str) -> dict:
 
 
 def _table_write(problem: Any, params: Any) -> dict[str, Any]:
-    intent = load_intent(problem.runtime)
-    write = probe_table_capacity(problem.runtime, params.host_name)
-    return {
-        "switch": params.host_name,
-        "capacity": lpm_capacity(intent),
-        "write": write,
-        "forwarding": _transit_ping(problem, intent, params.host_name),
-    }
+    with paused_workload(
+        problem.runtime,
+        problem.net_env.business_workload(),
+        _QUIET_SETTLE_SEC,
+        hosts=endpoint_names(problem.net_env),
+    ):
+        intent = load_intent(problem.runtime)
+        write = probe_table_capacity(problem.runtime, params.host_name)
+        return {
+            "switch": params.host_name,
+            "capacity": lpm_capacity(intent),
+            "write": write,
+            "forwarding": _transit_ping(problem, intent, params.host_name),
+        }
 
 
 def table_exhaustion_baseline(problem: Any, params: Any) -> tuple[bool, dict]:
@@ -352,6 +358,25 @@ _CROSS_LOG = "/tmp/probe-cross.log"
 _CROSS_PID = "/tmp/probe-cross.pid"
 _CROSS_MAX_LOSS = 10.0
 _CROSS_MIN_LOSS = 90.0
+# Looping background traffic during a 60 s persistence wait can leave a multi-second
+# packet backlog in BMv2 even after the workload is paused; wait for switch RTT
+# on the untouched control route to settle before measuring control loss.
+_CROSS_DRAIN_DEADLINE_SEC = 90.0
+_CROSS_DRAIN_POLL_SEC = 2.0
+_CROSS_DRAIN_MAX_RTT_MS = 500.0
+
+
+def _wait_for_control_drain(runtime: Any, sender: str, control_ip: str) -> bool:
+    """Wait until any pre-pause loop backlog on the switch has drained."""
+    deadline = time.monotonic() + _CROSS_DRAIN_DEADLINE_SEC
+    while True:
+        probe = ping_stats(runtime, sender, control_ip, count=1)
+        rtt = getattr(probe, "rtt_avg_ms", None)
+        if probe.loss_percent == 0.0 and (rtt is None or rtt < _CROSS_DRAIN_MAX_RTT_MS):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_CROSS_DRAIN_POLL_SEC)
 
 
 def _crossed_reading(problem: Any, params: Any) -> dict[str, Any]:
@@ -379,6 +404,10 @@ def _crossed_reading_quiet(problem: Any, params: Any) -> dict[str, Any]:
     # The HTTP check crosses the selected leaf's exchanged local route.
     http_src = pair["control"]
     http_url = f"http://{pair['host_ip']}/"
+    drained = _wait_for_control_drain(runtime, pair["sender"], pair["control_ip"])
+    control = ping_stats(
+        runtime, pair["sender"], pair["control_ip"], count=_CROSS_PINGS
+    )
     started = runtime.exec(
         pair["host"],
         f"rm -f {_CROSS_LOG}; nohup timeout 120 tcpdump -Q in -lni any "
@@ -389,13 +418,8 @@ def _crossed_reading_quiet(problem: Any, params: Any) -> dict[str, Any]:
     try:
         if started.strip() != "capturing":
             return {**pair, "error": f"capture did not start: {started[:300]}"}
-        http = [http_ok(runtime, http_src, http_url) for _ in range(_CROSS_HTTP_TRIES)]
         victim = ping_stats(
             runtime, pair["sender"], pair["victim_ip"], count=_CROSS_PINGS
-        )
-        host = ping_stats(runtime, pair["control"], pair["host_ip"], count=_CROSS_PINGS)
-        control = ping_stats(
-            runtime, pair["sender"], pair["control_ip"], count=_CROSS_PINGS
         )
         time.sleep(1)
         captured = runtime.exec(
@@ -407,6 +431,8 @@ def _crossed_reading_quiet(problem: Any, params: Any) -> dict[str, Any]:
         runtime.exec(pair["host"], f"rm -f {_CROSS_LOG} {_CROSS_PID}", timeout=20)
     if not captured.strip().isdigit():
         return {**pair, "error": f"capture unreadable: {captured[:300]}"}
+    host = ping_stats(runtime, pair["control"], pair["host_ip"], count=_CROSS_PINGS)
+    http = [http_ok(runtime, http_src, http_url) for _ in range(_CROSS_HTTP_TRIES)]
     return {
         **pair,
         "http_src": http_src,
@@ -416,6 +442,7 @@ def _crossed_reading_quiet(problem: Any, params: Any) -> dict[str, Any]:
         "victim_loss_percent": victim.loss_percent,
         "host_loss_percent": host.loss_percent,
         "control_loss_percent": control.loss_percent,
+        "control_drain_timed_out": not drained,
         "victim_packets_at_host": int(captured.strip()),
     }
 

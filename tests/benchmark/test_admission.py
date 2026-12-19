@@ -17,7 +17,7 @@ def test_has_capacity_needs_memory_and_load_headroom() -> None:
 
 def test_proc_readers(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     meminfo = tmp_path / "meminfo"
-    meminfo.write_text("MemTotal: 1\nMemAvailable: 16777216 kB\n")
+    meminfo.write_text("MemTotal: 33554432 kB\nMemAvailable: 16777216 kB\n")
     loadavg = tmp_path / "loadavg"
     loadavg.write_text("1.50 2.00 3.25 2/900 1234\n")
     real_path = admission.Path
@@ -28,6 +28,7 @@ def test_proc_readers(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
             str(p), real_path(p)
         ),
     )
+    assert admission.total_gib() == 32.0
     assert admission.available_gib() == 16.0
     assert admission.load_average() == (1.5, 2.0, 3.25)
 
@@ -84,3 +85,19 @@ def test_max_wait_admits_anyway(tmp_path) -> None:
     waited, events = _wait(tmp_path, clock, [50.0] * 10, max_wait_sec=45)
     assert len(events) == 3
     assert waited >= 45
+
+
+def test_wait_for_admission_fails_fast_when_total_memory_below_floor(tmp_path) -> None:
+    clock = _Clock()
+    with pytest.raises(RuntimeError, match="below the 32 GiB floor.*'clab'"):
+        admission.wait_for_admission(
+            "clab",
+            lock_path=tmp_path / "a.lock",
+            ceiling=8,
+            read_memory=lambda: 12.0,
+            read_total_memory=lambda: 16.0,
+            read_load=lambda: 0.5,
+            sleep=clock.sleep,
+            now=clock.now,
+        )
+    assert clock.slept == []

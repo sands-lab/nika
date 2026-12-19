@@ -58,6 +58,7 @@ from nika.runtime.spec import LabSpec, NodeRole
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
 from nika.net_env.utils.kathara.frr_origin import BGP_ORIGIN_IFACE
 from nika.net_env.utils.sonic.common import (
+    IMAGE as SONIC_IMAGE,
     KIND as SONIC_KIND,
     sonic_port,
 )
@@ -649,7 +650,8 @@ exit "$FAILED"
         return isp_topology_probe_path(topo, deploy_kwargs.get("bgp_mode"))
 
     def _collect_lab_images(self) -> set[str]:
-        return {LINUX_IMAGE}
+        router_image = SONIC_IMAGE if self.sonic else SRL_IMAGE
+        return {LINUX_IMAGE, router_image}
 
     def _gnmi_ready(self, mgmt_ipv4: str) -> bool:
         result = subprocess.run(

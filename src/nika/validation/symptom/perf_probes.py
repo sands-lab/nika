@@ -297,6 +297,7 @@ _STREAM_RUNS = 3
 # Share of the sender's busy time spent waiting on the receiver's advertised
 # window (Linux tcp_info ``tcpi_rwnd_limited / tcpi_busy_time``).
 _RECEIVER_MIN_RWND_SHARE = 0.2
+_RECEIVER_RWND_MAX_RATIO = 0.75
 _HEALTHY_RWND_SHARE_MAX = 0.1
 # On slower paths the receiver can keep its window open but delay ACKs.
 # On a quiet path we observed 0-1 per stream healthy and 57-264 under load.
@@ -355,7 +356,9 @@ def _start_sink(runtime: Any, host: str, *, measure: bool = False) -> None:
     runtime.exec(host, f"pkill -f '[s]ink-{_SINK_PORT}' 2>/dev/null")
     runtime.exec(
         host,
-        f"nohup python3 -c {shlex.quote(_SINK_SRC)} {_SINK_PORT} sink-{_SINK_PORT} "
+        # Run the draining sink at nice 19 so it shares the CPU slice equally
+        # with nice-19 archive workers while nice-0 diagnostic execs stay responsive.
+        f"nohup nice -n 19 python3 -c {shlex.quote(_SINK_SRC)} {_SINK_PORT} sink-{_SINK_PORT} "
         f"{'measure' if measure else ''} </dev/null >/dev/null 2>&1 & "
         # Wait until it listens, so the first stream is not refused.
         f"for _ in $(seq 50); do ss -Hltn 'sport = :{_SINK_PORT}' | grep -q . "
@@ -433,12 +436,21 @@ def receiver_baseline(problem: Any, params: Any) -> tuple[bool, dict] | None:
         "ping_rtt_ms": ping.rtt_avg_ms,
     }
     problem._audit_receiver_baseline = sample
+    rwnd_healthy = (
+        sample["rwnd_limited_share"] is not None
+        and sample["rwnd_limited_share"] <= _HEALTHY_RWND_SHARE_MAX
+    )
+    receiver_clean = (
+        acks["delta"] is not None
+        and acks["delta"] <= _HEALTHY_DELAYED_ACKS_MAX
+        and stalls is not None
+        and stalls <= _HEALTHY_STALL_SHARE_MAX
+    )
     healthy = bool(
         len(rates) == len(streams)
         and ping.loss_percent == 0.0
         and sample["median_bps"]
-        and sample["rwnd_limited_share"] is not None
-        and sample["rwnd_limited_share"] <= _HEALTHY_RWND_SHARE_MAX
+        and (rwnd_healthy or receiver_clean)
     )
     return healthy, sample
 
@@ -486,10 +498,13 @@ def _receiver_campus(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
 
 
 def receiver_contention(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    """The receiver stalls, delays ACKs or limits the window on a healthy path.
+    """The receiver stalls, delays ACKs, or limits the window with degraded throughput.
 
-    Throughput against the healthy reading is reported but not judged: host
-    load and the scenario's own traffic into the receiver move it both ways.
+    A healthy fast flow can report a high ``rwnd_limited_share`` without
+    starving the receiver, so ``window_limited`` also requires throughput to
+    drop to at most ``_RECEIVER_RWND_MAX_RATIO`` of baseline. Delayed ACKs and
+    receiver read stalls remain independent of throughput so host load does
+    not mask them.
     """
     if problem.scenario_name == "campus_lan":
         return _receiver_campus(problem, params)
@@ -518,7 +533,15 @@ def receiver_contention(problem: Any, params: Any) -> tuple[bool, dict[str, Any]
     control_ok = (
         ping.loss_percent is not None and ping.loss_percent <= _MAX_LOSS_PERCENT
     )
-    window_limited = rwnd_share is not None and rwnd_share >= _RECEIVER_MIN_RWND_SHARE
+    baseline_rwnd = base.get("rwnd_limited_share")
+    window_limited = (
+        baseline_rwnd is not None
+        and baseline_rwnd <= _HEALTHY_RWND_SHARE_MAX
+        and rwnd_share is not None
+        and rwnd_share >= _RECEIVER_MIN_RWND_SHARE
+        and ratio is not None
+        and ratio <= _RECEIVER_RWND_MAX_RATIO
+    )
     baseline_delta = base.get("delayed_acks", {}).get("delta")
     ack_increase = (
         baseline_delta is not None
