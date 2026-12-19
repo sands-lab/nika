@@ -50,7 +50,7 @@ from prompt_text import (  # noqa: E402
     normalize,
 )
 
-MAX_TOKENS = 30_000  # default budget; --max-tokens sets another
+MAX_TOKENS = 20_000  # default budget; --max-tokens sets another
 TOKEN_MARGIN = 0.95  # prompts aim at 95% of the budget, for tokenizer differences
 DEVICES_PER_PROMPT = 10
 VIEWS_PER_DEVICE = 3
@@ -956,7 +956,15 @@ def balance(rows: list[dict]) -> list[tuple[str, str, float, float, float]]:
     return sorted(out, key=lambda x: -x[4])
 
 
-TRAINING_FIELDS = ("id", "task_id", "sample", "network", "fault_type", "tokens")
+TRAINING_FIELDS = (
+    "id",
+    "task_id",
+    "sample",
+    "split",
+    "network",
+    "fault_type",
+    "tokens",
+)
 
 
 def write_outputs(root: Path, name: str, rows: list[dict]) -> None:
@@ -1068,6 +1076,7 @@ def main() -> None:
     enc = tiktoken.get_encoding(ENCODING)
     index = list(csv.DictReader((args.dataset / "index.csv").open()))
     tasks = [Task(args.dataset, r["task_id"], r["path"]) for r in index]
+    splits = {r["task_id"]: r["split"] for r in index if r.get("split")}
     logged = {deployment(t) for t in tasks if t.has_syslog_lines()}
     for t in tasks:
         t.syslog_everywhere = deployment(t) in logged
@@ -1132,6 +1141,7 @@ def main() -> None:
                 "network": t.info.get("network"),
                 "deployment": deployment_name(t),
                 "fault_type": fault_type,
+                "split": splits.get(t.id, "train"),
                 "path": t.path,
                 "prompt": prompt,
                 "answer": answer,

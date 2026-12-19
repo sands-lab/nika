@@ -6,7 +6,7 @@
 Layout written:
 
     dataset/
-      index.csv                          one row per task (no answer besides fault_type)
+      index.csv                          one row per task (no answer besides fault_type), with its train/test split
       fault_types.json                   per network, the fault types a prompt lists
       incidents/<fault_type>/<task_id>/
         answer.json                      answer, injection timing, oracle input, evidence views
@@ -16,7 +16,8 @@ Layout written:
 ``<fault_type>`` joins several distinct fault types with ``+`` and is
 ``healthy`` when there is no fault.
 Task IDs are ``<network>-<8 hex>``; they do not reveal the fault. When the same
-task was recorded in several run folders, the last folder given wins.
+task was recorded in several run folders, the last folder given wins; folders
+given after ``--keep-repeats`` add every trial instead.
 """
 
 from __future__ import annotations
@@ -148,6 +149,16 @@ def _evidence_views(root: Path, task_id: str, path: str) -> list[str]:
     return [f"{d}/{v}" for d, v in Task(root, task_id, path).oracle_evidence()]
 
 
+def _timed_out(full: Path, evidence_view: str) -> bool:
+    """Whether a recorded view holds only the recorder's timeout message."""
+    device, view = evidence_view.split("/", 1)
+    for f in (full / "devices" / device / f"{view}.txt",):
+        if f.exists():
+            text = f.read_text(errors="replace").strip()
+            return text.startswith("[TIMEOUT]") and "\n" not in text
+    return False
+
+
 def _fault_types(networks: list[str]) -> dict[str, list[dict[str, str]]]:
     from nika.workflows.agent.submission import fault_candidates, ownership_entries
 
@@ -175,12 +186,108 @@ def _fault_type(root_causes: list[dict]) -> str:
     return "+".join(sorted({c["fault_type"] for c in root_causes})) or "healthy"
 
 
-def export(run_dirs: list[Path], out: Path) -> None:
+TEST_SHARE = 0.25  # share of injection targets (and healthy tasks) per group held out
+
+
+def assign_splits(out: Path, rows: list[dict]) -> None:
+    """Set each row's ``split`` to ``train`` or ``test``.
+
+    Tasks are grouped by deployment (network, devices and capabilities) and
+    fault type. Within a group, every recording of the same faulty resources is
+    one unit, because such recordings are near-duplicates; healthy tasks are
+    one unit each. TEST_SHARE of each group's units, rounded, go to test, chosen
+    by hash so the split is stable; a group with one or two units stays in train.
+    """
+    groups: dict[tuple, dict[str, list[dict]]] = {}
+    for r in rows:
+        folder = out / r["path"]
+        answer = json.loads((folder / "answer.json").read_text())
+        task = json.loads((folder / "full" / "task.json").read_text())
+        deployment = (
+            r["network"],
+            tuple(
+                sorted((d["name"], *sorted(d["capabilities"])) for d in task["devices"])
+            ),
+        )
+        causes = sorted(c["resource_id"] for c in answer["root_causes"])
+        unit = "|".join(causes) if causes else r["task_id"]
+        group = groups.setdefault((deployment, r["fault_type"]), {})
+        group.setdefault(unit, []).append(r)
+    for (deployment, fault_type), units in groups.items():
+        order = sorted(
+            units,
+            key=lambda u: hashlib.sha256(
+                f"{deployment[0]}:{fault_type}:{u}".encode()
+            ).hexdigest(),
+        )
+        held = round(len(order) * TEST_SHARE)
+        for i, unit in enumerate(order):
+            for r in units[unit]:
+                r["split"] = "test" if i < held else "train"
+
+
+def uniform_metrics(out: Path, rows: list[dict]) -> int:
+    """Give every task of a deployment the same Prometheus metric files.
+
+    A counter that never moved during a task, such as ICMP "destination
+    unreachable" messages, has no file; its presence would then hint at a
+    fault. Missing files are written with the header only, meaning no data.
+    Returns the number of files written.
+    """
+    groups: dict[tuple, list[Path]] = {}
+    for r in rows:
+        full = out / r["path"] / "full"
+        task = json.loads((full / "task.json").read_text())
+        key = (
+            r["network"],
+            tuple(
+                sorted((d["name"], *sorted(d["capabilities"])) for d in task["devices"])
+            ),
+        )
+        groups.setdefault(key, []).append(full / "telemetry" / "prometheus")
+    written = 0
+    for dirs in groups.values():
+        names = {f.name for d in dirs if d.exists() for f in d.glob("*.csv")}
+        for d in dirs:
+            if not d.exists():
+                continue
+            for name in sorted(names - {f.name for f in d.glob("*.csv")}):
+                (d / name).write_text("time\n")
+                written += 1
+    return written
+
+
+def write_index(out: Path, rows: list[dict]) -> None:
+    if not rows:
+        return
+    assign_splits(out, rows)
+    with (out / "index.csv").open("w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _trials(
+    run_dirs: list[Path], keep_repeats: list[Path]
+) -> dict[str, tuple[Path, Path]]:
+    """Trials to export by name: in ``run_dirs`` a later folder replaces a trial
+    of the same name; every trial of ``keep_repeats`` is added, under
+    ``<run folder>__<trial>`` when its name is taken."""
+    found = _recordings(run_dirs)
+    for run in keep_repeats:
+        for name, item in _recordings([run]).items():
+            found[name if name not in found else f"{run.name}__{name}"] = item
+    return found
+
+
+def export(run_dirs: list[Path], out: Path, keep_repeats: list[Path] = ()) -> None:
     if out.exists():
         shutil.rmtree(out)
     (out / "incidents").mkdir(parents=True)
     rows = []
-    for trial_name, (trial, rec) in sorted(_recordings(run_dirs).items()):
+    for trial_name, (trial, rec) in sorted(
+        _trials(run_dirs, list(keep_repeats)).items()
+    ):
         run = json.loads((trial / "run.json").read_text())
         network = run["scenario_name"]
         task_id = f"{network}-{hashlib.sha1(trial_name.encode()).hexdigest()[:8]}"
@@ -188,6 +295,13 @@ def export(run_dirs: list[Path], out: Path) -> None:
         label_dir = rec / ("_label" if (rec / "_label").exists() else "_answer")
         gt = json.loads((label_dir / "ground_truth.json").read_text())
         rec_meta = json.loads((label_dir / "recording.json").read_text())
+        if _oracle_input(trial, run) and not gt.get("is_anomaly"):
+            # A fault was scheduled but never confirmed (it failed, or applied
+            # after the recording ended): the task is neither faulty nor healthy.
+            print(
+                f"skipped {trial_name}: scheduled fault not confirmed during the recording"
+            )
+            continue
         label = {
             "task_id": task_id,
             "is_anomaly": gt.get("is_anomaly", False),
@@ -240,6 +354,13 @@ def export(run_dirs: list[Path], out: Path) -> None:
         label["evidence_views"] = (
             _evidence_views(out, task_id, path) if label["is_anomaly"] else []
         )
+        timed_out = [e for e in label["evidence_views"] if _timed_out(dest, e)]
+        if timed_out:
+            # The fault starved the device, so the views that should prove it
+            # hold only a recorder timeout: nothing in the task shows the cause.
+            print(f"skipped {trial_name}: evidence views timed out: {timed_out}")
+            shutil.rmtree(instance)
+            continue
         (instance / "answer.json").write_text(json.dumps(label, indent=1) + "\n")
         rows.append(
             {
@@ -259,11 +380,12 @@ def export(run_dirs: list[Path], out: Path) -> None:
     (out / "fault_types.json").write_text(
         json.dumps(_fault_types([r["network"] for r in rows]), indent=1) + "\n"
     )
-    if rows:
-        with (out / "index.csv").open("w", newline="") as fh:
-            writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
-            writer.writeheader()
-            writer.writerows(rows)
+    filled = uniform_metrics(out, rows)
+    if filled:
+        print(
+            f"wrote {filled} header-only metric files so every task of a deployment has the same files"
+        )
+    write_index(out, rows)
     write_card(out)
     print(f"wrote {len(rows)} tasks to {out}")
 
@@ -271,9 +393,16 @@ def export(run_dirs: list[Path], out: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("runs", nargs="+", type=Path, help="NIKA result folders")
+    parser.add_argument(
+        "--keep-repeats",
+        nargs="+",
+        type=Path,
+        default=[],
+        help="result folders that repeat cases (such as extra healthy tasks): every trial is kept",
+    )
     parser.add_argument("-o", "--output", type=Path, required=True)
     args = parser.parse_args()
-    export(args.runs, args.output)
+    export(args.runs, args.output, args.keep_repeats)
 
 
 if __name__ == "__main__":
