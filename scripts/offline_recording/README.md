@@ -288,4 +288,4 @@ This part is for whoever produces the dataset. Set up [NIKA](../../README.md) fi
    hf upload nika-bench/nika-incident-recordings dataset . --repo-type dataset
    ```
 
-The task lists [`dryrun.yaml`](dryrun.yaml), [`healthy_recording.yaml`](healthy_recording.yaml) and [`isp_recording.yaml`](isp_recording.yaml) recorded the first tasks of the dataset; [`cases_20k/`](cases_20k/README.md) holds the cases added for the 20,000-token prompts and the recordings left out. [`figures/make_figures.py`](figures/make_figures.py) redraws the figures on this page from their PowerPoint sources.
+[`figures/make_figures.py`](figures/make_figures.py) redraws the figures on this page from their PowerPoint sources.
