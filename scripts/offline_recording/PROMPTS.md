@@ -4,7 +4,7 @@ This page explains how [`build_prompts.py`](build_prompts.py) turns a recorded t
 
 ## Start here: what a prompt is
 
-A **task** is one recording of a network, either with a fault or healthy. A recording is far too large to give to a language model in one piece. So for each task the builder writes several **prompts**: texts that each show only a small part of the recording, small enough for a model to read.
+A **task** is one recording of a network, either with a fault or healthy. A recording is far too large to give to a language model in one piece. So for each task the builder writes 10 **prompts** (set by `--samples`): texts that each show only a small part of the recording, small enough for a model to read.
 
 A prompt has these parts, in this order:
 
@@ -23,7 +23,7 @@ Every part except the devices is the same in all prompts of a task. So the devic
 The diagram below shows one prompt of a task with a fault, from the backbone network with BGP. In that task, router `atlam5` announces addresses it does not own. The names A to D are placeholders for other routers of the same network.
 
 ```text
-PROMPT (one text given to the model; at most 16,000 or 30,000 tokens)
+PROMPT (one text given to the model; at most 20,000 tokens by default)
 │
 ├── Instructions, network description,  ┐
 │   time window, network tests          ├── fixed: the same in every prompt of a task
@@ -101,7 +101,7 @@ Groups take at most 7 of the 10 devices, so a full-size prompt always has random
 
 ### Evidence views
 
-Each fault type in NIKA comes with a reference diagnosis, written by its developers: the commands an engineer would run, on which devices, to confirm this fault, with the commands that prove it marked as evidence. The builder takes those evidence commands for the injected fault and matches each one to the recorded view that holds its output. For example, `ip route` matches the `routes` view and `wg show` the `wireguard` view. The faulty device also gets the same kinds of view, and each device keeps at most 3 of them.
+Each fault type in NIKA comes with a reference diagnosis, written by its developers: the commands an engineer would run, on which devices, to confirm this fault, with the commands that prove it marked as evidence. The builder takes those evidence commands for the injected fault and matches each one to the recorded view that holds its output. For example, `ip route` matches the `routes` view and `wg show` the `wireguard` view. Commands of a router's own CLI match that router's views: on Nokia SR Linux routers, an IS-IS configuration command matches `srl_config`. The faulty device also gets the same kinds of view, and each device keeps at most 3 of them.
 
 For example:
 
@@ -120,13 +120,13 @@ A view that appears on one device only would point at that device. So each evide
 
 Peers alone would still make the evidence group the only group of mirrored devices in a prompt. A decoy group looks the same but has nothing wrong in it. It copies the evidence pattern of a fault, meaning the views of each evidence device, and places each part on the free device that has the most of those views, preferring the evidence device's role among equals. Then it adds peers.
 
-Decoys copy the faults recorded in the same **deployment**: the same network with the same devices and capabilities. For example, the backbone network with FRRouting routers and the same backbone with SONiC routers are two deployments. When a deployment has several tasks with a fault in the dataset, each decoy picks one of their patterns, so a fault with more tasks is copied more often. When it has only one, every decoy copies that task's pattern, also in that task's own prompts, on other devices. In the sample, every network has one task with a fault, so all decoys copy that task's pattern. A deployment with no fault in the dataset borrows the patterns of all faults, and the builder reports it.
+Decoys copy the faults recorded in the same **deployment**: the same network with the same devices and capabilities. For example, the backbone network with FRRouting routers and the same backbone with SONiC routers are two deployments. When a deployment has several tasks with a fault in the dataset, each decoy picks one of their patterns, so a fault with more tasks is copied more often. When it has only one, every decoy copies that task's pattern, also in that task's own prompts, on other devices. In the dataset, most networks have several faults, so their decoys mix those faults' patterns. A deployment with no fault in the dataset borrows the patterns of all faults, and the builder reports it.
 
 ### When only one group fits
 
-A decoy needs free devices that have the pattern's views. When a network has too few of them, or the token budget is too small, a prompt with a fault shows the evidence group alone and a healthy prompt one decoy group. The two kinds of prompt still look alike, but in a prompt with a fault the only group contains the faulty device, so the prompt's shape narrows the fault down to a few devices.
+A decoy needs free devices that have the pattern's views. When a pattern does not fit, the decoy tries the patterns of the network's other faults. When none fits, because the network has too few such devices or the token budget is too small, a prompt with a fault shows the evidence group alone and a healthy prompt one decoy group. The two kinds of prompt still look alike, but in a prompt with a fault the only group contains the faulty device, so the prompt's shape narrows the fault down to a few devices.
 
-The builder warns about it per task, for example `only 0 decoy group(s) fit (the pattern fits on the network only once)`, and each prompt's `decoys_fitted` records it. The prompts are written anyway, so that every network and fault stays in the set. When you need the full difficulty, leave out every task of the networks the warning names, both those with a fault and the healthy ones, or choose a larger budget. In the sample, this applies at every budget to the VPN network and the programmable fabric, and with 16,000 tokens also to the campus network, the backbone with BGP and the programmable gateway.
+The builder warns about it per task, for example `only 0 decoy group(s) fit (budget too small)`, and each prompt's `decoys_fitted` records it. The prompts are written anyway, so that every network and fault stays in the set. When you need the full difficulty, leave out every task of the networks the warning names, both those with a fault and the healthy ones, or choose a larger budget. In the dataset at 20,000 tokens, this happens in 1 of the 2,260 prompts, a prompt of the BGP hijack task on the Abilene backbone.
 
 ## What is fixed and what changes between samples
 
@@ -151,7 +151,7 @@ A model should have to read the evidence. These choices keep the shape of a prom
 - Every device sends its logs to the collector, so when a network's recordings contain any log lines, every device of that network can show a `syslog` view. A device that logged nothing shows `(no log lines from this device during the recording)`. Otherwise, a fault that writes log lines would be the only reason a `syslog` view appears.
 - Decoys come from the same deployment, so each kind of view and each device role appears about as often in prompts with a fault as in healthy prompts of that network.
 
-The builder checks the last point. For each deployment, it draws 200 more device selections per task, without writing them, and compares how often each kind of view and each device role appears with and without a fault. It marks a gap of 0.15 or more with `FLAG`; with 200 draws per task, chance alone rarely produces a gap that large. In the sample, the only flag is `conntrack` in the programmable gateway, at 0.22 with a fault against 0.37 without, in both the 30,000- and 16,000-token builds.
+The builder checks the last point. For each deployment, it draws 200 more device selections per task, without writing them, and compares how often each kind of view and each device role appears with and without a fault. It marks a gap of 0.15 or more with `FLAG`; with 200 draws per task, chance alone rarely produces a gap that large. In the dataset at 20,000 tokens, nothing is flagged.
 
 ## Build prompts for another token budget
 

@@ -468,7 +468,7 @@ def overview() -> Presentation:
         5.75,
         3.3,
         0.7,
-        "routers · switches · servers · PCs\n14–24 devices per network",
+        "routers · switches · servers · PCs\n14–34 devices per network",
         size=11,
         color=MUTED,
     )
@@ -521,7 +521,7 @@ def overview() -> Presentation:
         ("full/devices/", "state of each device"),
         ("full/telemetry/", "counters, syslog, flows"),
         ("full/probes/", "network test results"),
-        ("prompts_30k/", "10 prompt samples"),
+        ("prompts_20k/", "10 prompt samples"),
     ]
     for i, (name, what) in enumerate(rows):
         y = 2.35 + i * 0.52
@@ -599,7 +599,7 @@ def sampling() -> Presentation:
         2.15,
         4.2,
         0.4,
-        "every device, every view (14 to 24 devices)",
+        "every device, every view (14 to 34 devices)",
         size=11,
         color=MUTED,
     )
@@ -682,7 +682,7 @@ def sampling() -> Presentation:
         1.8,
         6.6,
         0.35,
-        "2  One prompt (at most about 28,500 tokens)",
+        "2  One prompt (at most 20,000 tokens)",
         size=15,
         bold=True,
     )
@@ -752,7 +752,10 @@ def sampling() -> Presentation:
 
     legend = [
         (ev, "evidence group: proof views on the faulty device and 2 peers"),
-        (dec, "decoy group: another task's evidence pattern, mirrored the same way"),
+        (
+            dec,
+            "decoy group: a fault pattern of the same network, mirrored the same way",
+        ),
         (grey_dark, "random devices and views (no fault: two decoy groups)"),
     ]
     for i, (col, lbl) in enumerate(legend):
