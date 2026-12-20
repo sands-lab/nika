@@ -58,8 +58,10 @@ SKOPEO_IMAGE = nika_image("skopeo")
 # retries. Retry the whole fetch on these transient errors with backoff.
 _TRANSIENT_REGISTRY_ERROR = re.compile(
     r"status code from registry (5\d\d|429)|unexpected HTTP status: (5\d\d|429)"
-    r"|too\s*many\s*requests|connection reset|i/o timeout|Client\.Timeout"
-    r"|TLS handshake timeout|unexpected EOF|context deadline exceeded",
+    r"|too\s*many\s*requests|connection reset|broken pipe|i/o timeout|Client\.Timeout"
+    r"|TLS handshake timeout|remote error:\s*tls:|tls:\s*(?:internal error|bad record MAC)"
+    r"|http2:.*connection lost|unexpected EOF|context deadline exceeded"
+    r"|temporary failure in name resolution|no such host",
     re.IGNORECASE,
 )
 _FETCH_BACKOFF_SEC = (30, 60, 120)

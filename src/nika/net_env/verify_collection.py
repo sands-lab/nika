@@ -167,8 +167,9 @@ def collect_verify_commands(
             "trap 'rm -rf -- \"$probe_dir\"' EXIT HUP INT TERM",
         ]
         budget = 10.0
-        for offset in range(0, len(wanted), 8):
-            batch = wanted[offset : offset + 8]
+        per_node = 2 if any("sr_cli" in request.command for request in wanted) else 8
+        for offset in range(0, len(wanted), per_node):
+            batch = wanted[offset : offset + per_node]
             budget += max(request.timeout + 1 for request in batch)
             for index, request in enumerate(batch, offset):
                 command = shlex.quote(request.command)
@@ -248,7 +249,8 @@ def collect_verify_commands(
     results = {}
     # Commands on a node run concurrently; on small hosts (or lab VMs) limit the
     # nodes collected at once so heavy CLIs (e.g. sr_cli) do not hit timeouts.
-    workers = min(8, os.cpu_count() or 1)
+    has_srl_cli = any("sr_cli" in request.command for request in commands)
+    workers = min(4 if has_srl_cli else 8, os.cpu_count() or 1)
     for node_results in bounded_parallel_map(
         collect, grouped.items(), max_workers=workers
     ):

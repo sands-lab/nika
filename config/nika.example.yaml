@@ -150,7 +150,7 @@ nika:
     # Wait this many seconds after deploy when the environment has no readiness verifier.
     deploy_settle_sec: 5
     # Wait this many seconds for Kathara containers to stop.
-    undeploy_verify_timeout_sec: 30
+    undeploy_verify_timeout_sec: 60
     # Stop scenario readiness checks after this many seconds.
     ready_max_wait_sec: 180
     # Wait this many seconds between readiness checks.

@@ -133,7 +133,7 @@ NIKA writes new state, caches, and logs to the state directory and results to th
 | `nika.lab.deploy_attempts` | `3` | Kathara deployment attempts. Must be at least `1`. |
 | `nika.lab.deploy_ready_timeout_sec` | `90` | Time allowed for all Kathara machines to enter the running state. Must be non-negative. |
 | `nika.lab.deploy_settle_sec` | `5` | Delay after deploy on Kathara and Containerlab. NIKA skips it when the environment defines `startup_verify_lab()` or overrides `verify_lab()`. Must be non-negative. |
-| `nika.lab.undeploy_verify_timeout_sec` | `30` | Time allowed for Kathara containers to disappear after undeploy. Must be non-negative. |
+| `nika.lab.undeploy_verify_timeout_sec` | `60` | Time allowed for Kathara containers to disappear after undeploy. Must be non-negative. |
 | `nika.lab.ready_max_wait_sec` | `180` | Default startup-verification polling window for scenarios that implement `verify_lab()`. A scenario-level `VERIFY_MAX_WAIT_SEC` overrides it. Must be non-negative. |
 | `nika.lab.ready_retry_delay_sec` | `5` | Default delay between startup-verification attempts. A scenario-level `VERIFY_RETRY_DELAY_SEC` overrides it. Must be non-negative. |
 | `nika.lab.failure_verify_max_attempts` | `3` | Calls to `verify_fault()` before injection fails. Must be at least `1`. |

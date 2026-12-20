@@ -467,3 +467,32 @@ def test_import_tar_to_node_accepts_success_marker() -> None:
     runtime = MagicMock()
     runtime.exec.return_value = "imported\nIMPORT_EXIT:0\n"
     cache.import_tar_to_node(runtime, "controller", Path("/tmp/x.tar"))
+
+
+@pytest.mark.unit
+def test_ensure_cached_retries_transient_quay_tls_internal_error(
+    tmp_path: Path,
+) -> None:
+    image, _ = _image_tar(tmp_path)
+    attempts = 0
+
+    def fetch(*args, mount, timeout):
+        nonlocal attempts
+        if args[0] == "copy":
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError(
+                    'Get "https://cdn01.quay.io/...": remote error: tls: internal error'
+                )
+            _image_directory(Path(args[-1].removeprefix("dir:")))
+            return b""
+        return (tmp_path / "source" / "manifest.json").read_bytes()
+
+    with (
+        patch.object(cache, "_skopeo", side_effect=fetch),
+        patch.object(cache, "ensure_nika_docker_images"),
+        patch.object(cache, "_FETCH_BACKOFF_SEC", (0,)),
+    ):
+        path = cache.ensure_cached(image)
+    assert attempts == 2
+    assert cache._tar_is_complete(path, image)

@@ -37,7 +37,7 @@ REFERENCE_ENTRIES = (
 )
 # Edits applied right after start, so the history already has entries.
 WARMUP_EDITS = 3
-WARMUP_GAP = (3.0, 30.0)
+WARMUP_GAP = (15.0, 45.0)
 VTYSH_TIMEOUT = 20
 
 

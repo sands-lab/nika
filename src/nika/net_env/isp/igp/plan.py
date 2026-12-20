@@ -535,8 +535,8 @@ def _startup_commands(
             "service frr start",
             # Wait for mgmtd/vtysh before re-applying; FRR 10 can otherwise keep
             # incomplete IS-IS LSPs from the first config pass.
-            "bash -c 'for i in 1 2 3 4 5 6 7 8 9 10; do vtysh -c \"show version\" >/dev/null 2>&1 && break; sleep 1; done'",
-            "vtysh -f /etc/frr/frr.conf",
+            "bash -c 'for i in $(seq 1 30); do vtysh -c \"show version\" >/dev/null 2>&1 && break; sleep 1; done'",
+            "bash -c 'vtysh -f /etc/frr/frr.conf || (sleep 2 && vtysh -f /etc/frr/frr.conf)'",
         ]
     )
     return tuple(cmds)

@@ -221,3 +221,44 @@ def test_linux_route_priority_and_local_table_precede_other_candidates(reverse):
     assert _RouteIndex(routes).lookup("10.255.0.2").discard
     local = FibRoute(IPv4Network("10.255.0.0/24"), local=True, table="local")
     assert _RouteIndex((*routes, local)).lookup("10.255.0.2").local
+
+
+def test_verify_fib_retains_distinct_failure_reasons_past_sample_cap():
+    names = [f"R{i}" for i in range(7)]
+    links = tuple(
+        TopoLink(id=f"L{i}", source=names[i], target=names[i + 1], routing_cost=1)
+        for i in range(len(names) - 1)
+    )
+    topology = NetworkTopology(
+        name="chain7",
+        source_format="sndlib-xml",
+        meta={},
+        nodes=tuple(TopoNode(id=n) for n in names),
+        links=links,
+        demands=(),
+    )
+    plan = compile_isp_plan(
+        IspConfig(topology="polska", igp="isis", metric_strategy="routing_cost"),
+        topology=topology,
+    )
+    # Leave earlier routers missing routes (>20 route_missing pairs) while R0
+    # installs an explicit discard route to the last node R6.
+    source, target = plan.nodes[0], plan.nodes[-1]
+    fibs = {
+        node.device_name: (FibRoute(IPv4Network(node.loopback + "/32"), local=True),)
+        for node in plan.nodes
+    }
+    fibs[source.device_name] = (
+        *fibs[source.device_name],
+        FibRoute(IPv4Network(target.loopback + "/32"), discard=True),
+    )
+    result = verify_fib(plan, fibs)
+    assert result["failure_count"] > 20
+    assert result["failure_reasons"]["discard_route"] == 1
+    assert result["failure_reasons"]["route_missing"] == result["failure_count"] - 1
+    assert any(
+        row["source"] == source.device_name
+        and row["target"] == target.device_name
+        and row["reason"] == "discard_route"
+        for row in result["failures"]
+    )
