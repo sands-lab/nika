@@ -171,7 +171,7 @@ class LabSettings(BaseModel):
     deploy_attempts: int = 3
     deploy_ready_timeout_sec: float = 90.0
     deploy_settle_sec: float = 5.0
-    undeploy_verify_timeout_sec: float = 30.0
+    undeploy_verify_timeout_sec: float = 60.0
     ready_max_wait_sec: float = 180.0
     ready_retry_delay_sec: float = 5.0
     failure_verify_max_attempts: int = 3

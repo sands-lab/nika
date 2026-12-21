@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import json
+import time
 from typing import Any
 
 from nika.net_env.isp.bgp.plan import BgpPlan
@@ -185,6 +187,7 @@ def verify_isp_srl_lab(
         expected.extend(h.host_name for h in traffic.hosts)
     all_hosts = [host.host_name for host in traffic.hosts] if traffic else []
     traffic = sample_traffic(traffic, bgp_plan=bgp_plan)
+    raw_runtime = runtime
     runtime = _collect(runtime, plan, bgp_plan, traffic, full=True)
     checks: dict[str, bool] = {
         "nodes_deployed": nodes_deployed(runtime, expected),
@@ -221,13 +224,37 @@ def verify_isp_srl_lab(
         details["bgp"] = bgp_plan.inventory
         details["bgp_prefix_probes"] = prefix_probes
     fibs, fib_errors = {}, {}
+    pending_fib_nodes: list[str] = []
     for node in plan.nodes:
         try:
             fibs[node.device_name] = srl_fib(
                 runtime.json(node.device_name, SRL_FIB_COMMAND)
             )
         except (ValueError, KeyError, TypeError) as exc:
-            fib_errors[node.device_name] = str(exc)
+            message = str(exc)
+            fib_errors[node.device_name] = message
+            if "suppressed or pending" in message:
+                pending_fib_nodes.append(node.device_name)
+    if pending_fib_nodes and isinstance(raw_runtime, LabRuntime):
+        # SR Linux can transiently report pending FIB programming right after
+        # a config commit; re-read only the affected nodes before failing.
+        for _ in range(3):
+            if not pending_fib_nodes:
+                break
+            time.sleep(2.0)
+            still_pending: list[str] = []
+            for device in pending_fib_nodes:
+                try:
+                    raw_out = raw_runtime.exec(device, SRL_FIB_COMMAND, timeout=30)
+                    fibs[device] = srl_fib(json.loads(raw_out))
+                except (ValueError, KeyError, TypeError) as exc:
+                    message = str(exc)
+                    fib_errors[device] = message
+                    if "suppressed or pending" in message:
+                        still_pending.append(device)
+                else:
+                    fib_errors.pop(device, None)
+            pending_fib_nodes = still_pending
     fib_report = verify_fib(plan, fibs, errors=fib_errors)
     checks["fib_all_pairs_reachable"] = fib_report["all_pairs_reachable"]
     checks["fib_shortest_paths"] = fib_report["shortest_paths"]

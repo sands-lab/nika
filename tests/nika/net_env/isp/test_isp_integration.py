@@ -693,6 +693,7 @@ class IspClabReprSmokeTest(CliIntegrationTestCase):
     def test_live_fib_blackhole_and_recovery(
         self, topo: str, igp: str, bgp_mode: str
     ) -> None:
+        from nika.problems.support.polling import wait_until
         from nika.service.lab.adapters import lab_api_for_runtime
 
         scenario = f"isp_{topo}"
@@ -702,7 +703,9 @@ class IspClabReprSmokeTest(CliIntegrationTestCase):
         try:
             row = self._assert_session_ready(session_id, scenario)
             env = self._get_env(row, topo)
-            healthy, result = evaluate_scenario(env)
+            healthy, result = evaluate_scenario(
+                env, max_attempts=8, retry_delay_sec=5.0
+            )
             assert healthy, result
             runtime = runtime_for_session(row)
             api = lab_api_for_runtime(runtime)
@@ -713,20 +716,36 @@ class IspClabReprSmokeTest(CliIntegrationTestCase):
             assert not api.srl_blackhole_static_present(source.device_name, prefix)
             try:
                 api.srl_add_blackhole_static(source.device_name, prefix)
-                broken = env.verify_lab()
-                assert broken["verified"] is False
-                assert broken["checks"]["fib_all_pairs_reachable"] is False
-                assert any(
-                    failure["reason"] == "discard_route"
-                    for failure in broken["details"]["fib"]["failures"]
-                ), broken["details"]["fib"]
+                broken: dict = {}
+
+                def blackhole_observed() -> bool:
+                    nonlocal broken
+                    broken = env.verify_lab()
+                    fib = broken["details"]["fib"]
+                    return (
+                        broken["verified"] is False
+                        and broken["checks"]["fib_all_pairs_reachable"] is False
+                        and not fib.get("collection_errors")
+                        and any(
+                            failure["source"] == source.device_name
+                            and failure["target"] == target.device_name
+                            and failure["reason"] == "discard_route"
+                            for failure in fib["failures"]
+                        )
+                    )
+
+                assert wait_until(blackhole_observed, 60, interval_s=5), broken[
+                    "details"
+                ]["fib"]
             finally:
                 api._srl_candidate(
                     source.device_name,
                     f"delete /network-instance default static-routes route {prefix}",
                 )
             # Wait for forwarding to converge after removing the discard route.
-            recovered, result = evaluate_scenario(env)
+            recovered, result = evaluate_scenario(
+                env, max_attempts=8, retry_delay_sec=5.0
+            )
             assert recovered, result
             assert_verify_success(result)
         finally:

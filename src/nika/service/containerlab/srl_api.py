@@ -184,17 +184,24 @@ class SRLAPIMixin:
         self: SupportsSRL, nodes: list[str], timestamp: float
     ) -> None:
         """Save each peer's running configuration and refresh the saved-file metadata."""
+        import time
+
         from nika.runtime.shared.config_files import rewrite_saved_config_files
         from nika.utils.parallel import bounded_parallel_map
 
         def save(node):
-            output = self.srl_exec_cli(node, "save startup")
-            if "Saved current running configuration" not in output:
-                raise RuntimeError(
-                    f"Could not save SR Linux configuration on {node}: {output}"
-                )
+            output = ""
+            for attempt in range(3):
+                output = self.srl_exec_cli(node, "save startup", timeout=45.0)
+                if "Saved current running configuration" in output:
+                    return
+                if attempt < 2:
+                    time.sleep(2.0 * (attempt + 1))
+            raise RuntimeError(
+                f"Could not save SR Linux configuration on {node}: {output}"
+            )
 
-        bounded_parallel_map(save, nodes)
+        bounded_parallel_map(save, nodes, max_workers=4)
         rewrite_saved_config_files(
             self.exec_cmd, nodes, "/etc/opt/srlinux", "config.json", timestamp
         )

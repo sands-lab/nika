@@ -234,6 +234,8 @@ def verify_fib(
     loopbacks = {node.device_name: node.loopback for node in plan.nodes}
     total = reachable = shortest = 0
     failures = []
+    failure_reasons: dict[str, int] = {}
+    seen_reasons: set[str] = set()
     for component in igp_components(plan):
         for target in component:
             distances = shortest_distances(graph, target)
@@ -339,17 +341,23 @@ def verify_fib(
                 ok, optimal, low, high, evidence = walk(source)
                 reachable += ok
                 shortest += ok and optimal
-                if (not ok or not optimal) and len(failures) < 20:
-                    failures.append(
-                        {
-                            "source": source,
-                            "target": target,
-                            "destination": loopbacks[target],
-                            "actual_cost": [low, high],
-                            "expected_cost": distances.get(source),
-                            **evidence,
-                        }
+                if not ok or not optimal:
+                    reason_name = str(evidence.get("reason") or "unknown")
+                    failure_reasons[reason_name] = (
+                        failure_reasons.get(reason_name, 0) + 1
                     )
+                    if len(failures) < 20 or reason_name not in seen_reasons:
+                        seen_reasons.add(reason_name)
+                        failures.append(
+                            {
+                                "source": source,
+                                "target": target,
+                                "destination": loopbacks[target],
+                                "actual_cost": [low, high],
+                                "expected_cost": distances.get(source),
+                                **evidence,
+                            }
+                        )
     return {
         "all_pairs_reachable": reachable == total and not errors,
         "shortest_paths": shortest == total and not errors,
@@ -357,6 +365,7 @@ def verify_fib(
         "reachable_pairs": reachable,
         "shortest_pairs": shortest,
         "failure_count": total - shortest,
+        "failure_reasons": failure_reasons,
         "failures": failures,
         "collection_errors": errors,
     }

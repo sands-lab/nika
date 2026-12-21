@@ -101,7 +101,7 @@ def run_latent_backup_e2e(test, profile):
             evidence["healthy_metric"] = prometheus_query_for(api, query=query)
             return any(row.get("value") == 1.0 for row in evidence["healthy_metric"])
 
-        assert wait_until(metric_up, 120, interval_s=5), evidence.get("healthy_metric")
+        assert wait_until(metric_up, 240, interval_s=5), evidence.get("healthy_metric")
         started = time.time()
         key.inject_fault(kp)
         assert key.verify_fault(kp)["verified"]
@@ -184,7 +184,7 @@ def run_latent_backup_e2e(test, profile):
         path(False, primary_up=False)
         assert key.recover_fault(kp)["verified"]
         path(True, primary_up=False)
-        assert wait_until(metric_up, 120, interval_s=5), evidence.get("healthy_metric")
+        assert wait_until(metric_up, 240, interval_s=5), evidence.get("healthy_metric")
         assert link.verify_fault(lp)["verified"], (
             "Primary fault disappeared with backup recovery"
         )

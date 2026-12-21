@@ -590,12 +590,25 @@ declare -A MGMT_IP=(
 
 configure_SRL() {{
   local node=$1
-  local out
-  out=$(gnmic -a "${{MGMT_IP[$node]}}:57400" --timeout 30s -u admin -p "$SRL_PASSWORD" -e json_ietf --skip-verify set --update-path / --update-file "$CFG_DIR/$node.yaml" 2>&1) || true
-  if echo "$out" | grep -q -e '"operation": "UPDATE"'; then
-    docker exec "clab-{lab_name}-$node" sr_cli "save startup" > /dev/null
-    return 0
-  fi
+  local out=""
+  local attempt
+  for attempt in 1 2 3; do
+    out=$(gnmic -a "${{MGMT_IP[$node]}}:57400" --timeout 45s -u admin -p "$SRL_PASSWORD" -e json_ietf --skip-verify set --update-path / --update-file "$CFG_DIR/$node.yaml" 2>&1) || true
+    if echo "$out" | grep -q -e '"operation": "UPDATE"'; then
+      local save_attempt
+      for save_attempt in 1 2 3; do
+        if docker exec "clab-{lab_name}-$node" sr_cli "save startup" > /dev/null; then
+          return 0
+        fi
+        sleep 3
+      done
+      echo "Error: Unable to save startup config on clab-{lab_name}-$node." >&2
+      return 1
+    fi
+    if [ "$attempt" -lt 3 ]; then
+      sleep $((attempt * 5))
+    fi
+  done
   echo "Error: Unable to push config into clab-{lab_name}-$node."
   echo "$out" >&2
   return 1

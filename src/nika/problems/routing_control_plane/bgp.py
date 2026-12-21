@@ -1022,13 +1022,15 @@ class BGPAsnMisconfig(ProblemBase):
             return
         as_number = self.runtime.frr_get_bgp_asn_number(params.host_name)
         self._asn_running_config = self.runtime.exec(
-            params.host_name, "vtysh -c 'show running-config'"
+            params.host_name, "vtysh -c 'show running-config'", timeout=30
         )
         wrong_asn = as_number + ASN_MISCONFIG_OFFSET
         if not self._legacy_asn and _external_interfaces(self._asn_running_config):
             # With remote-as external a different external number is legal.
             # Collide with the common upstream AS so peers reject the OPEN.
-            summary = self.runtime.exec(params.host_name, vtysh("show bgp summary"))
+            summary = self.runtime.exec(
+                params.host_name, vtysh("show bgp summary"), timeout=30
+            )
             wrong_asn = _upstream_asn(self._asn_running_config, summary) or wrong_asn
         self._asn_config_files = {}
         self._orig_asn = as_number
@@ -1090,7 +1092,7 @@ class BGPAsnMisconfig(ProblemBase):
         self._preserve_ibgp_transport(
             params.host_name, self._asn_running_config, as_number, wrong_asn
         )
-        wait_until(lambda: self._running_asn(params.host_name) == wrong_asn, 30)
+        wait_until(lambda: self._running_asn(params.host_name) == wrong_asn, 45)
         running = self._running_asn(params.host_name)
         if running != wrong_asn:
             raise RuntimeCapabilityError(

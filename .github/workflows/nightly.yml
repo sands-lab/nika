@@ -264,13 +264,22 @@ jobs:
             -v -ra --durations=15 -k "$PYTEST_SELECT"
 
   isp-integration:
-    name: ISP integration (${{ matrix.os }})
+    name: ISP integration ${{ matrix.shard.name }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
+        shard:
+          - name: kathara
+            select: "not IspClabReprSmokeTest"
+        include:
+          # SR Linux ISP labs use 14-18 GiB of memory each, more than a hosted runner has.
+          - os: nika-heavy-lab
+            shard:
+              name: srlinux
+              select: "IspClabReprSmokeTest"
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/docker-registry-mirror
@@ -296,7 +305,12 @@ jobs:
         with:
           python-version-file: .python-version
       - name: Install containerlab
+        if: matrix.shard.name == 'srlinux'
         run: |
+          # Self-hosted runners keep their system-wide containerlab.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ] && command -v clab >/dev/null; then
+            exit 0
+          fi
           for attempt in 1 2 3; do
             if bash -c "$(curl -fsSL https://get.containerlab.dev)"; then
               exit 0
@@ -306,11 +320,37 @@ jobs:
           done
           exit 1
       - name: Install gnmic
-        run: curl -fsSL https://get-gnmic.openconfig.net | bash -s -- --version "${GNMIC_VERSION}"
+        if: matrix.shard.name == 'srlinux'
+        run: |
+          if command -v gnmic >/dev/null && gnmic version | grep -q "version : ${GNMIC_VERSION}$"; then
+            exit 0
+          fi
+          curl -fsSL https://get-gnmic.openconfig.net | bash -s -- --version "${GNMIC_VERSION}"
       - name: Install (labs)
         run: uv sync --group labs --group dev
-      - name: ISP artifact matrix
-        run: uv run pytest tests/nika/net_env/isp/test_isp_integration.py -q -ra
+      - name: ISP artifact matrix (${{ matrix.shard.name }})
+        env:
+          PYTEST_SELECT: ${{ matrix.shard.select }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          docker_root=$(docker info --format '{{.DockerRootDir}}')
+          (
+            trap 'kill "${sleep_pid:-}" 2>/dev/null || true; exit 0' TERM
+            while true; do
+              printf '\nRunner resources at %s\n' "$(date -u +%FT%TZ)"
+              uptime
+              free -m
+              df -h "$GITHUB_WORKSPACE" "$docker_root"
+              timeout 5 docker info --format 'Docker: {{.ContainersRunning}} running / {{.Containers}} total containers, {{.Images}} images' || true
+              sleep 60 &
+              sleep_pid=$!
+              wait "$sleep_pid"
+            done
+          ) &
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" || true' EXIT
+          uv run pytest tests/nika/net_env/isp/test_isp_integration.py \
+            -v -ra --durations=15 -k "$PYTEST_SELECT"
 
   k8s-llmd-sequential:
     name: k8s + llmd startup (amd64)
