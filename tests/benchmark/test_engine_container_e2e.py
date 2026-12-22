@@ -582,7 +582,9 @@ def test_engine_container_preserves_sdn_rest_results_and_errors(tmp_path):
                 )
 
                 async def inspect():
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {tool.name: tool for tool in await client.get_tools()}
                     tool = tools["sdn_onos_rest"]
                     raw = await tool.ainvoke({"path": "/onos/v1/devices"})

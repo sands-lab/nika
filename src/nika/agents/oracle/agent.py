@@ -290,7 +290,7 @@ class OracleAgent(DiagnosisAgent):
             phase=DIAGNOSIS,
             for_agent=True,
         )
-        client = MultiServerMCPClient(connections=config)
+        client = MultiServerMCPClient(connections=config, handle_tool_errors=False)
         tools = {tool.name: tool for tool in await client.get_tools()}
 
         call_ids = count(1)
@@ -391,7 +391,7 @@ class OracleAgent(DiagnosisAgent):
             phase=SUBMISSION,
             for_agent=True,
         )
-        client = MultiServerMCPClient(connections=config)
+        client = MultiServerMCPClient(connections=config, handle_tool_errors=False)
         tools = {tool.name: tool for tool in await client.get_tools()}
         submission = self._submission(context)
         if submission is None:

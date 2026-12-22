@@ -271,3 +271,51 @@ def test_optional_healthy_causes(fields):
         _HEALTHY,
         "",
     )
+
+
+def test_record_logs_tool_error_on_mcp_tool_exception(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from langchain_core.tools import ToolException
+
+    from nika.evaluation import report_mapper
+    from nika.evaluation.report_mapper import _record
+
+    class _FakeLogger:
+        def __init__(self) -> None:
+            self.events: list[tuple[str, dict]] = []
+
+        def log(self, event: str, payload: dict) -> None:
+            self.events.append((event, payload))
+
+    captured: dict = {}
+
+    class _FakeClient:
+        def __init__(self, connections, *, handle_tool_errors=True) -> None:
+            captured["handle_tool_errors"] = handle_tool_errors
+
+        async def get_tools(self):
+            return [
+                SimpleNamespace(
+                    name="submit",
+                    ainvoke=AsyncMock(side_effect=ToolException("MCP submit failed")),
+                )
+            ]
+
+    monkeypatch.setattr(
+        "nika.agents.mcp_config.load_session_mcp_config",
+        lambda *a, **kw: {"task_mcp_server": {}},
+    )
+    monkeypatch.setattr(
+        "langchain_mcp_adapters.client.MultiServerMCPClient", _FakeClient
+    )
+
+    logger = _FakeLogger()
+    result = asyncio.run(
+        _record(_HEALTHY, session_id="s", scenario_name="x", logger=logger)  # type: ignore[arg-type]
+    )
+    assert captured["handle_tool_errors"] is False
+    assert result.startswith(report_mapper.ERROR_PREFIX)
+    assert "MCP submit failed" in result
+    assert [event for event, _ in logger.events] == ["tool_start", "tool_error"]
+    assert logger.events[1][1]["error"] == "MCP submit failed"

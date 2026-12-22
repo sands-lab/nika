@@ -403,15 +403,25 @@ async def _record(
     answer: dict[str, Any], *, session_id: str, scenario_name: str, logger: TraceLogger
 ) -> str:
     """Record *answer* through the task MCP ``submit`` tool."""
+    from langchain_core.tools import ToolException
     from langchain_mcp_adapters.client import MultiServerMCPClient
 
     from nika.agents.mcp_config import load_session_mcp_config
 
     config = load_session_mcp_config(session_id, scenario_name, phase=SUBMISSION)
-    tools = {t.name: t for t in await MultiServerMCPClient(config).get_tools()}
+    tools = {
+        t.name: t
+        for t in await MultiServerMCPClient(
+            config, handle_tool_errors=False
+        ).get_tools()
+    }
     call = {"name": "submit", "input": answer, "tool_call_id": "nika-submit"}
     logger.log("tool_start", tool_event_payload(**call))
-    output = str(await tools["submit"].ainvoke(answer))
+    try:
+        output = str(await tools["submit"].ainvoke(answer))
+    except ToolException as exc:
+        logger.log("tool_error", tool_event_payload(**call, error=str(exc)))
+        return f"{ERROR_PREFIX} submit failed for the mapped answer: {exc}"
     logger.log("tool_end", tool_event_payload(**call, output=output))
     if "Submission success" not in output:
         return f"{ERROR_PREFIX} submit rejected the mapped answer: {output}"

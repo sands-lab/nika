@@ -66,7 +66,9 @@ class TestSDNMCPToolsLive(IntegrationTestCase):
                 )
 
                 async def _run() -> dict[str, str]:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {tool.name: tool for tool in await client.get_tools()}
                     assert "sdn_onos_rest" in tools and "exec_shell" in tools
                     assert "sdn_ovs_exec" not in tools
@@ -165,7 +167,9 @@ class TestSDNMCPToolsLive(IntegrationTestCase):
                     assert json.loads(legacy) == {}
 
                     async def unavailable():
-                        client = MultiServerMCPClient(connections=config)
+                        client = MultiServerMCPClient(
+                            connections=config, handle_tool_errors=False
+                        )
                         tools = {tool.name: tool for tool in await client.get_tools()}
                         with pytest.raises(ToolException, match=r"HTTP 000") as error:
                             await tools["sdn_onos_rest"].ainvoke(

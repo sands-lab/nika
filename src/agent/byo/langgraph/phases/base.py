@@ -49,6 +49,9 @@ class ReActPhase:
         self.tools = await self.client.get_tools()
         harden_mcp_tools(self.tools)
         for tool in self.tools:
+            # Override langchain-mcp-adapters >= 0.3's _handle_mcp_tool_error so
+            # both MCP isError results and harden_mcp_tools transport
+            # ToolExceptions surface as plain-text error ToolMessages.
             tool.handle_tool_error = True
             tool.handle_validation_error = True
 

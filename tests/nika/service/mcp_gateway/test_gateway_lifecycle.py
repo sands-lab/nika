@@ -58,7 +58,9 @@ def test_failed_sibling_preserves_an_initialized_mcp_connection() -> None:
                 "X-Session-Id": "opaque",
                 "X-Session-Token": get_session(sid).access_token,
             }
-            async with httpx.AsyncClient(headers=headers) as client:
+            async with httpx.AsyncClient(
+                headers=headers, timeout=httpx.Timeout(30, read=300)
+            ) as client:
                 async with streamable_http_client(
                     manager.base_url + "/mcp/kathara_prometheus_mcp_server/mcp",
                     http_client=client,

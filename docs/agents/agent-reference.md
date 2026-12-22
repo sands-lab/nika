@@ -220,25 +220,31 @@ Docker Sandboxes allows `egress` hosts during setup. E2B installs packages in th
 If your framework has no MCP adapter, use the standard Python client with connections from `self.diagnosis_mcp_config()`. This example invokes one tool chosen by your model.
 
 ```python
+import httpx
 from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
+from mcp.client.streamable_http import streamable_http_client
 
 
 async def invoke_connection(connection: dict, name: str, arguments: dict):
-    async with streamablehttp_client(
-        connection["url"], headers=connection.get("headers")
-    ) as (read, write, _):
-        async with ClientSession(
-            read, write, **connection.get("session_kwargs", {})
-        ) as client:
-            await client.initialize()
-            tools = await client.list_tools()
-            # In your loop, give tools.tools to the model before choosing a call.
-            # Each tool supplies name, description, and inputSchema.
-            if name not in {tool.name for tool in tools.tools}:
-                raise ValueError(f"Unknown tool: {name}")
-            result = await client.call_tool(name, arguments=arguments)
-            return result
+    async with httpx.AsyncClient(
+        headers=connection.get("headers"), timeout=httpx.Timeout(30, read=300)
+    ) as http:
+        async with streamable_http_client(connection["url"], http_client=http) as (
+            read,
+            write,
+            _,
+        ):
+            async with ClientSession(
+                read, write, **connection.get("session_kwargs", {})
+            ) as client:
+                await client.initialize()
+                tools = await client.list_tools()
+                # In your loop, give tools.tools to the model before choosing a call.
+                # Each tool supplies name, description, and inputSchema.
+                if name not in {tool.name for tool in tools.tools}:
+                    raise ValueError(f"Unknown tool: {name}")
+                result = await client.call_tool(name, arguments=arguments)
+                return result
 ```
 
 In a full loop, discover tools across the returned connections, retain the mapping to each server, and keep client sessions open. Feed `result.content` and `result.isError` back to the model before its next turn. Choose arguments from the discovered schemas and the current topology.

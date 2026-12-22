@@ -81,7 +81,9 @@ class SandboxDefinition(BaseModel):
 class AgentManifest(BaseModel):
     """Contents of ``nika-agent.yaml``."""
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    model_config = ConfigDict(
+        extra="forbid", validate_by_name=True, validate_by_alias=True
+    )
 
     id: str
     class_path: str = Field(alias="class")

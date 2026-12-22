@@ -212,7 +212,7 @@ class MockAgent(DiagnosisAgent):
             phase=DIAGNOSIS,
             for_agent=True,
         )
-        client = MultiServerMCPClient(connections=config)
+        client = MultiServerMCPClient(connections=config, handle_tool_errors=False)
         tools = {tool.name: tool for tool in await client.get_tools()}
 
         tool_calls = _mock_diagnosis_tool_calls(
@@ -283,7 +283,7 @@ class MockAgent(DiagnosisAgent):
             phase=SUBMISSION,
             for_agent=True,
         )
-        client = MultiServerMCPClient(connections=config)
+        client = MultiServerMCPClient(connections=config, handle_tool_errors=False)
         tools = {tool.name: tool for tool in await client.get_tools()}
 
         catalog_ids = [str(item["id"]) for item in context["resources"]]

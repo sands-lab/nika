@@ -16,14 +16,19 @@ workdir="$(mktemp -d "$cache/XXXXXXXX")"
 trap 'rm -rf "$workdir"' EXIT
 constraints="$workdir/constraints.txt"
 
-uv export --all-extras --no-hashes --no-emit-project --no-dev \
-    --prerelease=allow --project "$root" \
+export_flags=()
+if [ -f "$root/uv.lock" ]; then
+    export_flags+=(--frozen)
+fi
+
+uv export "${export_flags[@]}" --all-extras --no-hashes --no-emit-project --no-dev \
+    --project "$root" \
     | grep -E '^[A-Za-z0-9]' | sed 's/ *\\$//' >"$constraints"
 
 for input in "$dir"/*.in; do
     name="$(basename "$input" .in)"
     pins="$(uv pip compile "$input" -c "$constraints" --python-version 3.14 \
-        --python-platform x86_64-manylinux_2_17 --prerelease=allow \
+        --python-platform x86_64-manylinux_2_17 \
         --no-header --no-annotate --quiet)"
     {
         echo "# Frozen packages of the $name agent environment (Python 3.14, Linux)."
