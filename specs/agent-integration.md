@@ -1,3 +1,18 @@
+---
+scope:
+  - src/agent/**
+  - src/nika/agents/**
+  - src/nika/evaluation/report_mapper.py
+  - sdk/python/**
+tests:
+  - tests/agent/test_external_agents.py
+  - tests/agent/test_diagnosis_agent.py
+  - tests/agent/test_mcp_client_freeze.py
+  - tests/nika/evaluator/test_report_mapper.py
+  - tests/benchmark/test_agent_session_boundary.py
+status: implemented
+---
+
 # Agent integration contract
 
 An external Python harness receives a task description and diagnosis tools and returns a written report. NIKA controls access, budgets, the transition to submission, and scoring. See [Integrate a custom agent](../docs/agents/custom-agents.md) for setup.
@@ -75,19 +90,19 @@ The [host pipeline](../src/nika/agents/pipeline.py) controls the observation loo
 | Boundary | Required behavior |
 | --- | --- |
 | Launch | Use the engine's task description when present and pass the opaque agent session ID to the sandbox. A missing agent ID in a benchmark trial stops launch. Keep host session identity, injection parameters, expected root causes, and phase-control credentials out of agent inputs. |
-| Diagnosis | Implement `async diagnose(task_description: str) -> str`. Exclude the submission server from diagnosis MCP config. A blank or whitespace-only report, or one starting with `ERROR:`, causes `DiagnosisAgent` to record `agent_error` and exit before freeze or submission. Batch outcome and retry classification for empty reports follows [Counted agent failures](benchmark-contracts.md#counted-agent-failures). Step exhaustion follows the [step limit rules](../docs/agents/agent-reference.md#step-limit). |
+| Diagnosis | Implement `async diagnose(task_description: str) -> str`. Exclude the submission server from diagnosis MCP config. A blank or whitespace-only report, or one starting with `ERROR:`, causes `DiagnosisAgent` to record `agent_error` and exit before freeze or submission. Batch outcome and retry classification for empty reports follows [Counted agent failures](contracts/lifecycle-protocol.md#counted-agent-failures). Step exhaustion follows the [step limit rules](../docs/agents/agent-reference.md#step-limit). |
 | Scheduled diagnosis | An attempt started before the timeline completes is provisional even if it finishes later. Wait for observation progress or completion, then include the provisional report once in the next prompt while retaining the remaining diagnosis budget (native continuation uses the launch description; sandbox continuation uses the session description). A budget stop before an attempt starts on the completed timeline fails diagnosis. See [scheduling](../docs/benchmarks/scheduling.md). |
 | Freeze | The host freezes the final report via the gateway ([`mcp/submission.py`](../src/nika/mcp/submission.py)) and advances the phase. The submission process can access the task server only; the gateway enforces the phase even if a worker retains an earlier tool address. |
 | Structured submission | The default worker or the harness's `submit` override submits an answer from the frozen report and submission context. For `custom` and `deepseek`, the [default worker](../src/agent/submission.py) uses the Anthropic client when only its proxy URL is set and prefers OpenAI when both URLs exist, keeping the [diagnosis provider](../tests/agent/test_diagnosis_agent.py) unchanged. |
 | Unstructured submission | The frontend [`ReportMapper`](../src/nika/evaluation/report_mapper.py) replaces the harness submission worker. Weights and supplied temperatures must be finite and nonnegative. Every mapper and sample starts from the same frozen report, fault ontology, and resource inventory; only a correction request may include that sample's previous reply. Allow one correction for an invalid or undecodable response (including excessively nested JSON). A model exception makes the affected sample abstain without stopping other reviewers. Escape ill-formed Unicode in model text or error messages as JSON escapes so traces stay readable. Voting applies to whole answers (for example, three distinct valid answers with `min_agreement=2` submits nothing). Verify with [mapper isolation and voting tests](../tests/nika/evaluator/test_report_mapper.py). |
 
-[`DiagnosisAgent`](../src/agent/base.py) validates the report returned by a normal diagnosis, and the sandbox manager rejects a missing or non-text report. Preserve accepted text, including whitespace and Unicode, across the handoff. On [`task_server.py`](../src/nika/mcp/servers/common/task_server.py), when the rejection counter is unreadable, corrupt, or negative, `submit` returns `"Submission failed."` instead of resetting the counter to zero (verified by [submission safety tests](../tests/nika/mcp/test_task_server_k8s_safety.py)). Only the engine validates the submitted answer against the task and scores it under [Benchmark release contracts](benchmark-contracts.md).
+[`DiagnosisAgent`](../src/agent/base.py) validates the report returned by a normal diagnosis, and the sandbox manager rejects a missing or non-text report. Preserve accepted text, including whitespace and Unicode, across the handoff. On [`task_server.py`](../src/nika/mcp/servers/common/task_server.py), when the rejection counter is unreadable, corrupt, or negative, `submit` returns `"Submission failed."` instead of resetting the counter to zero (verified by [submission safety tests](../tests/nika/mcp/test_task_server_k8s_safety.py)). Only the engine validates the submitted answer against the task and scores it under the [release scoring contract](contracts/scoring.md).
 
 ## Trace event contract
 
 `DiagnosisAgent` writes each phase's lifecycle events to `messages.jsonl`. In `unstructured` mode, NIKA writes the submission phase's events itself: the submission `agent_start` event records `submission_mode` plus `provider`, `model`, `samples`, and `temperature` (or `mappers` and `min_agreement` with multiple models); each mapping attempt logs `submission_sample` (`sample`, `attempt`, raw `text`, parsed `answer` or `error`); each model logs `submission_vote` (`answers`, `votes`, `chosen`), with multi-model runs also tagging `mapper`, `provider`, and `model` and logging `submission_agreement` (`votes`, `min_agreement`, `chosen`).
 
-Workers record model and tool activity with [`MessageLogger`](../src/agent/utils/loggers.py) or the [LangChain callback](../src/agent/llm/callbacks.py). For evaluation, NIKA prefers diagnosis-phase host proxy and gateway records when available and falls back to trace counts otherwise. Because batch failure classification reads activity from `messages.jsonl`, harnesses must emit real tool and model events rather than relying solely on gateway logs (see [Counted agent failures](benchmark-contracts.md#counted-agent-failures) and [Step limit](../docs/agents/agent-reference.md#step-limit)).
+Workers record model and tool activity with [`MessageLogger`](../src/agent/utils/loggers.py) or the [LangChain callback](../src/agent/llm/callbacks.py). For evaluation, NIKA prefers diagnosis-phase host proxy and gateway records when available and falls back to trace counts otherwise. Because batch failure classification reads activity from `messages.jsonl`, harnesses must emit real tool and model events rather than relying solely on gateway logs (see [Counted agent failures](contracts/lifecycle-protocol.md#counted-agent-failures) and [Step limit](../docs/agents/agent-reference.md#step-limit)).
 
 | Event | Worker payload | Meaning |
 | --- | --- | --- |

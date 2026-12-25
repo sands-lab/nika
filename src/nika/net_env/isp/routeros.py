@@ -7,8 +7,9 @@ from ipaddress import IPv4Network
 from nika.net_env.routing.bgp.plan import BgpNodePlan, BgpPlan
 from nika.net_env.routing.bgp.policy import business_prefixes
 from nika.net_env.routing.igp.plan import PlannedNode, RoutingPlan, active_igp_links
-from nika.net_env.utils.routeros.common import MAX_DATA_INTERFACES, routeros_interface
+from nika.net_env.utils.routeros.common import MAX_DATA_INTERFACES
 from nika.net_env.utils.routeros.render import filter_rule, isis_identity
+from nika.platforms.routeros.common import routeros_interface
 
 __all__ = ["render_routeros_isp", "routeros_interface", "routeros_isp_readiness"]
 
@@ -226,9 +227,9 @@ def routeros_isp_readiness(
         CONFIG_LOG_COMMAND,
         routeros_config_applied,
     )
+    from nika.platforms.routeros.common import CLI_COMMAND
     from nika.platforms.routeros.parse import routeros_terse_rows
     from nika.probes.collection import VerifyCommand, collect_verify_commands
-    from nika.service.lab.routeros_api import CLI_COMMAND
 
     neighbors = CLI_COMMAND.format(
         command="/routing/isis/neighbor/print terse where state=up"

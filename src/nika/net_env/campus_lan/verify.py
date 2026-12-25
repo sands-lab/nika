@@ -90,15 +90,16 @@ def _verify(
             CORE_ROUTER, f"cat /sys/class/net/{queries.core_interface}/operstate", 10
         ),
         "gateway": VerifyCommand(DIST_ROUTER_DHCP, queries.gateway_addresses, 10),
+        # systemctl.py reports notify/simple units inactive. Check the process.
+        # Failures act on these daemons right after startup.
+        "dhcp": VerifyCommand("dhcp_server", "pgrep -x dhcpd", 10),
+        "web": VerifyCommand(WEB_SERVER, "pgrep -f '[w]eb_server.py'", 10),
+        "nginx": VerifyCommand(LOAD_BALANCER, "pgrep -x nginx", 10),
     }
     if full:
-        # systemctl.py reports notify/simple units inactive. Check the process.
         state.update(
             named=VerifyCommand(DNS_SERVER, "pgrep -x named", 10),
-            dhcp=VerifyCommand("dhcp_server", "pgrep -x dhcpd", 10),
             relay=VerifyCommand(DIST_ROUTER_DHCP, queries.dhcp_relay, 10),
-            web=VerifyCommand(WEB_SERVER, "pgrep -f '[w]eb_server.py'", 10),
-            nginx=VerifyCommand(LOAD_BALANCER, "pgrep -x nginx", 10),
         )
     collected = collect_verify_commands(runtime, list(state.values()))
     output = {key: collected.exec(cmd.node, cmd.command) for key, cmd in state.items()}
@@ -133,6 +134,9 @@ def _verify(
         "host_default_route": ready and f"via {HOST_GATEWAY}" in output["default"],
         "gateway_reachable": ready and "1 received" in output["ping_gateway"],
         "peer_host_reachable": ready and "1 received" in output.get("ping_peer", ""),
+        "dhcp_server_active": bool(output["dhcp"].strip()),
+        "web_service_active": bool(output["web"].strip()),
+        "load_balancer_nginx": bool(output["nginx"].strip()),
     }
     if full:
         checks.update(
@@ -145,10 +149,7 @@ def _verify(
             cross_pod_web_http="inet " in output["peer"]
             and output["http_peer"].strip() == "200",
             host_dhcp_ip=bool(DHCP_HOST_RANGE.search(output["host"])),
-            dhcp_server_active=bool(output["dhcp"].strip()),
             dhcp_relay_active=queries.dhcp_relay_running(output["relay"]),
-            web_service_active=bool(output["web"].strip()),
-            load_balancer_nginx=bool(output["nginx"].strip()),
             dns_resolution_web99="web99.local" in output["dns_lb"],
             load_balancer_http=output["http_lb"].strip() == "200",
         )
@@ -173,7 +174,7 @@ def verify_campus_lan_lab_startup(
     scenario_name: str,
     queries: CampusRouterQueries = FRR_QUERIES,
 ) -> dict:
-    """Check core OSPF and the probe-host to peer-host path."""
+    """Check core OSPF, the probe-host to peer-host path, and the service daemons."""
     return _verify(runtime, scenario_name, queries, full=False)
 
 

@@ -143,7 +143,27 @@ def test_dns_responsiveness_accepts_authoritative_refusal_and_dual_service():
     assert "SERVFAIL" not in dns["valid_rcodes"]
 
 
+_SUPPORTED = '{"data":{"result":[{"metric":{},"value":[0,"2"]}]}}'
+
+
+def _target(job: str, health: str = "up") -> dict:
+    return {"labels": {"job": job}, "health": health}
+
+
+def _prometheus(targets: list[dict], supported: str = _SUPPORTED):
+    import json
+    from types import SimpleNamespace
+
+    def execute(_node, command, timeout=None):
+        if "/api/v1/query" in command:
+            return supported
+        return json.dumps({"data": {"activeTargets": targets}})
+
+    return SimpleNamespace(exec=execute)
+
+
 def test_readiness_checks_exporter_http_health_on_minimal_nodes(monkeypatch):
+    import json
     from types import SimpleNamespace
 
     monkeypatch.setattr(pingmesh, "process_running", lambda *_: True)
@@ -153,7 +173,18 @@ def test_readiness_checks_exporter_http_health_on_minimal_nodes(monkeypatch):
         calls.append((node, command))
         if node == "collector":
             if "/api/v1/targets" in command:
-                return '{"data":{"activeTargets":[{"labels":{"job":"pingmesh"},"health":"up"}]}}'
+                return json.dumps(
+                    {
+                        "data": {
+                            "activeTargets": [
+                                _target("pingmesh"),
+                                _target("pingmesh_status"),
+                            ]
+                        }
+                    }
+                )
+            if "/api/v1/query" in command:
+                return _SUPPORTED
             return "probe_budget 128"
         return "200\n" if "urllib.request" in command else "pgrep: not found"
 
@@ -178,14 +209,46 @@ def test_readiness_checks_exporter_http_health_on_minimal_nodes(monkeypatch):
     ],
 )
 def test_readiness_distinguishes_rotated_targets_from_failed_scrapes(health, ready):
-    import json
+    targets = [_target("pingmesh", state) for state in health]
+    runtime = _prometheus([*targets, _target("pingmesh_status")])
+    assert pingmesh._scrapes_running(runtime, "collector") is ready
+
+
+@pytest.mark.parametrize(
+    "targets,supported",
+    [
+        ([_target("pingmesh")], _SUPPORTED),
+        ([_target("pingmesh"), _target("pingmesh_status", "unknown")], _SUPPORTED),
+        ([_target("pingmesh"), _target("pingmesh_status")], '{"data":{"result":[]}}'),
+        ([_target("pingmesh"), _target("pingmesh_status")], "not json"),
+    ],
+)
+def test_readiness_waits_for_status_scrape_and_a_supported_endpoint(targets, supported):
+    """Latency calibration reads pingmesh_endpoint_supported right after start."""
+    runtime = _prometheus(targets, supported)
+    assert not pingmesh._scrapes_running(runtime, "collector")
+
+
+def test_kubernetes_probers_clear_only_their_own_startup_warnings() -> None:
     from types import SimpleNamespace
 
-    targets = [{"labels": {"job": "pingmesh"}, "health": state} for state in health]
+    calls = []
     runtime = SimpleNamespace(
-        exec=lambda *_args, **_kwargs: json.dumps({"data": {"activeTargets": targets}})
+        exec=lambda node, command, timeout: calls.append((node, command))
     )
-    assert pingmesh._scrapes_running(runtime, "collector") is ready
+    pingmesh.start_kubernetes_probers(
+        runtime,
+        "control",
+        {
+            "worker": {"address": "10.0.0.1", "pod_image": "cached:workload"},
+            "router": {"address": "10.0.0.2"},
+        },
+    )
+    clear = calls[-1][1]
+    assert "delete events" in clear and "type=Warning" in clear
+    assert "involvedObject.name" in clear
+    assert "endpoint-probe-worker" in clear and "router" not in clear
+    assert " -A" not in clear
 
 
 def test_min3clos_probes_a_served_portal_object():

@@ -12,7 +12,7 @@ import yaml
 from nika.net_env.synthesis.netlab import export_rules, run_netlab
 from nika.net_env.synthesis.parameters import RoutingParameters
 from nika.net_env.synthesis.srl_updates import srl_config_document
-from nika.net_env.utils.nokia_srlinux.common import SRL_IMAGE, SRL_TYPE
+from nika.platforms.srlinux.common import SRL_IMAGE, SRL_TYPE
 from nika.utils.yaml_io import load_yaml
 
 

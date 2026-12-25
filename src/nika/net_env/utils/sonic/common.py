@@ -18,39 +18,9 @@ import time
 from collections.abc import Iterable, Mapping
 
 from nika.net_env.utils.kathara.docker_files.docker_images import image_exists
-from nika.platforms.sonic.common import (
-    BOOT_TIMEOUT_SEC as BOOT_TIMEOUT_SEC,
-)
-from nika.platforms.sonic.common import (
-    CONFIG_DIR as CONFIG_DIR,
-)
-from nika.platforms.sonic.common import (
-    HWSKU as HWSKU,
-)
-from nika.platforms.sonic.common import (
-    HWSKU_DIR as HWSKU_DIR,
-)
-from nika.platforms.sonic.common import (
-    IMAGE as IMAGE,
-)
-from nika.platforms.sonic.common import (
-    KIND as KIND,
-)
-from nika.platforms.sonic.common import (
-    PLATFORM as PLATFORM,
-)
-from nika.platforms.sonic.common import (
-    PORT_MTU as PORT_MTU,
-)
-from nika.platforms.sonic.common import (
-    SOURCE_IMAGE as SOURCE_IMAGE,
-)
-from nika.platforms.sonic.common import (
-    container_iface as container_iface,
-)
-from nika.platforms.sonic.common import (
-    sonic_port as sonic_port,
-)
+from nika.platforms.sonic.common import BOOT_TIMEOUT_SEC
+from nika.platforms.sonic.common import IMAGE as IMAGE
+from nika.platforms.sonic.common import SOURCE_IMAGE as SOURCE_IMAGE
 from nika.utils.locks import host_file_lock
 
 

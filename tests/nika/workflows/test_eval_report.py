@@ -26,6 +26,7 @@ from nika.workflows.eval.report import (
 from nika.workflows.eval.summary import collect_eval_summary
 from nika.workflows.leaderboard.aggregate import aggregate_trial_results
 from nika.workflows.leaderboard.trial_results import trial_result_from_dir
+from tests.support.trial_fixtures import write_synthetic_trial_dir
 
 pytestmark = pytest.mark.unit
 
@@ -51,12 +52,22 @@ def _write_trial(
 ) -> None:
     """Write one trial dir. ``failure=None`` makes it a healthy control case."""
     healthy = failure is None
-    session_dir.mkdir(parents=True, exist_ok=True)
     if score_status is None:
         score_status = "scored" if outcome == "success" else "no_submission"
-    _write_json(
-        session_dir / "run.json",
-        {
+    if score_status == "scored":
+        value: float | None = score
+    elif score_status == "no_submission":
+        value = 0.0
+    else:
+        value = None
+    submitted = [
+        {"resource_id": "node/pc1", "fault_type": name}
+        for name in (predicted if predicted is not None else [failure])
+        if name
+    ]
+    write_synthetic_trial_dir(
+        session_dir,
+        run={
             "status": "finished",
             "outcome": outcome,
             "score_status": score_status,
@@ -68,26 +79,14 @@ def _write_trial(
             "agent_type": "byo.langgraph",
             "model": "test-model",
         },
-    )
-    _write_json(
-        session_dir / "ground_truth.json",
-        {
+        ground_truth={
             "is_anomaly": not healthy,
             "root_causes": (
                 [] if healthy else [{"resource_id": "node/pc1", "fault_type": failure}]
             ),
             "failure_domain": "" if healthy else failure_domain,
         },
-    )
-    if score_status == "scored":
-        value: float | None = score
-    elif score_status == "no_submission":
-        value = 0.0
-    else:
-        value = None
-    _write_json(
-        session_dir / "eval_metrics.json",
-        {
+        eval_metrics={
             "detection_score": value,
             "localization_f1": value,
             "rca_f1": value,
@@ -97,19 +96,12 @@ def _write_trial(
             "tool_calls": 3,
             "tool_errors": 1,
         },
+        submission=(
+            {"is_anomaly": not healthy, "root_causes": submitted}
+            if score_status in ("scored", "grading_error")
+            else None
+        ),
     )
-    if score_status in ("scored", "grading_error"):
-        _write_json(
-            session_dir / "submission.json",
-            {
-                "is_anomaly": not healthy,
-                "root_causes": [
-                    {"resource_id": "node/pc1", "fault_type": name}
-                    for name in (predicted if predicted is not None else [failure])
-                    if name
-                ],
-            },
-        )
     if judge:
         _write_json(session_dir / "llm_judge.json", {"scores": {}})
 

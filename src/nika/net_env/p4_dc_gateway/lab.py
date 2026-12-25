@@ -71,6 +71,13 @@ LARGE_OBJECT_MB = 2
 # buffer absorbs them; a 16 KB queue draining at 20 Mbit/s (5.7 ms) cannot.
 STATUS_ANSWER_DATAGRAMS = 24
 STATUS_DATAGRAM_BYTES = 1400
+# The VIP pool and the status collector share leaf_1, whose BMv2 capacity does
+# not grow with the topology. Hold the offered VIP and fan-in load at the
+# levels that every size carries without loss: VIP browsing users and VIP bulk
+# downloaders in total, and status-reporting sites.
+VIP_USERS_TOTAL = 8
+VIP_DOWNLOAD_CLIENTS = 2
+STATUS_WORKERS = 4
 
 
 class P4DcGateway(NetworkEnvBase):
@@ -296,8 +303,10 @@ class P4DcGateway(NetworkEnvBase):
         vip = f"http://{VIP_IP}"
         services = [f"http://{item.ip}" for item in self.model.services]
         processes: list[WorkloadProcess] = []
-        for client in self.model.clients:
+        users = str(max(1, VIP_USERS_TOTAL // len(self.model.clients)))
+        for index, client in enumerate(self.model.clients):
             seed = seed_for(client.name)
+            bulk = [vip, *services] if index < VIP_DOWNLOAD_CLIENTS else services
             processes += [
                 WorkloadProcess(
                     node=client.name,
@@ -308,7 +317,7 @@ class P4DcGateway(NetworkEnvBase):
                         f"{vip}/small.bin",
                         "--keepalive",
                         "--users",
-                        "4",
+                        users,
                         "--pause",
                         "2-6",
                         "--seed",
@@ -325,7 +334,7 @@ class P4DcGateway(NetworkEnvBase):
                         f"{vip}/",
                         "--keepalive",
                         "--users",
-                        "4",
+                        users,
                         "--pause",
                         "2-6",
                         "--lifetime",
@@ -351,7 +360,7 @@ class P4DcGateway(NetworkEnvBase):
                     app="browser",
                     command="downloader",
                     args=(
-                        *(f"{site}/large.bin" for site in [vip, *services]),
+                        *(f"{site}/large.bin" for site in bulk),
                         "--pause",
                         "120-300",
                         "--seed",
@@ -362,7 +371,7 @@ class P4DcGateway(NetworkEnvBase):
         collector = self._collector()
         processes += fanout_processes(
             collector.name,
-            {client.name: client.ip for client in self.model.clients},
+            {client.name: client.ip for client in self.model.clients[:STATUS_WORKERS]},
             count=STATUS_ANSWER_DATAGRAMS,
             size=STATUS_DATAGRAM_BYTES,
             period="2-4",
@@ -430,8 +439,9 @@ class P4DcGateway(NetworkEnvBase):
             http_url=f"http://{VIP_IP}/",
             control_plane_host=model.clients[0].attached_switch,
             peer_host=model.clients[1].name,
-            # The VIP answers TCP only; its first backend answers ICMP.
-            icmp_ip=model.backend_pool[0].ip,
+            # The VIP answers TCP only. Ping a service off leaf_1, where VIP
+            # and fan-in bursts would mix into the reachability reading.
+            icmp_ip=model.services[-1].ip,
         )
 
     def forwarding_frontend(self):

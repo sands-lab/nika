@@ -28,7 +28,7 @@ from nika.failures.service_networking.kubernetes import (
     ServiceTargetPortMismatch,
 )
 from nika.failures.support.oracle import tcp_connect_cmd
-from scripts.release_admission import live
+from scripts.release_admission import oracle_checks
 
 pytestmark = pytest.mark.unit
 
@@ -232,9 +232,12 @@ def test_target_port_sham_requires_a_completed_probe(monkeypatch, case, expected
 
     fault = {**asdict(verdict), "confirmed": verdict.confirmed}
     monkeypatch.setattr(
-        live, "_run_oracle", Mock(return_value=(None, {"faults": [fault]}))
+        oracle_checks, "_run_oracle", Mock(return_value=(None, {"faults": [fault]}))
     )
-    assert live._sham_oracle_stage("lab", verdict.fault_type, {}).status == expected
+    assert (
+        oracle_checks._sham_oracle_stage("lab", verdict.fault_type, {}).status
+        == expected
+    )
 
 
 def test_loadbalancer_requires_allocated_ips_and_no_advertisement_of_a_real_pool():

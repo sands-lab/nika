@@ -14,8 +14,8 @@ from nika.failures.rca.inventory import catalog_resources, load_offline_net_env
 from nika.incident import row_failures
 from nika.mcp.servers.common.task_server import validate_root_cause_choices
 from nika.mcp.submission import fault_candidates
+from nika.release.materialize import materialize_case
 from nika.task import task_definition
-from nika.workflows.benchmark.migrate import materialize_case
 from nika.workflows.eval.session import build_eval_metrics_payload
 
 pytestmark = pytest.mark.contract

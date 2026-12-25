@@ -11,11 +11,10 @@ import pytest
 from nika.net_env.utils.sonic import common
 from nika.net_env.utils.sonic.common import (
     BOOT_SERVICES,
-    IMAGE,
-    SOURCE_IMAGE,
     _boot_state,
     ensure_sonic_image,
 )
+from nika.platforms.sonic.common import IMAGE, SOURCE_IMAGE
 
 pytestmark = pytest.mark.unit
 

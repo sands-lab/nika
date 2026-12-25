@@ -28,9 +28,7 @@ from nika.runtime.spec import NodeRole
 from nika.topology.inventory import (
     canonical_link_name as canonical_link_name,
 )
-from nika.topology.inventory import (
-    first_data_interface as first_data_interface,
-)
+from nika.topology.inventory import first_data_interface
 from nika.topology.inventory import (
     interfaces_for_node as interfaces_for_node,
 )
@@ -80,7 +78,7 @@ def kernel_data_interface(net_env: Any, node: str, intf: str | None = None) -> s
     )
     if not _sonic_router(net_env, node) or name.startswith("Ethernet"):
         return name
-    from nika.net_env.utils.sonic.common import sonic_port
+    from nika.platforms.sonic.common import sonic_port
 
     try:
         return sonic_port(name)

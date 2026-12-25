@@ -26,3 +26,33 @@ class KatharaPrivilegedPatchTest:
         monkeypatch.setattr(kathara_patch, "docker_engine_reachable", lambda: False)
 
         assert kathara_patch.allow_privileged_without_root(is_admin=False) is False
+
+
+def test_network_list_skips_networks_removed_during_teardown() -> None:
+    """A network removed between list and reload is gone, not an error."""
+    from types import SimpleNamespace
+
+    from docker.errors import NotFound
+    from Kathara.manager.docker.DockerLink import DockerLink
+
+    kathara_patch.patch_kathara_network_list_not_found()
+
+    def network(name: str, removed: bool = False):
+        def reload() -> None:
+            if removed:
+                raise NotFound(f"network {name} not found")
+
+        return SimpleNamespace(name=name, reload=reload)
+
+    calls = []
+
+    def list_networks(**kwargs):
+        calls.append(kwargs)
+        return [network("kept"), network("gone", removed=True)]
+
+    link = SimpleNamespace(
+        client=SimpleNamespace(networks=SimpleNamespace(list=list_networks))
+    )
+    found = DockerLink.get_links_api_objects_by_filters(link, lab_hash="h", user="u")
+    assert [net.name for net in found] == ["kept"]
+    assert calls == [{"filters": {"label": ["app=kathara", "user=u", "lab_hash=h"]}}]

@@ -11,13 +11,13 @@ import os
 import shutil
 from pathlib import Path
 
-from agent.llm.endpoints import (
+from agent.runtime.contract import (
     ENV_DEEPSEEK_API_KEY,
     ENV_DEEPSEEK_BASE_URL,
     ENV_OPENAI_API_KEY,
     ENV_OPENAI_BASE_URL,
+    REASONING_EFFORT_LEVELS,
 )
-from agent.runtime.contract import REASONING_EFFORT_LEVELS
 
 ENV_DSH_HOME = "DSH_HOME"
 DSH_BIN = "dsh"

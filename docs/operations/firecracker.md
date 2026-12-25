@@ -10,7 +10,7 @@ For a [pinned release](#run-a-release-with-a-pinned-engine), the VM starts the r
 
 Check the host before installing.
 
-* Use Linux on x86-64 with KVM. Environments that run their own VMs, such as RouterOS, need a bare-metal host.
+* Use Linux on x86-64 with KVM. For environments that run their own VMs, such as RouterOS, the host running NIKA also requires KVM nested virtualization and must be bare metal or a first-level VM, not a VM inside another VM (see [Limitations](#limitations)).
 * Store images on btrfs or XFS. The `0.2.0` test split used about 35 GiB on btrfs, plus up to 20 GiB during builds. Uncompressed XFS images used about 3.5 times as much space.
 * The installer reserves half the host's memory as [huge pages](#huge-pages-and-disk). Other applications lose access to that memory.
 
@@ -265,10 +265,10 @@ Restored labs behave like freshly deployed ones:
 | `sdn_l3_clos` m | 2 | 130 s | 168 s, 840 MiB | 4 s | 0.22 | 50 s, 38 MiB | 2 s | 6.4 |
 | `sdn_l3_clos` s | 4 | 82 s | 114 s, 901 MiB | 10 s | 0.13 | 248 s, 123 MiB | 2 s | 2.4 |
 
-Lab images pay off within the first run for every environment except `isp_pdh` in the table, which used 4 vCPUs. Those SR Linux environments now get 12 (see [VM size](#vm-size)). Case images pay off after 0.5–7 more runs, depending on how long injection takes.
+Lab images pay off within the first run for every environment except `isp_pdh` in the table, which used 4 vCPUs. Those SR Linux environments now get 12 (see [VM size](#vm-size)). Case images pay off after 0.5 to 7 more runs, depending on how long injection takes.
 
 ## Limitations
 
-* **Labs that run VMs themselves** (vrnetlab RouterOS) need KVM nested virtualization and NIKA's Firecracker build (see [Set up the host](#set-up-the-host-once)). Run NIKA on bare metal or in a VM, not in a VM inside another VM. There the router VM would run four levels deep, and each level multiplies the cost of its VM exits (about 13× per level, measured on an AMD host whose hypervisor exposes only `npt` and `nrip_save`). The router VM then spends all its time on timer interrupts, never leaves its BIOS, and verification fails. Labs without inner VMs work at any depth. These labs are tested on AMD; the Intel (VMX) path is implemented but not tested.
+* **Environments that run their own VMs** (vrnetlab RouterOS) require KVM nested virtualization and NIKA's Firecracker build (see [Set up the host](#set-up-the-host-once)). Run NIKA on bare metal or in a first-level VM, not in a VM inside another VM. There the router VM would run four levels deep, and each level multiplies the cost of its VM exits (about 13x per level, measured on an AMD host whose hypervisor exposes only `npt` and `nrip_save`). The router VM then spends all its time on timer interrupts, never leaves its BIOS, and verification fails. Environments without inner VMs work at any depth. Nested router VMs are tested on AMD; the Intel (VMX) path is implemented but not tested.
 * **Use [huge pages](#huge-pages) for normal runs.** Restoring several case images at once is particularly slow without them.
 * **Only benchmark runs use Firecracker.** `nika env run`, `nika case run` and task-mode `nika agent run` still deploy from scratch.

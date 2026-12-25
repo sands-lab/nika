@@ -95,6 +95,8 @@ class SDNL3Clos(ClosTargets[ClosFabricModel], NetworkEnvBase):
     TOPO_LEVEL = "medium"
     # ONOS JVM + OF sessions + proactive reconcile need more than the default 180s.
     VERIFY_MAX_WAIT_SEC = 420
+    # One sample can pass while ONOS still reconciles flows.
+    VERIFY_STABLE_PASSES: ClassVar[int] = 2
 
     def __init__(self, topo_size: Literal["s", "m", "l"] = "s", **kwargs):
         super().__init__(**kwargs)

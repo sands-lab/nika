@@ -29,6 +29,7 @@ from nika.telemetry import (
     PINGMESH,
     PROMETHEUS,
     SYSLOG,
+    TELEMETRY_COLLECTOR,
     TELEMETRY_SUBNET,
     netflow,
     pingmesh,
@@ -45,7 +46,6 @@ if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
 
 KINDS = {NETFLOW: netflow, PROMETHEUS: prometheus, SYSLOG: syslog, PINGMESH: pingmesh}
-TELEMETRY_COLLECTOR = "telemetry_collector"
 TELEMETRY_SWITCH = "telemetry_switch"
 # Routing table of each device's ``MGMT_VRF``.
 MGMT_VRF_TABLE = 4242

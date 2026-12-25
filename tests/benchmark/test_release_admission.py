@@ -15,7 +15,13 @@ from nika.release.admission_receipt import (
     required_stages,
     validate_receipt,
 )
-from scripts.release_admission import live, matrix, static_gate
+from scripts.release_admission import (
+    control_path,
+    live,
+    matrix,
+    oracle_checks,
+    static_gate,
+)
 from scripts.release_admission.environment import (
     CaseResult,
     StageResult,
@@ -204,8 +210,8 @@ def test_reference_diagnosis_runs_on_other_fault(
             ]
         }
 
-    monkeypatch.setattr(live, "_run_oracle", run)
-    assert live.cross_observation("lab-B", A).status == expected
+    monkeypatch.setattr(oracle_checks, "_run_oracle", run)
+    assert oracle_checks.cross_observation("lab-B", A).status == expected
 
 
 def test_standalone_deploys_missing_neighbors_after_primary_closes(monkeypatch):
@@ -244,7 +250,8 @@ def test_shared_observation_changes_source_verdict(monkeypatch):
     ak, bk = identity_from_row(a).key(), identity_from_row(b).key()
     controls = {bk: StageResult(stage="neighbor_oracle", status="no_evidence")}
     source = CaseResult(
-        identity=identity_from_row(a), stages=[live.neighbor_stage(controls, {})]
+        identity=identity_from_row(a),
+        stages=[oracle_checks.neighbor_stage(controls, {})],
     )
     from scripts.release_admission.provenance import AdmissionProvenance
 
@@ -700,14 +707,16 @@ def test_control_stays_on_destination_side_of_cut_router(
 
     from nika.failures.rca import node_resource
 
-    env, _ = live.load_neighbor_environment(dict(scenario=scenario, topo_size="s"))
+    env, _ = oracle_checks.load_neighbor_environment(
+        dict(scenario=scenario, topo_size="s")
+    )
     problem = SimpleNamespace(
         net_env=env, root_cause_resources=lambda _: [node_resource(router)]
     )
     runtime = SimpleNamespace(
         get_host_ip=lambda node, *a, **kw: dst if node == owner else "192.0.2.1"
     )
-    other, ip = live._independent_control_ip(problem, {}, runtime, source, dst)
+    other, ip = control_path._independent_control_ip(problem, {}, runtime, source, dst)
     assert ip == dst
     assert other not in {source, router, owner, "client"}
     assert other in (
@@ -736,7 +745,9 @@ def test_control_uses_source_side_when_cut_leaves_destination_alone():
     )
     ips = {"src": "192.0.2.1", "peer": "192.0.2.2", "dst": "192.0.2.3"}
     runtime = SimpleNamespace(get_host_ip=lambda node, *a, **kw: ips.get(node))
-    assert live._independent_control_ip(problem, {}, runtime, "src", ips["dst"]) == (
+    assert control_path._independent_control_ip(
+        problem, {}, runtime, "src", ips["dst"]
+    ) == (
         "src",
         ips["peer"],
     )
@@ -755,7 +766,7 @@ def test_pending_neighbors_never_replace_missing_or_failed_evidence():
             for name in required_stages(False) | {"deployed_effect"}
             if name != "neighbor_oracle"
         ]
-        + [live.neighbor_stage({"target": pending}, {})],
+        + [oracle_checks.neighbor_stage({"target": pending}, {})],
     )
     assert result.admission() == "no_evidence"
     assert matrix.diagnose(result).startswith("pending:")
@@ -963,7 +974,7 @@ def test_campus_control_avoids_the_failing_transit_resource(fault, host, size, e
             "10.200.0.3" if node == "web_server_0" else "192.0.2.1"
         )
     )
-    source, ip = live._independent_control_ip(
+    source, ip = control_path._independent_control_ip(
         problem, params, runtime, "pc_2_1_1_1", "10.200.0.3"
     )
     assert ip == "10.200.0.3" and source != "web_server_0"
@@ -990,7 +1001,7 @@ def test_snat_control_stays_off_the_hub_and_out_of_isolated_guest_vrfs():
     addresses = {name: host.ip for name, host in problem.net_env._hosts.items()}
     addresses["internet_web"] = "198.51.100.10"
     runtime = SimpleNamespace(get_host_ip=lambda node, *a, **kw: addresses.get(node))
-    assert live._independent_control_ip(
+    assert control_path._independent_control_ip(
         problem, params, runtime, "hq_corp_pc", "10.0.20.2"
     ) == ("dc2_corp_pc", addresses["dc2_srv"])
 
@@ -1022,7 +1033,7 @@ def test_control_follows_static_routes_through_a_failed_router(monkeypatch, exit
     runtime = SimpleNamespace(
         exec=run, get_host_ip=lambda node, *a, **kw: addresses.get(node)
     )
-    control = live._independent_control_ip(
+    control = control_path._independent_control_ip(
         problem, params, runtime, "as2r1", addresses["controller"]
     )
     if exit_leaf == "eth2":
@@ -1030,9 +1041,9 @@ def test_control_follows_static_routes_through_a_failed_router(monkeypatch, exit
         return
     assert control == ("as2r1", addresses["client"])
     # The independent control still has to answer.
-    monkeypatch.setattr(live, "ping_ok", lambda *a, **kw: False)
+    monkeypatch.setattr(control_path, "ping_ok", lambda *a, **kw: False)
     monkeypatch.setattr(
-        live,
+        control_path,
         "resolve_probe_path",
         lambda *a, **kw: SimpleNamespace(
             peer_host="as2r1",
@@ -1041,6 +1052,834 @@ def test_control_follows_static_routes_through_a_failed_router(monkeypatch, exit
             http_url=None,
         ),
     )
-    noted = live._note_sibling_control(runtime, "k8s_lab", params, "", {}, problem)
+    noted = control_path._note_sibling_control(
+        runtime, "k8s_lab", params, "", {}, problem
+    )
     assert noted["control_path"]["destination_ip"] == addresses["client"]
-    assert live._control_stage("bgp_asn_misconfig", noted).status == "fail"
+    assert control_path._control_stage("bgp_asn_misconfig", noted).status == "fail"
+
+
+def test_admission_plan_detect_and_mode_resolution(tmp_path):
+    from scripts.release_admission import plan as adm_plan
+
+    pinned = tmp_path / "benchmark/releases/0.2.0"
+    pinned.mkdir(parents=True)
+    (pinned / "RELEASE.yaml").write_text(
+        "version: 0.2.0\nengine:\n  tag: e0d61cc7be62\n"
+    )
+    cand, notices = adm_plan.detect_candidate(
+        event="pull_request",
+        repo=tmp_path,
+        changed_files=["benchmark/releases/0.2.0/RELEASE.yaml"],
+    )
+    assert cand is None and notices
+
+    cand, notices = adm_plan.detect_candidate(
+        event="pull_request",
+        repo=tmp_path,
+        changed_files=["docs/README.md"],
+    )
+    assert cand is None and not notices
+
+    unpinned = tmp_path / "benchmark/candidates/0.3.0"
+    unpinned.mkdir(parents=True)
+    row_a = {
+        "scenario": "campus_lan",
+        "topo_size": "s",
+        "failure": "ospf_hello_interval_mismatch",
+        "inject": {"host_name": "router_core_1", "intf_name": "eth2"},
+    }
+    row_b = {
+        "scenario": "campus_lan",
+        "topo_size": "s",
+        "failure": "ospf_network_type_mismatch",
+        "inject": {"host_name": "router_core_1", "intf_name": "eth2"},
+    }
+    row_c = {"scenario": "dc_clos", "topo_size": "s", "failure": "healthy"}
+    (unpinned / "dev.yaml").write_text(yaml.safe_dump({"cases": [row_c]}))
+    (unpinned / "test.yaml").write_text(yaml.safe_dump({"cases": [row_b]}))
+    for args in (
+        ("init", "-q"),
+        ("add", "."),
+        ("commit", "-qm", "base"),
+    ):
+        import subprocess
+
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(tmp_path),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                *args,
+            ],
+            check=True,
+        )
+    # Add row_a overlapping row_b on campus_lan router_core_1:eth2 so incremental pulls in row_b too.
+    (unpinned / "dev.yaml").write_text(yaml.safe_dump({"cases": [row_c, row_a]}))
+    changed_files = ["benchmark/candidates/0.3.0/dev.yaml"]
+    detected, _ = adm_plan.detect_candidate(
+        event="pull_request",
+        repo=tmp_path,
+        changed_files=changed_files,
+    )
+    assert detected == "benchmark/candidates/0.3.0"
+    rows = matrix.admission_plan(
+        cases_file=[unpinned / "dev.yaml", unpinned / "test.yaml"]
+    )
+    mode, reason = adm_plan.resolve_admission_mode(
+        event="pull_request",
+        requested_mode="full",
+        has_freeze_label=False,
+        changed_files=changed_files,
+    )
+    assert mode == "incremental", reason
+    inc_rows = adm_plan.select_incremental_rows(
+        rows,
+        repo=tmp_path,
+        candidate_rel=detected,
+        base_rev="HEAD",
+    )
+    assert {case_id(r) for r in inc_rows} == {case_id(row_a), case_id(row_b)}
+
+    # Freeze label or shared runtime/script change forces full admission.
+    assert (
+        adm_plan.resolve_admission_mode(
+            event="pull_request",
+            requested_mode="incremental",
+            has_freeze_label=True,
+            changed_files=changed_files,
+        )[0]
+        == "full"
+    )
+    assert (
+        adm_plan.resolve_admission_mode(
+            event="pull_request",
+            requested_mode="incremental",
+            has_freeze_label=False,
+            changed_files=[*changed_files, "scripts/release_admission/live.py"],
+        )[0]
+        == "full"
+    )
+
+
+def test_execution_pool_routing_and_balanced_shards():
+    from scripts.release_admission import plan as adm_plan
+
+    sample_rows = [
+        dict(A),
+        dict(B),
+        {"scenario": "dc_clos", "topo_size": "l", "failure": "bgp_asn_misconfig"},
+        {"scenario": "dc_clos", "topo_size": "l", "failure": "load_balancer_overload"},
+        {"scenario": "k8s_lab", "topo_size": "m", "failure": "link_flap"},
+        {
+            "scenario": "min3clos",
+            "backend": "containerlab",
+            "device_profile": "nokia_srlinux",
+            "failure": "bgp_asn_misconfig",
+        },
+        {
+            "scenario": "isp_abilene",
+            "backend": "containerlab",
+            "device_profile": "nokia_srlinux",
+            "failure": "bgp_asn_misconfig",
+        },
+    ]
+    pools = adm_plan.assign_execution_pools(sample_rows)
+    assert {r["failure"] for r in pools["hosted-light"]} == {A["failure"], B["failure"]}
+    assert [r["failure"] for r in pools["hosted-large"]] == ["bgp_asn_misconfig"]
+    assert [r["failure"] for r in pools["heavy-large"]] == ["load_balancer_overload"]
+    assert [r["scenario"] for r in pools["hosted-k8s"]] == ["k8s_lab"]
+    assert [r["scenario"] for r in pools["hosted-clab"]] == ["min3clos"]
+    assert [r["scenario"] for r in pools["heavy-clab"]] == ["isp_abilene"]
+
+    shards = adm_plan.balance_shards(pools["hosted-light"], 2)
+    non_empty = [shard for shard in shards if shard]
+    assert len(non_empty) == 1 and len(non_empty[0]) == 2
+
+
+def test_deferred_static_merge_and_image_ids_freeze(monkeypatch, tmp_path):
+    import docker
+
+    from nika.task import task_definition
+    from nika.workflows.benchmark.migrate import materialize_cases
+
+    image = IMAGES["nika/router:test"]
+    rows, static_file = _healthy_matrix(
+        monkeypatch,
+        tmp_path,
+        {"s": image, "m": image},
+        scenarios=("dc_clos", "campus_lan"),
+    )
+    shard_paths = []
+    for idx in range(2):
+        out = tmp_path / f"live-shard-{idx}.json"
+        assert matrix.run_matrix(
+            rows=rows,
+            shard_index=idx,
+            shard_count=2,
+            skip_static=True,
+            output=out,
+            jobs=1,
+        )
+        partial = AdmissionReceipt.model_validate_json(out.read_bytes())
+        assert all("config" not in v.stages for v in partial.cases.values())
+        shard_paths.append(out)
+
+    merged_out = tmp_path / "merged-admission.json"
+    assert matrix.merge_receipts(shard_paths, rows, merged_out, static=static_file)
+    merged = AdmissionReceipt.model_validate_json(merged_out.read_bytes())
+    validate_receipt(merged, rows, (COMMIT, False), IMAGES)
+
+    # Verify freeze_split_release accepts image_ids without calling local Docker.
+    source = tmp_path / "cand"
+    source.mkdir()
+    dev_t, test_t = [
+        task_definition(t)
+        for t in materialize_cases(
+            [
+                {"scenario": "dc_clos", "topo_size": "s", "failure": "healthy"},
+                {"scenario": "dc_clos", "topo_size": "m", "failure": "healthy"},
+            ]
+        )
+    ]
+    (source / "dev.yaml").write_text(yaml.safe_dump({"cases": [dev_t]}))
+    (source / "test.yaml").write_text(yaml.safe_dump({"cases": [test_t]}))
+    freeze_rows = matrix.admission_plan(
+        cases_file=[source / "dev.yaml", source / "test.yaml"]
+    )
+    adm_path = tmp_path / "cand-admission.json"
+    adm_path.write_text(receipt(*freeze_rows).model_dump_json())
+    monkeypatch.setattr(freeze, "_validate_release_splits", lambda *a, **k: None)
+    monkeypatch.setattr(catalog, "_validate_release_splits", lambda *a, **k: None)
+    monkeypatch.setattr(freeze, "read_git_commit", lambda: (COMMIT, False))
+    monkeypatch.setattr(freeze, "collect_images_for_cases", lambda _: list(IMAGES))
+    monkeypatch.setattr(
+        docker, "from_env", lambda: pytest.fail("docker.from_env should not run")
+    )
+    freeze.freeze_split_release(
+        version="9.9.8",
+        source_dir=source,
+        admission_path=adm_path,
+        out_dir=tmp_path / "frozen-no-docker",
+        image_ids=IMAGES,
+    )
+    assert (tmp_path / "frozen-no-docker/RELEASE.yaml").is_file()
+
+
+def test_overlapped_gap_callback_and_shard_fallback_dedup_and_retry_failed(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from nika.execution import fault_inject
+    from nika.utils import session as session_mod
+    from scripts.release_admission import agent_view, provenance
+
+    # 1. AgentViewProbe.run invokes during_gap inside the round sleep budget.
+    slept: list[float] = []
+    gap_calls = 0
+    clock = [100.0]
+
+    def fake_monotonic():
+        return clock[0]
+
+    def fake_sleep(sec: float):
+        slept.append(round(sec, 1))
+        clock[0] += sec
+
+    def during_gap():
+        nonlocal gap_calls
+        gap_calls += 1
+        clock[0] += 12.0
+
+    monkeypatch.setattr(agent_view.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(agent_view.time, "sleep", fake_sleep)
+    monkeypatch.setattr(agent_view, "ROUND_GAP_SEC", 30.0)
+    probe = object.__new__(agent_view.AgentViewProbe)
+    probe.prepare = lambda: None
+    probe.endpoints = []
+    probe.addresses = {}
+    probe.resolvers = []
+    probe.names = []
+    probe.run_round = lambda: ({"ping4": {"r1 -> r2": True}}, {})
+    report = probe.run(rounds=2, during_gap=during_gap)
+    assert gap_calls == 1
+    assert slept == [18.0]
+    assert report["violated_count"] == 0
+
+    # 2. run_fallback_batch deploys an identical fallback target only once across sources.
+    deployed_targets: list[tuple[str, str]] = []
+    observed_sources: list[str] = []
+
+    @contextmanager
+    def fake_deploy(target):
+        deployed_targets.append((target["scenario"], target["failure"]))
+        yield "shared-fallback-sid"
+
+    monkeypatch.setattr(live, "deployed", fake_deploy)
+    monkeypatch.setattr(
+        session_mod.Session,
+        "load_running_session",
+        lambda self, session_id: SimpleNamespace(session_id=session_id),
+    )
+    monkeypatch.setattr(
+        fault_inject,
+        "prepare_failure",
+        lambda *a, **k: SimpleNamespace(
+            failure=SimpleNamespace(
+                runtime=SimpleNamespace(), net_env=SimpleNamespace()
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        oracle_checks,
+        "capture_provenance",
+        lambda *a, **k: provenance.AdmissionProvenance(
+            git_commit=COMMIT,
+            git_dirty=False,
+            started_at="start",
+            completed_at=None,
+            session_id="shared-fallback-sid",
+        ),
+    )
+    monkeypatch.setattr(
+        live, "_lab_stage", lambda name, _env: StageResult(stage=name, status="pass")
+    )
+    monkeypatch.setattr(
+        fault_inject, "inject_prepared_failure", lambda *a, **k: {"verified": True}
+    )
+    monkeypatch.setattr(
+        live,
+        "cross_observation",
+        lambda sid, src: (
+            observed_sources.append(src["failure"])
+            or StageResult(stage="neighbor_oracle", status="pass")
+        ),
+    )
+    src1 = {
+        "scenario": "dc_clos",
+        "topo_size": "s",
+        "failure": "bgp_asn_misconfig",
+        "inject": {"host_name": "leaf1"},
+    }
+    src2 = {
+        "scenario": "dc_clos",
+        "topo_size": "s",
+        "failure": "bgp_acl_block",
+        "inject": {"host_name": "leaf1"},
+    }
+    shared_target = {
+        "scenario": "dc_clos",
+        "topo_size": "s",
+        "failure": "link_down",
+        "inject": {"host_name": "leaf1"},
+    }
+    outcomes = oracle_checks.run_fallback_batch(
+        [("req1", src1, shared_target), ("req2", src2, shared_target)]
+    )
+    assert len(deployed_targets) == 1
+    assert observed_sources == ["bgp_asn_misconfig", "bgp_acl_block"]
+    tkey = identity_from_row(shared_target).key()
+    assert outcomes[("req1", tkey)].status == "pass"
+    assert outcomes[("req2", tkey)].status == "pass"
+
+    # 3. run_matrix(..., retry_failed=True) re-runs only the failed case on rerun.
+    image = IMAGES["nika/router:test"]
+    rows, static_file = _healthy_matrix(
+        monkeypatch, tmp_path, {"s": image, "m": image}, scenarios=("dc_clos",)
+    )
+    executed: list[str] = []
+    fail_first_m = [True]
+    base_runner = matrix.run_admission_row
+
+    def tracked_run(row):
+        executed.append(row["topo_size"])
+        rec = base_runner(row)
+        if row["topo_size"] == "m" and fail_first_m[0]:
+            fail_first_m[0] = False
+            failed_case = CaseResult.model_validate(rec["result"])
+            failed_case.stages[0].status = "fail"
+            rec["result"] = failed_case.model_dump()
+            rec["diagnosis"] = "fail"
+        return rec
+
+    monkeypatch.setattr(matrix, "run_admission_row", tracked_run)
+    out = tmp_path / "retry-receipt.json"
+    assert not matrix.run_matrix(rows=rows, static=static_file, output=out, jobs=1)
+    assert sorted(executed) == ["m", "s"]
+    executed.clear()
+    assert matrix.run_matrix(
+        rows=rows, static=static_file, output=out, jobs=1, retry_failed=True
+    )
+    assert executed == ["m"]
+
+
+def test_static_gate_deduplicates_stored_configs_and_propagates_failure(
+    monkeypatch, tmp_path
+):
+    rows = [
+        {"scenario": "campus_lan", "topo_size": "s", "failure": "healthy"},
+        {"scenario": "campus_lan", "topo_size": "m", "failure": "healthy"},
+        {"scenario": "dc_clos", "topo_size": "s", "failure": "healthy"},
+        {"scenario": "dc_clos", "topo_size": "m", "failure": "healthy"},
+    ]
+    monkeypatch.setattr(static_gate, "stores_configs", lambda _: True)
+    monkeypatch.setattr(static_gate, "read_git_commit", lambda: (COMMIT, False))
+    shards = static_gate.shard_rows(rows, 2)
+    owners = [static_gate.owned_config_scenarios(rows, 2, idx) for idx in range(2)]
+    assert owners[0] is not None and owners[1] is not None
+    assert owners[0] | owners[1] == {"campus_lan", "dc_clos"}
+    assert not (owners[0] & owners[1])
+
+    rendered: list[str] = []
+
+    def fake_render(*, scenario, check):
+        rendered.extend(scenario)
+        if "campus_lan" in scenario:
+            typer.echo("stale campus_lan config", err=True)
+            raise typer.Exit(1)
+
+    monkeypatch.setattr(static_gate, "env_render", fake_render)
+    monkeypatch.setattr(
+        static_gate,
+        "verify_case",
+        lambda *a, **k: {"static_fault": "Healthy"},
+    )
+    shard_files = []
+    for idx, shard in enumerate(shards):
+        sdir = tmp_path / f"s{idx}"
+        static_gate.run_static(
+            shard,
+            sdir,
+            owned_scenarios=owners[idx],
+        )
+        shard_files.append(sdir / "static.json")
+    assert sorted(rendered) == ["campus_lan", "dc_clos"]
+    merged = static_gate.merge_records(shard_files, rows, tmp_path / "merged")
+    for row in rows:
+        expected = "fail" if row["scenario"] == "campus_lan" else "pass"
+        assert merged["cases"][case_id(row)]["stages"]["config"] == expected
+
+
+def test_collect_images_for_cases_includes_telemetry_collector():
+    from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
+
+    plain = catalog.collect_images_for_cases(
+        [{"scenario": "dc_clos", "topo_size": "s"}]
+    )
+    with_telemetry = catalog.collect_images_for_cases(
+        [{"scenario": "dc_clos", "topo_size": "s", "telemetry": True}]
+    )
+    assert nika_image("telemetry-collector") not in plain
+    assert nika_image("telemetry-collector") in with_telemetry
+
+
+def test_anchored_persistence_timer_subtracts_post_inject_stage_time(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from nika.execution import fault_inject
+    from nika.net_env import net_env_pool
+    from nika.utils import session as session_mod
+    from scripts.release_admission import agent_view, leak_scan
+
+    clock = [1000.0]
+    sleeps: list[float] = []
+
+    def fake_monotonic():
+        return clock[0]
+
+    def fake_sleep(sec: float):
+        sleeps.append(round(sec, 1))
+        clock[0] += sec
+
+    monkeypatch.setattr(live.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(live.time, "sleep", fake_sleep)
+
+    fake_session = SimpleNamespace(
+        scenario_name="dc_clos",
+        scenario_params={"topo_size": "s"},
+        session_dir=tmp_path,
+        session_id="sid-1",
+    )
+    monkeypatch.setattr(
+        session_mod.Session,
+        "load_running_session",
+        lambda self, session_id: fake_session,
+    )
+    fake_env = SimpleNamespace(
+        backend="kathara",
+        device_profile="frr",
+        get_runtime=lambda: SimpleNamespace(),
+        get_validation_contract=lambda: None,
+    )
+    monkeypatch.setattr(net_env_pool, "get_net_env_instance", lambda *a, **k: fake_env)
+    monkeypatch.setattr(live, "capture_provenance", lambda *a, **k: None)
+    monkeypatch.setattr(
+        live, "_lab_stage", lambda name, _env: StageResult(stage=name, status="pass")
+    )
+    monkeypatch.setattr(
+        agent_view,
+        "run_agent_view",
+        lambda *a, during_gap=None, **k: (
+            (during_gap() if during_gap else None)
+            or {"violated_count": 0, "checks": {"connectivity": [{}]}}
+        ),
+    )
+    monkeypatch.setattr(
+        leak_scan,
+        "leak_scan_for",
+        lambda *a: SimpleNamespace(
+            capture_before=lambda: None,
+            capture_after_and_diff=lambda: (
+                clock.__setitem__(0, clock[0] + 10.0)
+                or {"flagged_count": 0, "nodes_scanned": 2, "unreadable_nodes": []}
+            ),
+        ),
+    )
+    fake_failure = SimpleNamespace(runtime=SimpleNamespace(), net_env=fake_env)
+    monkeypatch.setattr(
+        fault_inject,
+        "prepare_failure",
+        lambda *a, **k: SimpleNamespace(failure=fake_failure, params={}),
+    )
+    monkeypatch.setattr(
+        fault_inject,
+        "inject_prepared_failure",
+        lambda *a, **k: {"verified": True, "details": {}},
+    )
+    monkeypatch.setattr(
+        live,
+        "_custom_baseline_stage",
+        lambda *a: StageResult(stage="baseline_path", status="pass"),
+    )
+    monkeypatch.setattr(
+        live,
+        "resolve_probe_path",
+        lambda *a, **k: SimpleNamespace(
+            peer_host=None, src_host="c1", dst_ip="10.0.0.1", http_url=None
+        ),
+    )
+    monkeypatch.setattr(
+        live,
+        "run_probe_snapshot",
+        lambda *a, **k: SimpleNamespace(
+            ping_ok=True, as_dict=lambda: {"ping_ok": True}
+        ),
+    )
+    symptom_calls = [0]
+
+    def fake_eval_symptom(*a, **k):
+        symptom_calls[0] += 1
+        # Sham (1) runs before inject; post-inject symptom (2) takes 15s; persistence (3) takes 5s.
+        if symptom_calls[0] == 2:
+            clock[0] += 15.0
+        elif symptom_calls[0] == 3:
+            clock[0] += 5.0
+        return (symptom_calls[0] > 1), {"sample": symptom_calls[0]}
+
+    monkeypatch.setattr(live, "evaluate_symptom", fake_eval_symptom)
+    monkeypatch.setattr(
+        live,
+        "_sham_oracle_stage",
+        lambda *a, **k: StageResult(stage="sham_oracle", status="pass"),
+    )
+    monkeypatch.setattr(
+        live,
+        "_oracle_stage",
+        lambda *a, **k: (
+            clock.__setitem__(0, clock[0] + 8.0)
+            or StageResult(stage="oracle", status="pass")
+        ),
+    )
+    monkeypatch.setattr(
+        live,
+        "recheck_artifact_with_retry",
+        lambda *a, **k: {"present": True, "evidence": {"ok": True}},
+    )
+    monkeypatch.setattr(live, "neighbor_rows", lambda *a: ([], {}))
+
+    row = {
+        "scenario": "dc_clos",
+        "topo_size": "s",
+        "failure": "link_down",
+        "inject": {},
+    }
+    res = live.check_open_session("sid-1", row, defer_neighbors=False)
+    assert res.admission() == "pass", [
+        (s.stage, s.status, s.reason) for s in res.stages
+    ]
+    # Post-inject stages used 10s (leak) + 15s (symptom) + 8s (oracle) = 33s before persistence (+60s),
+    # then 5s during persistence before final (+120s): sleeps are 27s and 55s instead of 60s + 60s.
+    assert sleeps == [27.0, 55.0]
+
+
+def test_k8s_warning_events_before_the_fence_are_startup_history():
+    from nika.runtime.spec import NodeIdentity, NodeRole
+    from scripts.release_admission.agent_view import AgentViewProbe
+
+    fence = "2026-12-25T10:00:00Z"
+    # NS KIND NAME REASON COUNT LAST SERIES EVENT CREATED
+    rows = [
+        "app Pod db-0 Unhealthy 3 2026-12-25T09:58:00Z <none> <none> 2026-12-25T09:50:00Z",
+        "app Pod web-0 Unhealthy 1 2026-12-25T10:00:00Z <none> <none> 2026-12-25T10:00:00Z",
+        # A recurring Warning refreshes its series time past the fence.
+        "app Pod lb-0 Unhealthy 4 <none> 2026-12-25T10:01:02.000001Z "
+        "2026-12-25T09:30:00.123456Z 2026-12-25T09:30:00Z",
+    ]
+    commands: list[str] = []
+
+    def exec_cmd(node, command, _timeout):
+        commands.append(f"{node}: {command}")
+        if command.startswith("date -u"):
+            return fence + "\n"
+        return "\n".join(rows)
+
+    controller = NodeIdentity(NodeRole.CONTROLLER, ("k3s",))
+    probe = AgentViewProbe(
+        exec_cmd,
+        machines={"controller": controller, "worker": controller},
+        endpoints=[],
+        backend="kathara",
+        isolated=lambda _a, _b: False,
+        zone_files={},
+    )
+    probe.prepare()
+    assert probe.k8s_fence_utc == fence
+    checks, evidence = probe._k8s_round()
+    assert set(checks) == {
+        "k8s no Warning event: app Pod web-0 Unhealthy",
+        "k8s no Warning event: app Pod lb-0 Unhealthy",
+    }
+    assert evidence["warnings_before_fence"] == 1
+    assert all(cmd.startswith("controller: ") for cmd in commands)
+
+    # Without a readable fence every Warning counts; unreadable output is not a pass.
+    probe.k8s_fence_utc = ""
+    assert len(probe._k8s_round()[0]) == 3
+    probe.exec = lambda *_: "The connection to the server was refused"
+    assert probe._k8s_round()[0] == {"k8s warning events readable": None}
+
+
+@pytest.mark.parametrize(
+    ("evidence", "status"),
+    [
+        ({"error_count": 2}, "no_evidence"),
+        ({"pingmesh_enabled": True, "pingmesh_calibrated_paths": 0}, "no_evidence"),
+        ({"pingmesh_enabled": True, "pingmesh_calibrated_paths": 6}, "pass"),
+        ({"pingmesh_enabled": False}, "pass"),
+    ],
+)
+def test_healthy_agent_view_requires_complete_evidence(evidence, status):
+    measured = {"violated_count": 0, "checks": {"ping4": 2}, **evidence}
+    stage = live._agent_view_stage(
+        "agent_view", lambda: measured, require_complete_evidence=True
+    )
+    assert stage.status == status
+    # Fault baselines keep reporting unmeasured checks without failing on them.
+    assert live._agent_view_stage("baseline_agent_view", lambda: measured).status == (
+        "pass"
+    )
+
+
+def test_leak_scan_rejects_unread_p4runtime_tables():
+    from scripts.release_admission.leak_scan import LeakScan
+
+    complete = "@@@files\n" + "a" * 32 + "  /etc/a\n@@@done\n"
+    reads = iter([RuntimeError("grpc down"), "table 1", RuntimeError("x"), "t"])
+
+    def p4_read():
+        item = next(reads)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    scan = LeakScan(
+        lambda *_: complete, machines={"s1": None}, fault="link_down", p4_read=p4_read
+    )
+    scan.capture_before()
+    assert scan.before["p4runtime"] is not None
+    assert live._leak_stage(scan.capture_after_and_diff).status == "pass"
+
+    def unreadable():
+        raise RuntimeError("grpc down")
+
+    scan.p4_read = unreadable
+    result = live._leak_stage(scan.capture_after_and_diff)
+    assert result.status == "no_evidence"
+    assert result.evidence["p4runtime_unreadable"] is True
+
+
+def _record_priors(monkeypatch) -> list[str]:
+    from scripts.release_admission import leak_scan
+
+    priors: list[str] = []
+    build = leak_scan.snapshot_script
+
+    def record(pattern, capabilities, prior=""):
+        priors.append(prior)
+        return build(pattern, capabilities, prior)
+
+    monkeypatch.setattr(leak_scan, "snapshot_script", record)
+    return priors
+
+
+def test_leak_scan_reuses_checksums_of_unchanged_files(tmp_path, monkeypatch):
+    import subprocess
+
+    from scripts.release_admission import leak_scan
+    from scripts.release_admission.leak_scan import UNCHANGED
+
+    root = tmp_path / "etc"
+    root.mkdir()
+    (tmp_path / "home").mkdir()
+    same, edited = root / "same.conf", root / "edited.conf"
+    same.write_text("hostname r1\n")
+    edited.write_text("interface eth0\n")
+    monkeypatch.setattr(leak_scan, "SCAN_DIRS", (str(root),))
+    monkeypatch.setattr(leak_scan, "HOME_HISTORY_DIR", str(tmp_path / "home"))
+    priors = _record_priors(monkeypatch)
+    outputs: list[str] = []
+
+    def shell_exec(_node, command, timeout):
+        files = command.partition("echo '@@@processes'")[0]
+        outputs.append(
+            subprocess.run(
+                ["/bin/sh", "-c", files + "echo '@@@done'"],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=True,
+            ).stdout
+        )
+        return outputs[-1]
+
+    scan = leak_scan.LeakScan(shell_exec, machines={"r": None}, fault="link_down")
+    scan.capture_before()
+    edited.write_text("interface eth0\n shutdown # nika fault\n")
+
+    result = scan.capture_after_and_diff()
+    assert priors[0] == "" and priors[1]
+    assert UNCHANGED not in outputs[0]
+    assert f"{UNCHANGED}  {same}" in outputs[1]
+    assert f"{UNCHANGED}  {edited}" not in outputs[1]
+    assert [item["path"] for item in result["flagged"]] == [str(edited)]
+    assert result["changes"]["r"]["files_changed"] == [str(edited)]
+
+
+def test_leak_scan_rereads_fully_when_an_unchanged_file_has_no_checksum(
+    monkeypatch,
+):
+    from scripts.release_admission.leak_scan import UNCHANGED, LeakScan
+
+    priors = _record_priors(monkeypatch)
+
+    times = "@@@file_times\n1.0\t1.0\t4\t/etc/a\n"
+    full = f"@@@files\n{'a' * 32}  /etc/a\n{times}@@@done\n"
+    skipped = f"@@@files\n{UNCHANGED}  /etc/b\n{times}@@@done\n"
+    seen: list[str] = []
+
+    def exec_cmd(_node, script, _timeout):
+        seen.append(script)
+        return full if len(seen) != 2 else skipped
+
+    scan = LeakScan(exec_cmd, machines={"r": None}, fault="link_down")
+    scan.capture_before()
+    result = live._leak_stage(scan.capture_after_and_diff)
+    assert len(seen) == 3
+    assert priors[0] == "" and priors[1] and priors[2] == ""
+    assert result.status == "pass"
+
+
+def test_serial_cases_report_leaked_lab_resources(monkeypatch):
+    from scripts.release_admission import admission
+
+    inventories = iter(
+        [
+            {"containers": ["other"], "networks": []},
+            {"containers": ["other", "kathara_x_r1"], "networks": ["kathara_x_net"]},
+            {"containers": ["other"], "networks": []},
+            {"containers": ["other"], "networks": []},
+        ]
+    )
+    monkeypatch.setattr(admission, "docker_inventory", lambda: next(inventories))
+
+    def execute(row, **_kwargs):
+        return {
+            "plan": "p",
+            "result": CaseResult(
+                identity=identity_from_row(row),
+                stages=[StageResult(stage="baseline_lab", status="pass")],
+            ).model_dump(mode="json"),
+            "diagnosis": "",
+            "elapsed_sec": 1.0,
+            "error": None,
+            "resource_class": "light",
+        }
+
+    stored: list[dict] = []
+    monkeypatch.setattr(matrix, "_execute_admission_row", execute)
+    monkeypatch.setattr(matrix, "_store", lambda _r, _n, record: stored.append(record))
+    rows = [
+        {"scenario": "dc_clos", "failure": "healthy", "topo_size": size}
+        for size in ("s", "m")
+    ]
+    matrix._run_deployment_batch_serial([(row, 0) for row in rows])
+
+    leaked, clean = (CaseResult.model_validate(r["result"]) for r in stored)
+    assert stored[0]["resource_leaks"] == {
+        "containers": ["kathara_x_r1"],
+        "networks": ["kathara_x_net"],
+    }
+    assert leaked.stages[-1].stage == "resource_cleanup"
+    assert leaked.admission() == "fail"
+    assert "resource_leaks" not in stored[1]
+    assert [s.stage for s in clean.stages] == ["baseline_lab"]
+    assert admission.leaked_resources(None, {"containers": ["x"]}) == {}
+
+
+@pytest.mark.parametrize("configured,expected", [(None, 195.0), (8, 125.0)])
+def test_healthy_residence_counts_configured_pingmesh_pages(
+    monkeypatch, configured, expected
+):
+    from nika.telemetry import pingmesh
+    from nika.utils.session_store import SessionStore
+    from scripts.release_admission import agent_view
+
+    # topology_plan endpoints carry no address or management address yet.
+    names = [f"h{i}" for i in range(9)]
+    endpoints = {
+        name: {
+            "group": "s1",
+            "interfaces": ["eth0"],
+            "service": None,
+            "http": False,
+            "http_path": "/",
+            "pod_image": None,
+        }
+        for name in names
+    }
+    meta = {"session_id": "sid", "scenario_params": {"telemetry": ["pingmesh"]}}
+    if configured is not None:
+        versions = {name: "blackbox" for name in names[:configured]}
+        meta["metadata"] = {
+            "telemetry": {"kinds": {"pingmesh": {"versions": versions}}}
+        }
+    monkeypatch.setattr(SessionStore, "__init__", lambda _self: None)
+    monkeypatch.setattr(SessionStore, "get_session", lambda _self, _sid: meta)
+    monkeypatch.setattr(
+        pingmesh,
+        "topology_plan",
+        lambda _env: {
+            "pod_controller": None,
+            "endpoints": endpoints,
+            "isolation_partitions": [],
+        },
+    )
+    # Nine endpoints probe 144 targets (two pages); eight probe 112 (one page).
+    assert agent_view.healthy_residence_sec("sid", object(), 60.0) == expected

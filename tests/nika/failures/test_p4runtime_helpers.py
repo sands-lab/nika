@@ -181,18 +181,19 @@ def test_gateway_spine_probe_sweeps_flows_and_keeps_a_healthy_control(problem_na
     # A leaf sees every flow to its own services, a spine only its ECMP share.
     assert not problem.parse_params({"host_name": "leaf_1"}).probe_flows
     params = problem.parse_params({"host_name": "spine_2"})
+    # Off the VIP pool, whose leaf also carries the status fan-in.
     assert (params.observer_device, params.probe_dst_ip, params.probe_flows) == (
         "client_1",
-        "10.0.1.11",
+        "10.0.2.12",
         True,
     )
     path = resolve_probe_path(problem.scenario_name, params, net_env=problem.net_env)
-    assert (path.src_host, path.http_url) == ("client_1", "http://10.0.1.11/")
+    assert (path.src_host, path.http_url) == ("client_1", "http://10.0.2.12/")
 
     answered = list(HTTP_FLOW_PORTS)
 
     def run(node, command, timeout):
-        assert node == "client_1" and "10.0.1.11 80 /" in command
+        assert node == "client_1" and "10.0.2.12 80 /" in command
         return "answered " + " ".join(map(str, answered))
 
     runtime = SimpleNamespace(exec=run)

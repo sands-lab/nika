@@ -27,7 +27,7 @@ from nika.net_env.experiment_spec import (
 from nika.net_env.isp.contract import bgp_adjacency_intents
 from nika.net_env.routing.igp.config import IgpProtocol
 from nika.net_env.routing.igp.frr import ISIS_PROCESS
-from nika.net_env.routing.igp.ifaces import clab_eth_name, srl_e1_name
+from nika.net_env.routing.igp.ifaces import clab_eth_name
 from nika.net_env.routing.igp.plan import (
     PlannedLink,
     RoutingPlan,
@@ -43,6 +43,7 @@ from nika.net_env.synthesis.requirements import (
     adjacency_addresses,
     link_state_paths_intents,
 )
+from nika.platforms.srlinux.common import srl_e1_name
 
 
 def endpoints(intent: ValidationIntent) -> tuple[NetworkEntity, NetworkEntity]:
@@ -486,7 +487,7 @@ def _withdrawal_commands(
                 f"/ip firewall address-list add list={origins} address={prefix}",
             )
         else:
-            from nika.net_env.utils.routeros.common import routeros_interface
+            from nika.platforms.routeros.common import routeros_interface
 
             loopback = routeros_interface("lo")
             template = next(
@@ -628,7 +629,7 @@ def rr_controls(env, healthy) -> tuple[RoutingMutation, RoutingRuntimeMutation]:
     node, peer = adjacency.local_node, adjacency.remote_address
     device = env.device_profile
     if device != "sonic" and analysis_device(device, env.plan.igp) == "iosxr":
-        from nika.net_env.utils.iosxr.common import iosxr_interface
+        from nika.platforms.iosxr.common import iosxr_interface
 
         session = next(
             s

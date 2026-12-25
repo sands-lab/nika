@@ -28,6 +28,8 @@ uv.lock
 /.agents/*
 !/.agents/skills/
 /.agents/skills/*
+!/.agents/skills/nika-author-task/
+!/.agents/skills/nika-change-contract/
 !/.agents/skills/nika-docs/
 !/.agents/skills/nika-leaderboard-submit/
 !/.agents/skills/nika-submission-audit/
@@ -39,6 +41,11 @@ uv.lock
 !/.claude/
 /.claude/*
 !/.claude/skills
+!/.claude/agents/
+!/.claude/agents/**
+!/.claude/rules/
+!/.claude/rules/**
+!/.claude/settings.json
 !src/agent/skills/.claude/
 !src/agent/skills/.claude/**
 .pytest_cache/

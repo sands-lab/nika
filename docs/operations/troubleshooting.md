@@ -236,7 +236,7 @@ Containerlab starts many Nokia SR Linux nodes and PC endpoints in one lab. Paral
 - `dmesg` or `journalctl -k` shows an OOM killer entry for `dockerd`, `containerd`, or a `clab-*` container during deploy.
 - Deploy fails or the host recovers after swap thrashing, then a wipe and retry sometimes succeeds on a quieter host.
 
-Typical scenarios: `min3clos`, `isp_*` with `--backend containerlab` (especially topologies near the Containerlab size cap; see [Network scenarios](network-scenarios.md#concurrency-and---batch-size)).
+Typical scenarios: `min3clos`, `isp_*` with `--backend containerlab` (especially topologies near the Containerlab size cap; see [SNDlib ISP scenarios](scenarios/isp-wan-vendor.md#sndlib-isp-scenarios)).
 
 ### Cause
 
@@ -274,7 +274,7 @@ Deploy completes and prints a `session_id=…`. During deploy, `ps` / `pgrep -a 
 ### Notes
 
 - Lower workers slow deploy; they do not reduce steady-state memory once every node is up.
-- If the environment is still too large after `containerlab_max_workers: 1`, use a smaller topology or a host with more RAM. Benchmark Containerlab ISP tasks use topologies with at most 11 SR Linux routers or 55 SONiC routers ([SNDlib ISP scenarios](network-scenarios.md#sndlib-isp-scenarios)), and task selection prefers the smaller ones.
+- If the environment is still too large after `containerlab_max_workers: 1`, use a smaller topology or a host with more RAM. Benchmark Containerlab ISP tasks use topologies with at most 11 SR Linux routers or 55 SONiC routers ([SNDlib ISP scenarios](scenarios/isp-wan-vendor.md#sndlib-isp-scenarios)), and task selection prefers the smaller ones.
 - Setting details: [`nika.lab.containerlab_max_workers`](configuration.md#lab-lifecycle-settings).
 
 ## Firecracker image build fails with RemoteDisconnected
@@ -309,7 +309,7 @@ Add the sudoers rule from [Allow passwordless sudo for Containerlab](installatio
 
 ## Host routes overlap Docker subnets
 
-By default, Docker gives the `docker0` bridge `172.17.0.0/16` and allocates new Docker networks from `172.17.0.0/16`–`172.31.0.0/16`, then `192.168.0.0/16`. Docker skips ranges that are already routed when it creates a network, but a route added later, for example by a VPN client or a change to the host network, can overlap a subnet Docker already uses. The VPN interface can own a different subnet, for example `172.19.1.0/24`, and still route those ranges into the tunnel. Reply packets for containers then leave through that route instead of the Docker bridge.
+By default, Docker gives the `docker0` bridge `172.17.0.0/16` and allocates new Docker networks from `172.17.0.0/16` to `172.31.0.0/16`, then `192.168.0.0/16`. Docker skips ranges that are already routed when it creates a network, but a route added later, for example by a VPN client or a change to the host network, can overlap a subnet Docker already uses. The VPN interface can own a different subnet, for example `172.19.1.0/24`, and still route those ranges into the tunnel. Reply packets for containers then leave through that route instead of the Docker bridge.
 
 ### Match these symptoms
 

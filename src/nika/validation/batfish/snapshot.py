@@ -335,7 +335,7 @@ def build_plan_render_snapshot(env, contract, root, *, configs, device, shutdown
     """
     from collections import defaultdict
 
-    from nika.net_env.utils.iosxr.common import iosxr_interface
+    from nika.platforms.iosxr.common import iosxr_interface
 
     plan, traffic = env.plan, env.traffic
     if set(configs) != {node.device_name for node in plan.nodes}:

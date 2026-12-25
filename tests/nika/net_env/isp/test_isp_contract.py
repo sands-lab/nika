@@ -15,7 +15,8 @@ from nika.net_env.net_env_pool import (
     resolve_scenario_backend,
     scenario_supported_backends,
 )
-from nika.net_env.routing.igp.ifaces import srl_e1_name, srl_ethernet_name
+from nika.net_env.routing.igp.ifaces import srl_ethernet_name
+from nika.platforms.srlinux.common import srl_e1_name
 from nika.traffic.matrix.models import TrafficInterval, TrafficMatrixSeries
 from tests.support.net_env import stub_verify_collection  # noqa: F401
 

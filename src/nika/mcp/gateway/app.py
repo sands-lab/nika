@@ -9,6 +9,7 @@ from importlib import import_module
 
 import anyio
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -25,6 +26,19 @@ from nika.mcp.gateway.phase import PHASE_TOKEN_HEADER, phase_advance_token_match
 from nika.mcp.gateway.session_registry import advance_phase, get_session
 from nika.mcp.registry import MCP_SERVER_SPECS
 from nika.utils.dependencies import raise_missing_extra
+from nika.utils.trace_events import EXEC_TIMEOUT_MARKER
+
+# Answer before the client's read timeout, so the agent gets a timeout result
+# and the session stays usable.
+_CLIENT_MARGIN_SEC = 5.0
+
+
+def _tool_budget_sec() -> float | None:
+    """Seconds one tool call may run, or ``None`` when the client never times out."""
+    from nika.run_config.loader import get_run_config
+
+    seconds = float(get_run_config().nika.mcp.read_timeout_sec)
+    return max(1.0, seconds - _CLIENT_MARGIN_SEC) if seconds > 0 else None
 
 
 def _offload_sync_tools(mcp: FastMCP) -> None:
@@ -34,14 +48,30 @@ def _offload_sync_tools(mcp: FastMCP) -> None:
     loop serves every mounted server, so one slow ``docker exec`` would stall
     all sessions.  ``anyio.to_thread.run_sync`` copies the caller's context, so
     the gateway's session binding stays visible to the tool.
+
+    A tool that makes several device calls has no total limit of its own, so
+    each call gets a budget just under the client's read timeout. On expiry
+    the worker thread is abandoned (each ``docker exec`` keeps its own
+    timeout) and the agent receives a timeout result.
     """
     for tool in mcp._tool_manager.list_tools():  # FastMCP API gap
         if tool.is_async:
             continue
         sync_fn = tool.fn
 
-        async def run_in_thread(*, _sync_fn=sync_fn, **kwargs):
-            return await anyio.to_thread.run_sync(partial(_sync_fn, **kwargs))
+        async def run_in_thread(*, _sync_fn=sync_fn, _name=tool.name, **kwargs):
+            budget = _tool_budget_sec()
+            with anyio.move_on_after(budget):
+                return await anyio.to_thread.run_sync(
+                    partial(_sync_fn, **kwargs), abandon_on_cancel=True
+                )
+            node = kwargs.get("host_name") or kwargs.get("source") or "gateway"
+            # The leading newline puts the marker at a line start after
+            # FastMCP's "Error executing tool" prefix.
+            raise ToolError(
+                f"\n{EXEC_TIMEOUT_MARKER} Command '{_name}' on '{node}' "
+                f"exceeded {budget:g}s."
+            )
 
         tool.fn = run_in_thread
         tool.is_async = True

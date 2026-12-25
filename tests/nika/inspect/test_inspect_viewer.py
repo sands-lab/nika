@@ -17,9 +17,9 @@ from nika.inspect.catalog import (
     delete_session_result,
     discover_sessions,
     list_sessions,
-    summarize_session_dir,
 )
 from nika.inspect.server import create_inspect_app
+from nika.inspect.store import summarize_session_dir
 from tests.nika.inspect.artifacts import (
     claude_reply,
     trace_row,

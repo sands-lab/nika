@@ -193,9 +193,7 @@ def test_remote_advertised_prefixes_for_spoke() -> None:
 
 
 def test_edge_frr_vrf_import_stable() -> None:
-    from nika.net_env.enterprise_branch.lab import (
-        _render_edge_frr,
-    )
+    from nika.net_env.enterprise_branch.frr_config import _render_edge_frr
 
     tunnels = {
         "wg_hq": (

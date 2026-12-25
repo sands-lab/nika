@@ -9,6 +9,9 @@ from ipaddress import IPv4Address
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import nika.service.lab  # noqa: F401 - register LabRuntime lab_api
+from nika.platforms.frr.common import (
+    frr_bgp_established_peers as frr_bgp_established_peers,
+)
 from nika.probes.exec import exec_or_empty
 
 if TYPE_CHECKING:
@@ -95,41 +98,6 @@ def vtysh_exec(runtime: LabRuntime, router: str, command: str) -> str:
     except Exception:  # noqa: BLE001 - an unreachable speaker is an unreadable observer
         return ""
     return result.stdout
-
-
-def frr_bgp_established_peers(summary: str) -> set[str]:
-    """Read established peer identities from FRR summary JSON or plain text.
-
-    FRR columns: Neighbor V AS MsgRcvd MsgSent TblVer InQ OutQ Up/Down
-    State/PfxRcd PfxSnt [Desc]. Established peers show a numeric PfxRcd;
-    other sessions show their FSM state (Idle, Active, Connect, ...).
-    Numbered and unnumbered (interface or hostname) neighbors both count.
-    """
-    if summary.lstrip().startswith("{"):
-        try:
-            families = json.loads(summary)
-        except ValueError:
-            return set()
-        if not isinstance(families, dict):
-            return set()
-        return {
-            peer
-            for family in families.values()
-            if isinstance(family, dict) and isinstance(family.get("peers"), dict)
-            for peer, row in family["peers"].items()
-            if isinstance(row, dict) and row.get("state") == "Established"
-        }
-    peers: set[str] = set()
-    for line in summary.splitlines():
-        fields = line.split()
-        if len(fields) < 10 or fields[1] not in {"4", "6"}:
-            continue
-        if not fields[2].isdigit():
-            continue
-        state = fields[9]
-        if state.isdigit() or state == "Established":
-            peers.add(fields[0])
-    return peers
 
 
 def srl_bgp_established_peers(output: str) -> set[str]:

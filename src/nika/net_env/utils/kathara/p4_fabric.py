@@ -113,7 +113,14 @@ def run_manager(
         copy_into_switch(
             runtime, "fabric_mgr", request, ("\n".join(argv) + "\n").encode()
         )
-        cmd = f"exec 3<{request}; rm -f {request}; python3 {MANAGER} @/dev/fd/3"
+        # The exec timeout only abandons the caller's thread. Bound the manager
+        # in the container too, so a stale run cannot keep the P4Runtime
+        # primary election while the next attempt starts.
+        limit = max(5, int(timeout) - 5)
+        cmd = (
+            f"exec 3<{request}; rm -f {request}; "
+            f"timeout -k 3 {limit} python3 {MANAGER} @/dev/fd/3"
+        )
         raw = switch_exec(runtime, "fabric_mgr", cmd, timeout=timeout)
         payload = parse_json_output(raw)
         if payload is not None:

@@ -228,8 +228,21 @@ def running(runtime, collector: str, exporters: dict[str, str]) -> bool:
     )
 
 
+_SCRAPE_JOBS = frozenset({"pingmesh", "pingmesh_status"})
+_SUPPORTED_QUERY = (
+    "curl -fsS --max-time 3 --get "
+    "--data-urlencode 'query=count(pingmesh_endpoint_supported == 1)' "
+    "'http://127.0.0.1:9090/api/v1/query'"
+)
+
+
 def _scrapes_running(runtime, collector: str) -> bool:
-    """Check completed scrapes; a rotated target can await its first sample."""
+    """Check completed probe and status scrapes and one supported endpoint.
+
+    A rotated target can await its first sample. ``health == "up"`` only means
+    the exporter answered, so readiness also requires Prometheus to hold the
+    status series that latency calibration reads.
+    """
     raw = exec_or_empty(
         runtime,
         collector,
@@ -242,10 +255,17 @@ def _scrapes_running(runtime, collector: str) -> bool:
     probes = [
         row
         for row in rows
-        if row.get("labels", {}).get("job") == "pingmesh"
+        if row.get("labels", {}).get("job") in _SCRAPE_JOBS
         and row.get("health") != "unknown"
     ]
-    return bool(probes) and all(row.get("health") == "up" for row in probes)
+    jobs = {row["labels"]["job"] for row in probes}
+    if jobs != _SCRAPE_JOBS or not all(row.get("health") == "up" for row in probes):
+        return False
+    try:
+        result = json.loads(exec_or_empty(runtime, collector, _SUPPORTED_QUERY))
+        return float(result["data"]["result"][0]["value"][1]) >= 1.0
+    except (ValueError, KeyError, TypeError, IndexError):
+        return False
 
 
 def start_kubernetes_probers(runtime, controller: str, endpoints: dict) -> None:
@@ -349,6 +369,15 @@ def start_kubernetes_probers(runtime, controller: str, endpoints: dict) -> None:
         controller,
         f"kubectl -n kube-system wait --for=condition=Ready --timeout=120s pod {pods}",
         timeout=130,
+    )
+    # A readiness probe that fires before its exporter binds leaves a Warning
+    # event. Clear the start-up warnings of these probe pods only.
+    runtime.exec(
+        controller,
+        f"for pod in {pods}; do kubectl -n kube-system --request-timeout=20s "
+        "delete events --field-selector "
+        'type=Warning,involvedObject.name="$pod" >/dev/null 2>&1; done; true',
+        timeout=60,
     )
 
 

@@ -35,7 +35,7 @@ def test_manual_case_launch_and_recovery(
     import docker
 
     if scenario == "iosxr_simple_bgp":
-        from nika.net_env.utils.iosxr.common import IMAGE
+        from nika.platforms.iosxr.common import IMAGE
 
         if not docker_image_available(IMAGE):
             pytest.skip("Licensed XRd image required")

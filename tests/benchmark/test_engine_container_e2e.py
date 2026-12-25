@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -177,24 +179,105 @@ release = load_release(options["release_ref"], split=options["split"])
     )
 
 
+def _shard_image_selection(release_ref: str) -> dict:
+    assigned_by_split: dict[str, list[str]] = {}
+    scenarios: set[str] = set()
+    for case in _engine_cases():
+        split, task = case.values
+        if isinstance(task, TaskInfo):
+            assigned_by_split.setdefault(split, []).append(task.task_id)
+            scenarios.add(task.scenario)
+        else:
+            assigned_by_split.setdefault(split, []).append(str(task))
+    fixed = set(_fixed_checks())
+    if "topology" in fixed and os.environ.get("NIKA_CI_ENGINE_RELEASE") == "0.1.0":
+        assigned_by_split.setdefault("test", []).append(TOPOLOGY_TASK)
+    needs_sdn = "sdn_rest" in fixed and Path(release_ref).name == "ci-working"
+    if needs_sdn:
+        scenarios.add("sdn_l3_clos")
+    return {
+        "assigned_by_split": {
+            sp: sorted(set(ids)) for sp, ids in sorted(assigned_by_split.items())
+        },
+        "scenarios": sorted(scenarios),
+        "needs_sdn": needs_sdn,
+    }
+
+
 def prepare_lab_images(release_ref: str, root: Path) -> None:
-    """Run once per CI shard, before admitting trials based on remaining disk."""
+    """Prepare only the lab images required by this CI shard's assigned tasks."""
     from nika.benchmark_engine.client import EngineClient
 
     release = load_release(release_ref, read_tasks=False)
-    if release.images.get("required"):
-        image = resolve_engine_image(release.manifest["engine"])
-        with engine_container(image, run_id="prepare", results_root=root) as service:
-            # Pin upstream tags by digest before the native builder sees them.
-            client = EngineClient(service.base_url, token=service.token)
-            client.list_tasks(release.version, release.split)
-            _execute_in_image(
-                service,
-                'release.manifest.pop("engine", None)\n'
-                "preflight_release(release, check_images=True)",
-                release_ref=release.version,
-                split=release.split,
-            )
+    if not release.images.get("required"):
+        return
+    selection = _shard_image_selection(release_ref)
+    if not selection["assigned_by_split"] and not selection["needs_sdn"]:
+        return
+    image = resolve_engine_image(release.manifest["engine"])
+    script = """
+release.manifest.pop("engine", None)
+assigned = options.get("assigned_by_split") or {}
+needs_sdn = bool(options.get("needs_sdn"))
+try:
+    from nika.net_env.utils.kathara.docker_files.docker_images import image_repository
+    from nika.release.catalog import (
+        collect_images_for_cases,
+        ensure_release_images,
+    )
+    from nika.task_identity import index_rows_by_task_id
+except ImportError:
+    from nika.workflows.benchmark.release import collect_images_for_scenarios
+    preflight_release(release, check_images=False)
+    scenarios = set(options.get("scenarios") or [])
+    if not scenarios:
+        for sp, tids in assigned.items():
+            sp_rel = load_release(options["release_ref"], split=sp)
+            scenarios.update(r["scenario"] for r in sp_rel.cases)
+    needed_repos = {
+        ref.split("@", 1)[0].split(":", 1)[0]
+        for ref in collect_images_for_scenarios(scenarios)
+    }
+    if {"k8s_lab", "llmd_lab"} & scenarios:
+        needed_repos.add("rancher/k3s")
+    release.images["required"] = [
+        ref
+        for ref in (release.images.get("required") or [])
+        if ref.split("@", 1)[0].split(":", 1)[0] in needed_repos
+    ]
+    preflight_release(release, check_images=True)
+else:
+    preflight_release(release, check_images=False)
+    rows = []
+    for sp, tids in assigned.items():
+        sp_rel = load_release(options["release_ref"], split=sp)
+        by_id = index_rows_by_task_id(sp_rel.cases)
+        rows.extend(by_id[tid] for tid in tids if tid in by_id)
+    if needs_sdn:
+        rows.append({"scenario": "sdn_l3_clos", "topo_size": "s"})
+    needed = collect_images_for_cases(rows) if rows else []
+    by_repo = {image_repository(ref): ref for ref in needed}
+    selected = [
+        by_repo[repo]
+        for ref in (release.images.get("required") or [])
+        if (repo := image_repository(ref)) in by_repo
+    ]
+    for ref in needed:
+        if ref not in selected:
+            selected.append(ref)
+    ensure_release_images(release, selected)
+"""
+    with engine_container(image, run_id="prepare", results_root=root) as service:
+        # Pin upstream tags by digest before the native builder sees them.
+        client = EngineClient(service.base_url, token=service.token)
+        client.list_tasks(release.version, release.split)
+        _execute_in_image(
+            service,
+            script,
+            release_ref=release.version,
+            split=release.split,
+            **selection,
+        )
 
 
 def _replay_in_image(image: str, result_dir: Path, options: dict) -> None:
@@ -229,7 +312,8 @@ def _run_task(
     )
     try:
         if replay_image is None:
-            run_benchmark_from_release(**options)
+            retry_passes = 1 if task.scenario in {"k8s_lab", "llmd_lab"} else 0
+            run_benchmark_from_release(**options, retry_passes=retry_passes)
         else:
             _replay_in_image(replay_image, result_dir, options)
     finally:
@@ -411,6 +495,44 @@ def pytest_generate_tests(metafunc):
         metafunc.parametrize("split,task", _engine_cases())
 
 
+def _case_work_dir(tmp_path: Path, split: str, task_id: str) -> Path:
+    state_root = os.environ.get("NIKA_CI_ENGINE_STATE_DIR", "").strip()
+    if not state_root:
+        return tmp_path
+    work_dir = Path(state_root) / f"{split}-{task_id}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    return work_dir
+
+
+def _can_resume_mode(
+    work_dir: Path,
+    result_dir: Path,
+    mode: str,
+    expected_engine_id: str,
+    expected_commit: str | None,
+) -> bool:
+    if os.environ.get("NIKA_CI_ENGINE_RESUME") != "1":
+        return False
+    comp_path = work_dir / "comparison.json"
+    run_path = result_dir / "run.json"
+    if not comp_path.is_file() or not run_path.is_file():
+        return False
+    try:
+        prior = json.loads(comp_path.read_text())
+        if not (prior.get(mode) or {}).get("accepted"):
+            return False
+        prov = (json.loads(run_path.read_text()).get("provenance") or {}).get(
+            "engine"
+        ) or {}
+        if mode == "engine" and prov.get("image") != expected_engine_id:
+            return False
+        if mode == "in_process" and prov.get("commit") != expected_commit:
+            return False
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
 def test_pinned_release_runs_on_engine_container(
     tmp_path: Path, split: str, task: TaskInfo | str
 ) -> None:
@@ -421,6 +543,8 @@ def test_pinned_release_runs_on_engine_container(
     if isinstance(task, str):
         listed = pinned_release_tasks(release)
         task = {info.task_id: info for info in listed.tasks}[task]
+    work_dir = _case_work_dir(tmp_path, split, task.task_id)
+    expected_engine_id = image_id(image)
     # Some 0.1.0 failures have no Oracle playbook in their published engine. The
     # current engine's Oracle confirms a healthy task only from PingMesh telemetry.
     unconfirmed = Path(release_ref).name == "ci-working" and task.faults == ["healthy"]
@@ -428,10 +552,21 @@ def test_pinned_release_runs_on_engine_container(
     errors = []
     results = {}
     reference = None
+    result_dirs = {"engine": work_dir / "run", "in_process": work_dir / "in_process"}
+    # Decide before the loop: the engine iteration rewrites comparison.json.
+    expected_commit = image_label(image, COMMIT_LABEL)
+    resumable = {
+        mode: _can_resume_mode(
+            work_dir, path, mode, expected_engine_id, expected_commit
+        )
+        for mode, path in result_dirs.items()
+    }
     for mode in ("engine", "in_process"):
         if mode == "in_process" and os.environ.get("NIKA_CI_ENGINE_COMPARE") != "1":
             continue
-        result_dir = tmp_path / ("run" if mode == "engine" else "in_process")
+        result_dir = result_dirs[mode]
+        if result_dir.exists() and not resumable[mode]:
+            shutil.rmtree(result_dir)
         result = {"result_dir": str(result_dir), "accepted": False}
         results[mode] = result
         try:
@@ -508,7 +643,7 @@ def test_pinned_release_runs_on_engine_container(
                 errors.append(exc)
                 result["accepted"] = False
                 result["cleanup_error"] = f"{type(exc).__name__}: {exc}"
-            (tmp_path / "comparison.json").write_text(json.dumps(results, indent=2))
+            (work_dir / "comparison.json").write_text(json.dumps(results, indent=2))
     if errors:
         raise ExceptionGroup("Engine task acceptance failed", errors)
 
@@ -571,7 +706,7 @@ def test_engine_container_preserves_sdn_rest_results_and_errors(tmp_path):
                             release.version, release.split
                         ).tasks
                         if task.scenario == "sdn_l3_clos"
-                        and task.topo_size == "m"
+                        and task.topo_size == ("s" if current_engine else "m")
                         and task.faults == ["healthy"]
                     ),
                     release=release.version,
@@ -649,3 +784,19 @@ def test_engine_container_preserves_sdn_rest_results_and_errors(tmp_path):
                 pass
             if runtime is not None:
                 assert not runtime.exists() and not runtime.has_leftover_resources()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Invoke this test suite under pytest, translating ``--resume`` into env state."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    forwarded: list[str] = []
+    for arg in args:
+        if arg == "--resume":
+            os.environ["NIKA_CI_ENGINE_RESUME"] = "1"
+        else:
+            forwarded.append(arg)
+    return int(pytest.main([str(Path(__file__).resolve()), *forwarded]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

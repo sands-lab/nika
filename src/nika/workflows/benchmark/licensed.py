@@ -17,7 +17,8 @@ from nika.platforms.registry import default_device_profile, native_kathara_profi
 
 PREPARE_HINT = (
     "Prepare them with `./scripts/install.sh --with-vendor-images` (see "
-    "docs/operations/network-scenarios.md), or leave these rows out with "
+    "docs/operations/scenarios/isp-wan-vendor.md#install-the-xrd-image and "
+    "#install-the-routeros-image), or leave these rows out with "
     "--skip-licensed or --device-profile."
 )
 

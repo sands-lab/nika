@@ -283,9 +283,18 @@ class FlowRuleShadowing(HostFailure):
                     f"{device}/{flow['id']}' >/dev/null || true",
                     timeout=30,
                 )
-        remaining = self._shadow_lines(params)
+        # ONOS removes flows from the switch asynchronously after the DELETE.
+        state: dict = {"remaining": None}
+
+        def removed() -> bool:
+            state["remaining"] = self._shadow_lines(params)
+            return not state["remaining"]
+
+        cleared = wait_until(removed, 30, interval_s=2)
         return build_verify_result(
-            self, not remaining, {"host": params.host_name, "shadow_flows": remaining}
+            self,
+            cleared,
+            {"host": params.host_name, "shadow_flows": state["remaining"]},
         )
 
 
@@ -463,7 +472,7 @@ class FlowRuleLoop(Failure):
                     return False
             return True
 
-        ok = owned is not None and wait_until(removed, 10)
+        ok = owned is not None and wait_until(removed, 30)
         return build_verify_result(self, ok, {"owned_flow_ids": owned})
 
     def _loop_probe(self, params: FlowRuleLoopParams) -> OracleStep | None:

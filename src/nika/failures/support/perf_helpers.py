@@ -34,10 +34,10 @@ while True:
     with c:
         try:
             if 'measure' not in sys.argv:
-                while c.recv(65536):
+                while c.recv(262144):
                     pass
                 continue
-            if not c.recv(65536):
+            if not c.recv(262144):
                 with open('/proc/net/netstat') as f:
                     rows = ''.join(line for line in f if line.startswith('TcpExt:'))
                 c.sendall((f'STALLED {stalled} {duration}\\n' + rows).encode())
@@ -48,7 +48,7 @@ while True:
             while True:
                 start = time.monotonic_ns()
                 try:
-                    if not c.recv(65536):
+                    if not c.recv(262144):
                         break
                 except socket.timeout:
                     pass
@@ -66,6 +66,9 @@ STREAM_RUNS = 3
 # window (Linux tcp_info ``tcpi_rwnd_limited / tcpi_busy_time``).
 RECEIVER_MIN_RWND_SHARE = 0.2
 HEALTHY_RWND_SHARE_MAX = 0.1
+# A starved receiver must also cut bulk goodput to at most this share of its
+# healthy reading; a bottleneck signal alone moves with host load.
+RECEIVER_MAX_THROUGHPUT_RATIO = 0.50
 # Offset of tcpi_busy_time, tcpi_rwnd_limited, tcpi_sndbuf_limited (u64 us)
 # in struct tcp_info (include/uapi/linux/tcp.h, Linux >= 4.10).
 _TCP_INFO_LIMITS_OFFSET = 168

@@ -18,8 +18,11 @@ from nika.failures.rca import node_resource
 from nika.failures.support.oracle import Check, OraclePlaybook, OracleStep, shell
 from nika.failures.support.process_identity import NEUTRAL_PROBE_NAME, exec_as
 from nika.net_env.capabilities import CAP_P4_GATEWAY, require_p4_gateway
+from nika.utils.polling import wait_until
 
 _COLLECTOR_FRESH_SEC = 30.0
+_FLOW_START_WAIT_SEC = 10.0
+_FLOW_STOP_WAIT_SEC = 15.0
 
 
 class TcpSynFloodAttackParams(BaseModel):
@@ -125,7 +128,7 @@ class TcpSynFloodAttack(Failure):
                 ),
                 shell(
                     server,
-                    f"timeout 2 tcpdump -nl -c 3000 'tcp dst port {port} and "
+                    f"timeout 2 tcpdump -nl -i any -c 3000 'tcp dst port {port} and "
                     "(tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn)' 2>/dev/null "
                     '| awk \'{for (i = 1; i < NF; i++) if ($i == "IP") '
                     '{sub(/\\.[0-9]+$/, "", $(i+1)); print $(i+1); break}}\' '
@@ -207,14 +210,44 @@ class TcpSynFloodAttack(Failure):
             int(pid) for pid in output.splitlines() if pid.strip().isdigit()
         ]
         self._profile = {**params.model_dump(), "interval_us": interval_us}
+        # nohup returns before the generators exec, so wait until at least one
+        # flow is running before the first verification.
+        wait_until(
+            lambda: self._running_flows(params) >= 1,
+            _FLOW_START_WAIT_SEC,
+            interval_s=0.25,
+        )
+
+    def _flow_pattern(self, params: TcpSynFloodAttackParams) -> str:
+        # Bracket the first character so pgrep and pkill do not match their
+        # own shell.
+        return (
+            f"[{NEUTRAL_PROBE_NAME[0]}]{NEUTRAL_PROBE_NAME[1:]} -S "
+            f".*-p {params.target_port} .*{params.target_ip}"
+        )
+
+    def _running_flows(self, params: TcpSynFloodAttackParams) -> int:
+        output = self.runtime.exec(
+            params.attacker_device,
+            f"pgrep -fc '{self._flow_pattern(params)}' 2>/dev/null || true",
+            timeout=10,
+        ).strip()
+        try:
+            return int(output.splitlines()[-1])
+        except (IndexError, ValueError):
+            return 0
 
     def recover_fault(self, params: TcpSynFloodAttackParams) -> dict:
-        for pid in getattr(self, "_flow_pids", []):
-            self.runtime.exec(
-                params.attacker_device,
-                f"if ps -p {pid} -o args= | grep -q '{NEUTRAL_PROBE_NAME} -S '; then kill {pid}; fi",
-                timeout=10,
-            )
+        self.runtime.exec(
+            params.attacker_device,
+            f"pkill -f '{self._flow_pattern(params)}' 2>/dev/null || true",
+            timeout=10,
+        )
+        wait_until(
+            lambda: self._running_flows(params) == 0,
+            _FLOW_STOP_WAIT_SEC,
+            interval_s=0.5,
+        )
         state = self.verify_fault(params)["details"]
         return build_verify_result(self, state["flows_running"] == 0, state)
 
@@ -222,20 +255,7 @@ class TcpSynFloodAttack(Failure):
         """Verify SYN flood processes and that INT collection is still live."""
         from nika.net_env.utils.kathara.p4_fabric import INT_REPORTS
 
-        # Bracket the first character so pgrep does not match its own shell.
-        pattern = (
-            f"[{NEUTRAL_PROBE_NAME[0]}]{NEUTRAL_PROBE_NAME[1:]} -S "
-            f".*-p {params.target_port} .*{params.target_ip}"
-        )
-        output = self.runtime.exec(
-            params.attacker_device,
-            f"pgrep -fc '{pattern}' 2>/dev/null || true",
-            timeout=10,
-        ).strip()
-        try:
-            flows_running = int(output.splitlines()[-1])
-        except (IndexError, ValueError):
-            flows_running = 0
+        flows_running = self._running_flows(params)
         collector_alive = (
             self.runtime.exec(
                 "collector",

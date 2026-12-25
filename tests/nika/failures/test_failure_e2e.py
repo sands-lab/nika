@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from tests.support.ci_depth import artifact_verify_only
 from tests.support.failure_catalog import (
     FAILURE_CASES,
     FailureE2ECase,
@@ -38,8 +40,24 @@ def _case_id(case: FailureE2ECase) -> str:
 
 @pytest.mark.parametrize("case", FAILURE_CASES, ids=_case_id)
 class TestFailureE2E:
-    def test_inject_verify_symptom_recover(self, case: FailureE2ECase) -> None:
-        run_failure_case(case)
+    def test_inject_verify_symptom_recover(
+        self, case: FailureE2ECase, record_property: Callable[[str, object], None]
+    ) -> None:
+        attempts: list[str] = []
+        cleanup_errors: list[str] = []
+        timings: dict[str, float] = {}
+        try:
+            run_failure_case(
+                case,
+                stage_seconds=timings,
+                startup_attempts=attempts,
+                cleanup_errors=cleanup_errors,
+            )
+        finally:
+            # JUnit properties let Nightly reports show slow stages and hidden redeploys.
+            record_property("stage_seconds", json.dumps(timings, sort_keys=True))
+            record_property("startup_attempts", json.dumps(attempts))
+            record_property("cleanup_errors", json.dumps(cleanup_errors))
 
 
 class TestLatentBackupE2E(IntegrationTestCase):
@@ -90,6 +108,8 @@ class TestLatentBackupE2E(IntegrationTestCase):
 )
 class TestEnterpriseOracleE2E(IntegrationTestCase):
     def test_oracle_confirms_site_edge_fault(self, profile, failure, params):
+        if profile == "frr" and artifact_verify_only():
+            pytest.skip("Covered by benchmark-failures under artifact Nightly")
         from nika.workflows.eval.session import run_eval_metrics
 
         args = ("-s", "s") + (("--device-profile", profile) if profile != "frr" else ())

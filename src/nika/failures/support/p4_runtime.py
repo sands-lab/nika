@@ -25,6 +25,31 @@ def run_manager(
     return shared_run_manager(runtime, *args, timeout=timeout, **kwargs)
 
 
+def read_switch(runtime: LabRuntime, switch: str) -> dict | None:
+    """P4Runtime view of one switch from the controller, or ``None``."""
+    try:
+        payload = run_manager(runtime, "read", "--switch", switch, timeout=60)
+        return payload["switches"][switch]
+    except (RuntimeError, KeyError, TypeError):
+        return None
+
+
+def read_runtime_config_value(
+    runtime: LabRuntime, switch: str, table: str, port: int
+) -> int | None:
+    """Read the live action parameter of ``table``'s entry for ``port`` via P4Runtime."""
+    observed = read_switch(runtime, switch)
+    if observed is None:
+        return None
+    for row in (observed.get("runtime_config") or {}).get(table) or []:
+        if row.get("is_default") or int(row.get("key", -1)) != int(port):
+            continue
+        values = [v for k, v in row.items() if k.startswith("param_")]
+        if values:
+            return int(values[0])
+    return None
+
+
 def load_intent(runtime: LabRuntime) -> dict[str, Any]:
     """Read the intent installed by either supported P4 scenario."""
     from nika.net_env.utils.kathara.p4_fabric import load_intent as shared_load_intent

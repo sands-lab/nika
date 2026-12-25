@@ -26,7 +26,7 @@ from nika.net_env.utils.frr_sketch import (
     parse_frr,
     parse_startup,
 )
-from nika.net_env.utils.iosxr.common import iosxr_interface
+from nika.platforms.iosxr.common import iosxr_interface
 
 PASS_POLICY = "PASS"
 

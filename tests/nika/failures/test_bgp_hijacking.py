@@ -93,3 +93,55 @@ def test_bgp_paths_read_next_hops_with_frr_hostnames() -> None:
     )
     own = own.replace("    10.255.0.1(albany)", "    0.0.0.0(albany)")
     assert not _other_origin_seen(own)
+
+
+def _kathara_hijack(monkeypatch, tables: list[str], origin: str) -> tuple:
+    import nika.failures.security.bgp as bgp
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(bgp, "native_fault_ops", lambda *a, **k: None)
+    monkeypatch.setattr(bgp, "srl_cli", lambda *a, **k: False)
+    monkeypatch.setattr(bgp.time, "sleep", sleeps.append)
+    reads = iter(tables)
+
+    def exec_(_host: str, command: str, **_kw) -> str:
+        if command.startswith("vtysh"):
+            return next(reads, tables[-1])
+        return origin
+
+    failure = BGPHijacking(None)
+    failure.runtime = SimpleNamespace(backend="kathara", exec=exec_)
+    failure.net_env = SimpleNamespace(backend="kathara")
+    params = BGPHijackingParams(host_name="router2", target_network="200.1.1.0/25")
+    return failure, params, sleeps
+
+
+def test_kathara_verify_waits_for_bgpd_to_select_the_originated_path(
+    monkeypatch,
+) -> None:
+    import json
+
+    pending = json.dumps({"paths": [{"sourced": True}]})
+    best = json.dumps(
+        {
+            "paths": [{"sourced": True, "bestpath": {"overall": True}}],
+            "advertisedTo": {"10.0.0.1": {}},
+        }
+    )
+    failure, params, sleeps = _kathara_hijack(
+        monkeypatch, [pending, pending, best], "inet 200.1.1.0/25"
+    )
+    result = failure.verify_fault(params)
+    assert result["verified"] is True
+    assert result["details"]["advertised_to"] == ["10.0.0.1"]
+    assert len(sleeps) == 2
+
+
+def test_kathara_verify_returns_at_once_without_the_origin_address(
+    monkeypatch,
+) -> None:
+    failure, params, sleeps = _kathara_hijack(monkeypatch, ["{}"], "")
+    result = failure.verify_fault(params)
+    assert result["verified"] is False
+    assert result["details"]["has_origin_ip"] is False
+    assert sleeps == []

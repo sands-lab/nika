@@ -25,6 +25,12 @@ from nika.failures.support.p4_runtime import (
 )
 from nika.utils.polling import wait_until
 
+# P4Runtime gRPC port 9559 (0x2557) in LISTEN state (0A) in either table.
+_P4RUNTIME_LISTENING = (
+    "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null "
+    "| awk '$2 ~ /:2557$/ && $4 == \"0A\" {f = 1} END {exit !f}' && echo LISTEN || true"
+)
+
 
 class Bmv2SwitchDownParams(BaseModel):
     """Parameters for injecting a BMv2 switch down fault."""
@@ -97,6 +103,14 @@ class Bmv2SwitchDown(HostFailure):
                     ).strip()
                 ),
                 10,
+            )
+            # Restore the pipeline only once the P4Runtime server listens.
+            wait_until(
+                lambda: (
+                    "LISTEN"
+                    in self.runtime.exec(params.host_name, _P4RUNTIME_LISTENING)
+                ),
+                60,
             )
         return restore_switch(
             self, params.host_name, getattr(self, "_original_switch", None)

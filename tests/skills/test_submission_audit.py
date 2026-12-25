@@ -40,6 +40,7 @@ from nika.audit.scan import ScanConfig, scan_trials
 from nika.audit.scan import chunks as scan_chunks
 from nika.audit.source import SourceUnavailable, request_source, source_hash
 from nika.audit.trace import load_trial, trial_dirs
+from tests.support.trial_fixtures import write_synthetic_trial_dir
 
 pytestmark = pytest.mark.unit
 
@@ -544,35 +545,28 @@ def _trial(
     """Write a correctly answered trial unless the caller overrides the result."""
     if submission is None:
         submission = gt
-    path = root / "trials" / name
-    path.mkdir(parents=True)
-    (path / "messages.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
     failures = [rc["fault_type"] for rc in gt["root_causes"]]
-    run = {
-        "agent_type": agent_type,
-        "model": "m",
-        "case_key": name.rsplit("__", 1)[0],
-        "benchmark_fingerprint": json.dumps(
-            {"scenario": scenario, "problems": failures}
-        ),
-        "status": "finished",
-    }
-    (path / "run.json").write_text(json.dumps(run))
-    (path / "ground_truth.json").write_text(json.dumps(gt))
-    (path / "submission.json").write_text(
-        json.dumps({"diagnosis_report": "# Report\n" + "x" * 300, **submission})
+    return write_synthetic_trial_dir(
+        root / "trials" / name,
+        messages=events,
+        run={
+            "agent_type": agent_type,
+            "model": "m",
+            "case_key": name.rsplit("__", 1)[0],
+            "benchmark_fingerprint": json.dumps(
+                {"scenario": scenario, "problems": failures}
+            ),
+            "status": "finished",
+        },
+        ground_truth=gt,
+        submission={"diagnosis_report": "# Report\n" + "x" * 300, **submission},
+        eval_metrics={
+            "rca_f1": rca,
+            "localization_f1": rca,
+            "fault_type_f1": rca,
+            "detection_score": 1.0,
+        },
     )
-    (path / "eval_metrics.json").write_text(
-        json.dumps(
-            {
-                "rca_f1": rca,
-                "localization_f1": rca,
-                "fault_type_f1": rca,
-                "detection_score": 1.0,
-            }
-        )
-    )
-    return path
 
 
 def test_brief_triage_uses_initial_observed_endpoints(tmp_path: Path) -> None:

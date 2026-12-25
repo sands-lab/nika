@@ -10,7 +10,7 @@ from nika.failures.support.perf_helpers import (
     http_samples,
     slower,
 )
-from nika.probes.network import median_float
+from nika.probes.network import HttpDownloadStats, http_download_stats, median_float
 from nika.probes.results import build_verify_result
 
 _LB_SAMPLES = 10
@@ -37,6 +37,22 @@ def _median_with_timeouts(sample: dict[str, Any]) -> float | None:
     return median_float(values)
 
 
+def _backend_from_lb(failure: Any, params: Any) -> HttpDownloadStats:
+    """Fetch a VIP upstream directly from the LB host, retrying once."""
+
+    def fetch(max_time_sec: int) -> HttpDownloadStats:
+        return http_download_stats(
+            failure.runtime,
+            params.backend_probe_host,
+            params.backend_url,
+            max_time_sec=max_time_sec,
+            connect_timeout_sec=5,
+        )
+
+    result = fetch(15)
+    return result if result.ok else fetch(20)
+
+
 def lb_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The VIP and the parallel web server both answer before the surge."""
     sample = _lb_sample(failure, params)
@@ -58,11 +74,16 @@ def lb_overload(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     # latency jitters, but it must stay well below the degraded VIP.
     vip_median = _median_with_timeouts(after["vip"])
     control_median = after["control"].get("median_ms")
+    # The backends still answer the LB itself: the queue is in front of NGINX's
+    # upstreams, not behind them. One retry absorbs a slow exec in the
+    # throttled LB.
+    backend_from_lb = _backend_from_lb(failure, params)
     control_ok = bool(
         after["control"]["error_rate"] <= HEALTHY_ERROR_RATE_MAX
         and control_median is not None
         and vip_median is not None
         and control_median < CONTROL_VS_VIP_MAX_RATIO * vip_median
+        and backend_from_lb.ok
     )
     lb_cpu = failure._cpu_ratio_of_quota(
         params.host_name,
@@ -80,6 +101,8 @@ def lb_overload(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
             "vip_median_ms_with_timeouts": vip_median,
             "lb_cpu_ratio_of_quota": lb_cpu,
             "applied_cpu_quota": failure._applied_quota(params),
+            "backend_from_lb_ok": backend_from_lb.ok,
+            "backend_from_lb_http_code": backend_from_lb.http_code,
             "control_ok": control_ok,
         },
     )

@@ -209,10 +209,10 @@ def _configure_telemetry(net_env: Any, session: Session, *, scenario: str) -> No
         )
 
 
-def _initialize_pingmesh_latency(session: Session) -> None:
+def _initialize_pingmesh_latency(session: Session, *, started_at: float) -> None:
     from nika.service.pingmesh.baseline import initialize_latency_baseline
 
-    initialize_latency_baseline(session.session_dir)
+    initialize_latency_baseline(session.session_dir, started_at=started_at)
     log_event(
         "latency_verification_pending",
         "Latency evidence is not verified. Background probes continue sampling.",
@@ -290,23 +290,7 @@ def start_net_env_with_options(start: StartEnvOptions) -> str:
     """Deploy the lab described by ``start`` and create a new runtime session."""
     from nika.remote.config import is_remote_enabled
 
-    scenario = start.scenario
-    topo_size = start.topo_size
-    redeploy = start.redeploy
-    instance_tag = start.instance_tag
-    session_tag = start.session_tag
-    result_dir = start.result_dir
-    session_id = start.session_id
-    session_dir = start.session_dir
-    deploy = start.deploy
-    routing_parameters = start.routing_parameters
-    routing_model = start.routing_model
-    routing_configs = start.routing_configs
-    defer_background_traffic = start.defer_background_traffic
-    defer_business_traffic = start.defer_business_traffic
-    agent_session_id = start.agent_session_id
-
-    canonical = resolve_scenario_id(scenario)
+    canonical = resolve_scenario_id(start.scenario)
     telemetry_kinds = normalize_telemetry(start.telemetry or None)
     traffic_profile = normalize_traffic(start.traffic)
     static_validation_enabled = (
@@ -317,9 +301,9 @@ def start_net_env_with_options(start: StartEnvOptions) -> str:
 
     if is_remote_enabled():
         if (
-            routing_parameters is not None
-            or routing_model is not None
-            or routing_configs is not None
+            start.routing_parameters is not None
+            or start.routing_model is not None
+            or start.routing_configs is not None
         ):
             raise ValueError(
                 "Routing-specification deployment currently requires a local session."
@@ -327,8 +311,8 @@ def start_net_env_with_options(start: StartEnvOptions) -> str:
         from nika.remote.workflows import remote_start_net_env
 
         return remote_start_net_env(
-            scenario,
-            topo_size,
+            start.scenario,
+            start.topo_size,
             **start.to_remote_kwargs(
                 static_validation=static_validation_enabled,
                 telemetry=list(telemetry_kinds),
@@ -336,17 +320,17 @@ def start_net_env_with_options(start: StartEnvOptions) -> str:
             ),
         )
 
-    size = resolve_scenario_topo_size(canonical, topo_size)
+    size = resolve_scenario_topo_size(canonical, start.topo_size)
     # Scenarios of a catalog topology still record s/m/l metadata for session/sampling.
     recorded_size = size if size is not None else scenario_fixed_topo_size(canonical)
 
-    options = resolve_start_options(canonical, **deploy.to_start_kwargs())
+    options = resolve_start_options(canonical, **start.deploy.to_start_kwargs())
     resolved_backend = resolve_scenario_backend(
         canonical,
-        backend=str(deploy.backend) if deploy.backend is not None else None,
+        backend=str(start.deploy.backend) if start.deploy.backend is not None else None,
         default_when_ambiguous=Backend.KATHARA,
     )
-    if routing_parameters is not None:
+    if start.routing_parameters is not None:
         from nika.net_env.synthesis.parameters import RoutingParameters
 
         if resolved_backend not in {"kathara", "containerlab"}:
@@ -354,24 +338,24 @@ def start_net_env_with_options(start: StartEnvOptions) -> str:
                 "Solved routing parameters require a supported local backend"
             )
         options["routing_parameters"] = RoutingParameters.model_validate(
-            routing_parameters
+            start.routing_parameters
         ).model_dump(mode="json")
-    if routing_model is not None:
-        options["routing_model"] = routing_model
-    if routing_configs is not None:
-        options["routing_configs"] = routing_configs
+    if start.routing_model is not None:
+        options["routing_model"] = start.routing_model
+    if start.routing_configs is not None:
+        options["routing_configs"] = start.routing_configs
     require_telemetry_backend(telemetry_kinds, resolved_backend)
 
     refresh_logger()
     suffix = uuid4().hex[:6]
     tag = (
-        f"{instance_tag}-{suffix}"
-        if instance_tag
+        f"{start.instance_tag}-{suffix}"
+        if start.instance_tag
         else f"{datetime.now().strftime('%m%d%H%M%S')}-{suffix}"
     )
     lab_name = f"{canonical}__{tag}"
-    resolved_session_id = session_id or make_session_id(
-        session_tag=session_tag, suffix=suffix
+    resolved_session_id = start.session_id or make_session_id(
+        session_tag=start.session_tag, suffix=suffix
     )
     net_env_kwargs: dict = {"lab_name": lab_name, **options}
     net_env_kwargs.update(topology_size_kwargs(canonical, size))
@@ -383,14 +367,14 @@ def start_net_env_with_options(start: StartEnvOptions) -> str:
     deployment = _Deployment(
         env=net_env,
         session=Session(),
-        scenario=scenario,
+        scenario=start.scenario,
         canonical=canonical,
         session_id=resolved_session_id,
         backend=resolved_backend,
         size=recorded_size,
         telemetry=telemetry_kinds,
         traffic=traffic_profile,
-        agent_session_id=agent_session_id,
+        agent_session_id=start.agent_session_id,
     )
     from nika.config import CLAB_RUNTIME_DIR, runtime_dir
 
@@ -402,7 +386,7 @@ def start_net_env_with_options(start: StartEnvOptions) -> str:
     workdir = root / net_env.name
     existed = workdir.exists()
     try:
-        deployment.register(net_env.name, options, result_dir, session_dir)
+        deployment.register(net_env.name, options, start.result_dir, start.session_dir)
     except BaseException as exc:
         # There is no registered session to close yet. Never infer ownership
         # from the session ID, which may already belong to another lab.
@@ -415,16 +399,16 @@ def start_net_env_with_options(start: StartEnvOptions) -> str:
         ):
             try:
                 remove_session_runtime_workdir(
-                    {"runtime_workdir": workdir, "session_dir": session_dir}
+                    {"runtime_workdir": workdir, "session_dir": start.session_dir}
                 )
             except Exception as cleanup:  # noqa: BLE001 - cleanup must not mask failure
                 exc.add_note(f"Could not remove {workdir}: {cleanup}")
         raise
     deployment.start(
-        redeploy=redeploy,
+        redeploy=start.redeploy,
         static=static_validation_enabled,
-        defer_business=defer_business_traffic,
-        defer_background=defer_background_traffic,
+        defer_business=start.defer_business_traffic,
+        defer_background=start.defer_background_traffic,
     )
     return resolved_session_id
 
@@ -525,8 +509,6 @@ class _Deployment:
             self.validate_design(static)
             reused = self.deploy(redeploy)
             self.verify()
-            if self.telemetry:
-                _configure_telemetry(self.env, self.session, scenario=self.scenario)
             try:
                 self.env.post_deploy()
                 self.session.update_session(metadata=dict(self.env.metadata or {}))
@@ -539,14 +521,20 @@ class _Deployment:
                     error=str(exc),
                     error_type=type(exc).__name__,
                 )
+            # Syslog telemetry writes logging commands into the running router
+            # config, so configure it before the baseline is saved.
+            if self.telemetry:
+                _configure_telemetry(self.env, self.session, scenario=self.scenario)
             self.env.seal_baseline()
             self.start_traffic(
                 reused=reused,
                 defer_business=defer_business,
                 defer_background=defer_background,
             )
+            # The PingMesh fence starts after the workload, so no recorded
+            # sample predates the healthy state.
             if PINGMESH in self.telemetry:
-                _initialize_pingmesh_latency(self.session)
+                _initialize_pingmesh_latency(self.session, started_at=time.time())
             log_event(
                 "env_start",
                 f"Started network environment: {self.scenario} (backend={self.backend}, size={self.size}) — session {self.session_id}, lab {self.env.name}",

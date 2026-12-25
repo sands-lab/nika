@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -216,12 +217,21 @@ def test_pingmesh_sampling_starts_after_workloads(
     env.business_workload.return_value = BusinessWorkload((service, browser))
     background = Workload((WorkloadProcess("pc1", "object_sync", "backup-agent"),))
     env.start_traffic_programs.side_effect = lambda plan: actions.append(plan.processes)
+    env.seal_baseline.side_effect = lambda: actions.append("seal")
 
-    def start_window(*_):
-        expected = [(service,) if defer_business else (service, browser), "cleanup"]
+    def start_window(*_, started_at):
+        # Telemetry config is saved with the baseline; the PingMesh window
+        # opens after the traffic starts.
+        expected = [
+            "telemetry",
+            "seal",
+            (service,) if defer_business else (service, browser),
+            "cleanup",
+        ]
         if not defer_background:
             expected.append(background.processes)
         assert actions == expected
+        assert started_at >= fence_floor
         actions.append("latency_window")
 
     session = MagicMock()
@@ -229,12 +239,16 @@ def test_pingmesh_sampling_starts_after_workloads(
     session_dir.mkdir()
     session.session_dir = str(session_dir)
     profile = normalize_traffic({"pattern": "uniform", "load_mbps": 1.0})
+    fence_floor = time.time()
 
     with (
         patch("nika.remote.config.is_remote_enabled", return_value=False),
         patch("nika.execution.env_start.get_net_env_instance", return_value=env),
         patch("nika.execution.env_start.apply_telemetry", return_value={}),
-        patch("nika.execution.env_start._configure_telemetry"),
+        patch(
+            "nika.execution.env_start._configure_telemetry",
+            side_effect=lambda *_, **__: actions.append("telemetry"),
+        ),
         patch(
             "nika.execution.env_start._initialize_pingmesh_latency",
             side_effect=start_window,

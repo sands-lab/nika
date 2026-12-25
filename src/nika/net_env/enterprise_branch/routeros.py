@@ -34,8 +34,8 @@ from nika.net_env.enterprise_branch.topology import (
     overlay_qos_within,
     routeros_rate,
 )
-from nika.net_env.utils.routeros.common import INTERFACE_RATE_KBPS, bridged_interface
 from nika.net_env.utils.routeros.render import filter_rule
+from nika.platforms.routeros.common import INTERFACE_RATE_KBPS, bridged_interface
 
 OVERLAY_VRF = "overlay"
 _ENTERPRISE = "dst in 10.0.0.0/8 && dst-len <= 24"
@@ -560,6 +560,6 @@ class RouterOsEdgeView(FrrEdgeView):
 
 
 def _cli(command: str) -> str:
-    from nika.service.lab.routeros_api import CLI_COMMAND
+    from nika.platforms.routeros.common import CLI_COMMAND
 
     return CLI_COMMAND.format(command=command)

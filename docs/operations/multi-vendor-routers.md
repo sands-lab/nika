@@ -70,11 +70,11 @@ The environment names above map to the identifiers `dc_clos`, `campus_lan`, `ent
 > [!IMPORTANT]
 > Cisco and MikroTik do not allow NIKA to redistribute their images, so you supply the IOS XR and RouterOS images once before you use those profiles.
 
-Install NIKA and the backend you need first, as [Installation](installation.md) and the [backend requirements](network-scenarios.md#backend-requirements) describe. Image setup steps are in [Network scenarios](network-scenarios.md):
+Install NIKA and the backend you need first, as [Installation](installation.md) and the [backend requirements](network-scenarios.md#backend-requirements) describe. Image setup steps are in [ISP and vendor router environments](scenarios/isp-wan-vendor.md):
 
-* [IOS XR image](network-scenarios.md#ios-xr-simple-bgp-scenario): download XRd Control Plane from Cisco and load it, or pass the tarball to the installer with `./scripts/install.sh --with-vendor-images --xrd-tarball <path>`.
-* [RouterOS image](network-scenarios.md#routeros-simple-bgp-scenario): build it with `./scripts/install.sh --with-vendor-images`. The host needs KVM.
-* [SONiC image](network-scenarios.md#sonic-routers-on-containerlab): `uv run nika images prepare`.
+* [IOS XR image](scenarios/isp-wan-vendor.md#install-the-xrd-image): download XRd Control Plane from Cisco and load it, or pass the tarball to the installer with `./scripts/install.sh --with-vendor-images --xrd-tarball <path>`.
+* [RouterOS image](scenarios/isp-wan-vendor.md#install-the-routeros-image): build it with `./scripts/install.sh --with-vendor-images`. The host needs KVM.
+* [SONiC image](scenarios/isp-wan-vendor.md#sonic-routers-on-containerlab): `uv run nika images prepare`.
 
 For IOS XR and RouterOS, if an image is missing or the host lacks the memory, NIKA stops with an explanation before it deploys anything.
 
@@ -106,7 +106,7 @@ A vendor environment is only useful if the incident is the same incident the age
 * **Failures that run end to end.** For IOS XR, RouterOS, and SONiC, `uv run nika benchmark validate-profiles` deploys one representative task for each cell, an environment, device profile, and failure combination, injects it, and confirms through the failure's own verification that the fault took effect and that the ground truth matches the injected root causes. It then recovers the network, and a cell passes only when the failure's recovery is confirmed. All base ISP topologies count as one `isp` environment. Recorded cells are skipped unless you pass `--rerun`, except validated cells without confirmed recovery, which run again. `nika benchmark generate --validated-only` keeps tasks on those three vendors only for validated combinations. See [Validate device-profile cells](../development/creating-benchmark-tasks.md#validate-device-profile-cells) for the options that select cells.
 
 > [!NOTE]
-> A vendor image can change what an agent encounters. RouterOS CHR sends at most 1 Mbit/s per interface, so NIKA scales the traffic to fit and skips failures that need a faster path. IOS XR does not report link carrier state to its interfaces, so a link failure shows up when the routing protocol times out. [Network scenarios](network-scenarios.md#run-other-environments-on-routeros-routers) lists these differences.
+> A vendor image can change what an agent encounters. RouterOS CHR sends at most 1 Mbit/s per interface, so NIKA scales the traffic to fit and skips failures that need a faster path. IOS XR does not report link carrier state to its interfaces, so a link failure shows up when the routing protocol times out. [ISP and vendor router environments](scenarios/isp-wan-vendor.md#run-other-environments-on-routeros-routers) lists these differences.
 
 ## 🔌 Add your own router
 

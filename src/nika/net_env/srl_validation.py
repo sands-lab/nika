@@ -13,12 +13,12 @@ from nika.net_env.contract import (
     ValidationReport,
 )
 from nika.net_env.routing.fib import SRL_FIB_COMMAND, srl_fib
-from nika.net_env.routing.igp.ifaces import srl_subinterface
 from nika.net_env.vendor_validation import (
     check_next_hops,
     check_selected_paths,
     evaluate_observations,
 )
+from nika.platforms.srlinux.common import srl_subif
 from nika.probes.collection import (
     CommandResult,
     VerifyCommand,
@@ -140,7 +140,7 @@ def _igp_up(adjacency: AdjacencyExpectation, state: dict, plan) -> bool:
     node = next(n for n in plan.nodes if n.device_name == adjacency.local_node)
     (interface,) = [i for i in node.interfaces if i.address == adjacency.local_address]
     (instance,) = [i for i in state["instance"] if i["name"] in {"default", "1"}]
-    name = srl_subinterface(interface.name)
+    name = srl_subif(interface.name)
     if adjacency.protocol == "isis":
         return any(
             peer.get("state") == "up"

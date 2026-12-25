@@ -128,7 +128,7 @@ def select_session_servers(
     device_profile: str | None = None,
 ) -> list[str]:
     """Use the active engine's catalog before interpreting local deployment metadata."""
-    from nika.mcp.registry import SUBMISSION_SERVER
+    from agent.runtime.contract import SUBMISSION_SERVER
     from nika.runtime.factory import resolve_backend
     from nika.utils.session_store import SessionStore
 

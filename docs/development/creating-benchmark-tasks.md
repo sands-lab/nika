@@ -1,16 +1,12 @@
 # Create benchmark tasks
 
-Start with an existing network and failure. Use [a task file](../benchmarks/scheduling.md#organize-task-files) or [Python](../benchmarks/benchmark-configuration.md#run-a-task-from-python) to combine them. To extend the catalog, [add a scenario](#add-a-network-scenario), [define a failure](#add-an-injectable-failure) or [generate traffic](#generate-traffic).
+A task combines a network environment, its failures (or none, for a healthy control) and a traffic workload, so you can reproduce one incident for an agent. If NIKA already has the environment and failure you need, [write a task file](#write-a-task-file) and stop there. Otherwise, extend the catalog first: [add a network scenario](#add-a-network-scenario), [add an injectable failure](#add-an-injectable-failure) or [generate traffic](#generate-traffic), then [add benchmark tasks](#add-benchmark-tasks) that use them.
 
-Check the [scenario validation rules](../../specs/scenario-validation.md) when defining a healthy environment. The [benchmark construction contract](../../specs/benchmark-construction.md) explains how a candidate qualifies for a release.
+This guide gives the shortest working path for each part. The full rules live in the contracts: [scenario validation](../../specs/scenario-validation.md) for environments, the [fault lifecycle](../../specs/fault-lifecycle.md) and [failure reference](../../specs/failure-reference.md) for failures, and [benchmark construction](../../specs/benchmark-construction.md) for how a task qualifies for a benchmark release.
 
-## Understand the task model
+## Write a task file
 
-A task specifies the incident to reproduce and the diagnosis objective. Choose a network scenario, the failures and their injection parameters (or a healthy control), and the traffic workload. A trial runs an agent on that task and produces a separate result.
-
-Use `failure` for one failure or `failures` for a list. In a static task, each `inject` parameter map accepts strings and numbers only. Unquoted YAML booleans fail validation, so write boolean-valued failure parameters as quoted strings such as `"true"` or `"false"` where the failure's parameter schema accepts them. Choose `failure: healthy` to run the baseline. For a [scheduled incident](../benchmarks/scheduling.md), declare each failure and its `inject` map inside `schedule.events` and omit those top-level fields. Scheduled-event `inject` maps validate directly against the failure's parameter schema and do not require quoting boolean values.
-
-To try a healthy task, save the following as `healthy.yaml` and run `uv run nika benchmark run --config healthy.yaml` with your configured agent. To try a failure, use the [task file examples](../benchmarks/scheduling.md#organize-task-files).
+A task file names the scenario, the failure and its injection parameters. Save the following as `healthy.yaml` and run `uv run nika benchmark run --config healthy.yaml` with your configured agent:
 
 ```yaml
 scenario: dc_clos
@@ -18,23 +14,25 @@ topo_size: s
 failure: healthy
 ```
 
+Use `failure` for one failure or `failures` for a list, and put the injection parameters in `inject`. In a static task, each `inject` map accepts strings and numbers only, so quote boolean parameters as `"true"` or `"false"`. For a [scheduled incident](../benchmarks/scheduling.md), declare each failure and its `inject` map inside `schedule.events` instead; scheduled maps validate directly against the failure's parameter schema and accept unquoted booleans. The [task file examples](../benchmarks/scheduling.md#organize-task-files) show failures, and [Python](../benchmarks/benchmark-configuration.md#run-a-task-from-python) builds the same task in code.
+
 ---
 
-The rest of this guide covers extending the catalog. Start with the part you need. A new task that uses existing capabilities needs only its task definition.
+The rest of this guide extends the catalog. Start with the part you need.
 
 ## Add a network scenario
 
-Network environments implement `NetworkEnvBase` and bind to Kathará or Containerlab through the runtime layer. Read the [network scenario reference](../operations/network-scenarios.md) before adding another scenario ID; an existing parameterized scenario may already cover the topology.
+Add an environment only when no existing scenario covers the topology; many scenarios already take sizes and protocol options, as the [network scenario catalog](../operations/network-scenarios.md) shows. An environment is a `NetworkEnvBase` subclass declared by a `NetEnvSpec`. NIKA discovers it from `src/nika/net_env/<scenario>/scenario.py` on the next command.
 
-1. Add a single-backend lab under `src/nika/net_env/<scenario>/`. Only multi-backend scenarios use backend subdirectories, such as `src/nika/net_env/isp/kathara/` and `src/nika/net_env/isp/containerlab/`. Shared backend helpers belong in `src/nika/net_env/utils/kathara/` or `src/nika/net_env/utils/containerlab/`.
-2. Implement a class that sets `LAB_NAME`, initializes the backend lab/topology, and sets `self.name` and `self.desc`. Declare each machine's role with `declare_machine()` before `load_machines()` builds the host and router lists.
-3. If the scenario has sizes, accept `topo_size` in `__init__` and declare the supported sizes in `NetEnvSpec.topo_size`.
-4. Declare the scenario in `src/nika/net_env/<scenario>/scenario.py`. The registry discovers this file on the next invocation. Keep option rules, probes and fault targets that only this scenario needs in the same directory, and override the matching `NetEnvSpec` or `NetworkEnvBase` method where the framework needs them.
-5. Reference images by a pinned name: `nika_image("<name>")` for local `nika/*` builds (tagged with the benchmark version), and a `repo:tag@sha256:<digest>` reference for upstream images. Never use a floating tag such as `latest` on its own.
+1. Create `src/nika/net_env/<scenario>/` with a `scenario.py` declaration and the environment class. Only scenarios with several backends use backend subdirectories.
+2. In the class, set `LAB_NAME`, `self.name` and `self.desc`, build the topology, and declare each machine's role with `declare_machine()` before `load_machines()`.
+3. Declare sizes, backends, tags and capabilities on the `NetEnvSpec` only. If the scenario has sizes, accept `topo_size` in `__init__`.
+4. Reference images by a pinned name: `nika_image("<name>")` for local `nika/*` builds and `repo:tag@sha256:<digest>` for upstream images. Never use a floating tag such as `latest`.
+5. Implement `startup_verify_lab()` and `verify_lab()` so NIKA can tell when the environment is ready and healthy.
 
-The following two files connect two office computers on one Ethernet segment. This environment has a fixed topology, so omit `topo_size` and run it without `-s`. Keep `benchmark_excluded=True` while developing it. To deploy it, [install Kathará and the NIKA images](../operations/installation.md) including `nika/base`.
+The following two files connect two office computers on one Ethernet segment. The topology is fixed, so the spec omits `topo_size` and you run it without `-s`. Keep `benchmark_excluded=True` while you develop it. To deploy it, [install Kathará and the NIKA images](../operations/installation.md), including `nika/base`.
 
-Save this as `src/nika/net_env/office_pair/scenario.py`. Keep imports light so listing scenarios works without the backend installed.
+Save this as `src/nika/net_env/office_pair/scenario.py`. Keep imports light so that listing scenarios works without the backend installed.
 
 ```python
 from nika.net_env import NetEnvSpec
@@ -53,7 +51,7 @@ SCENARIOS = (
 )
 ```
 
-Save the deployment and readiness check as `src/nika/net_env/office_pair/lab.py`. The default probe runs from `pc1` to `pc2`. A probe from either host targets its peer. Startup and full verification share the same check because it sends just one ping with a timeout.
+Save the deployment and readiness check as `src/nika/net_env/office_pair/lab.py`. The default probe runs from `pc1` to `pc2`, and a probe from either host targets its peer. Startup and full verification share one check because it sends a single ping with a timeout.
 
 ```python
 from Kathara.model.Lab import Lab
@@ -112,7 +110,7 @@ class OfficePair(NetworkEnvBase):
         )
 ```
 
-Run the commands below from the checkout. Replace `SESSION_ID` with the ID printed at startup. The first ping should receive a reply. After the built-in `link_down` fault, the second ping should fail. Close the session even if a check fails.
+Run the commands below from the checkout and replace `SESSION_ID` with the ID printed at startup. The first ping receives a reply. After the built-in `link_down` failure, the second ping fails. Close the session even if a check fails.
 
 ```shell
 uv run nika env list
@@ -125,28 +123,15 @@ uv run nika session close --session_id SESSION_ID -y
 
 ### Extend a scenario
 
-For a second backend and multiple router platforms, see the [DC Clos declaration](../../src/nika/net_env/dc_clos/scenario.py). Router platform declarations (backend pairing, images, MCP servers, and fault-operations providers) live in [`nika.platforms`](../../src/nika/platforms/__init__.py). If a symptom check needs a specific pair of hosts, define `default_probe_path` or `host_probe_path` on the scenario class. See the [probe path tests](../../tests/nika/validation/test_path_probes.py).
+The [DC Clos declaration](../../src/nika/net_env/dc_clos/scenario.py) shows a scenario with two backends and several router platforms. For a second backend, set `backend_bindings` to one `BackendEnvBinding` per backend and keep the scenario ID and its behavior the same across them. Router platforms (images, MCP servers and fault operations) are declared in [`nika.platforms`](../../src/nika/platforms/__init__.py). The [scenario authoring checklist](../../specs/scenario-validation.md#scenario-authoring-checklist) lists every `NetEnvSpec` field and capability adapter.
 
-For a scenario with more than one backend, set `backend_bindings` to one `BackendEnvBinding` per backend. Keep the scenario ID and backend-neutral semantics the same across bindings.
+Keep everything that only this scenario needs in its own directory, and never add the scenario name to a shared list or branch. Failures reach scenario behavior through hooks on the environment class:
 
-`NetEnvSpec` is the only place for scenario metadata; do not repeat `TAGS` or `TOPO_SIZE` on the class or add the scenario name to framework lists. Optional spec fields:
+- `target_roles()` returns the nodes for each role (`hosts`, `routers`, `web`, `access_routers` and others). Override it when the generic inventory is too broad, for example to exclude guest hosts.
+- `default_probe_path()` and `host_probe_path()` return the `ProbePath` for symptom checks: the probe source (`src_host`), the destination address (`dst_ip`), and the host at the other end of the path (`peer_host`). When `dst_ip` belongs to an end host, also set `dst_host` to that host, so a fault on it is probed from `src_host` instead of from the faulty host.
+- Capability adapters such as `isp_bgp_capability()` implement the typed protocols in [`nika.net_env.capabilities`](../../src/nika/net_env/capabilities.py), so a failure can query scenario behavior without importing the scenario.
 
-- `family`: release split-coverage family (defaults to the scenario ID).
-- `heavy_lab`: host-shared heavy lab that the benchmark runner schedules exclusively.
-- `benchmark_excluded`: keep the scenario out of the generated candidate pool.
-- `coverage_major`: list the scenario as major in pool audits and coverage reports.
-- `licensed_images`: images need a licensed vendor download (`install.sh --with-vendor-images`).
-- `capabilities`: `frozenset` of `ScenarioCapability` tags from [`nika.net_env.capabilities`](../../src/nika/net_env/capabilities.py) declared for failure compatibility and setup (for example, `CAP_K8S_IMAGE_CACHE` enables host-caching and sideloading k3s workload images and backs the read-only `k8s_image_cache` property).
-- `variant_capabilities`: mapping from `coverage_variants` keys to additional capability tags; `effective_capabilities(config)` unions scenario and variant tags.
-- `image_dockerfiles`: mapping from scenario-local image references to Dockerfile paths relative to the `nika` package root (resolved with `pkg_path(...)`, for example `"net_env/isp/rpki/Dockerfile.routinator"`).
-
-Scenario-specific target knowledge and capability adapters stay on the lab class:
-
-- `target_roles()` returns role → node lists (`hosts`, `routers`, `web`, `attacker_pool`, `access_routers`, `bgp_originators`, and the optional `edges` / `l2_endpoints`). Override it when the generic inventory is too broad, for example to exclude guest hosts or spine routers.
-- `default_probe_path()` returns the scenario's default `ProbePath` (probe source host, destination, URLs) used by injection helpers and symptom tests. Set `dst_host` when the destination is an end host, so a fault on that host is probed from another one.
-- Capability adapter methods (such as `isp_bgp_capability()` or `web_tier_capability()`) implement the typed protocols in [`nika.net_env.capabilities`](../../src/nika/net_env/capabilities.py) so failures query scenario-specific behavior without importing concrete scenario packages.
-
-To include a monitored host in [Prometheus telemetry](../operations/network-scenarios.md#which-devices-export-prometheus-metrics), add `"node_metrics"` to that host's capabilities. For example, set `capabilities=("linux", "node_metrics")` on pc1. The image must provide `prometheus-node-exporter`, `socat` and an iproute2 `ip` with VRF support. The `nika/base` image includes all three. On Containerlab, see the [management network requirements](../operations/network-scenarios.md#management-network). Install `gnmic` on the machine running NIKA with [the installer](../operations/installation.md).
+To include a host in [Prometheus telemetry](../operations/network-scenarios.md#which-devices-export-prometheus-metrics), add `"node_metrics"` to its capabilities, for example `capabilities=("linux", "node_metrics")` on `pc1`. The image must provide `prometheus-node-exporter`, `socat` and an iproute2 `ip` with VRF support; `nika/base` includes all three. Check the result with the collector:
 
 ```shell
 uv run nika env run office_pair --telemetry prometheus
@@ -154,38 +139,13 @@ uv run nika exec --session_id SESSION_ID telemetry_collector "curl -s http://127
 uv run nika session close --session_id SESSION_ID -y
 ```
 
-Each entry in `data.result` is one scrape target: `metric.node` names the device and `value[1]` is `"1"` when the last scrape succeeded and `"0"` when it failed. A host without `node_metrics` has no entry. In this example, with `node_metrics` on `pc1` only, `pc1` appears with `"1"` and `pc2` does not appear. If `pc1` is missing, open `nika.jsonl` in the session's results directory (by default `results/<session_id>/nika.jsonl`) and find the `telemetry_configured` event whose `data.kind` is `prometheus`. If its `data.unconfigured` list names `pc1`, NIKA could not configure an exporter there; check the image requirements and, on Containerlab, the management path above.
-
-Each SNDlib graph is its own scenario ID (`isp_abilene`, `isp_france`, …). Base ISP scenarios omit `-s` and still accept protocol flags. Kathará (FRR) and Containerlab (Nokia SR Linux) share the same IDs. RPKI and RTBH are named specials only:
-
-```shell
-uv run nika env run isp_abilene --igp isis
-uv run nika env run isp_abilene --bgp-mode ibgp_rr
-uv run nika env run isp_abilene --bgp-mode ebgp
-uv run nika env run isp_france --backend containerlab --device-profile nokia_srlinux
-uv run nika env run isp_abilene_ebgp_rpki
-uv run nika env run isp_abilene_ebgp_rtbh
-uv run nika traffic run matrix-replay --mode demands --max-intervals 1 --unit K --background
-```
-
-See the [SNDlib ISP scenarios reference](../operations/network-scenarios.md#sndlib-isp-scenarios) for the shared compiler, backend bindings, and control knobs.
+Each entry in `data.result` is one scrape target: `metric.node` names the device and `value[1]` is `"1"` when the last scrape succeeded. With `node_metrics` on `pc1` only, `pc1` appears and `pc2` does not. If `pc1` is missing, find the `telemetry_configured` event in `results/<session_id>/nika.jsonl`. When its `data.unconfigured` list names `pc1`, NIKA could not configure an exporter there; check the image and, on Containerlab, the [management network](../operations/network-scenarios.md#management-network).
 
 ## Add an injectable failure
 
-Start with a concrete root cause and the resource it changes. Place one `Failure` subclass in `src/nika/failures/<failure_domain>/`. Keep shared helpers in `src/nika/failures/support/`. See the [fault lifecycle contract](../../specs/fault-lifecycle.md) for registration, platform support, verification and recovery.
+A failure models one root cause and the resource it changes, not a symptom. Place one `Failure` subclass in `src/nika/failures/<failure_domain>/` and keep helpers that several failures share in `src/nika/failures/support/`. The [fault lifecycle contract](../../specs/fault-lifecycle.md) defines registration, compatibility, verification and recovery.
 
-The example checks the state of a single interface and measures how its loss affects connectivity. The [symptom probe](../../specs/fault-lifecycle.md#injection-evidence-and-diagnosis) compares the healthy path with the path after injection. Import the two functions inside `custom_probes()` so listing failures does not load the probe implementations.
-
-When a failure targets a native router, check two things separately. Declare the operations needed to inject and verify the fault in `native_router_operations`. Then confirm that the [reference diagnosis](../benchmarks/oracle-solver.md#write-a-playbook-for-a-new-failure) can observe the symptom through a tool available to the agent on that node. For example, `link_down` acts on the attachment outside the router OS, but its playbook still needs to read carrier through the device's own CLI.
-
-The interface example below is partial. Complete these steps before using a new failure in a benchmark. See [LinkFailure](../../src/nika/failures/link_interface/link.py) for a complete example that targets a cable.
-
-- Set `BENCHMARK_TARGETS` to `node`, `link` or `canonical`. Use `ctx.rng` for any random choice in `benchmark_inject_params(ctx)`. Check that `benchmark_inject_options(ctx, base)` enumerates only [valid targets](../../specs/fault-lifecycle.md#compatibility-and-targets) and that each maps to the resource the fault changes.
-- Implement `oracle_playbook()` and verify that the oracle can diagnose the fault using tools available to the agent.
-- Save the original state during injection. In `recover_fault()`, restore it and read it back before reporting success. Check that the healthy behavior returns.
-- Document the mechanism and its [public evidence](../../specs/fault-lifecycle.md#public-evidence) in [failure-sources.json](../../specs/failure-sources.json). Add a row to [failure-reference.md](../../specs/failure-reference.md), then run `uv run python scripts/failure_sources.py --require-complete --write-docs` to refresh the links.
-
-If the fault always affects just the node named by `host_name`, inherit `HostFailure` from `nika.failures` and omit `root_cause_resources`. The example below targets an interface.
+The example below turns off one interface. It checks the interface state, and its [symptom probe](../../specs/fault-lifecycle.md#injection-evidence-and-diagnosis) compares the healthy path with the path after injection. Import the probe functions inside `custom_probes()` so that listing failures stays fast. If the fault always affects only the node named by `host_name`, inherit `HostFailure` instead and omit `root_cause_resources`.
 
 ```python
 from pydantic import BaseModel, Field
@@ -247,9 +207,7 @@ class MyFault(Failure):
         return build_verify_result(self, observed == original, {"operstate": observed})
 ```
 
-`MyFault` keeps the original state on the failure object, so call `recover_fault` on the object that injected the failure.
-
-Verify the failure in a running session. Substitute your scenario, device and interface, and use the session ID printed by `nika env run`.
+`MyFault` keeps the original state on the failure object, so call `recover_fault` on the object that injected the failure. The oracle step in the commands below needs the `oracle_playbook(params)` from step 2, so implement it first. Verify the failure in a running session with your own scenario, device and interface:
 
 ```shell
 uv run nika failure list
@@ -258,14 +216,27 @@ uv run nika env run office_pair
 uv run nika failure inject my_fault --session_id SESSION_ID --set host_name=pc1 --set intf_name=eth0
 uv run nika failure ps --session_id SESSION_ID
 uv run nika exec --session_id SESSION_ID pc1 "ping -c 1 -W 1 192.0.2.2"
+uv run nika agent run --agent oracle --session_id SESSION_ID
+```
+
+Check the verified injection and the failed ping separately. Then check that `results/SESSION_ID/oracle.json` reports `"solved": true`. If it does not, investigate in the running session. Close the session when you are done:
+
+```shell
 uv run nika session close --session_id SESSION_ID -y
 ```
 
-Check for the verified injection and the failed ping separately. Once you have implemented a reference diagnosis, run `uv run nika agent run --agent oracle --session_id SESSION_ID` before closing the session. The oracle writes `oracle.json` to the session directory.
+The example is partial. Before a benchmark uses a new failure, complete these steps; [LinkFailure](../../src/nika/failures/link_interface/link.py) is a complete example that targets a cable.
+
+1. Set `BENCHMARK_TARGETS` to `node`, `link` or `canonical`. Use `ctx.rng` for every random choice in `benchmark_inject_params(ctx)`, and make `benchmark_inject_options(ctx, base)` return only [valid targets](../../specs/fault-lifecycle.md#compatibility-and-targets).
+2. Implement `oracle_playbook(params)` with the [reference diagnosis](../benchmarks/oracle-solver.md#write-a-playbook-for-a-new-failure).
+3. For a failure on a native router, declare the operations that inject and verify the fault in `native_router_operations`, and confirm that the playbook observes the symptom through a tool the agent has on that node.
+4. In `recover_fault()`, restore the saved state, read it back, and check that the healthy behavior returns.
+5. If the symptom needs traffic, set `SYMPTOM_WORKLOAD` to the workload kind and implement `symptom_workload_target(inject)`, so that generation keeps only targets the environment's traffic exercises.
+6. Add the failure entry, with its mechanism and [public evidence](../../specs/fault-lifecycle.md#public-evidence), to [failure-sources.json](../../specs/failure-sources.json), then run `uv run python scripts/failure_sources.py --write-docs` to regenerate the [failure catalog](../../specs/generated/failures/README.md). Run it with `--require-complete` before you open the pull request.
 
 ## Generate traffic
 
-Built-in scenarios declare [business traffic](../operations/network-scenarios.md#business-traffic). For a quiet lab, keep the default `business_workload()`. To declare business traffic for an environment, return a `BusinessWorkload` from `business_workload()` ([`nika.traffic.workload`](../../src/nika/traffic/workload.py)):
+Built-in scenarios run [business traffic](../operations/network-scenarios.md#business-traffic) while the incident is live. A new environment is quiet until its `business_workload()` returns a `BusinessWorkload` ([`nika.traffic.workload`](../../src/nika/traffic/workload.py)):
 
 ```python
 from nika.traffic.workload import (
@@ -286,48 +257,37 @@ class MyEnv(NetworkEnvBase):
         )
 ```
 
-- `WorkloadProcess(node, app, command, args)` runs the standalone program `app` from [`nika/traffic/apps/`](../../src/nika/traffic/apps/) on `node`, installed as `/usr/local/bin/<command>`. Choose neutral command names that describe the service, since agents see them in `ps`. Each `(node, command)` pair is unique. Starting is idempotent. If any process does not stay up, the session start fails.
-- `exercises` records what the traffic guarantees as a `(kind, target)` pair (`realtime_bulk_contention`, `bulk_download`, `bulk_transit`, `nat_sessions`, `vip_keepalive_sessions`, or `fan_in_bursts`). A failure whose symptom needs traffic sets `SYMPTOM_WORKLOAD` to a kind and implements `symptom_workload_target(inject)` so target generation and inject validation keep only exercised targets. Keep the traffic light enough for size `l` and below link saturation so ping probes do not read baseline traffic as a fault.
-
-Available workload apps in [`nika/traffic/apps/`](../../src/nika/traffic/apps/):
+- `WorkloadProcess(node, app, command, args)` runs the program `app` from [`nika/traffic/apps/`](../../src/nika/traffic/apps/) on `node` as `/usr/local/bin/<command>`. Agents see the command in `ps`, so choose a neutral name that describes the service. If a process does not stay up, the session fails to start.
+- `exercises` lists what the traffic guarantees as `(kind, target)` pairs: `realtime_bulk_contention`, `bulk_download`, `bulk_transit`, `nat_sessions`, `vip_keepalive_sessions` or `fan_in_bursts`. Failures with `SYMPTOM_WORKLOAD` use them to pick targets.
+- Keep the load light enough for size `l` and below link saturation, so that ping probes do not read baseline traffic as a fault.
 
 | App | Behavior |
 | --- | --- |
-| `file_server` | Static HTTP server with a per-connection pacing limit (`--rate`); a request can ask for a lower rate with `?rate=` |
+| `file_server` | Static HTTP server with a per-connection rate limit (`--rate`); a request can ask for a lower rate with `?rate=` |
 | `file_sync` | Downloads URLs in a loop with a random pause; `--parallel` syncs each URL on its own connection |
-| `media_peer` | Sends and receives constant-rate RTP over UDP, marked DSCP EF (`--peer HOST:PORT/KBPS[/BYTES]`); logs per-stream receive loss and RFC 3550 jitter to `--log` |
-| `web_service` | HTTP/1.1 service with long-poll, object, and upload routes |
-| `web_client` | Persistent long-poll or telemetry sessions, parallel page loads, and uploads |
-| `browser` | Users fetching random URLs over HTTP or HTTPS with a random pause, resolving names each time; optional gzip decoding and keep-alive connections |
-| `fanout` | Partition/aggregate over UDP: an `aggregator` queries every `worker` at once and each answers with a block of datagrams |
-| `api_client` | Calls HTTP APIs on a schedule from `--workers` threads, opening a new connection per request; `--body` sends JSON `POST` requests |
-| `object_sync` | Object store (`store`) and backup agent (`backup`) that uploads objects over HTTP to weighted `--store` servers |
-| `change_window` | Applies a benign FRR configuration edit through `vtysh` from time to time, like an operator change window |
+| `media_peer` | Sends and receives constant-rate RTP over UDP marked DSCP EF, and logs per-stream loss and RFC 3550 jitter |
+| `web_service` | HTTP/1.1 service with long-poll, object and upload routes |
+| `web_client` | Persistent long-poll or telemetry sessions, parallel page loads and uploads |
+| `browser` | Users fetching random URLs over HTTP or HTTPS, resolving names each time |
+| `fanout` | Partition/aggregate over UDP: an `aggregator` queries every `worker` at once |
+| `api_client` | Calls HTTP APIs on a schedule, opening a new connection per request |
+| `object_sync` | Object store (`store`) and backup agent (`backup`) that uploads objects over HTTP |
+| `change_window` | Applies a benign FRR configuration edit through `vtysh` from time to time |
 
-Tasks add a matrix-driven load with a [background traffic profile](../operations/network-scenarios.md#background-traffic-profiles). The profile planner reads only generic environment data: host nodes, `probe_intent()` isolation, and, for the `demand` pattern, `traffic_demands()`. Override `traffic_demands()` to return `{(src_host, dst_host): weight}` when your environment has a measured demand matrix. When endpoint nodes have no Python, list them in `traffic_pod_nodes()` and start their programs in `start_traffic_programs()`; the Kubernetes environments do this with host-network pods ([`k8s_traffic_pods.py`](../../src/nika/net_env/utils/k8s_traffic_pods.py)).
+Tasks add matrix-driven load with a [background traffic profile](../operations/network-scenarios.md#background-traffic-profiles), which reads only generic environment data. Override `traffic_demands()` to return `{(src_host, dst_host): weight}` when the environment has a measured demand matrix. When endpoint nodes have no Python, list them in `traffic_pod_nodes()` and start their programs in `start_traffic_programs()`, as the Kubernetes environments do. Override `link_symptom_targets(node, intf)` when the default probe path does not cross a link, and `nat_probe_server()` to name the outside server that NAT probes use.
 
-Symptom probes find their endpoints through environment hooks, so they work on every router platform. Override `link_symptom_targets(node, intf)` to name the observer and destination for a link that the default probe path does not cross, and `nat_probe_server()` to name the outside Linux server that NAT probes listen on.
-
-For one-off load during development, use the built-in generators below.
-
-OD-matrix iperf3 traffic:
+For one-off load during development, use the traffic generators:
 
 ```shell
 uv run nika traffic run od --all-to-host pc2 --mbps 20 --interval 60
-uv run nika traffic run od --mesh-mbps 5 --interval 300 --background
-```
-
-Web browsing traffic requires the scenario to define `web_urls` and web servers discoverable by `load_machines()`:
-
-```shell
 uv run nika traffic run web --pages-min 2 --pages-max 5 --no-loop
 ```
 
-For faults that create traffic as the root cause, keep that logic inside the failure class. For background or validation traffic, prefer the traffic CLI or generator APIs.
+The `web` generator needs a scenario that defines `web_urls` and web servers. When traffic is the root cause of a fault, keep that logic in the failure class.
 
 ## Add benchmark tasks
 
-To run a fault and a healthy control on the two-host example, save this file as `benchmark/my_cases.yaml`.
+To run a fault and a healthy control on the two-host example, save this file as `benchmark/my_cases.yaml`:
 
 ```yaml
 cases:
@@ -342,58 +302,50 @@ cases:
     root_causes: []
 ```
 
-For `failures: [first_failure, second_failure]`, put one parameter map under each failure name in `inject`. Diagnosis starts once both failures are active and verified. To give the agent or telemetry an observation interval between failures, declare distinct offsets in [`schedule.events`](../benchmarks/scheduling.md#define-the-tasks-events). Standalone multi-failure injection honors a failure class's `MULTI_INJECT_DWELL_SEC` (zero by default); benchmark scheduling does not use that delay.
+For `failures: [first_failure, second_failure]`, put one parameter map under each failure name in `inject`. Diagnosis starts once all failures are active and verified. To leave an observation interval between failures, give them distinct offsets in [`schedule.events`](../benchmarks/scheduling.md#define-the-tasks-events).
 
-Regenerate the candidate catalog and [coverage matrix](../../specs/generated/coverage-matrix.md) after adding a failure or scenario.
+Run one task, then the whole file, with the `mock` agent, which needs no model credentials:
+
+```shell
+uv run nika benchmark run office_pair --problem my_fault --set host_name=pc1 --set intf_name=eth0 -a mock
+uv run nika benchmark run --config benchmark/my_cases.yaml --result_dir results/my_cases -a mock
+```
+
+After you add or change a failure or scenario, regenerate the candidate catalog and the [coverage matrix](../../specs/generated/coverage-matrix.md), and review both diffs:
 
 ```shell
 uv run nika benchmark generate
 uv run python scripts/render_coverage_matrix.py --write-docs
 ```
 
-Review the YAML and docs table diffs. If a target is missing, look in the printed rejection counts: `no_reference_diagnosis` means the failure's [`oracle_playbook()`](../benchmarks/oracle-solver.md) has no step that shows the fault on that node.
+If a target you expected is missing, read the printed rejection counts. `no_reference_diagnosis` means the failure's [`oracle_playbook()`](../benchmarks/oracle-solver.md) has no step that shows the fault on that node.
 
-Run a single task:
+## Check your change
 
-```shell
-uv run nika benchmark run office_pair --problem my_fault \
-  --set host_name=pc1 --set intf_name=eth0 \
-  -a mock
-```
-
-Run a YAML file:
-
-```shell
-uv run nika benchmark run --config benchmark/my_cases.yaml \
-  --result_dir results/my_cases \
-  -a mock
-```
-
-## Validate the change
-
-- `uv run nika env list` shows the scenario.
-- `uv run nika env run <scenario>` deploys and creates a session.
-- `uv run nika failure describe <failure>` shows the expected schema.
-- `uv run nika failure inject <failure> --set ...` verifies successfully.
-- `uv run nika benchmark run ... -a mock` completes without external LLM credentials.
-- The session directory contains `ground_truth.json`, `run.json`, `nika.jsonl`, and evaluation artifacts.
-- If compatibility or target enumeration changes, [regenerate the candidate catalog and coverage matrix](#add-benchmark-tasks).
+- `uv run nika env list` shows the scenario, and `uv run nika env run <scenario>` creates a session.
+- `uv run nika failure describe <failure>` shows the expected parameters, and `uv run nika failure inject <failure> --set ...` verifies.
+- `uv run nika benchmark run ... -a mock` completes, and the session directory contains `ground_truth.json`, `run.json`, `nika.jsonl` and the evaluation results.
+- When registry or runtime behavior changes, update the failure entry in [failure-sources.json](../../specs/failure-sources.json) and run `uv run python scripts/failure_sources.py --write-docs`, or update the [network scenario catalog](../operations/network-scenarios.md), in the same change.
 
 ### Validate device-profile cells
 
-Declared compatibility says a failure should work on an IOS XR, RouterOS or SONiC deployment; an execution run shows that it does. `nika benchmark validate-profiles` covers every router platform whose failures run through a fault-operations provider: the Kathará native profiles and the Containerlab SONiC profile. It takes one representative case per (environment, `device_profile`, failure) cell of the working pool, preferring a case that targets a router of that platform. It deploys the case, injects it, checks `verify_fault` and the ground truth, runs `recover_fault` when the failure defines it, and closes the lab.
+Declared compatibility says a failure should work on an IOS XR, RouterOS or SONiC deployment; a validation run shows that it does. `nika benchmark validate-profiles` picks one representative task per (environment, `device_profile`, failure) cell of the working pool, deploys it, injects the failure, checks the injection and the ground truth, recovers it when the failure supports recovery, and closes the session.
 
-Before running validation, prepare the vendor images locally using the [IOS XR setup](../operations/network-scenarios.md#ios-xr-simple-bgp-scenario) or [RouterOS setup](../operations/network-scenarios.md#routeros-simple-bgp-scenario). RouterOS also needs `/dev/kvm`, with nested virtualization enabled when the host is a VM. SONiC cells use the [SONiC virtual switch image](../operations/network-scenarios.md#sonic-routers-on-containerlab), which `uv run nika images prepare` downloads. The validator skips cells whose image is missing without recording a result.
+Prepare the vendor images first with the [IOS XR setup](../operations/scenarios/isp-wan-vendor.md#ios-xr-simple-bgp-scenario) or the [RouterOS setup](../operations/scenarios/isp-wan-vendor.md#routeros-simple-bgp-scenario); RouterOS also needs `/dev/kvm`. SONiC cells use the [SONiC virtual switch image](../operations/scenarios/isp-wan-vendor.md#sonic-routers-on-containerlab), which `uv run nika images prepare` downloads. Cells whose image is missing are skipped without a result.
 
 ```shell
-uv run nika benchmark validate-profiles --list                 # cells and last result
-uv run nika benchmark validate-profiles --native-only          # cells that target native routers
+uv run nika benchmark validate-profiles --list
+uv run nika benchmark validate-profiles --native-only
 uv run nika benchmark validate-profiles --environment dc_clos --device-profile routeros
 uv run nika benchmark validate-profiles --environment min3clos --device-profile sonic
 ```
 
-Each result is written to `benchmark/working/validation/device_profiles.yaml` as `validated`, `failed` (with the stage and error) or `unsupported` (a `RuntimeCapabilityError`), with the NIKA commit, vendor image tag and date. Do not edit this file by hand. Cells run one at a time under `/tmp/nika-heavy-lab.lock`. Recorded cells are skipped so an interrupted run resumes; validated records without `recovery: restored` are rerun. Pass `--rerun` to repeat recorded cells. Run it on demand or nightly, not for every change: a native lab takes several minutes to boot. The base ISP scenarios share one capability surface, so they form a single `isp` environment.
+| Option | Effect |
+| --- | --- |
+| `--list` | Print every cell and its last recorded result. |
+| `--native-only` | Validate only cells whose representative task targets a native router. |
+| `--environment`, `--device-profile`, `--failure` | Validate only the cells of one environment (a scenario, or `isp` for the base ISP scenarios), router platform or failure. |
+| `--limit` | Stop after the given number of cells. |
+| `--rerun` | Repeat cells that already have a result. |
 
-The coverage matrix shows the declared compatibility and the last result per cell. `nika benchmark generate --validated-only` keeps IOS XR, RouterOS and SONiC cases only for validated cells.
-
-Update the [failure reference](../../specs/failure-reference.md) or [network scenario reference](../operations/network-scenarios.md) in the same change when the registry or runtime behavior changes.
+Results go to `benchmark/working/validation/device_profiles.yaml` as `validated`, `failed` (with the stage and error) or `unsupported`, together with the NIKA commit, image tag and date. Do not edit that file by hand. Cells run one at a time. A run skips cells that already have a result, so an interrupted run resumes where it stopped. A native router takes several minutes to boot, so run validation on demand or nightly rather than for every change. The coverage matrix shows the last result per cell, and `uv run nika benchmark generate --validated-only` keeps IOS XR, RouterOS and SONiC tasks only for validated cells.

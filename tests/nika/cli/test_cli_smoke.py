@@ -35,11 +35,9 @@ CLI_HANDLER_WORKFLOWS = [
     "nika.workflows.eval.clean",
     "nika.workflows.eval.session",
     "nika.workflows.eval.summary",
-    "nika.workflows.exec.command",
     "nika.execution.fault_inject",
     "nika.execution.session_close",
     "nika.execution.containers",
-    "nika.workflows.session.inspect",
     "nika.execution.sessions",
 ]
 CLI_HELP_ARGS = [

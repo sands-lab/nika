@@ -64,9 +64,13 @@ def _p4runtime_consistent(
         names = model.leaves[:2] + model.spines[:1]
     details: dict[str, Any] = {}
     ok = True
-    payload = run_manager(
-        runtime, "read", "--switches", *names, timeout=60 * max(1, len(names))
-    )
+    payload: dict[str, Any]
+    try:
+        payload = run_manager(
+            runtime, "read", "--switches", *names, timeout=60 * max(1, len(names))
+        )
+    except RuntimeError as exc:  # unreadable P4Runtime state fails the check
+        payload = {"error": str(exc)[:300]}
     for name in names:
         switch = (payload.get("switches") or {}).get(name) or {}
         pipeline = switch.get("pipeline") or {}
@@ -131,7 +135,10 @@ def _counter_packets(value: int | float | str | dict | None) -> int:
 def _read_spine_ingress(
     runtime: LabRuntime, model: ClosFabricModel, leaf: str
 ) -> dict[str, int]:
-    payload = run_manager(runtime, "counters", timeout=60)
+    try:
+        payload = run_manager(runtime, "counters", timeout=60)
+    except RuntimeError:  # unreadable counters read as no ingress
+        payload = {}
     counters = payload.get("counters") or {}
     used: dict[str, int] = {}
     for spine in model.spines:

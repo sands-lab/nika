@@ -56,6 +56,7 @@ jobs:
       - name: Prepare the selected engine once
         id: engine
         env:
+          BUILD_CURRENT: ${{ inputs.build_current }}
           RELEASE: ${{ inputs.build_current && format('{0}/current/ci-working', runner.temp) || inputs.release }}
         run: |
           uv run --frozen python - <<'PYTHON'
@@ -63,8 +64,8 @@ jobs:
           import os
           import subprocess
           from pathlib import Path
-          from nika.benchmark_engine.container import resolve_engine_image
           from packaging.version import Version
+          from nika.benchmark_engine.container import resolve_engine_image
           from nika.release import list_releases, load_release
           from tests.benchmark.test_engine_container_e2e import release_plan
 
@@ -76,7 +77,8 @@ jobs:
               raise ValueError("Release manifest has no pinned engine")
           image = resolve_engine_image(engine)
           canonical = f"nika/benchmark-engine:{engine['tag']}"
-          plan = release_plan(release_ref, max_shards=16)
+          max_shards = 8 if os.environ.get("BUILD_CURRENT") == "true" else 16
+          plan = release_plan(release_ref, max_shards=max_shards)
           (temp / "release-plan.json").write_text(json.dumps(plan))
           shards = list(range(len(plan)))
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
@@ -88,14 +90,27 @@ jobs:
               ["docker", "image", "inspect", canonical], text=True
           ))[0]
           tags = sorted(set(metadata.get("RepoTags") or []) | {canonical})
-          archive = temp / "release-engine.tar"
-          subprocess.run(["docker", "image", "save", "-o", str(archive), *tags], check=True)
+          archive = temp / "release-engine.tar.zst"
+          save_proc = subprocess.Popen(
+              ["docker", "image", "save", *tags], stdout=subprocess.PIPE
+          )
+          try:
+              subprocess.run(
+                  ["zstd", "-T0", "-1", "-o", str(archive)],
+                  stdin=save_proc.stdout,
+                  check=True,
+              )
+          finally:
+              if save_proc.stdout is not None:
+                  save_proc.stdout.close()
+              if save_proc.wait() != 0:
+                  raise subprocess.CalledProcessError(save_proc.returncode, save_proc.args)
           PYTHON
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-engine-image
           path: |
-            ${{ runner.temp }}/release-engine.tar
+            ${{ runner.temp }}/release-engine.tar.zst
             ${{ runner.temp }}/release-plan.json
             ${{ runner.temp }}/current/ci-working
           compression-level: 0
@@ -148,6 +163,13 @@ jobs:
         with:
           name: release-engine-image
           path: ${{ runner.temp }}/release-engine
+      - name: Restore prior shard trial state on rerun
+        if: github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: benchmark-engine-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/release-engine-prior
       - name: Load the release engine with its original tags
         env:
           RELEASE: ${{ needs.engine-build.outputs.release }}
@@ -155,9 +177,17 @@ jobs:
           if [ "$RELEASE" = ci-working ]; then
             RELEASE="$RUNNER_TEMP/release-engine/current/ci-working"
           fi
+          STATE_DIR="$RUNNER_TEMP/release-engine-state"
           echo "NIKA_CI_ENGINE_RELEASE=$RELEASE" >> "$GITHUB_ENV"
-          docker image load -i "$RUNNER_TEMP/release-engine/release-engine.tar"
-          rm "$RUNNER_TEMP/release-engine/release-engine.tar"
+          echo "NIKA_CI_ENGINE_STATE_DIR=$STATE_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$STATE_DIR"
+          if [ -d "$RUNNER_TEMP/release-engine-prior/release-engine-state" ]; then
+            cp -a "$RUNNER_TEMP/release-engine-prior/release-engine-state/." "$STATE_DIR/"
+          fi
+          rm -rf "$RUNNER_TEMP/release-engine-prior"
+          set -o pipefail
+          zstd -dc "$RUNNER_TEMP/release-engine/release-engine.tar.zst" | docker image load
+          rm -f "$RUNNER_TEMP/release-engine/release-engine.tar.zst"
       - name: Prepare lab images with the selected engine before checking free space
         run: |
           uv run --frozen python - <<'PYTHON'
@@ -183,9 +213,14 @@ jobs:
             echo "::error::Setup exhausted the shard budget before trials started."
             exit 1
           fi
+          resume_args=()
+          if (( ${GITHUB_RUN_ATTEMPT:-1} > 1 )); then
+            resume_args=(--resume)
+          fi
           # SIGINT lets pytest finish teardown and write the partial JUnit report.
           timeout --signal=INT --kill-after=5m "$remaining" \
-            .venv/bin/python -m pytest --require-docker tests/benchmark/test_engine_container_e2e.py \
+            .venv/bin/python -m tests.benchmark.test_engine_container_e2e \
+            "${resume_args[@]}" --require-docker \
             -v -ra --durations=10 --basetemp "$RUNNER_TEMP/release-engine-trials" \
             --junitxml "$RUNNER_TEMP/release-engine-results.xml"
       - name: Require a passing result for every assigned task
@@ -235,6 +270,15 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
               output.write(summary)
           PYTHON
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # dev_nightly.py maps "junit-a<attempt> <job name>" to the job to tell test failures from infrastructure failures.
+          name: junit-a${{ github.run_attempt }} benchmark shard ${{ matrix.shard }}
+          path: ${{ runner.temp }}/release-engine-results.xml
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload per-trial results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -242,5 +286,8 @@ jobs:
           name: benchmark-engine-shard-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/release-engine-results.xml
+            ${{ runner.temp }}/release-engine-state
             ${{ runner.temp }}/release-engine-trials
+          if-no-files-found: ignore
+          overwrite: true
           retention-days: 7

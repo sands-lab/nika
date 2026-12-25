@@ -1,3 +1,27 @@
+---
+scope:
+  - src/nika/task.py
+  - src/nika/task_identity.py
+  - src/nika/schedule.py
+  - src/nika/release/freeze.py
+  - src/nika/workflows/benchmark/**
+  - benchmark/working/**
+  - src/nika/benchmark.py
+  - src/nika/rollout/**
+  - src/nika/cli/run_options.py
+  - src/nika/cli/commands/benchmark.py
+tests:
+  - tests/benchmark/test_task_files.py
+  - tests/benchmark/test_candidate_catalog.py
+  - tests/benchmark/test_release_admission.py
+  - tests/benchmark/test_trials.py
+  - tests/nika/test_state_dir.py
+  - tests/nika/test_rollout_contract.py
+  - tests/nika/cli/test_agent_task_mode.py
+  - tests/nika/cli/test_cli_smoke.py
+status: implemented
+---
+
 # Benchmark construction contract
 
 A runnable task can be useful during development before it qualifies for a release. Keep task authoring, catalog generation, admission, freezing, identity, batch scheduling, and workloads separate under [`src/nika/cli/commands/benchmark.py`](../src/nika/cli/commands/benchmark.py) and [`src/nika/workflows/benchmark/`](../src/nika/workflows/benchmark/). See [Benchmark configuration](../docs/benchmarks/benchmark-configuration.md) to run them.
@@ -79,7 +103,7 @@ A [vendor twin](../src/nika/release/network_identity.py) references an FRR core 
 
 [Manual case lookup](../src/nika/workflows/case.py) rejects duplicate task IDs among compatible catalog rows before listing, exporting, or launching a preset (root causes do not disambiguate IDs). The CLI and TUI pass the returned `task_id`, and a trial suffix resolves to the same underlying task. In the default `<scenario>/<failure>.yaml` pool, lookup may skip files whose names cannot produce the requested ID while retaining all candidates when readable prefixes truncate; explicit catalogs never trigger generation, and flat files or custom directories filter by content regardless of filenames. Verify with [`tests/nika/cli/test_case_browser.py`](../tests/nika/cli/test_case_browser.py).
 
-[`nika.task_identity`](../src/nika/task_identity.py) derives task IDs, option IDs, labels, and row fingerprints without opening a session or importing the runner, preserving exact IDs and row order for published splits and the working pool while [`trials.py`](../src/nika/workflows/benchmark/trials.py) indexes repeats. Admission receipts cover the set of SHA-256 row-fingerprint hashes (sensitive to any injection parameter change) but do not alone pin row order, duplicates, or `root_causes`, so review the full split files and commit. For published releases, the [engine](benchmark-contracts.md#b-lifecycle-protocol) resolves task IDs from its own split and rejects unknown IDs before deployment. Verify with [`tests/benchmark/test_task_ids.py`](../tests/benchmark/test_task_ids.py).
+[`nika.task_identity`](../src/nika/task_identity.py) derives task IDs, option IDs, labels, and row fingerprints without opening a session or importing the runner, preserving exact IDs and row order for published splits and the working pool while [`trials.py`](../src/nika/workflows/benchmark/trials.py) indexes repeats. Admission receipts cover the set of SHA-256 row-fingerprint hashes (sensitive to any injection parameter change) but do not alone pin row order, duplicates, or `root_causes`, so review the full split files and commit. For published releases, the [engine](contracts/lifecycle-protocol.md) resolves task IDs from its own split and rejects unknown IDs before deployment. Verify with [`tests/benchmark/test_task_ids.py`](../tests/benchmark/test_task_ids.py).
 
 ## Verification
 

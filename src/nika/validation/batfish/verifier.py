@@ -55,6 +55,16 @@ class BatfishVerifier:
     def verify(
         self, contract: ValidationContract, snapshot: ValidationSnapshot
     ) -> ValidationReport:
+        try:
+            return self._verify(contract, snapshot)
+        finally:
+            close = getattr(self._client, "close", None)
+            if callable(close):
+                close()
+
+    def _verify(
+        self, contract: ValidationContract, snapshot: ValidationSnapshot
+    ) -> ValidationReport:
         started = time.monotonic()
         try:
             initialized = self._client.initialize(snapshot)

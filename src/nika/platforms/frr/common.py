@@ -65,7 +65,13 @@ def bgp_neighbors_by_instance(running_config: str) -> dict[str, list[str]]:
 
 
 def frr_bgp_established_peers(summary: str) -> set[str]:
-    """Read established peer identities from FRR summary JSON or plain text."""
+    """Read established peer identities from FRR summary JSON or plain text.
+
+    FRR columns: Neighbor V AS MsgRcvd MsgSent TblVer InQ OutQ Up/Down
+    State/PfxRcd PfxSnt [Desc]. Established peers show a numeric PfxRcd;
+    other sessions show their FSM state (Idle, Active, Connect, ...).
+    Numbered and unnumbered (interface or hostname) neighbors both count.
+    """
     if summary.lstrip().startswith("{"):
         try:
             families = json.loads(summary)

@@ -6,55 +6,58 @@ same lab:
 1. the healthy lab and a same-metric healthy reading of the symptom signal;
 2. a negative control: the symptom predicate evaluated on the healthy lab;
 3. the injected artifact and the symptom after inject, with a control path;
-4. the artifact and the symptom again after ``PERSISTENCE_WAIT_SEC`` and after
-   a further ``FINAL_WAIT_SEC``.
+4. the artifact and the symptom again at ``PERSISTENCE_WAIT_SEC`` and at
+   ``PERSISTENCE_WAIT_SEC + FINAL_WAIT_SEC`` anchored to fault injection.
 
-It also runs the stages in ``scripts.release_admission.agent_view``:
-what an agent's default tools show on the healthy lab, and a scan of the state
-inject added for artifacts that name NIKA or the fault.
+It also runs the stages in ``scripts.release_admission.agent_view`` and
+``scripts.release_admission.leak_scan``: what an agent's default tools show on
+the healthy lab, and a scan of the state inject added for artifacts that name
+NIKA or the fault.
 
 It closes only the session it started.
 """
 
 from __future__ import annotations
 
-import asyncio
-import ipaddress
-import json
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from nika.execution.presence import recheck_artifact_with_retry
-from nika.failures.rca.inventory import (
-    canonical_link_name,
-    iter_link_termination_points,
-    parse_endpoint,
-)
 from nika.failures.registry import get_failure_class
 from nika.incident import is_healthy_case
 from nika.net_env.verify import (
     LabVerifyTimeoutError,
     verify_lab_with_retry,
 )
-from nika.probes.network import http_ok, ping_ok
 from nika.runtime.shared.execution import collect_exec_failures
 from nika.validation.symptom.contracts import get_symptom_contract
 from nika.validation.symptom.custom import evaluate_custom_baseline
 from nika.validation.symptom.evaluate import evaluate_symptom
-from nika.validation.symptom.probe import resolve_probe_path, run_probe_snapshot
-from scripts.release_admission.confusable import neighbors
+from nika.validation.symptom.probe import (
+    resolve_probe_path,
+    run_probe_snapshot,
+)
+from scripts.release_admission.control_path import _control_stage, _note_sibling_control
 from scripts.release_admission.environment import (
     CaseResult,
     StageResult,
     classify_observation,
     identity_from_row,
 )
+from scripts.release_admission.oracle_checks import (
+    _oracle_stage,
+    _sham_oracle_stage,
+    cross_observation,
+    fallback_check,
+    neighbor_rows,
+    neighbor_stage,
+)
 from scripts.release_admission.provenance import capture_provenance
+from scripts.release_admission.static_gate import stop_batfish_container
 
 # The persistence read comes after the OSPF dead interval (40 s) and BGP hold
 # timers used in the labs, so a fault that only perturbs a protocol briefly does
@@ -161,388 +164,6 @@ def _baseline_path(probe: str, snapshot: Any) -> StageResult:
     )
 
 
-def _node(endpoint: str) -> str:
-    return parse_endpoint(endpoint)[0] or ""
-
-
-def _independent_control_ip(
-    failure: Any, parsed: Any, runtime: Any, source: str, dst_ip: str
-) -> tuple[str, str] | None:
-    """Return a control ``(source, destination)`` that does not depend on the root cause.
-
-    A source attached only to a root-cause node, or an attacker or load host
-    named in the inject parameters, is replaced by an endpoint on an
-    unaffected device. The probe destination is kept unless it is the control
-    source itself or an endpoint reached only through a root-cause interface or
-    node. It is then replaced by a neighbor on the same device or segment, else
-    by an endpoint on an unaffected device. ``None`` means no independent
-    control exists.
-    """
-    if getattr(failure, "net_env", None) is None:
-        return source, dst_ip
-    try:
-        resources = failure.root_cause_resources(parsed)
-    except Exception:  # noqa: BLE001 - faults without resolvable resources
-        resources = []
-    kinds = [(str(getattr(r.kind, "value", r.kind)), r.node, r.name) for r in resources]
-    dead_nodes = {n for kind, n, _ in kinds if kind == "node" and n}
-    links = [
-        [str(ep) for ep in tps]
-        for _key, tps in iter_link_termination_points(failure.net_env)
-    ]
-    faulted = {f"{n}:{name}" for kind, n, name in kinds if kind == "interface"}
-    faulted |= {ep for eps in links for ep in eps if _node(ep) in dead_nodes}
-    dead_links = {name for kind, _, name in kinds if kind == "link"}
-    faulted |= {
-        ep
-        for eps in links
-        if canonical_link_name(tuple(eps)) in dead_links
-        for ep in eps
-    }
-    link_count: dict[str, int] = {}
-    for eps in links:
-        for ep in eps:
-            link_count[_node(ep)] = link_count.get(_node(ep), 0) + 1
-    endpoints = {n for n, count in link_count.items() if count == 1}
-    endpoints |= set(getattr(failure.net_env, "hosts", None) or [])
-    for members in (getattr(failure.net_env, "servers", None) or {}).values():
-        endpoints |= set(members or [])
-
-    behind = {ep for ep in faulted if _node(ep) in endpoints}
-    # Attackers and load generators named in the inject parameters carry the fault.
-    values = parsed.model_dump() if hasattr(parsed, "model_dump") else parsed
-    actors = {
-        item.strip()
-        for key, value in (values.items() if isinstance(values, dict) else [])
-        if "attacker" in key or key.startswith("load_")
-        for entry in (value if isinstance(value, list) else [value])
-        if isinstance(entry, str)
-        for item in entry.split(",")
-        if item.strip() in endpoints
-    }
-    behind |= {ep for eps in links for ep in eps if _node(ep) in actors}
-    # A destination inside a prefix the fault withdraws or hijacks is the fault.
-    nets = []
-    for value in values.values() if isinstance(values, dict) else []:
-        if isinstance(value, str) and "/" in value:
-            try:
-                nets.append(ipaddress.ip_network(value, strict=False))
-            except ValueError:
-                pass
-    in_fault_prefix = any(
-        ipaddress.ip_address(dst_ip) in net
-        for net in nets
-        if ipaddress.ip_address(dst_ip).version == net.version
-    )
-    siblings: list[tuple[bool, set[str], list[str]]] = []
-    for eps in links:
-        hit = [ep for ep in eps if ep in faulted]
-        if not hit:
-            continue
-        if len(eps) == 2:
-            behind |= {ep for ep in eps if ep not in hit and _node(ep) in endpoints}
-            device = next(
-                (_node(ep) for ep in hit if _node(ep) not in endpoints), _node(hit[0])
-            )
-            ports = [
-                ep
-                for other in links
-                if len(other) == 2 and device in map(_node, other)
-                for ep in other
-                if _node(ep) != device and _node(ep) in endpoints
-            ]
-            siblings.append((False, set(map(_node, eps)), ports))
-        else:
-            siblings.append((True, set(map(_node, eps)), list(eps)))
-    behind_nodes = {_node(ep) for ep in behind}
-    peers = {ep: far for eps in links if len(eps) == 2 for ep, far in (eps, eps[::-1])}
-    addresses: dict[str, str | None] = {}
-
-    def lookup(endpoint: str, with_prefix: bool = False) -> str | None:
-        try:
-            node, intf = parse_endpoint(endpoint)
-            return runtime.get_host_ip(node, intf, with_prefix=with_prefix)
-        except RuntimeError:
-            return None
-
-    def address(endpoint: str) -> str | None:
-        # A root-cause host may be too starved or broken to answer `ip addr`, and
-        # router OSes may keep addresses outside the kernel. On a /30 or /31 the
-        # far side's prefix still names this end.
-        if endpoint not in addresses:
-            found = lookup(endpoint)
-            far = (
-                None
-                if found or endpoint not in peers
-                else lookup(peers[endpoint], True)
-            )
-            if far and "/" in far:
-                iface = ipaddress.ip_interface(far)
-                net = iface.network
-                if net.version == 4 and net.prefixlen >= 30:
-                    found = next(
-                        (str(ip) for ip in net.hosts() if ip != iface.ip), None
-                    )
-            addresses[endpoint] = found
-        return addresses[endpoint]
-
-    def crosses_fault(start: str, ip: str) -> bool:
-        """Whether the live forwarding walk from ``start`` to ``ip`` uses the root cause.
-
-        Static and policy routes can send traffic over a failed node that an
-        intact link would bypass, so follow each node's kernel route lookup.
-        A node that cannot be read ends the walk without a verdict.
-        """
-        run = getattr(runtime, "exec", None)
-        node, seen = start, set()
-        while run is not None and node and node not in seen and len(seen) < 16:
-            seen.add(node)
-            try:
-                route = run(node, f"ip -4 route get {ip}", timeout=10)
-            except Exception:  # noqa: BLE001 - unreadable nodes end the walk
-                return False
-            words = str(route).split()
-            if not words or words[0] == "local" or "dev" not in words[:-1]:
-                return False
-            egress = f"{node}:{words[words.index('dev') + 1]}"
-            if egress in faulted:
-                return True
-            hop = words[words.index("via") + 1] if "via" in words[:-1] else ip
-            link = next((eps for eps in links if egress in eps), [])
-            node = next(
-                (
-                    _node(ep)
-                    for ep in link
-                    if ep != egress and (len(link) == 2 or address(ep) == hop)
-                ),
-                "",
-            )
-            if node in dead_nodes:
-                return True
-        return False
-
-    # A host inside a prefix the fault withdraws or hijacks loses its replies too.
-    if nets:
-        for ep in sorted({ep for eps in links for ep in eps if _node(ep) in endpoints}):
-            ip = address(ep)
-            if ip and any(
-                ipaddress.ip_address(ip) in net
-                for net in nets
-                if ipaddress.ip_address(ip).version == net.version
-            ):
-                behind_nodes.add(_node(ep))
-    unaffected = sorted(
-        ep
-        for eps in links
-        if len(eps) == 2 and not set(eps) & faulted
-        for ep in eps
-        if _node(ep) in endpoints
-    )
-    intent = getattr(failure.net_env, "probe_intent", lambda: None)()
-    isolated = intent.isolation_matcher() if intent else lambda _a, _b: False
-    if source in behind_nodes or source in dead_nodes:
-        # If both ends depend on a failed hub, two spokes may still route
-        # through it. Prefer two mutually reachable hosts on one other edge.
-        if in_fault_prefix or any(address(ep) == dst_ip for ep in behind):
-            by_device: dict[str, list[str]] = {}
-            for ep in unaffected:
-                if _node(ep) not in behind_nodes and not isolated(source, _node(ep)):
-                    by_device.setdefault(_node(peers[ep]), []).append(ep)
-            for ports in by_device.values():
-                for start in ports:
-                    for end in ports:
-                        if _node(start) == _node(end) or isolated(
-                            _node(start), _node(end)
-                        ):
-                            continue
-                        ip = address(end)
-                        if ip and ip != dst_ip and address(start) not in (None, ip):
-                            return _node(start), ip
-        source = next(
-            (
-                _node(ep)
-                for ep in unaffected
-                if _node(ep) not in behind_nodes | dead_nodes
-                and not isolated(source, _node(ep))
-                and address(ep) not in (None, dst_ip)
-            ),
-            "",
-        )
-        if not source:
-            return None
-    # A failed transit router can cut off a whole access network, including
-    # hosts behind switches that are not directly attached to that router.
-    if faulted and not in_fault_prefix:
-        adjacent: dict[str, set[str]] = {}
-        for eps in links:
-            nodes = {_node(ep) for ep in eps if ep not in faulted} - dead_nodes
-            for node in nodes:
-                adjacent.setdefault(node, set()).update(nodes - {node})
-
-        def component(start):
-            reached = {start}
-            pending = [start]
-            while pending:
-                new = adjacent.get(pending.pop(), set()) - reached
-                reached.update(new)
-                pending.extend(new)
-            return reached
-
-        def peer_in(nodes, owner):
-            for other in unaffected:
-                node = _node(other)
-                if node in nodes and node != owner and not isolated(node, owner):
-                    ip = address(other)
-                    if ip and ip != dst_ip:
-                        return node, ip
-            return None
-
-        reachable = component(source) - behind_nodes
-        for ep in unaffected:
-            owner = _node(ep)
-            if owner in reachable or owner in behind_nodes or address(ep) != dst_ip:
-                continue
-            # Keep the destination if a peer can reach it. Otherwise use
-            # two endpoints on the source side of the cut.
-            far = peer_in(component(owner) - behind_nodes, owner)
-            if far:
-                return far[0], dst_ip
-            near = peer_in(reachable, source)
-            return (source, near[1]) if near else None
-    attached = {_node(ep) for eps in links if source in map(_node, eps) for ep in eps}
-    # From the far end of a faulted link, the device's other ports are normally
-    # reached across that same link. Segment members only count from inside it.
-    neighbors = [
-        ep
-        for segment, link_nodes, ports in siblings
-        if (source in link_nodes if segment else not attached & link_nodes)
-        for ep in ports
-    ]
-    own = [ep for eps in links for ep in eps if _node(ep) == source]
-    if not in_fault_prefix and not any(address(ep) in (None, dst_ip) for ep in behind):
-        if not any(address(ep) == dst_ip for ep in own):
-            if not crosses_fault(source, dst_ip):
-                return source, dst_ip
-        else:
-            neighbors += [ep for eps in links if set(own) & set(eps) for ep in eps]
-    neighbors += unaffected
-    # Address the neighbor on the interface that shares the device or segment.
-    for endpoint in dict.fromkeys(neighbors):
-        candidate, intf = parse_endpoint(endpoint)
-        if not candidate or not intf or candidate in behind_nodes:
-            continue
-        if (
-            candidate == source
-            or candidate in dead_nodes
-            or isolated(source, candidate)
-        ):
-            continue
-        candidate_ip = address(endpoint)
-        if (
-            candidate_ip
-            and candidate_ip != dst_ip
-            and not crosses_fault(source, candidate_ip)
-        ):
-            return source, candidate_ip
-    return None
-
-
-def _note_sibling_control(
-    runtime: Any,
-    scenario: str,
-    parsed: Any,
-    topo_size: str,
-    payload: dict[str, Any],
-    failure: Any,
-) -> dict[str, Any]:
-    """Record a declared control's outcome, including a failed observation."""
-    after_raw = payload.get("after")
-    after: dict[str, Any] = after_raw if isinstance(after_raw, dict) else {}
-    details = payload.get("details")
-    controls = (
-        payload.get("control_ok"),
-        after.get("control_ok"),
-        details.get("control_ok") if isinstance(details, dict) else None,
-    )
-    if any(value is False for value in controls):
-        return {**payload, "control_ok": False}
-    if any(value is True for value in controls):
-        return {**payload, "control_ok": True}
-    path = resolve_probe_path(
-        scenario, parsed, topo_size=topo_size, net_env=failure.net_env
-    )
-    if path is None or not path.peer_host or path.peer_host == path.src_host:
-        return {**payload, "control_unavailable": "scenario declares no peer host"}
-    ok: bool | None = None
-    source = path.peer_host
-    dst_ip = path.dst_ip
-    if dst_ip:
-        control = _independent_control_ip(failure, parsed, runtime, source, dst_ip)
-        if control is None:
-            return {
-                **payload,
-                "control_unavailable": "every peer path crosses the root cause",
-            }
-        source, dst_ip = control
-    url = None
-    # A destination the scenario serves over HTTP (a load-balancer VIP) need
-    # not answer ICMP, so probe the service itself.
-    if dst_ip and path.http_url and urlparse(path.http_url).hostname == dst_ip:
-        url = path.http_url
-        ok = http_ok(runtime, source, url)
-    elif dst_ip:
-        ok = ping_ok(runtime, source, dst_ip, count=3)
-    elif path.http_url:
-        url = path.http_url
-        ok = http_ok(runtime, source, url)
-    if ok is None:
-        return {**payload, "control_unavailable": "no destination to probe"}
-    noted = dict(payload)
-    noted["control_ok"] = ok
-    noted["control_path"] = {
-        "source": source,
-        "destination_ip": dst_ip,
-        "http_url": url,
-    }
-    return noted
-
-
-def _control_stage(fault: str, payload: dict[str, Any] | None) -> StageResult:
-    body = payload if isinstance(payload, dict) else {}
-    after_raw = body.get("after")
-    after: dict[str, Any] = after_raw if isinstance(after_raw, dict) else {}
-    details_raw = body.get("details")
-    details: dict[str, Any] = details_raw if isinstance(details_raw, dict) else {}
-    controls = (
-        body.get("control_ok"),
-        after.get("control_ok"),
-        details.get("control_ok"),
-    )
-    evidence: dict[str, Any] = {"fault": fault}
-    if isinstance(body.get("control_path"), dict):
-        evidence["path"] = body["control_path"]
-    if any(value is False for value in controls):
-        return _stage("control_path", "fail", "control path failed", evidence)
-    if any(value is True for value in controls):
-        return _stage("control_path", "pass", evidence=evidence)
-    unavailable = body.get("control_unavailable")
-    if unavailable:
-        # The lab has no path that avoids the root cause. That is a property of
-        # the topology, recorded and reported, and it does not block admission.
-        return _stage(
-            "control_path",
-            "unsupported",
-            "no_control_path",
-            {**evidence, "why": unavailable},
-        )
-    return _stage(
-        "control_path",
-        "unsupported",
-        "control path was not measured",
-        evidence,
-    )
-
-
 def _artifact_stage(stage: str, raw: dict[str, Any]) -> StageResult:
     present = bool(raw.get("present"))
     return _stage(
@@ -602,7 +223,10 @@ def _deployed_effect_stage(failure, directory):
     scoped = contract.model_copy(
         update={"intents": tuple(i for i in contract.intents if i.id in scope)}
     )
-    report = _faulty_batfish_report(failure, scoped, directory)
+    try:
+        report = _faulty_batfish_report(failure, scoped, directory)
+    finally:
+        stop_batfish_container()
     if (
         report is None
         or not report.sanity
@@ -701,8 +325,18 @@ def _custom_baseline_stage(fault: str, failure: Any, parsed: Any) -> StageResult
     )
 
 
-def _agent_view_stage(name: str, measure: Callable[[], dict[str, Any]]) -> StageResult:
-    """Healthy agent view: fail on checks that failed in every round."""
+def _agent_view_stage(
+    name: str,
+    measure: Callable[[], dict[str, Any]],
+    *,
+    require_complete_evidence: bool = False,
+) -> StageResult:
+    """Healthy agent view: fail on checks that failed in every round.
+
+    With ``require_complete_evidence``, a check that could not be measured,
+    such as a PingMesh latency pair without enough samples, or PingMesh
+    without a calibrated healthy latency, gives ``no_evidence`` instead of a pass.
+    """
 
     def stage() -> StageResult:
         try:
@@ -717,6 +351,23 @@ def _agent_view_stage(name: str, measure: Callable[[], dict[str, Any]]) -> Stage
                 f"{violated} check(s) an agent would read as a fault failed in every round",
                 evidence,
             )
+        if require_complete_evidence:
+            if errors := int(evidence.get("error_count") or 0):
+                return _stage(
+                    name,
+                    "no_evidence",
+                    f"{errors} agent-view check(s) could not be measured",
+                    evidence,
+                )
+            if evidence.get("pingmesh_enabled") and not evidence.get(
+                "pingmesh_calibrated_paths"
+            ):
+                return _stage(
+                    name,
+                    "no_evidence",
+                    "PingMesh has no calibrated healthy latency",
+                    evidence,
+                )
         if not any(evidence.get("checks", {}).values()):
             return _stage(name, "no_evidence", "no agent-view check ran", evidence)
         return _stage(name, "pass", evidence=evidence)
@@ -750,384 +401,15 @@ def _leak_stage(measure: Callable[[], dict[str, Any]]) -> StageResult:
                 f"incomplete snapshots on {len(unreadable)} node(s): {', '.join(unreadable)}",
                 evidence,
             )
+        if evidence.get("p4runtime_unreadable"):
+            return _stage(
+                "leak_scan", "no_evidence", "P4Runtime tables were not read", evidence
+            )
         if not evidence.get("nodes_scanned"):
             return _stage("leak_scan", "no_evidence", "no node was readable", evidence)
         return _stage("leak_scan", "pass", evidence=evidence)
 
     return _timed("leak_scan", stage)
-
-
-def _run_oracle(
-    session_id: str, planned: dict[str, dict[str, Any]] | None = None
-) -> tuple[Path, dict[str, Any]]:
-    from nika.agents.mcp_config import agent_facing_mcp_session_id, engine_gateway
-    from nika.agents.oracle.agent import ORACLE_FILENAME, FaultVerdict, OracleAgent
-    from nika.agents.oracle.plan import fault_plan
-    from nika.benchmark_engine.protocol import GatewayRequest
-    from nika.runtime.factory import resolve_backend
-
-    class AdmissionOracle(OracleAgent):
-        """Run controls without changing injection records or the agent's tools."""
-
-        def _faults(self):
-            if planned is None:
-                return super()._faults()
-            params = dict(self.session.scenario_params or {})
-            params.setdefault("backend", resolve_backend(self.session))
-            verdicts = []
-            for name, inject in planned.items():
-                plan = fault_plan(
-                    name,
-                    self.scenario_name,
-                    params,
-                    inject,
-                )
-                verdicts.append(
-                    FaultVerdict(
-                        name,
-                        plan.playbook.finding,
-                        plan.playbook.anomaly,
-                        plan.root_causes,
-                        playbook=plan.playbook,
-                    )
-                )
-            return verdicts
-
-    agent = AdmissionOracle(
-        agent_facing_mcp_session_id(session_id), stream_output=False
-    )
-    path = Path(agent.session_dir) / ORACLE_FILENAME
-    # A planned run is a control: keep the task's own Oracle result in place.
-    kept = path.read_bytes() if planned is not None and path.is_file() else None
-    task = getattr(agent.session, "task_description", None) or ""
-    if planned is None and not task:
-        raise ValueError("the session has no prepared task description")
-    try:
-        if kept is not None:
-            path.unlink()
-        with engine_gateway(session_id, agent.session_dir, GatewayRequest()):
-            asyncio.run(agent.diagnose(task))
-        result = json.loads(path.read_text())
-    finally:
-        if planned is not None:
-            if kept is None:
-                path.unlink(missing_ok=True)
-            else:
-                path.write_bytes(kept)
-
-    return path, result
-
-
-def _fault_summaries(result: dict[str, Any]) -> list[dict[str, Any]]:
-    return [
-        {key: value for key, value in fault.items() if key != "steps"}
-        for fault in result.get("faults") or []
-    ]
-
-
-def _oracle_stage(
-    session_id: str, expected_faults: set[str] | None = None
-) -> StageResult:
-    """Require the reference playbook to diagnose this lab through MCP."""
-
-    def diagnose() -> StageResult:
-        try:
-            path, result = _run_oracle(session_id)
-        except ValueError as exc:
-            if str(exc) == "the session has no prepared task description":
-                return _stage("oracle", "no_evidence", str(exc))
-            raise
-        faults = result.get("faults") or []
-        solved = (
-            result.get("solved") is True
-            and bool(faults)
-            and all(fault.get("confirmed") is True for fault in faults)
-            and (
-                expected_faults is None
-                or {fault.get("fault_type") for fault in faults} == expected_faults
-            )
-        )
-        return _stage(
-            "oracle",
-            "pass" if solved else "fail",
-            None if solved else "Oracle did not confirm the task from live evidence",
-            {"path": str(path), "solved": solved, "faults": _fault_summaries(result)},
-        )
-
-    return _timed("oracle", diagnose)
-
-
-def _negative_control(session_id, fault, inject, stage):
-    """Only a completed observation can rule out the planned failure."""
-
-    def diagnose():
-        from nika.agents.oracle.agent import _FAILED_CALL
-
-        _, result = _run_oracle(session_id, planned={fault: inject})
-        faults = _fault_summaries(result)
-        evidence = {"faults": faults}
-        if (
-            len(faults) != 1
-            or faults[0].get("fault_type") != fault
-            or faults[0].get("error")
-            or type(faults[0].get("confirmed")) is not bool
-        ):
-            return _stage(stage, "no_evidence", "missing diagnosis", evidence)
-        steps = [
-            step
-            for step in result["faults"][0].get("steps", [])
-            if step.get("evidence")
-        ]
-        if not steps or any(
-            type(step.get("passed")) is not bool
-            or not step.get("attempts")
-            or _FAILED_CALL.match(step.get("excerpt", "").lstrip())
-            for step in steps
-        ):
-            return _stage(
-                stage,
-                "no_evidence",
-                "reference diagnosis did not complete its observations",
-                evidence,
-            )
-        if faults[0]["confirmed"]:
-            return _stage(
-                stage, "fail", "diagnosis confirmed on a negative control", evidence
-            )
-        return _stage(stage, "pass", evidence=evidence)
-
-    return _timed(stage, diagnose)
-
-
-def _sham_oracle_stage(session_id, fault, inject):
-    return _negative_control(session_id, fault, inject, "sham_oracle")
-
-
-def _confusable_plans(
-    fault: str, identity: Any, scenario_params: dict[str, Any], net_env: Any, shared=()
-) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
-    """Inject params of each look-alike failure, aimed where ``fault`` was injected.
-
-    Each look-alike starts from its own target on this scenario and takes the
-    task's inject fields it shares, so its playbook inspects the same place.
-    """
-    from nika.failures.support.benchmark_targets import NoValidTargetError, role_nodes
-    from nika.platforms.fault_ops import (
-        target_nodes,
-        unsupported_native_targets,
-    )
-    from nika.workflows.benchmark.inject_resolve import (
-        resolve_inject_params,
-        validate_benchmark_case,
-    )
-
-    deploy_options = {
-        key: getattr(identity, key, None) or scenario_params.get(key)
-        for key in ("igp", "bgp_mode", "backend", "device_profile")
-        if getattr(identity, key, None) or scenario_params.get(key)
-    }
-    if getattr(identity, "rpki", None):
-        deploy_options["rpki"] = identity.rpki.lower() == "true"
-    topo_size = identity.topo_size or str(getattr(net_env, "topo_size", "") or "")
-    planned: dict[str, dict[str, Any]] = {}
-    skipped: dict[str, str] = {}
-    for other in neighbors(fault):
-        if other in shared:
-            continue
-        cls = get_failure_class(other)
-        if cls is None:
-            skipped[other] = "Failure is not registered."
-            continue
-        if not cls.is_compatible(
-            identity.scenario,
-            deploy_options.get("device_profile"),
-            backend=deploy_options.get("backend"),
-        ):
-            skipped[other] = "Failure is not supported on this deployment."
-            continue
-        str_isp_options: dict[str, str] | None = (
-            {k: str(v) for k, v in deploy_options.items() if v is not None}
-            if deploy_options
-            else None
-        )
-        try:
-            base = resolve_inject_params(
-                other,
-                identity.scenario,
-                topo_size,
-                deploy_options=str_isp_options,
-                net_env=net_env,
-            )
-        except NoValidTargetError as exc:
-            skipped[other] = str(exc)
-            continue
-        fields = cls.Params.model_fields if cls.Params is not None else {}
-        aimed = {
-            **base,
-            **{key: value for key, value in identity.inject.items() if key in fields},
-        }
-        # Device and link faults use different field names for the same
-        # attachment. Aim both playbooks at that attachment, not two defaults.
-        if "forwarding_device" in identity.inject and "host_name" in fields:
-            aimed["host_name"] = identity.inject["forwarding_device"]
-        if "host_name" in identity.inject and "forwarding_device" in fields:
-            target = identity.inject["host_name"]
-            port = identity.inject.get("intf_name")
-            forwarding = set(net_env.routers or []) | set(net_env.switches or [])
-            if target in forwarding:
-                aimed["forwarding_device"] = target
-            else:
-                for _, ends in iter_link_termination_points(net_env):
-                    if f"{target}:{port}" not in ends:
-                        continue
-                    for end in ends:
-                        node, intf = parse_endpoint(str(end))
-                        if node in forwarding:
-                            aimed.update(forwarding_device=node, intf_name=intf)
-                            break
-        from itertools import chain
-
-        from nika.workflows.benchmark.inject_enumerate import enumerate_inject_params
-
-        options = enumerate_inject_params(
-            other,
-            identity.scenario,
-            topo_size,
-            deploy_options=str_isp_options,
-            net_env=net_env,
-        )
-        # A control-plane object has no host_name to copy. Prefer a legal
-        # target directly attached to its control node over an unrelated leaf.
-        control = identity.inject.get("control_node")
-        nearby = []
-        if control and "host_name" in fields and "host_name" not in identity.inject:
-            attached = {
-                _node(ep)
-                for _, ends in iter_link_termination_points(net_env)
-                if control in map(_node, ends)
-                for ep in ends
-            }
-            nearby = [p for p in options if p.get("host_name") in attached]
-        # The copied task target must fill a role this failure can target, for
-        # example a host for a host-only failure, not a router.
-        roles = {
-            node
-            for row in (base, *options)
-            for target in target_nodes(row)
-            for node in role_nodes(net_env, target)
-        }
-        if not set(target_nodes(aimed)) <= roles:
-            aimed = base
-        validate_target = getattr(cls, "validate_confusable_target", None)
-        for params in chain(nearby, (aimed, base), options):
-            unsupported = unsupported_native_targets(cls, net_env, target_nodes(params))
-            if unsupported:
-                skipped[other] = f"No native implementation for {unsupported}"
-                continue
-            try:
-                if validate_target:
-                    validate_target(net_env, params)
-                validate_benchmark_case(
-                    identity.scenario,
-                    other,
-                    params,
-                    topo_size,
-                    deploy_options=str_isp_options,
-                    net_env=net_env,
-                )
-            except ValueError as exc:
-                skipped[other] = str(exc)
-                continue
-            planned[other] = params
-            skipped.pop(other, None)
-            break
-    return planned, skipped
-
-
-def load_neighbor_environment(row):
-    from nika.failures.rca.inventory import load_offline_net_env
-    from scripts.release_admission.environment import deployment_options
-
-    options = deployment_options(row)
-    return load_offline_net_env(row["scenario"], **options), options
-
-
-def neighbor_rows(row, shared=()):
-    """Resolve concrete look-alike deployments for one reference diagnosis."""
-    identity = identity_from_row(row)
-    if is_healthy_case(identity.fault) or not set(neighbors(identity.fault)).difference(
-        shared
-    ):
-        return [], {}
-    env, options = load_neighbor_environment(row)
-    plans, skipped = _confusable_plans(identity.fault, identity, options, env, shared)
-    return [
-        {**row, "failure": fault, "inject": params} for fault, params in plans.items()
-    ], skipped
-
-
-def cross_observation(session_id, source):
-    identity = identity_from_row(source)
-
-    return _negative_control(
-        session_id, identity.fault, identity.inject, "neighbor_oracle"
-    )
-
-
-def fallback_check(source, target):
-    from nika.execution.fault_inject import inject_prepared_failure, prepare_failure
-    from nika.utils.session import Session
-
-    with deployed(target) as sid:
-        session = Session().load_running_session(session_id=sid)
-        fault = target["failure"]
-        params = target["inject"]
-        prepared = prepare_failure(session, [fault], params)
-        provenance = capture_provenance(sid, prepared.failure.runtime)
-        if (
-            target.get("traffic")
-            and _traffic_stage(session, target["traffic"]).status != "pass"
-        ):
-            return _stage(
-                "neighbor_oracle", "no_evidence", "Look-alike workload did not start"
-            )
-        baseline = _lab_stage("baseline_lab", prepared.failure.net_env)
-        if baseline.status != "pass":
-            return _stage(
-                "neighbor_oracle",
-                "fail",
-                "look-alike baseline failed",
-                baseline.model_dump(),
-            )
-        verified = inject_prepared_failure(
-            session, [fault], prepared, param_overrides=params
-        )
-        if not verified or verified.get("verified") is not True:
-            return _stage("neighbor_oracle", "fail", "look-alike injection failed")
-        stage = cross_observation(sid, source)
-        provenance.completed_at = datetime.now(UTC).isoformat()
-        stage.evidence["provenance"] = provenance.model_dump()
-        return stage
-
-
-def neighbor_stage(checks, skipped):
-    from scripts.release_admission.environment import admission_status
-
-    if not checks:
-        return _stage(
-            "neighbor_oracle",
-            "not_applicable",
-            "no_confusable_on_scenario",
-            {"skipped": skipped},
-        )
-    return _stage(
-        "neighbor_oracle",
-        admission_status([check.status for check in checks.values()]),
-        evidence={
-            "checks": {key: check.model_dump() for key, check in checks.items()},
-            "skipped": skipped,
-        },
-    )
 
 
 def check_open_session(
@@ -1146,15 +428,12 @@ def check_open_session(
     kwargs = dict(getattr(session, "scenario_params", None) or {})
     kwargs.pop("traffic", None)
     kwargs.pop("telemetry", None)
-    # Session metadata records the fixed ISP scale for benchmark sampling.
-    # The scenario id owns the topology, and the lab constructor rejects topo_size.
     if is_isp_scenario(session.scenario_name):
         kwargs.pop("topo_size", None)
         kwargs.pop("topo", None)
     net_env = get_net_env_instance(session.scenario_name, **kwargs)
     provenance = capture_provenance(session_id, net_env.get_runtime())
     stages: list[StageResult] = []
-
     cross_checks = {}
 
     def done() -> CaseResult:
@@ -1173,28 +452,41 @@ def check_open_session(
             )
         )
     stages.append(_timed("baseline_lab", lambda: _lab_stage("baseline_lab", net_env)))
+    from scripts.release_admission import agent_view
 
-    def view(name: str) -> StageResult:
-        from scripts.release_admission.agent_view import run_agent_view
+    # Kubernetes Warning events older than the converged lab are startup history.
+    fence = agent_view.lab_k8s_fence(net_env)
 
+    def view(
+        name: str,
+        *,
+        during_gap: Callable[[], None] | None = None,
+        require_complete: bool = False,
+    ) -> StageResult:
+        options: dict[str, Any] = {"k8s_fence_utc": fence}
+        if during_gap is not None:
+            options["during_gap"] = during_gap
         return _agent_view_stage(
             name,
-            lambda: run_agent_view(
-                session_id, net_env, identity.scenario, identity.topo_size
+            lambda: agent_view.run_agent_view(
+                session_id, net_env, identity.scenario, identity.topo_size, **options
             ),
+            require_complete_evidence=require_complete,
         )
 
     if is_healthy_case(fault):
         from nika.workflows.benchmark.healthy import write_healthy_session_artifacts
 
-        clock = time.monotonic()
-        stages.append(view("agent_view"))
+        # Read the agent view after the residence wait, so PingMesh has the
+        # history to verify latency, then check that the lab stays healthy.
+        time.sleep(
+            agent_view.healthy_residence_sec(
+                session_id, net_env, PERSISTENCE_WAIT_SEC + FINAL_WAIT_SEC
+            )
+        )
+        stages.append(view("agent_view", require_complete=True))
         write_healthy_session_artifacts(session_id)
         stages.append(_oracle_stage(session_id))
-        # The agent view runs inside the wait, so final_lab keeps its offset.
-        time.sleep(
-            max(0.0, PERSISTENCE_WAIT_SEC + FINAL_WAIT_SEC - (time.monotonic() - clock))
-        )
         stages.append(_timed("final_lab", lambda: _lab_stage("final_lab", net_env)))
         return done()
 
@@ -1236,16 +528,26 @@ def check_open_session(
     stages.append(_timed("baseline_path", baseline))
     stages.append(_sham_oracle_stage(session_id, fault, identity.inject))
     stages.append(_timed("sham_symptom", lambda: _sham_stage(observe)))
+
     scan: Any = None
     scan_error = "the pre-inject snapshot did not run"
-    from scripts.release_admission.agent_view import leak_scan_for
+    before_captured = False
+    from scripts.release_admission.leak_scan import leak_scan_for
 
-    stages.append(view("baseline_agent_view"))
-    try:
-        scan = leak_scan_for(net_env, fault)
-        scan.capture_before()
-    except Exception as exc:  # noqa: BLE001 - recorded by the leak stage
-        scan, scan_error = None, f"{type(exc).__name__}: {exc}"
+    def capture_pre_inject() -> None:
+        nonlocal scan, scan_error, before_captured
+        if before_captured:
+            return
+        before_captured = True
+        try:
+            scan = leak_scan_for(net_env, fault)
+            scan.capture_before()
+        except Exception as exc:  # noqa: BLE001 - recorded by the leak stage
+            scan, scan_error = None, f"{type(exc).__name__}: {exc}"
+
+    stages.append(view("baseline_agent_view", during_gap=capture_pre_inject))
+    if not before_captured:
+        capture_pre_inject()
 
     def leak() -> dict[str, Any]:
         if scan is None:
@@ -1266,14 +568,10 @@ def check_open_session(
         )
 
     stages.append(_timed("inject_artifact", inject))
+    injected_at = time.monotonic()
     # Read right after inject, before the admission probes touch the lab.
     stages.append(_leak_stage(leak))
-    stages.append(
-        _timed(
-            "deployed_effect",
-            lambda: _deployed_effect_stage(failure, Path(session.session_dir)),
-        )
-    )
+
     symptom_payload: dict[str, Any] = {}
 
     def symptom() -> StageResult:
@@ -1286,6 +584,12 @@ def check_open_session(
 
     stages.append(_timed("symptom", symptom))
     stages.append(_control_stage(fault, symptom_payload))
+    stages.append(
+        _timed(
+            "deployed_effect",
+            lambda: _deployed_effect_stage(failure, Path(session.session_dir)),
+        )
+    )
     stages.append(_oracle_stage(session_id, expected_faults={fault}))
     if all(
         stage.status == "pass"
@@ -1305,11 +609,11 @@ def check_open_session(
         }
         stages.append(neighbor_stage(checks, skipped))
 
-    for label, wait in (
+    for label, deadline_offset in (
         ("persistence", PERSISTENCE_WAIT_SEC),
-        ("final", FINAL_WAIT_SEC),
+        ("final", PERSISTENCE_WAIT_SEC + FINAL_WAIT_SEC),
     ):
-        time.sleep(wait)
+        time.sleep(max(0.0, (injected_at + deadline_offset) - time.monotonic()))
         stages.append(
             _timed(
                 f"{label}_artifact",
@@ -1369,7 +673,7 @@ def deployed(row):
         close_session(session_id, undeploy=True, status="finished")
 
 
-def check_case(row, *, reverse=(), shared=()):
+def check_case(row, *, reverse=(), shared=(), defer_fallbacks: bool = False):
     """Check one deployment, then collect any controls absent from the batch."""
     with deployed(row) as sid:
         case_result = check_open_session(
@@ -1384,12 +688,19 @@ def check_case(row, *, reverse=(), shared=()):
             for keys in dict(shared).values()
             for actual in keys
         }
-        for target in targets:
-            key = identity_from_row(target).key()
-            checks[key] = _timed(
-                "neighbor_oracle", lambda target=target: fallback_check(row, target)
-            )
+        if defer_fallbacks:
+            for target in targets:
+                key = identity_from_row(target).key()
+                checks[key] = _stage(
+                    "neighbor_oracle", "no_evidence", "pending fallback observation"
+                )
+        else:
+            for target in targets:
+                key = identity_from_row(target).key()
+                checks[key] = _timed(
+                    "neighbor_oracle", lambda target=target: fallback_check(row, target)
+                )
         case_result.stages.append(neighbor_stage(checks, skipped))
-    if case_result.provenance is not None:
+    if case_result.provenance is not None and not defer_fallbacks:
         case_result.provenance.completed_at = datetime.now(UTC).isoformat()
     return case_result

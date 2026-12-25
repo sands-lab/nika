@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import time
+import warnings
 from typing import Any
 
 import pytest
 
+from nika.execution.fault_inject import verify_with_retry
 from nika.failures.registry import get_failure_class
 from nika.validation.symptom import evaluate_symptom
 from nika.validation.symptom.contracts import get_symptom_contract
@@ -40,30 +42,90 @@ def require_failure_prerequisites(case: FailureE2ECase) -> None:
         pytest.skip("link_detach netns move unreliable under artifact CI")
 
 
-def run_failure_case(case: FailureE2ECase) -> dict[str, float]:
-    """Retry k3s startup once. Never retry an incident or a failed cleanup."""
-    require_failure_prerequisites(case)
+def _is_node_exit(exc: BaseException) -> bool:
+    """A k3s node that died before readiness is an infrastructure fault worth one redeploy."""
+    return "exited during startup" in str(exc) and not getattr(exc, "__notes__", None)
+
+
+def run_failure_case(
+    case: FailureE2ECase,
+    *,
+    stage_seconds: dict[str, float] | None = None,
+    startup_attempts: list[str] | None = None,
+    cleanup_errors: list[str] | None = None,
+) -> dict[str, float]:
+    """Run one case. Only a node that exits during startup is redeployed, once."""
+    timings = stage_seconds if stage_seconds is not None else {}
+    run_failure_cases(
+        [case],
+        stage_seconds=[timings],
+        startup_attempts=startup_attempts,
+        cleanup_errors=cleanup_errors,
+    )
+    return timings
+
+
+def run_failure_cases(
+    cases: list[FailureE2ECase],
+    *,
+    stage_seconds: list[dict[str, float]] | None = None,
+    startup_attempts: list[str] | None = None,
+    cleanup_errors: list[str] | None = None,
+) -> list[dict[str, float]]:
+    """Run one or more variants of a failure deployment on a shared session when recoverable.
+
+    ``stage_seconds`` holds one timing dict per case, filled as stages finish so a failing case still reports its timings. ``startup_attempts`` receives one line per failed deployment that was redeployed, and ``cleanup_errors`` one line per cleanup ``recover_fault`` that raised, so callers can report both instead of hiding them.
+    """
+    if not cases:
+        return []
+    for item in cases:
+        require_failure_prerequisites(item)
+    attempts = startup_attempts if startup_attempts is not None else []
     lab = IntegrationTestCase()
-    retry = case.scenario in {"k8s_lab", "llmd_lab"}
-    while True:
+    first = cases[0]
+    results = list(stage_seconds or [])
+    results += [{} for _ in range(len(cases) - len(results))]
+    index = 0
+    while index < len(cases):
+        retry = True
         session_id = None
         try:
-            try:
-                session_id = lab._start_env(case.scenario, list(case.env_run_args))
-                lab._assert_session_ready(session_id, case.scenario)
-            except Exception as exc:
-                # Startup attaches secondary errors, including incomplete
-                # rollback, to the original exception before returning an ID.
-                if not retry or getattr(exc, "__notes__", None):
-                    raise
-                retry = False
-                continue
-            return run_failure_e2e(
-                case, scenario_kwargs=lab._scenario_kwargs(session_id)
-            )
+            while True:
+                try:
+                    session_id = lab._start_env(
+                        first.scenario, list(first.env_run_args)
+                    )
+                    lab._assert_session_ready(session_id, first.scenario)
+                    break
+                except Exception as exc:
+                    # Redeploy only a node that exited, never a timeout or assertion.
+                    if not retry or not _is_node_exit(exc):
+                        raise
+                    attempts.append(f"{type(exc).__name__}: {str(exc)[:300]}")
+                    warnings.warn(
+                        f"{first.scenario} startup redeployed: {attempts[-1]}",
+                        stacklevel=1,
+                    )
+                    if session_id is not None:
+                        lab._close_session(session_id)
+                        session_id = None
+                    retry = False
+            scenario_kwargs = lab._scenario_kwargs(session_id)
+            while index < len(cases):
+                current = cases[index]
+                run_failure_e2e(
+                    current,
+                    scenario_kwargs=scenario_kwargs,
+                    stage_seconds=results[index],
+                    cleanup_errors=cleanup_errors,
+                )
+                index += 1
+                if "recover" not in current.checks and index < len(cases):
+                    break
         finally:
             if session_id is not None:
                 lab._close_session(session_id)
+    return results
 
 
 def _resolve_params(case: FailureE2ECase) -> dict[str, str]:
@@ -116,9 +178,11 @@ def run_failure_e2e(
     scenario_kwargs: dict[str, Any],
     stage_seconds: dict[str, float] | None = None,
     stage_statuses: dict[str, str] | None = None,
+    cleanup_errors: list[str] | None = None,
 ) -> dict[str, float]:
     """Run inject/verify/symptom/recover for one failure case inside an active session."""
     timings = stage_seconds if stage_seconds is not None else {}
+    errors = cleanup_errors if cleanup_errors is not None else []
 
     def record(stage: str, started: float) -> None:
         timings[stage] = round(timings.get(stage, 0.0) + time.monotonic() - started, 3)
@@ -169,7 +233,7 @@ def run_failure_e2e(
         if "verify" in checks:
             started = time.monotonic()
             try:
-                verify = failure.verify_fault(parsed)
+                verify = verify_with_retry(failure, parsed)
             finally:
                 record("verify", started)
             _assert_artifact_verify(verify)
@@ -235,8 +299,12 @@ def run_failure_e2e(
             started = time.monotonic()
             try:
                 recover(parsed)
-            except Exception:
-                pass
+            except Exception as exc:
+                # A leftover fault can leak into the next case on a shared session.
+                errors.append(f"{case.failure}: {type(exc).__name__}: {str(exc)[:300]}")
+                warnings.warn(
+                    f"cleanup recover_fault failed: {errors[-1]}", stacklevel=1
+                )
             finally:
                 record("cleanup_recover", started)
     return timings

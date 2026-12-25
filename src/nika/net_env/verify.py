@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
@@ -175,6 +176,17 @@ def k8s_namespace_phase_active(output: str) -> bool:
     return output.strip() == "Active"
 
 
+# k3s and kubelet log lines that name why a node process exited.
+_K3S_FATAL_LINE = re.compile(
+    r"level=fatal|leaderelection lost|^F\d{4} |^panic: |missing controllers", re.M
+)
+
+
+def k3s_fatal_lines(logs: str) -> list[str]:
+    """The last fatal k3s or kubelet lines in a node log."""
+    return [line for line in logs.splitlines() if _K3S_FATAL_LINE.search(line)][-5:]
+
+
 def raise_for_k8s_startup_failure(
     runtime: LabRuntime, containers: Mapping[str, Any]
 ) -> None:
@@ -182,10 +194,11 @@ def raise_for_k8s_startup_failure(
     for node, container in containers.items():
         container.reload()
         if container.status != "running":
+            logs = container.logs(tail=2000).decode(errors="replace")
             raise RuntimeError(
                 f"k3s node {node!r} exited during startup: "
                 f"{container.attrs.get('State', {})}; "
-                f"{container.logs(tail=30).decode(errors='replace')[-4000:]}"
+                f"fatal lines: {k3s_fatal_lines(logs)}; {logs[-4000:]}"
             )
     failure = exec_or_empty(
         runtime, "controller", "cat /var/run/startup-failed 2>/dev/null || true"
@@ -225,6 +238,18 @@ class LabVerifyTimeoutError(NikaScenarioError, RuntimeError):
         self.max_wait_sec = max_wait_sec
 
 
+def _verify_sample(verify: Any) -> dict[str, Any] | None:
+    """Run one readiness sample; a device that cannot be read yet fails it."""
+    try:
+        return verify()
+    except (RuntimeError, OSError, TimeoutError) as exc:
+        return {
+            "verified": False,
+            "checks": {"verify_completed": False},
+            "details": {"verify_error": f"{type(exc).__name__}: {str(exc)[:500]}"},
+        }
+
+
 def verify_lab_with_retry(
     net_env: NetworkEnvBase, *, full: bool = False
 ) -> dict[str, Any] | None:
@@ -250,10 +275,13 @@ def verify_lab_with_retry(
     if k3s_runtime is not None:
         k3s_containers = {node: k3s_runtime.get_container(node) for node in k3s_nodes}
         raise_for_k8s_startup_failure(k3s_runtime, k3s_containers)
-    result = verify()
+    # Scenarios whose protocols can pass one sample mid-convergence declare more.
+    stable_passes = max(1, int(getattr(net_env, "VERIFY_STABLE_PASSES", 1)))
+    result = _verify_sample(verify)
     if result is None:
         return None
-    if result.get("verified", False) and not k3s_nodes:
+    passes = int(bool(result.get("verified", False)))
+    if passes >= stable_passes and not k3s_nodes:
         return result
 
     default_wait, default_delay = _lab_ready_defaults()
@@ -295,7 +323,7 @@ def verify_lab_with_retry(
     while time.monotonic() < deadline:
         if k3s_runtime is not None:
             raise_for_k8s_startup_failure(k3s_runtime, k3s_containers)
-        result = verify()
+        result = _verify_sample(verify)
         if result is None:
             raise RuntimeError(
                 f"Lab verification stopped returning results for {net_env.name!r}"
@@ -313,7 +341,8 @@ def verify_lab_with_retry(
             )
             last_result["checks"]["bootstrap_complete"] = complete
             last_result["verified"] = bool(last_result.get("verified") and complete)
-        if last_result.get("verified", False):
+        passes = passes + 1 if last_result.get("verified", False) else 0
+        if passes >= stable_passes:
             return last_result
         _emit_verify_progress()
         remaining = deadline - time.monotonic()
@@ -321,6 +350,11 @@ def verify_lab_with_retry(
             time.sleep(min(remaining, retry_delay_sec))
 
     failed_checks = failed_checks_map(last_result.get("checks"))
+    if k3s_runtime is not None:
+        # The outer limit can expire inside a bootstrap stage; name the stage.
+        last_result.setdefault("details", {})["bootstrap_log_tail"] = exec_or_empty(
+            k3s_runtime, "controller", "tail -40 /var/log/startup.log", timeout=20
+        )[-4000:]
     raise LabVerifyTimeoutError(
         f"Lab verification failed for {net_env.name!r} "
         f"within {max_wait_sec}s; failed checks: {failed_checks or last_result}",

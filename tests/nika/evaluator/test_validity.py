@@ -12,6 +12,7 @@ from nika.evaluator.validity import (
     detect_trial_validity,
     validity_findings,
 )
+from tests.support.trial_fixtures import write_synthetic_trial_dir
 
 pytestmark = pytest.mark.unit
 
@@ -42,21 +43,16 @@ def _trial(
     recheck: list[str] | None = None,
     ground_truth: bool = True,
 ) -> Path:
-    root.mkdir(parents=True)
-    (root / "run.json").write_text(
-        json.dumps({"status": "finished", "max_tokens": 100})
-    )
-    if ground_truth:
-        (root / "ground_truth.json").write_text("{}")
-    if submission:
-        (root / "submission.json").write_text(json.dumps({"root_causes": []}))
     rows = list(turns or [_llm_end("diagnosis", reason="stop", text=report)])
     rows += extra_events or []
     rows.append({"phase": "diagnosis", "event": "diagnosis_frozen", "report": report})
-    _jsonl(root / "messages.jsonl", rows)
-    _jsonl(
-        root / "nika.jsonl",
-        [
+    return write_synthetic_trial_dir(
+        root,
+        run={"status": "finished", "max_tokens": 100},
+        ground_truth={} if ground_truth else None,
+        submission={"root_causes": []} if submission else None,
+        messages=rows,
+        nika_events=[
             {
                 "event": "fault_presence_recheck",
                 "data": {"phase": "before_cleanup", "fault": f, "result": "absent"},
@@ -64,7 +60,6 @@ def _trial(
             for f in recheck or []
         ],
     )
-    return root
 
 
 def test_clean_trial_has_no_flags(tmp_path: Path) -> None:

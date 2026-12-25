@@ -604,9 +604,9 @@ def _vendor_images() -> list[str]:
     ``install.sh --with-vendor-images`` prepares RouterOS and XRd.
     ``nika images prepare`` pulls and tags the SONiC virtual switch.
     """
-    from nika.net_env.utils.iosxr.common import IMAGE as XRD_IMAGE
-    from nika.net_env.utils.routeros.common import IMAGE as ROUTEROS_IMAGE
-    from nika.net_env.utils.sonic.common import IMAGE as SONIC_IMAGE
+    from nika.platforms.iosxr.common import IMAGE as XRD_IMAGE
+    from nika.platforms.routeros.common import IMAGE as ROUTEROS_IMAGE
+    from nika.platforms.sonic.common import IMAGE as SONIC_IMAGE
 
     return [
         ref

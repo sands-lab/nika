@@ -52,13 +52,28 @@ def sustained_high_latency(samples: list, threshold: float) -> int:
     return high if high >= 2 and high > len(samples) / 2 else 0
 
 
-def initialize_latency_baseline(directory: str) -> None:
-    """Start a healthy sampling window without waiting for probe coverage."""
+def initialize_latency_baseline(
+    directory: str, *, started_at: float | None = None
+) -> None:
+    """Start a healthy sampling window without waiting for probe coverage.
+
+    ``started_at`` is the time telemetry became ready on the converged lab;
+    samples recorded before it are not healthy evidence.
+    """
+    stamp = time.time() if started_at is None else float(started_at)
     write_json_atomic(Path(directory) / BASELINE_FILE, [])
     write_json_atomic(
         Path(directory) / WINDOW_FILE,
-        {"started_at": time.time(), "frozen_at": None},
+        {"started_at": stamp, "frozen_at": None},
     )
+
+
+def latency_window_start(directory: str | Path | None) -> float | None:
+    """Return the time from which recorded PingMesh samples are healthy evidence."""
+    path = Path(directory) / WINDOW_FILE if directory else None
+    if path is None or not path.is_file():
+        return None
+    return float(json.loads(path.read_text())["started_at"])
 
 
 def capture_latency_baseline(

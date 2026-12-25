@@ -38,6 +38,18 @@ from nika.traffic.workload import NAT_SESSIONS, VIP_KEEPALIVE_SESSIONS
 from nika.utils.polling import wait_until
 
 
+def _lb_race_probes() -> CustomProbes:
+    """Load-balancer connection probes of the P4 gateway."""
+    return CustomProbes(
+        baseline=lambda f, p: (
+            require_p4_gateway(f.net_env).symptom_probes().lb_race_baseline(f, p)
+        ),
+        symptom=lambda f, p: (
+            require_p4_gateway(f.net_env).symptom_probes().lb_race(f, p)
+        ),
+    )
+
+
 class LbConnectionStateExhaustionParams(BaseModel):
     host_name: str = Field(default="gateway_1")
     max_connections: int = Field(default=4, ge=1, le=255)
@@ -55,16 +67,7 @@ class LbConnectionStateExhaustion(HostFailure):
     symptom_probe = "custom"
     symptom_class = "gray"
 
-    @staticmethod
-    def custom_probes() -> CustomProbes:
-        return CustomProbes(
-            baseline=lambda f, p: (
-                require_p4_gateway(f.net_env).symptom_probes().lb_race_baseline(f, p)
-            ),
-            symptom=lambda f, p: (
-                require_p4_gateway(f.net_env).symptom_probes().lb_race(f, p)
-            ),
-        )
+    custom_probes = staticmethod(_lb_race_probes)
 
     root_cause_name = "lb_connection_state_exhaustion"
     description = "Load-balancer connection-state table is exhausted."
@@ -209,16 +212,7 @@ class LbPendingConnectionUpdateRace(HostFailure):
     symptom_probe = "custom"
     symptom_class = "gray"
 
-    @staticmethod
-    def custom_probes() -> CustomProbes:
-        return CustomProbes(
-            baseline=lambda f, p: (
-                require_p4_gateway(f.net_env).symptom_probes().lb_race_baseline(f, p)
-            ),
-            symptom=lambda f, p: (
-                require_p4_gateway(f.net_env).symptom_probes().lb_race(f, p)
-            ),
-        )
+    custom_probes = staticmethod(_lb_race_probes)
 
     root_cause_name = "lb_pending_connection_update_race"
     description = "Pending connection races an unsafe load-balancer pool update."

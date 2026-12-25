@@ -47,6 +47,8 @@ class _StubRuntime(LabRuntime):
         # Checked nft commands append an exit-status marker.
         if "__rc=" in cmd:
             return "\n__rc=0\n"
+        if "echo DHCPD_READY" in cmd:
+            return "DHCPD_READY\n"
         return ""
 
     def get_container(self, node: str):
@@ -205,6 +207,8 @@ class LabOpsTest:
         assert runtime.list_dhcp_client_nodes() == ["pc1", "client1"]
 
     def test_dhcp_set_option_routers(self):
+        from nika.service.lab.semantic_mixin import DHCPD_READY
+
         runtime = _StubRuntime()
         runtime.dhcp_set_option_routers("dhcp1", "192.168.1.0", "192.168.1.254")
         cmds = [cmd for _, cmd in runtime.calls]
@@ -212,6 +216,10 @@ class LabOpsTest:
         assert any("option routers 192.168.1.254" in cmd for cmd in cmds)
 
         assert any("systemctl restart isc-dhcp-server" in cmd for cmd in cmds)
+
+        unready = _StubRuntime({("dhcp1", DHCPD_READY): ""})
+        with pytest.raises(RuntimeError, match="not serving after a restart"):
+            unready.dhcp_set_option_routers("dhcp1", "192.168.1.0", "192.168.1.254")
 
     def test_tc_set_netem_command(self):
         runtime = _StubRuntime()

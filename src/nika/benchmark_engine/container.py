@@ -62,10 +62,44 @@ def git_commit(ref: str) -> str:
 
 
 def _commit_date(commit: str) -> str:
-    result = _run(
-        ["git", "show", "-s", "--format=%cI", commit], cwd=nika_config.REPO_ROOT
-    )
-    return result.stdout.strip()
+    raw = _run(["git", "cat-file", "-p", commit], cwd=nika_config.REPO_ROOT)
+    parents: list[str] = []
+    if raw.returncode == 0:
+        for line in raw.stdout.splitlines():
+            if not line:
+                break
+            if line.startswith("parent "):
+                parents.append(line.split()[1])
+    if len(parents) > 1:
+        for parent in parents:
+            exists = _run(
+                ["git", "cat-file", "-e", f"{parent}^{{commit}}"],
+                cwd=nika_config.REPO_ROOT,
+            )
+            if exists.returncode != 0:
+                _run(
+                    ["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", parent],
+                    cwd=nika_config.REPO_ROOT,
+                )
+    best_epoch = -1
+    best_iso = ""
+    for rev in (commit, *parents):
+        result = _run(
+            ["git", "show", "-s", "--format=%ct %cI", rev],
+            cwd=nika_config.REPO_ROOT,
+        )
+        if result.returncode != 0:
+            continue
+        text = result.stdout.strip()
+        parts = text.split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            epoch = int(parts[0])
+            if epoch > best_epoch:
+                best_epoch = epoch
+                best_iso = parts[1]
+        elif not best_iso and text:
+            best_iso = text
+    return best_iso
 
 
 def image_label(image: str, label: str) -> str | None:

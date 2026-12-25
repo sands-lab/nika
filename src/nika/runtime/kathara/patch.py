@@ -207,6 +207,37 @@ def patch_kathara_exec_output() -> None:
     DockerMachine._exec_run = exec_run
 
 
+def patch_kathara_network_list_not_found() -> None:
+    """Skip Kathara networks that another lab removes while they are listed.
+
+    A greedy Docker network list reloads each network after listing it, so a
+    network removed by a concurrent teardown in between raises ``NotFound``.
+    """
+    from docker.errors import NotFound
+    from Kathara.manager.docker.DockerLink import DockerLink
+
+    if getattr(DockerLink.get_links_api_objects_by_filters, "_nika_not_found", False):
+        return
+
+    def get_links_api_objects_by_filters(
+        self, lab_hash: str | None = None, link_name: str | None = None, user=None
+    ) -> list:
+        labels = ["app=kathara"]
+        labels += [f"user={user}"] if user else []
+        labels += [f"lab_hash={lab_hash}"] if lab_hash else []
+        labels += [f"name={link_name}"] if link_name else []
+        networks = []
+        for network in self.client.networks.list(filters={"label": labels}):
+            with contextlib.suppress(NotFound):
+                network.reload()
+                networks.append(network)
+        return networks
+
+    get_links_api_objects_by_filters._nika_not_found = True  # type: ignore[attr-defined]
+    DockerLink.get_links_api_objects_by_filters = get_links_api_objects_by_filters  # type: ignore[method-assign]
+
+
 patch_kathara_file_conversion()
 patch_kathara_privileged_without_root()
 patch_kathara_exec_output()
+patch_kathara_network_list_not_found()

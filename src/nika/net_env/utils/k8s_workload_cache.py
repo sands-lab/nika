@@ -38,6 +38,42 @@ if TYPE_CHECKING:
 # diagnosis (Dockerfile.k3s).
 K3S_NODE_IMAGE = nika_image("k3s")
 
+# Shell prefix of every k3s node entrypoint. It waits until the startup script
+# has wired lab networking, then hands cgroup v2 to the kubelet: it moves every
+# process out of the container's root cgroup and enables all controllers for
+# its children. Processes started by ``docker exec`` keep landing in the root
+# cgroup and make the enable step fail with EBUSY, so both steps repeat until
+# the write succeeds.
+K3S_ENTRYPOINT_PREFIX = (
+    "while [ ! -f /var/run/net-ready ]; do sleep 1; done; "
+    "if [ -s /sys/fs/cgroup/cgroup.controllers ]; then "
+    "mkdir -p /sys/fs/cgroup/init; n=0; "
+    "until { xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs; "
+    "sed -e 's/ / +/g' -e 's/^/+/' /sys/fs/cgroup/cgroup.controllers "
+    "> /sys/fs/cgroup/cgroup.subtree_control; } 2>/dev/null; "
+    "do n=$((n+1)); [ $n -ge 600 ] && break; sleep 0.1; done; fi; "
+)
+
+
+def k3s_server_args(server_flags: str) -> str:
+    """Kathara ``args`` that run ``k3s server`` as PID 1 once the node is ready."""
+    return f'-c "{K3S_ENTRYPOINT_PREFIX}exec /bin/k3s server {server_flags}"'
+
+
+def k3s_agent_args(controller_ip: str) -> str:
+    """Kathara ``args`` that start ``k3s agent`` once the controller serves its CA.
+
+    An agent that joins while the controller API is still initializing can
+    exit during bootstrap, so the agent starts only after ``/cacerts`` answers.
+    """
+    return (
+        f'-c "{K3S_ENTRYPOINT_PREFIX}'
+        f"until curl -ksf -o /dev/null --max-time 5 https://{controller_ip}:6443/cacerts; "
+        "do sleep 1; done; "
+        'exec /bin/k3s agent --disable-default-registry-endpoint"'
+    )
+
+
 # System images for rancher/k3s:v1.34.1-k3s1 and the endpoint prober.
 BLACKBOX_EXPORTER_IMAGE = "prom/blackbox-exporter:v0.23.0@sha256:ca04aa9d90934a2a4d29861d1ebf0e9802e1119ae68690a461e7f6648f6967e2"
 

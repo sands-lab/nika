@@ -7,6 +7,14 @@ on:
         description: Repository directory containing dev.yaml and test.yaml
         required: true
         type: string
+      mode:
+        description: Admission scope (full admits every task; incremental admits changed tasks and their confusable cluster)
+        required: false
+        default: full
+        type: choice
+        options:
+          - full
+          - incremental
   pull_request:
     paths:
       - 'benchmark/releases/**'
@@ -19,130 +27,736 @@ permissions:
 
 concurrency:
   group: release-admission-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.8.22"
+  GNMIC_VERSION: "0.48.0"
 
 jobs:
-  admission:
+  plan:
+    name: plan admission
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # Audit runners register only the nika-audit label (specs/review-runners.md).
-    runs-on: nika-audit
-    timeout-minutes: 1440
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
-      ADMISSION_DIR: /workspace/nika-admission/${{ github.run_id }}-${{ github.run_attempt }}
       DISPATCH_DIR: ${{ inputs.candidate }}
+      DISPATCH_MODE: ${{ inputs.mode || 'full' }}
       BASE: ${{ github.event.pull_request.base.sha }}
+      FREEZE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'freeze-admission') }}
+    outputs:
+      skip: ${{ steps.detect.outputs.skip == 'true' && 'true' || steps.select.outputs.skip }}
+      candidate: ${{ steps.detect.outputs.skip == 'true' && '' || steps.select.outputs.candidate }}
+      mode: ${{ steps.detect.outputs.skip == 'true' && 'skip' || steps.select.outputs.mode }}
+      case_ids: ${{ steps.detect.outputs.skip == 'true' && '' || steps.select.outputs.case_ids }}
+      live_cases: ${{ steps.detect.outputs.skip == 'true' && '0' || steps.select.outputs.live_cases }}
+      static_shards: ${{ steps.detect.outputs.skip == 'true' && steps.detect.outputs.static_shards || steps.select.outputs.static_shards }}
+      static_shard_count: ${{ steps.detect.outputs.skip == 'true' && steps.detect.outputs.static_shard_count || steps.select.outputs.static_shard_count }}
+      has_local_images: ${{ steps.detect.outputs.skip == 'true' && 'false' || steps.select.outputs.has_local_images }}
+      local_images: ${{ steps.detect.outputs.skip == 'true' && '' || steps.select.outputs.local_images }}
+      has_hosted: ${{ steps.detect.outputs.skip == 'true' && 'false' || steps.select.outputs.has_hosted }}
+      hosted_matrix: ${{ steps.detect.outputs.skip == 'true' && steps.detect.outputs.hosted_matrix || steps.select.outputs.hosted_matrix }}
+      has_heavy: ${{ steps.detect.outputs.skip == 'true' && 'false' || steps.select.outputs.has_heavy }}
+      heavy_matrix: ${{ steps.detect.outputs.skip == 'true' && steps.detect.outputs.heavy_matrix || steps.select.outputs.heavy_matrix }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
-      - name: Select candidate splits
+      - name: Detect candidate directory
+        id: detect
         shell: bash
         run: |
           set -eu
+          ADMISSION_DIR="$RUNNER_TEMP/nika-admission/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-plan"
           mkdir -p "$ADMISSION_DIR"
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            dirs=("$DISPATCH_DIR")
-          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            mapfile -t dirs < <(git diff --name-only "$BASE" HEAD -- benchmark/releases benchmark/candidates | cut -d/ -f1-3 | sort -u)
-          else
-            dirs=("benchmark/releases/${GITHUB_REF_NAME#benchmark-}")
+          echo "ADMISSION_DIR=$ADMISSION_DIR" >> "$GITHUB_ENV"
+          : > "$ADMISSION_DIR/changed.txt"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && -n "${BASE:-}" ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE"
+            git diff --name-only "$BASE" HEAD > "$ADMISSION_DIR/changed.txt"
           fi
-          # A published release whose manifest pins a benchmark engine runs its
-          # tasks on that engine, not on this checkout, so admission does not
-          # apply. Candidates are always admitted, one per run.
-          candidates=()
-          for dir in "${dirs[@]}"; do
-            [[ "$dir" =~ ^benchmark/(releases|candidates)/[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
-            engine=""
-            if [[ "$dir" == benchmark/releases/* ]]; then
-              engine=$(uv run python -c '
-          import sys, yaml
+          python3 -m scripts.release_admission.plan detect \
+            --event "$GITHUB_EVENT_NAME" \
+            --dispatch-dir "${DISPATCH_DIR:-}" \
+            --ref-name "${GITHUB_REF_NAME:-}" \
+            --changed-files "$ADMISSION_DIR/changed.txt"
+      - uses: ./.github/actions/setup-locked-uv
+        if: steps.detect.outputs.skip != 'true'
+        with:
+          uv-version: ${{ env.UV_VERSION }}
+      - name: Install (labs)
+        if: steps.detect.outputs.skip != 'true'
+        run: uv sync --frozen --group labs --group dev
+      - name: Select admission mode and shard plan
+        id: select
+        if: steps.detect.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -eu
+          freeze_arg=()
+          if [[ "${FREEZE_LABEL:-false}" == true ]]; then
+            freeze_arg=(--freeze-label)
+          fi
+          uv run --frozen python -m scripts.release_admission.plan plan \
+            --event "$GITHUB_EVENT_NAME" \
+            --candidate "${{ steps.detect.outputs.detected_candidate }}" \
+            --mode "${DISPATCH_MODE:-full}" \
+            --base "${BASE:-}" \
+            --changed-files "$ADMISSION_DIR/changed.txt" \
+            "${freeze_arg[@]}"
+
+  prepare-images:
+    name: prepare shared local images
+    needs: plan
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && needs.plan.outputs.skip != 'true'
+      && needs.plan.outputs.has_local_images == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LOCAL_IMAGES: ${{ needs.plan.outputs.local_images }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/docker-registry-mirror
+      - uses: ./.github/actions/disk-space
+        with:
+          require: "true"
+      - name: Restore prior attempt image archive if commit matches
+        id: prior
+        if: github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: admission-local-images
+          path: ${{ runner.temp }}/nika-admission-images
+      - name: Check restored image archive
+        id: reuse
+        shell: bash
+        run: |
+          set -eu
+          IMG_DIR="$RUNNER_TEMP/nika-admission-images"
+          mkdir -p "$IMG_DIR"
+          echo "IMG_DIR=$IMG_DIR" >> "$GITHUB_ENV"
+          if [[ -f "$IMG_DIR/local-images.tar.zst" && -f "$IMG_DIR/local-image-ids.json" ]]; then
+            recorded=$(jq -r '.git_commit // ""' "$IMG_DIR/local-image-ids.json")
+            if [[ "$recorded" == "$GITHUB_SHA" ]]; then
+              echo "reused=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          rm -f "$IMG_DIR/local-images.tar.zst" "$IMG_DIR/local-image-ids.json"
+          echo "reused=false" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-locked-uv
+        if: steps.reuse.outputs.reused != 'true'
+        with:
+          uv-version: ${{ env.UV_VERSION }}
+      - name: Install (labs)
+        if: steps.reuse.outputs.reused != 'true'
+        run: uv sync --frozen --group labs --group dev
+      - name: Build and export local nika/* images
+        if: steps.reuse.outputs.reused != 'true'
+        shell: bash
+        run: |
+          set -eu
+          umask 0022
+          read -r -a images <<< "$LOCAL_IMAGES"
+          uv run --frozen python - "${images[@]}" <<'PY'
+          import json, os, sys
+          from contextlib import closing
           from pathlib import Path
-          manifest = Path(sys.argv[1]) / "RELEASE.yaml"
-          data = yaml.safe_load(manifest.read_text()) if manifest.is_file() else None
-          engine = (data or {}).get("engine")
-          print((engine.get("tag") or "declared") if isinstance(engine, dict) else "")
-          ' "$dir")
-            fi
-            if [[ -z "$engine" ]]; then
-              candidates+=("$dir")
-              continue
-            fi
-            message="$dir pins benchmark engine $engine, so admission does not apply. Verify the release on its engine as docs/development/testing.md (Verify benchmark engines) describes."
-            echo "::notice title=Release admission skipped::$message"
-            echo "$message" >> "$GITHUB_STEP_SUMMARY"
-          done
-          if [[ ${#dirs[@]} -gt 0 && ${#candidates[@]} == 0 ]]; then
-            echo "ADMISSION_SKIP=true" >> "$GITHUB_ENV"
-            exit 0
+          import docker
+          from nika.net_env.utils.kathara.docker_files.docker_images import (
+              docker_image_ref,
+              ensure_nika_docker_images,
+          )
+
+          refs = [arg for arg in sys.argv[1:] if arg]
+          ensure_nika_docker_images(refs)
+          with closing(docker.from_env()) as client:
+              ids = {
+                  docker_image_ref(ref): client.images.get(docker_image_ref(ref)).id
+                  for ref in refs
+              }
+          out = Path(os.environ["IMG_DIR"]) / "local-image-ids.json"
+          out.write_text(
+              json.dumps({"git_commit": os.environ["GITHUB_SHA"], "images": ids}, sort_keys=True)
+          )
+          PY
+          docker image save "${images[@]}" | zstd -T0 -1 -o "$IMG_DIR/local-images.tar.zst"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.reuse.outputs.reused != 'true'
+        with:
+          name: admission-local-images
+          path: |
+            ${{ env.IMG_DIR }}/local-images.tar.zst
+            ${{ env.IMG_DIR }}/local-image-ids.json
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+
+  static-gate:
+    name: static gate shard ${{ matrix.shard }}
+    needs: plan
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.static_shards) }}
+    env:
+      CANDIDATE: ${{ needs.plan.outputs.candidate }}
+      STATIC_SHARD_COUNT: ${{ needs.plan.outputs.static_shard_count }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/docker-registry-mirror
+      - uses: ./.github/actions/disk-space
+      - uses: ./.github/actions/setup-locked-uv
+        with:
+          uv-version: ${{ env.UV_VERSION }}
+      - name: Install static verification dependencies
+        run: uv sync --frozen --group labs --group dev --extra batfish --extra netlab
+      - name: Run static gate shard
+        shell: bash
+        run: |
+          set -eu
+          umask 0022
+          ADMISSION_DIR="$RUNNER_TEMP/nika-admission/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-static-${{ matrix.shard }}"
+          mkdir -p "$ADMISSION_DIR/static"
+          echo "ADMISSION_DIR=$ADMISSION_DIR" >> "$GITHUB_ENV"
+          export NIKA_STATE_DIR="$ADMISSION_DIR/state"
+          docker pull "$(uv run --frozen python -c 'from nika.validation.netkat.verifier import KATCH_IMAGE; print(KATCH_IMAGE)')" > "$ADMISSION_DIR/katch.log" 2>&1
+          uv run --frozen python -c 'from nika.net_env.utils.kathara.docker_files.docker_images import ensure_nika_docker_images, nika_image; ensure_nika_docker_images([nika_image("p4")])' > "$ADMISSION_DIR/p4.log" 2>&1
+          if ! docker image inspect nika/netcomplete:experiment >/dev/null 2>&1; then
+            source_dir=$(mktemp -d)
+            trap 'rm -rf -- "$source_dir"' EXIT
+            git clone https://github.com/nsg-ethz/synet-plus.git "$source_dir" > "$ADMISSION_DIR/netcomplete.log" 2>&1
+            git -C "$source_dir" checkout 6b7816fdeb1ffa3f41c3954b2102651b120cf4d5 >> "$ADMISSION_DIR/netcomplete.log" 2>&1
+            docker build -f scripts/netcomplete/Dockerfile -t nika/netcomplete:experiment "$source_dir" >> "$ADMISSION_DIR/netcomplete.log" 2>&1
+            rm -rf -- "$source_dir"
+            trap - EXIT
           fi
-          [[ ${#candidates[@]} == 1 ]]
-          candidate=${candidates[0]}
-          [[ -f "$candidate/dev.yaml" && -f "$candidate/test.yaml" ]]
-          echo "CANDIDATE=$candidate" >> "$GITHUB_ENV"
-          echo "NIKA_ADMISSION_RESULTS_DIR=$ADMISSION_DIR/live" >> "$GITHUB_ENV"
-          echo "NIKA_RESULT_DIR=$ADMISSION_DIR/sessions" >> "$GITHUB_ENV"
-          echo "NIKA_STATE_DIR=$ADMISSION_DIR/state" >> "$GITHUB_ENV"
-      - name: Verify stored configurations and static contracts
-        if: env.ADMISSION_SKIP != 'true'
-        run: |
-          docker pull "$(uv run python -c 'from nika.validation.netkat.verifier import KATCH_IMAGE; print(KATCH_IMAGE)')" > "$ADMISSION_DIR/katch.log" 2>&1
-          uv run --extra batfish --extra netlab python -m scripts.release_admission.static_gate \
+          set +e
+          uv run --frozen --extra batfish --extra netlab python -m scripts.release_admission.static_gate \
             --cases-file "$CANDIDATE/dev.yaml" --cases-file "$CANDIDATE/test.yaml" \
+            --shard-index "${{ matrix.shard }}" --shard-count "$STATIC_SHARD_COUNT" --jobs 2 \
             --output "$ADMISSION_DIR/static" > "$ADMISSION_DIR/static.log" 2>&1
-      - name: Run live admission
-        if: env.ADMISSION_SKIP != 'true'
+          status=$?
+          set -e
+          if [[ "$status" -ne 0 ]]; then
+            tail -n 40 "$ADMISSION_DIR/static.log" || true
+            exit "$status"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: admission-static-${{ matrix.shard }}
+          path: |
+            ${{ env.ADMISSION_DIR }}/static/static.json
+            ${{ env.ADMISSION_DIR }}/static.log
+          if-no-files-found: ignore
+          retention-days: 3
+          overwrite: true
+
+  live-hosted:
+    name: live ${{ matrix.label }}
+    needs: [plan, prepare-images]
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && needs.plan.outputs.skip != 'true'
+      && needs.plan.outputs.has_hosted == 'true'
+      && (needs.prepare-images.result == 'success' || needs.prepare-images.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.hosted_matrix) }}
+    env:
+      CANDIDATE: ${{ needs.plan.outputs.candidate }}
+      CASE_IDS: ${{ needs.plan.outputs.case_ids }}
+      UPSTREAM_IMAGES: ${{ matrix.upstream_images }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/disk-space
+        with:
+          require: "true"
+      - uses: ./.github/actions/nika-setup
+        with:
+          uv-version: ${{ env.UV_VERSION }}
+      - uses: ./.github/actions/nightly-containerlab
+        if: matrix.needs_clab
+        with:
+          gnmic-version: ${{ env.GNMIC_VERSION }}
+      - name: Configure host modules, sysctls, and Kathara plugins
+        shell: bash
         run: |
+          set -eu
+          umask 0022
+          export PATH="$PATH:/usr/sbin:/sbin"
+          ADMISSION_DIR="$RUNNER_TEMP/nika-admission/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.pool }}-${{ matrix.shard_index }}"
+          mkdir -p "$ADMISSION_DIR/live/results"
+          {
+            echo "ADMISSION_DIR=$ADMISSION_DIR"
+            echo "NIKA_ADMISSION_RESULTS_DIR=$ADMISSION_DIR/live/results"
+            echo "NIKA_RESULT_DIR=$ADMISSION_DIR/sessions"
+            echo "NIKA_STATE_DIR=$ADMISSION_DIR/state"
+          } >> "$GITHUB_ENV"
+          if [[ "${NIKA_CI_VRF:-0}" != "1" ]]; then
+            sudo apt-get update
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe vrf
+          fi
+          command -v zstd >/dev/null || (sudo apt-get update && sudo apt-get install -y zstd)
+          sudo sysctl -w \
+            fs.inotify.max_user_instances=64000 \
+            net.ipv4.neigh.default.gc_thresh1=8192 \
+            net.ipv4.neigh.default.gc_thresh2=16384 \
+            net.ipv4.neigh.default.gc_thresh3=32768 \
+            net.ipv6.neigh.default.gc_thresh1=8192 \
+            net.ipv6.neigh.default.gc_thresh2=16384 \
+            net.ipv6.neigh.default.gc_thresh3=32768 >/dev/null
+          for driver in katharanp katharanp_p2p; do
+            plugin="kathara/${driver}:amd64"
+            if ! docker plugin ls --format '{{.Name}} {{.Enabled}}' | grep -Fxq "${plugin} true"; then
+              docker plugin enable "${plugin}" >/dev/null 2>&1 || docker plugin install --grant-all-permissions "${plugin}" >/dev/null
+            fi
+          done
+          uv sync --group labs --group dev --extra batfish
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.plan.outputs.has_local_images == 'true'
+        with:
+          name: admission-local-images
+          path: ${{ env.ADMISSION_DIR }}/shared-images
+      - name: Restore prior attempt case results
+        if: github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: admission-live-${{ matrix.pool }}-${{ matrix.shard_index }}
+          path: ${{ env.ADMISSION_DIR }}/prior-live
+      - name: Load shared local images and pull upstream images
+        shell: bash
+        run: |
+          set -eu
+          if [[ -f "$ADMISSION_DIR/shared-images/local-images.tar.zst" ]]; then
+            zstd -dc "$ADMISSION_DIR/shared-images/local-images.tar.zst" | docker image load >/dev/null
+            rm -rf "$ADMISSION_DIR/shared-images"
+          fi
+          if [[ -n "${UPSTREAM_IMAGES:-}" ]]; then
+            printf '%s\n' $UPSTREAM_IMAGES | xargs -r -n1 -P4 docker pull >/dev/null
+          fi
+          if [[ -d "$ADMISSION_DIR/prior-live" ]]; then
+            find "$ADMISSION_DIR/prior-live" -name '*__r*.json' -exec cp -f {} "$ADMISSION_DIR/live/results/" \;
+            rm -rf "$ADMISSION_DIR/prior-live"
+          fi
+      - name: Run hosted admission shard
+        shell: bash
+        run: |
+          umask 0022
+          export PATH="$PATH:/usr/sbin:/sbin"
+          extra_args=(--defer-static)
+          if [[ -n "${CASE_IDS:-}" ]]; then
+            extra_args+=(--case-ids "$CASE_IDS")
+          fi
+          if [[ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]]; then
+            extra_args+=(--retry-failed)
+          fi
+          set +e
           uv run --extra batfish python -m scripts.release_admission.matrix \
             --cases-file "$CANDIDATE/dev.yaml" --cases-file "$CANDIDATE/test.yaml" \
-            --static "$ADMISSION_DIR/static/static.json" --output "$ADMISSION_DIR/admission.json" > "$ADMISSION_DIR/live.log" 2>&1
-      - name: Validate receipt and freeze candidate
-        if: env.ADMISSION_SKIP != 'true'
-        run: |
-          uv run python - > "$ADMISSION_DIR/freeze.log" 2>&1 <<'PY'
-          import os
-          from pathlib import Path
-          from nika.release import freeze_split_release
-          candidate = Path(os.environ["CANDIDATE"])
-          root = Path(os.environ["ADMISSION_DIR"])
-          freeze_split_release(version=candidate.name, source_dir=candidate,
-                               admission_path=root / "admission.json", out_dir=root / "frozen")
-          PY
-      - name: Record failed admission
-        if: failure()
-        run: |
-          mkdir -p "$ADMISSION_DIR"
-          uv run python - <<'PY'
-          import hashlib, json, os
-          from pathlib import Path
-          root = Path(os.environ["ADMISSION_DIR"])
-          logs = {p.name: hashlib.file_digest(p.open("rb"), "sha256").hexdigest()
-                  for p in sorted(root.glob("*.log"))}
-          (root / "failure.json").write_text(json.dumps({"verdict":"fail","logs_sha256":logs}))
-          PY
+            --execution-pool "${{ matrix.pool }}" \
+            --shard-index "${{ matrix.shard_index }}" --shard-count "${{ matrix.shard_count }}" \
+            --jobs "${{ matrix.jobs }}" "${extra_args[@]}" \
+            --output "$ADMISSION_DIR/receipt-${{ matrix.pool }}-${{ matrix.shard_index }}.json" > "$ADMISSION_DIR/live.log" 2>&1
+          status=$?
+          set -e
+          if [[ "$status" -ne 0 ]]; then
+            tail -n 40 "$ADMISSION_DIR/live.log" || true
+            exit "$status"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && env.ADMISSION_SKIP != 'true'
+        if: always()
         with:
-          name: release-admission
+          name: admission-receipt-${{ matrix.pool }}-${{ matrix.shard_index }}
+          path: ${{ env.ADMISSION_DIR }}/receipt-${{ matrix.pool }}-${{ matrix.shard_index }}.json
+          if-no-files-found: ignore
+          retention-days: 3
+          overwrite: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: admission-live-${{ matrix.pool }}-${{ matrix.shard_index }}
           path: |
-            ${{ env.ADMISSION_DIR }}/admission.json
-            ${{ env.ADMISSION_DIR }}/failure.json
-            ${{ env.ADMISSION_DIR }}/frozen/
+            ${{ env.ADMISSION_DIR }}/live/results/*.json
+            ${{ env.ADMISSION_DIR }}/live.log
+          if-no-files-found: ignore
+          retention-days: 3
+          overwrite: true
       - name: Close admission sessions and remove the workspace
         if: always()
         shell: bash
         run: |
           set -u
-          # A cancelled or timed-out job skips live admission's own cleanup.
-          if [[ -d "$ADMISSION_DIR/state" ]]; then
-            export NIKA_STATE_DIR="$ADMISSION_DIR/state"
-            uv run python - <<'PY'
-          from nika.utils.session_store import SessionStore
+          if [[ -n "${ADMISSION_DIR:-}" ]]; then
+            if [[ -d "$ADMISSION_DIR/state" ]]; then
+              export NIKA_STATE_DIR="$ADMISSION_DIR/state"
+              uv run python - <<'PY'
           from nika.execution import close_session
+          from nika.utils.session_store import SessionStore
 
           for session in SessionStore().list_running_sessions():
               close_session(session_id=session["session_id"])
           PY
+            fi
+            rm -rf -- "$ADMISSION_DIR"
           fi
-          rm -rf -- "$ADMISSION_DIR"
+
+  live-heavy:
+    name: live heavy ${{ matrix.label }}
+    needs: [plan, prepare-images]
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && needs.plan.outputs.skip != 'true'
+      && needs.plan.outputs.has_heavy == 'true'
+      && (needs.prepare-images.result == 'success' || needs.prepare-images.result == 'skipped')
+    runs-on: nika-heavy-lab
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.heavy_matrix) }}
+    env:
+      CANDIDATE: ${{ needs.plan.outputs.candidate }}
+      CASE_IDS: ${{ needs.plan.outputs.case_ids }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set shard paths
+        shell: bash
+        run: |
+          set -eu
+          umask 0022
+          bash .github/actions/nika-setup/uv-policy.sh
+          ADMISSION_DIR="$RUNNER_TEMP/nika-admission/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.pool }}-${{ matrix.shard_index }}"
+          mkdir -p "$ADMISSION_DIR/live/results"
+          {
+            echo "ADMISSION_DIR=$ADMISSION_DIR"
+            echo "NIKA_ADMISSION_RESULTS_DIR=$ADMISSION_DIR/live/results"
+            echo "NIKA_RESULT_DIR=$ADMISSION_DIR/sessions"
+            echo "NIKA_STATE_DIR=$ADMISSION_DIR/state"
+          } >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.plan.outputs.has_local_images == 'true'
+        with:
+          name: admission-local-images
+          path: ${{ env.ADMISSION_DIR }}/shared-images
+      - name: Restore prior attempt case results
+        if: github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: admission-live-${{ matrix.pool }}-${{ matrix.shard_index }}
+          path: ${{ env.ADMISSION_DIR }}/prior-live
+      - name: Load shared local images and prior records
+        shell: bash
+        run: |
+          set -eu
+          if [[ -f "$ADMISSION_DIR/shared-images/local-images.tar.zst" ]]; then
+            zstd -dc "$ADMISSION_DIR/shared-images/local-images.tar.zst" | docker image load >/dev/null
+            rm -rf "$ADMISSION_DIR/shared-images"
+          fi
+          if [[ -d "$ADMISSION_DIR/prior-live" ]]; then
+            find "$ADMISSION_DIR/prior-live" -name '*__r*.json' -exec cp -f {} "$ADMISSION_DIR/live/results/" \;
+            rm -rf "$ADMISSION_DIR/prior-live"
+          fi
+      - name: Run heavy admission shard
+        shell: bash
+        run: |
+          umask 0022
+          export PATH="$PATH:/usr/sbin:/sbin"
+          extra_args=(--defer-static)
+          if [[ -n "${CASE_IDS:-}" ]]; then
+            extra_args+=(--case-ids "$CASE_IDS")
+          fi
+          if [[ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]]; then
+            extra_args+=(--retry-failed)
+          fi
+          set +e
+          uv run --extra batfish python -m scripts.release_admission.matrix \
+            --cases-file "$CANDIDATE/dev.yaml" --cases-file "$CANDIDATE/test.yaml" \
+            --execution-pool "${{ matrix.pool }}" \
+            --shard-index "${{ matrix.shard_index }}" --shard-count "${{ matrix.shard_count }}" \
+            --jobs "${{ matrix.jobs }}" "${extra_args[@]}" \
+            --output "$ADMISSION_DIR/receipt-${{ matrix.pool }}-${{ matrix.shard_index }}.json" > "$ADMISSION_DIR/live.log" 2>&1
+          status=$?
+          set -e
+          if [[ "$status" -ne 0 ]]; then
+            tail -n 40 "$ADMISSION_DIR/live.log" || true
+            exit "$status"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: admission-receipt-${{ matrix.pool }}-${{ matrix.shard_index }}
+          path: ${{ env.ADMISSION_DIR }}/receipt-${{ matrix.pool }}-${{ matrix.shard_index }}.json
+          if-no-files-found: ignore
+          retention-days: 3
+          overwrite: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: admission-live-${{ matrix.pool }}-${{ matrix.shard_index }}
+          path: |
+            ${{ env.ADMISSION_DIR }}/live/results/*.json
+            ${{ env.ADMISSION_DIR }}/live.log
+          if-no-files-found: ignore
+          retention-days: 3
+          overwrite: true
+      - name: Close admission sessions and remove the workspace
+        if: always()
+        shell: bash
+        run: |
+          set -u
+          if [[ -n "${ADMISSION_DIR:-}" ]]; then
+            if [[ -d "$ADMISSION_DIR/state" ]]; then
+              export NIKA_STATE_DIR="$ADMISSION_DIR/state"
+              uv run python - <<'PY'
+          from nika.execution import close_session
+          from nika.utils.session_store import SessionStore
+
+          for session in SessionStore().list_running_sessions():
+              close_session(session_id=session["session_id"])
+          PY
+            fi
+            rm -rf -- "$ADMISSION_DIR"
+          fi
+
+  admission:
+    name: admission
+    needs: [plan, prepare-images, static-gate, live-hosted, live-heavy]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CANDIDATE: ${{ needs.plan.outputs.candidate }}
+      ADMISSION_SKIP: ${{ needs.plan.outputs.skip }}
+      ADMISSION_MODE: ${{ needs.plan.outputs.mode }}
+      CASE_IDS: ${{ needs.plan.outputs.case_ids }}
+      LIVE_CASES: ${{ needs.plan.outputs.live_cases }}
+    steps:
+      - name: Verify plan job
+        if: needs.plan.result != 'success'
+        run: |
+          echo "plan job ended with status: ${{ needs.plan.result }}" >&2
+          exit 1
+      - name: Skip cleanly when no unpinned candidate was selected
+        if: env.ADMISSION_SKIP == 'true'
+        run: echo "No unpinned candidate selected; release admission skipped."
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: env.ADMISSION_SKIP != 'true'
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/docker-registry-mirror
+        if: env.ADMISSION_SKIP != 'true'
+      - uses: ./.github/actions/setup-locked-uv
+        if: env.ADMISSION_SKIP != 'true'
+        with:
+          uv-version: ${{ env.UV_VERSION }}
+      - name: Install (labs)
+        if: env.ADMISSION_SKIP != 'true'
+        run: uv sync --frozen --group labs --group dev
+      - name: Prepare merge workspace
+        if: env.ADMISSION_SKIP != 'true'
+        shell: bash
+        run: |
+          set -eu
+          umask 0022
+          ADMISSION_DIR="$RUNNER_TEMP/nika-admission/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-merge"
+          mkdir -p "$ADMISSION_DIR/receipts" "$ADMISSION_DIR/static-shards" "$ADMISSION_DIR/static-merged" "$ADMISSION_DIR/shared-images"
+          echo "ADMISSION_DIR=$ADMISSION_DIR" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: env.ADMISSION_SKIP != 'true'
+        continue-on-error: true
+        with:
+          pattern: admission-static-*
+          merge-multiple: false
+          path: ${{ env.ADMISSION_DIR }}/static-shards
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: env.ADMISSION_SKIP != 'true' && env.LIVE_CASES != '0'
+        continue-on-error: true
+        with:
+          pattern: admission-receipt-*
+          merge-multiple: true
+          path: ${{ env.ADMISSION_DIR }}/receipts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: env.ADMISSION_SKIP != 'true' && needs.plan.outputs.has_local_images == 'true'
+        continue-on-error: true
+        with:
+          name: admission-local-images
+          path: ${{ env.ADMISSION_DIR }}/shared-images
+      - name: Merge static shards, join live receipts, and validate candidate
+        if: env.ADMISSION_SKIP != 'true'
+        shell: bash
+        run: |
+          set -eu
+          umask 0022
+          shopt -s nullglob
+          # On failure, print the end of every step log to the job output.
+          trap 'for log in "$ADMISSION_DIR"/*.log; do echo "::group::$log" >&2; tail -n 100 "$log" >&2 || true; echo "::endgroup::" >&2; done' ERR
+          for upstream_name in prepare-images static-gate live-hosted live-heavy; do
+            case "$upstream_name" in
+              prepare-images) res="${{ needs.prepare-images.result }}" ;;
+              static-gate) res="${{ needs.static-gate.result }}" ;;
+              live-hosted) res="${{ needs.live-hosted.result }}" ;;
+              live-heavy) res="${{ needs.live-heavy.result }}" ;;
+            esac
+            if [[ "$res" != "success" && "$res" != "skipped" ]]; then
+              echo "$upstream_name ended with status: $res" >&2
+              exit 1
+            fi
+          done
+
+          mapfile -t static_files < <(find "$ADMISSION_DIR/static-shards" -name 'static.json' | sort)
+          if [[ ${#static_files[@]} -eq 0 ]]; then
+            echo "No static.json shards found" >&2
+            exit 1
+          fi
+          uv run --frozen python -m scripts.release_admission.static_gate \
+            --cases-file "$CANDIDATE/dev.yaml" --cases-file "$CANDIDATE/test.yaml" \
+            --merge "${static_files[@]}" \
+            --output "$ADMISSION_DIR/static-merged" > "$ADMISSION_DIR/static-merge.log" 2>&1
+
+          if [[ "$ADMISSION_MODE" == "incremental" ]]; then
+            uv run --frozen python - <<'PY'
+          import os
+          from pathlib import Path
+          from nika.release.catalog import _benchmark_failures, _validate_release_splits
+          from nika.release.load_config import load_benchmark_yaml
+
+          candidate = Path(os.environ["CANDIDATE"])
+          dev = load_benchmark_yaml(candidate / "dev.yaml", release=candidate.name)
+          test = load_benchmark_yaml(candidate / "test.yaml", release=candidate.name)
+          _validate_release_splits(dev, test, expected_failures=_benchmark_failures())
+          PY
+            if [[ "${LIVE_CASES:-0}" != "0" ]]; then
+              receipts=("$ADMISSION_DIR"/receipts/receipt-*.json)
+              if [[ ${#receipts[@]} -eq 0 ]]; then
+                echo "No live receipts found for incremental run" >&2
+                exit 1
+              fi
+              uv run --frozen python -m scripts.release_admission.matrix merge "${receipts[@]}" \
+                --cases-file "$CANDIDATE/dev.yaml" --cases-file "$CANDIDATE/test.yaml" \
+                --static "$ADMISSION_DIR/static-merged/static.json" \
+                --case-ids "$CASE_IDS" \
+                --output "$ADMISSION_DIR/incremental-admission.json" > "$ADMISSION_DIR/merge.log" 2>&1
+            fi
+            exit 0
+          fi
+
+          receipts=("$ADMISSION_DIR"/receipts/receipt-*.json)
+          if [[ ${#receipts[@]} -eq 0 ]]; then
+            echo "No live shard receipts found for full admission" >&2
+            exit 1
+          fi
+          set +e
+          uv run --frozen python -m scripts.release_admission.matrix merge "${receipts[@]}" \
+            --cases-file "$CANDIDATE/dev.yaml" --cases-file "$CANDIDATE/test.yaml" \
+            --static "$ADMISSION_DIR/static-merged/static.json" \
+            --output "$ADMISSION_DIR/admission.json" > "$ADMISSION_DIR/merge.log" 2>&1
+          merge_status=$?
+          set -e
+          if [[ "$merge_status" -ne 0 ]]; then
+            cat "$ADMISSION_DIR/merge.log" >&2 || true
+            exit "$merge_status"
+          fi
+
+          uv run --frozen python - > "$ADMISSION_DIR/freeze.log" 2>&1 <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          from nika.net_env.utils.kathara.docker_files.docker_images import docker_image_ref
+          from nika.release import collect_images_for_cases, freeze_split_release
+          from nika.release.load_config import load_benchmark_yaml
+
+          candidate = Path(os.environ["CANDIDATE"])
+          root = Path(os.environ["ADMISSION_DIR"])
+          ids_path = root / "shared-images" / "local-image-ids.json"
+          image_ids = {}
+          if ids_path.is_file():
+              loaded = json.loads(ids_path.read_text())
+              if loaded.get("git_commit") != os.environ["GITHUB_SHA"]:
+                  raise ValueError("Shared local image IDs come from a different commit")
+              image_ids.update(loaded.get("images") or {})
+
+          rows = (
+              load_benchmark_yaml(candidate / "dev.yaml", release=candidate.name)
+              + load_benchmark_yaml(candidate / "test.yaml", release=candidate.name)
+          )
+          for raw_ref in collect_images_for_cases(rows):
+              ref = docker_image_ref(raw_ref)
+              if ref in image_ids:
+                  continue
+              # Record the local image ID, as live admission provenance does.
+              subprocess.run(["docker", "pull", "-q", ref], check=True)
+              image_ids[ref] = subprocess.check_output(
+                  ["docker", "image", "inspect", "--format", "{{.Id}}", ref],
+                  text=True,
+              ).strip()
+
+          freeze_split_release(
+              version=candidate.name,
+              source_dir=candidate,
+              admission_path=root / "admission.json",
+              out_dir=root / "frozen",
+              image_ids=image_ids,
+          )
+          PY
+      - name: Record failed admission
+        if: failure() && env.ADMISSION_SKIP != 'true' && env.ADMISSION_DIR != ''
+        shell: bash
+        run: |
+          mkdir -p "$ADMISSION_DIR"
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ["ADMISSION_DIR"])
+          logs = {p.name: hashlib.file_digest(p.open("rb"), "sha256").hexdigest()
+                  for p in sorted(root.glob("*.log"))}
+          (root / "failure.json").write_text(json.dumps({"verdict": "fail", "logs_sha256": logs}))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && env.ADMISSION_SKIP != 'true' && env.ADMISSION_DIR != ''
+        with:
+          name: release-admission
+          path: |
+            ${{ env.ADMISSION_DIR }}/admission.json
+            ${{ env.ADMISSION_DIR }}/incremental-admission.json
+            ${{ env.ADMISSION_DIR }}/static-merged/static.json
+            ${{ env.ADMISSION_DIR }}/failure.json
+            ${{ env.ADMISSION_DIR }}/*.log
+            ${{ env.ADMISSION_DIR }}/frozen/
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Remove merge workspace
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${ADMISSION_DIR:-}" ]]; then
+            rm -rf -- "$ADMISSION_DIR"
+          fi

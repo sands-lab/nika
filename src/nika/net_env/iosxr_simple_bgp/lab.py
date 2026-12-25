@@ -11,15 +11,17 @@ from typing import ClassVar
 from nika.net_env.simple_bgp import ROUTERS as BGP_PAIR
 from nika.net_env.simple_bgp import SimpleBGP
 from nika.net_env.utils.iosxr.common import (
-    CONFIG_FILE_PATH,
-    IMAGE,
-    XR_ENTRYPOINT,
-    XR_ZTP_DISABLE_ENV,
     build_xr_interfaces_env,
     build_xr_startup_script,
     require_xrd_image,
 )
 from nika.net_env.vendor_validation import IOSXR_BGP_COMMAND
+from nika.platforms.iosxr.common import (
+    CONFIG_FILE_PATH,
+    IMAGE,
+    XR_ENTRYPOINT,
+    XR_ZTP_DISABLE_ENV,
+)
 from nika.runtime.spec import NodeRole
 
 LINK_IFACE = "GigabitEthernet0/0/0/0"

@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from nika.utils.trace_events import TOOL_CALLS_FILENAME as TOOL_CALLS_FILENAME
+from nika.utils.trace_events import TOOL_CALLS_FILENAME
 from nika.utils.trace_events import is_tool_timeout as is_tool_timeout
 
 _lock = threading.Lock()

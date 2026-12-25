@@ -6,7 +6,7 @@ Local use, from the repository root:
 
     uv run python -m tests.ci.plan --base origin/dev
 
-The ``classify`` step needs only the standard library, so the CI ``changes`` job installs NIKA only when the ``resolve`` step must import the failure registry to turn failure modules and changed benchmark tasks into failure checks.
+The ``classify`` step needs only the standard library, so the CI ``changes`` job finishes immediately and non-failure jobs start without waiting for ``plan-failures`` to install NIKA and resolve failure checks.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -86,6 +87,7 @@ _IMAGE_CHILDREN = {"nika/base": ("nika/fabric-controller", "nika/telemetry-colle
 class Plan:
     unit: bool = False
     install: bool = False
+    install_full: bool = False
     arm64: bool = False
     images: set[str] = field(default_factory=set)
     startup: set[str] = field(default_factory=set)
@@ -154,6 +156,7 @@ def classify(paths: list[str], *, event: str = "pull_request") -> Plan:
     if event != "pull_request":
         plan.full(f"`{event}` event")
         plan.arm64 = True
+        plan.install_full = True
     for path in paths:
         _classify_path(plan, path)
     return plan
@@ -174,6 +177,15 @@ def _classify_path(plan: Plan, path: str) -> None:
         plan.full(f"`{p}`")
         plan.arm64 = True
         return
+    # Contracts, agent instructions, and ownership rules: the static and
+    # unit-contract jobs check their structure and the PR guardrails.
+    if (
+        p.startswith(("specs/", ".agents/skills/", ".claude/"))
+        or name in {"AGENTS.md", "CLAUDE.md"}
+        or p == ".github/CODEOWNERS"
+    ):
+        plan.unit = True
+        return
     if p in {"tests/ci/plan.py", "tests/ci/constants.py", "tests/conftest.py"}:
         plan.full(f"`{p}`")
         return
@@ -186,7 +198,10 @@ def _classify_path(plan: Plan, path: str) -> None:
         # The offline job also lints and type-checks scripts.
         plan.unit = True
         return
-    if p in {"scripts/install.sh", ".env.example"}:
+    if p == "scripts/install.sh":
+        plan.install = plan.install_full = plan.arm64 = True
+        return
+    if p == ".env.example":
         plan.install = plan.arm64 = True
         return
     if p == "scripts/download-release.sh":
@@ -236,27 +251,23 @@ def _classify_path(plan: Plan, path: str) -> None:
         ".github/workflows/nightly.yml",
         ".github/workflows/release-admission.yml",
         ".github/workflows/release-engine-verify.yml",
-        "VERSIONING.md",
-        "docs/agents/agent-reference.md",
-        "docs/benchmarks/leaderboard-submission.md",
-        "docs/development/creating-benchmark-tasks.md",
-        "docs/operations/configuration.md",
         "scripts/compile_agent_requirements.sh",
-        "specs/failure-sources.json",
-        "specs/failure-reference.md",
-        "specs/generated/coverage-matrix.md",
         "pyrightconfig.json",
-        "docs/operations/failures.md",
     }:
         plan.unit = True
         return
-    if p.startswith(
-        ("sdk/", ".agents/skills/nika-submission-audit/", "scripts/release_admission/")
+    # Documentation and git hooks: the unit job checks doc links, spec sync,
+    # and commit message rules.
+    if p.startswith(("docs/", "scripts/git-hooks/")) or (
+        "/" not in p and p.endswith(".md")
     ):
         plan.unit = True
         return
+    if p.startswith(("sdk/", "scripts/release_admission/")):
+        plan.unit = True
+        return
     if not p.startswith("src/"):
-        # Documentation, other workflows, other agent skills and helper scripts.
+        # Other workflows and helper scripts.
         return
 
     # nika/* images. Labs build them on demand, so a changed image also starts
@@ -274,6 +285,11 @@ def _classify_path(plan: Plan, path: str) -> None:
             plan.images.add(_DOCKERFILE_EXTRAS[rest.split("/")[0]])
         else:
             plan.images.update(FULL_IMAGES)
+        return
+
+    if p == "src/nika/workflows/setup/images.py":
+        plan.install_full = True
+        plan.core_e2e()
         return
 
     if p.startswith(
@@ -302,7 +318,6 @@ def _classify_path(plan: Plan, path: str) -> None:
     if p.startswith("src/nika/net_env/"):
         sub = parts[3] if len(parts) > 4 else None
         if sub == "utils":
-            # A subdirectory (utils/k8s/...) or a module (utils/k8s_traffic_pods.py).
             kind = parts[4].split(".")[0] if len(parts) > 4 else None
             if kind in {"containerlab", "sonic", "nokia_srlinux"}:
                 plan.unit = True
@@ -392,6 +407,81 @@ def _classify_path(plan: Plan, path: str) -> None:
 # --------------------------------------------------------------------------
 
 
+def _interleave_buckets(buckets: list[list[dict]]) -> list[dict]:
+    out: list[dict] = []
+    index = 0
+    while True:
+        added = False
+        for bucket in buckets:
+            if index < len(bucket):
+                out.append(bucket[index])
+                added = True
+        if not added:
+            break
+        index += 1
+    return out
+
+
+def _round_robin_tier(
+    items: list[dict],
+    domain_of,
+    seen_domains: set[str],
+    seen_scenarios: set[str],
+) -> list[dict]:
+    """Order cases round-robin across failure domains and scenarios."""
+    if len(items) <= 1:
+        for item in items:
+            seen_domains.add(domain_of(item["failure"]))
+            seen_scenarios.add(item["scenario"])
+        return list(items)
+
+    by_domain: dict[str, list[dict]] = defaultdict(list)
+    domain_order: list[str] = []
+    for item in items:
+        dom = domain_of(item["failure"])
+        if dom not in by_domain:
+            domain_order.append(dom)
+        by_domain[dom].append(item)
+
+    # Within each domain, cycle distinct scenarios first (unseen scenarios ahead).
+    domain_queues: dict[str, list[dict]] = {}
+    for dom in domain_order:
+        by_scen: dict[str, list[dict]] = defaultdict(list)
+        scen_order: list[str] = []
+        for item in by_domain[dom]:
+            scen = item["scenario"]
+            if scen not in by_scen:
+                scen_order.append(scen)
+            by_scen[scen].append(item)
+        ordered_scens = sorted(
+            scen_order, key=lambda s: (s in seen_scenarios, scen_order.index(s))
+        )
+        domain_queues[dom] = _interleave_buckets([by_scen[s] for s in ordered_scens])
+
+    ordered_domains = sorted(
+        domain_order,
+        key=lambda d: (
+            d in seen_domains,
+            all(item["scenario"] in seen_scenarios for item in domain_queues[d]),
+            domain_order.index(d),
+        ),
+    )
+    balanced = _interleave_buckets([domain_queues[d] for d in ordered_domains])
+    for item in balanced:
+        seen_domains.add(domain_of(item["failure"]))
+        seen_scenarios.add(item["scenario"])
+    return balanced
+
+
+def _variant_group_key(case: dict) -> tuple:
+    return (
+        case["id"],
+        case.get("topo_size", ""),
+        json.dumps(case.get("deploy_options"), sort_keys=True),
+        tuple(case.get("env_run_args") or ()),
+    )
+
+
 def resolve(plan: Plan, *, base: str | None, repo: Path) -> Plan:
     """Turn failure modules and changed benchmark rows into targeted cases."""
     if not (plan.failures or plan.failure_modules or plan.case_files):
@@ -400,14 +490,12 @@ def resolve(plan: Plan, *, base: str | None, repo: Path) -> Plan:
     from tests.ci.failure_cases import (
         case_failures,
         changed_case_rows,
+        failure_domain,
         failures_in_module,
         failures_in_package,
         select_failure_case,
     )
 
-    # Most specific first: changed rows, explicit requests, changed failure
-    # modules, then whole domains for helper modules. The case limit drops
-    # the least specific cases.
     changed: list[dict] = []
     for path in sorted(plan.case_files):
         if base is None:
@@ -419,7 +507,6 @@ def resolve(plan: Plan, *, base: str | None, repo: Path) -> Plan:
             except (KeyError, ValueError) as error:
                 plan.notes.append(f"A changed task in `{path}` is invalid: {error}")
                 continue
-            # A single failure owns all top-level inject parameters.
             inject = row.get("inject") if len(failures) == 1 else None
             changed.extend(
                 {
@@ -433,20 +520,27 @@ def resolve(plan: Plan, *, base: str | None, repo: Path) -> Plan:
                 for failure in failures
                 if failure != HEALTHY_FAILURE
             )
-    requested: list[dict] = [*changed, *plan.failures]
-    helpers = []
+
+    explicit_requests = list(plan.failures)
+    module_requests: list[dict] = []
+    helpers: list[str] = []
     for module in sorted(plan.failure_modules):
         names = failures_in_module(module)
         if names:
-            requested.extend({"failure": name} for name in names)
+            module_requests.extend({"failure": name} for name in names)
         else:
             helpers.append(module)
-    for module in helpers:
-        requested.extend({"failure": n} for n in failures_in_package(module))
+    helper_requests = [
+        {"failure": n} for module in helpers for n in failures_in_package(module)
+    ]
 
-    cases: dict[str, dict] = {}
     selected_ids: set[str] = set()
-    for index, request in enumerate(requested):
+
+    # Tier 0: changed benchmark rows, grouping multiple inject variants of the
+    # same deployment onto a single matrix entry.
+    grouped_changed: dict[tuple, dict] = {}
+    grouped_variants: dict[tuple, list[dict]] = {}
+    for request in changed:
         case = select_failure_case(**request)
         if case is None:
             plan.notes.append(
@@ -455,13 +549,49 @@ def resolve(plan: Plan, *, base: str | None, repo: Path) -> Plan:
                 "PR CI does not run it."
             )
             continue
-        # A changed task keeps its own check even when another request picked
-        # the same failure and environment; other requests reuse that check.
-        inject = case.get("inject_params") if index < len(changed) else None
-        if inject is not None or case["id"] not in selected_ids:
-            cases.setdefault(f"{case['id']} {json.dumps(inject, sort_keys=True)}", case)
+        gkey = _variant_group_key(case)
+        inject = case.get("inject_params")
+        if gkey not in grouped_changed:
+            grouped_changed[gkey] = dict(case)
+            grouped_variants[gkey] = [inject] if inject is not None else []
             selected_ids.add(case["id"])
-    selected = list(cases.values())
+        elif inject is not None and inject not in grouped_variants[gkey]:
+            grouped_variants[gkey].append(inject)
+    tier0: list[dict] = []
+    for gkey, entry in grouped_changed.items():
+        variants = grouped_variants[gkey]
+        if len(variants) > 1:
+            entry["inject_variants"] = variants
+        elif variants:
+            entry["inject_params"] = variants[0]
+        tier0.append(entry)
+
+    # Tiers 1..3: explicit requests, changed failure modules, helper packages.
+    other_tiers: list[list[dict]] = []
+    for tier_requests in (explicit_requests, module_requests, helper_requests):
+        tier_cases: list[dict] = []
+        for request in tier_requests:
+            case = select_failure_case(**request)
+            if case is None:
+                plan.notes.append(
+                    f"`{request['failure']}` has no case that GitHub-hosted runners "
+                    "can start, such as one without a licensed vendor image; "
+                    "PR CI does not run it."
+                )
+                continue
+            if case["id"] not in selected_ids:
+                selected_ids.add(case["id"])
+                tier_cases.append(case)
+        other_tiers.append(tier_cases)
+
+    seen_domains: set[str] = set()
+    seen_scenarios: set[str] = set()
+    selected: list[dict] = []
+    for tier in (tier0, *other_tiers):
+        selected.extend(
+            _round_robin_tier(tier, failure_domain, seen_domains, seen_scenarios)
+        )
+
     if len(selected) > MAX_FAILURE_CASES:
         skipped = ", ".join(f"`{c['id']}`" for c in selected[MAX_FAILURE_CASES:])
         plan.notes.append(
@@ -499,6 +629,7 @@ def outputs(plan: Plan) -> dict[str, str]:
     return {
         "unit": flag(plan.unit),
         "install": flag(plan.install),
+        "install_full": flag(plan.install_full),
         "os": json.dumps(oses),
         "images": json.dumps(sorted(plan.images)),
         "has_images": flag(bool(plan.images)),
@@ -521,6 +652,7 @@ def summary(plan: Plan, paths: list[str]) -> str:
     if "full" in plan.reasons:
         lines.append(f"Full run: {plan.reasons['full']}.")
     lines.append(f"Architectures: {', '.join(json.loads(out['os']))}")
+    failure_labels = [str(c.get("id") or c.get("failure") or "") for c in plan.failures]
     rows = [
         ("unit + contract", plan.unit),
         ("install to benchmark", plan.install),
@@ -529,7 +661,7 @@ def summary(plan: Plan, paths: list[str]) -> str:
         ("mock-agent pipeline", ", ".join(sorted(plan.pipelines))),
         ("current engine", ", ".join(sorted(plan.engine))),
         ("published engines", plan.published_engine),
-        ("failure checks", ", ".join(c["id"] for c in plan.failures)),
+        ("failure checks", ", ".join(label for label in failure_labels if label)),
     ]
     lines += ["", "| Job | Selected |", "| --- | --- |"]
     for name, value in rows:
@@ -602,8 +734,6 @@ def main(argv: list[str] | None = None) -> int:
                 if line.strip()
             ]
         elif args.base:
-            # Compare with the merge base, as a pull request diff does, so
-            # later commits on the target branch do not count as changes.
             args.base = _git(repo, "merge-base", args.base, "HEAD").strip()
             paths = _git_changed(args.base, repo)
         else:
@@ -613,16 +743,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.step == "classify":
         assert args.state is not None, "--state is required for classify"
+        needs = bool(plan.failure_modules or plan.case_files or plan.failures)
+        if needs:
+            plan.unit = True
         state = asdict(plan)
         state = {k: sorted(v) if isinstance(v, set) else v for k, v in state.items()}
         args.state.write_text(json.dumps({**state, "paths": paths}))
-        needs = bool(plan.failure_modules or plan.case_files or plan.failures)
-        _emit(
-            {
-                "needs_resolve": "true" if needs else "false",
-                "needs_base": "true" if plan.case_files else "false",
-            }
-        )
+        classify_outputs = outputs(plan)
+        classify_outputs["failures"] = json.dumps({"include": []})
+        classify_outputs["has_failures"] = "false"
+        classify_outputs["needs_resolve"] = "true" if needs else "false"
+        classify_outputs["needs_base"] = "true" if plan.case_files else "false"
+        _emit(classify_outputs)
+        if not needs:
+            step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+            if step_summary:
+                with open(step_summary, "a", encoding="utf-8") as fh:
+                    fh.write(summary(plan, paths))
         return 0
 
     plan = resolve(plan, base=args.base, repo=repo)

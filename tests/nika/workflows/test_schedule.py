@@ -425,7 +425,7 @@ def test_early_report_continues_observation_before_freezing(
 
 
 def test_materialized_schedule_preserves_identity_and_per_event_truth(tmp_path):
-    from nika.workflows.benchmark.migrate import materialize_case, write_cases_yaml
+    from nika.release.materialize import materialize_case, write_cases_yaml
 
     raw = task()
     materialized = materialize_case(raw)

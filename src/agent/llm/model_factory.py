@@ -17,12 +17,11 @@ from langchain_openai import ChatOpenAI
 from pydantic import PrivateAttr
 
 from agent.llm.callbacks import log_llm_retry
-from agent.llm.endpoints import (
+from agent.llm.endpoints import openai_api_key, openai_base_url
+from agent.runtime.contract import (
     ENV_ANTHROPIC_API_KEY,
     ENV_ANTHROPIC_BASE_URL,
     UNAUTHENTICATED_API_KEY,
-    openai_api_key,
-    openai_base_url,
 )
 from agent.runtime.task import LlmClientSettings, current_task
 from agent.utils.reasoning_capture import attach_openai_reasoning

@@ -246,11 +246,11 @@ def interface_read(
     net_env, node: str, intf: str, purpose: str, expect: Check | None = None, **options
 ) -> OracleStep:
     """Read interface operational state through the node's declared CLI."""
-    from nika.net_env.utils.iosxr.common import iosxr_interface
-    from nika.net_env.utils.routeros.common import routeros_port
-    from nika.net_env.utils.sonic.common import sonic_port
     from nika.platforms.fault_ops import native_router_profile
-    from nika.service.containerlab.srl_api import srl_subif
+    from nika.platforms.iosxr.common import iosxr_interface
+    from nika.platforms.routeros.common import routeros_port
+    from nika.platforms.sonic.common import sonic_port
+    from nika.platforms.srlinux.common import srl_subif
 
     identity = net_env.machine_identities.get(node)
     caps = set(identity.capabilities) if identity else set()

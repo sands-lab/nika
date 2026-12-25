@@ -21,11 +21,10 @@ env:
   # Every run records its slowest tests, so CI time can be traced to them.
   PYTEST_ADDOPTS: --durations=10
 
-# - The changes job maps changed paths to jobs with tests/ci/plan.py. PRs run
-#   on amd64 only unless they touch images, the installer, or dependencies;
-#   pushes to main and manual runs run every job on amd64 and arm64.
-# - A changed failure module or benchmark case runs a targeted inject, verify,
-#   symptom, and recover case for each affected failure.
+# - The changes job maps changed paths to jobs with stdlib-only tests/ci/plan.py
+#   classify so static, unit-contract, install, images, startup, pipeline, and
+#   engine-build start immediately; plan-failures resolves targeted failure cases
+#   in parallel and gates only the failure job.
 # - ci-ok is the single required check; jobs skipped by the plan count as passing.
 #   For pull requests into main it also requires a passing Nightly on the head
 #   commit (.github/scripts/dev_nightly.py gate).
@@ -40,21 +39,22 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      unit: ${{ steps.plan.outputs.unit }}
-      install: ${{ steps.plan.outputs.install }}
-      os: ${{ steps.plan.outputs.os }}
-      images: ${{ steps.plan.outputs.images }}
-      has_images: ${{ steps.plan.outputs.has_images }}
-      startup: ${{ steps.plan.outputs.startup }}
-      has_startup: ${{ steps.plan.outputs.has_startup }}
-      pipeline_kathara: ${{ steps.plan.outputs.pipeline_kathara }}
-      pipeline_containerlab: ${{ steps.plan.outputs.pipeline_containerlab }}
-      engine: ${{ steps.plan.outputs.engine }}
-      engine_os: ${{ steps.plan.outputs.engine_os }}
-      has_engine: ${{ steps.plan.outputs.has_engine }}
-      published_engine: ${{ steps.plan.outputs.published_engine }}
-      failures: ${{ steps.plan.outputs.failures }}
-      has_failures: ${{ steps.plan.outputs.has_failures }}
+      unit: ${{ steps.classify.outputs.unit }}
+      install: ${{ steps.classify.outputs.install }}
+      install_full: ${{ steps.classify.outputs.install_full }}
+      os: ${{ steps.classify.outputs.os }}
+      images: ${{ steps.classify.outputs.images }}
+      has_images: ${{ steps.classify.outputs.has_images }}
+      startup: ${{ steps.classify.outputs.startup }}
+      has_startup: ${{ steps.classify.outputs.has_startup }}
+      pipeline_kathara: ${{ steps.classify.outputs.pipeline_kathara }}
+      pipeline_containerlab: ${{ steps.classify.outputs.pipeline_containerlab }}
+      engine: ${{ steps.classify.outputs.engine }}
+      engine_os: ${{ steps.classify.outputs.engine_os }}
+      has_engine: ${{ steps.classify.outputs.has_engine }}
+      published_engine: ${{ steps.classify.outputs.published_engine }}
+      needs_resolve: ${{ steps.classify.outputs.needs_resolve }}
+      needs_base: ${{ steps.classify.outputs.needs_base }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Lint workflows
@@ -86,25 +86,45 @@ jobs:
           --event "${{ github.event_name }}"
           --files "$RUNNER_TEMP/changed.txt"
           --state "$RUNNER_TEMP/plan.json"
-      - uses: ./.github/actions/setup-locked-uv
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.classify.outputs.needs_resolve == 'true'
+        with:
+          name: ci-plan-state
+          path: ${{ runner.temp }}/plan.json
+          retention-days: 1
+
+  plan-failures:
+    name: plan failure checks
+    needs: changes
+    if: needs.changes.outputs.needs_resolve == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      failures: ${{ steps.plan.outputs.failures }}
+      has_failures: ${{ steps.plan.outputs.has_failures }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan-state
+          path: ${{ runner.temp }}/ci-plan-state
+      - uses: ./.github/actions/setup-locked-uv
         with:
           uv-version: ${{ env.UV_VERSION }}
           setup-python: "false"
       - name: Install NIKA to resolve failure cases
-        if: steps.classify.outputs.needs_resolve == 'true'
         run: uv sync --frozen --group labs --group dev
-      - name: Plan jobs
+      - name: Resolve targeted failure cases
         id: plan
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [[ -n "$BASE" && "${{ steps.classify.outputs.needs_base }}" == true ]]; then
+          if [[ -n "$BASE" && "${{ needs.changes.outputs.needs_base }}" == true ]]; then
             git fetch --no-tags --depth=1 origin "$BASE"
           fi
-          python=python3
-          [ "${{ steps.classify.outputs.needs_resolve }}" = true ] && python="uv run --frozen python"
-          $python -m tests.ci.plan resolve --state "$RUNNER_TEMP/plan.json" ${BASE:+--base "$BASE"}
+          uv run --frozen python -m tests.ci.plan resolve \
+            --state "$RUNNER_TEMP/ci-plan-state/plan.json" \
+            ${BASE:+--base "$BASE"}
 
   static:
     name: lint+types+sdk
@@ -112,17 +132,65 @@ jobs:
     if: needs.changes.outputs.unit == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup-locked-uv
         with:
           uv-version: ${{ env.UV_VERSION }}
       - name: Install offline test dependencies
         run: uv sync --frozen --group labs --group dev --group p4 --group typecheck --extra netlab --extra sade --extra sdk --extra batfish
+      - name: Check pull request guardrails
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          script=.github/scripts/check_pr_guardrails.py
+          if [ -z "$BASE" ] || [ ! -f "$script" ]; then
+            echo "::notice title=PR guardrails::Skipped: no base revision or no $script in this revision."
+            exit 0
+          fi
+          head_rev="${HEAD_SHA:-HEAD}"
+          git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE"
+          git cat-file -e "$head_rev^{commit}" 2>/dev/null || git fetch --no-tags origin "$head_rev"
+          body="$RUNNER_TEMP/pr-body.md"
+          # Read the live labels and body, since they may change after the event.
+          # Without a token (for example under act), read the event payload.
+          pr_json="$GITHUB_EVENT_PATH"
+          if [ -n "${GH_TOKEN:-}" ] && [ -n "${PR:-}" ] \
+            && gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"; then
+            pr_json="$RUNNER_TEMP/pr.json"
+          fi
+          labels=$(.venv/bin/python - "$body" "$pr_json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          data = json.loads(Path(sys.argv[2]).read_text())
+          pr = (data.get("pull_request") if "pull_request" in data else data) or {}
+          Path(sys.argv[1]).write_text(pr.get("body") or "", encoding="utf-8")
+          print(",".join(str(label.get("name") or "") for label in pr.get("labels") or []))
+          PY
+          )
+          if ! git cat-file -e "$BASE:$script" 2>/dev/null; then
+            # Only the PR that introduces the guardrails runs against a base without them.
+            labels="${labels:+$labels,}guardrail-override,test-change-approved,release-approved,interface-approved"
+            note="The base revision has no $script, so this bootstrap run reports every finding as a notice. PRs whose base contains the script are enforced."
+            echo "::notice title=PR guardrails bootstrap::$note"
+            echo "$note" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          .venv/bin/python "$script" --base "$BASE" --head "$head_rev" --labels "$labels" --pr-body "$body"
       - name: Check formatting and lint with Ruff
         run: |
-          .venv/bin/ruff format --check src tests scripts sdk
-          .venv/bin/ruff check src tests scripts sdk
+          .venv/bin/ruff format --check src tests scripts sdk .github/scripts
+          .venv/bin/ruff check src tests scripts sdk .github/scripts
       - name: Check NIKA, agent and SDK types
         env:
           PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
@@ -224,7 +292,7 @@ jobs:
       - name: Set installer dependency policy
         run: bash .github/actions/nika-setup/uv-policy.sh
       - name: Run one-shot installer
-        run: ./scripts/install.sh
+        run: ./scripts/install.sh ${{ needs.changes.outputs.install_full != 'true' && '--smoke' || '' }}
       - name: Verify installed user environment
         run: |
           source .venv/bin/activate
@@ -289,13 +357,13 @@ jobs:
 
   failure:
     name: failure ${{ matrix.id }}
-    needs: changes
-    if: needs.changes.outputs.has_failures == 'true'
+    needs: plan-failures
+    if: needs.plan-failures.outputs.has_failures == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.failures) }}
+      matrix: ${{ fromJSON(needs.plan-failures.outputs.failures) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - if: matrix.needs_disk
@@ -370,7 +438,8 @@ jobs:
           uv run --frozen nika engine build "$commit"
           bundle="$RUNNER_TEMP/benchmark-engine"
           uv run --frozen python -m tests.ci.engine "$bundle" "$commit"
-          docker image save "nika/benchmark-engine:ci-$commit" -o "$bundle/engine.tar"
+          set -o pipefail
+          docker image save "nika/benchmark-engine:ci-$commit" | zstd -T0 -1 -o "$bundle/engine.tar.zst"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: benchmark-engine-${{ matrix.os }}
@@ -400,7 +469,9 @@ jobs:
           path: ${{ runner.temp }}/benchmark-engine
       - name: Load this architecture's engine
         run: |
-          docker image load -i "$RUNNER_TEMP/benchmark-engine/engine.tar"
+          set -o pipefail
+          zstd -dc "$RUNNER_TEMP/benchmark-engine/engine.tar.zst" | docker image load
+          rm -f "$RUNNER_TEMP/benchmark-engine/engine.tar.zst"
           task=$(jq -er '.${{ matrix.runtime }}' "$RUNNER_TEMP/benchmark-engine/tasks.json")
           echo "NIKA_CI_ENGINE_TASK_ID=$task" >> "$GITHUB_ENV"
       - name: Oracle trial through the current engine
@@ -492,6 +563,7 @@ jobs:
     if: always()
     needs:
       - changes
+      - plan-failures
       - install-benchmark-e2e
       - static
       - unit-contract

@@ -21,22 +21,12 @@ from nika.platforms.iosxr.common import (
     BgpPeerSummary as _BgpPeer,
 )
 from nika.platforms.iosxr.common import (
-    iosxr_bgp_established_peers as iosxr_bgp_established_peers,
+    iosxr_bgp_prefix_paths,
+    parse_iosxr_bgp_summary,
 )
-from nika.platforms.iosxr.common import (
-    iosxr_bgp_prefix_paths as iosxr_bgp_prefix_paths,
-)
-from nika.platforms.iosxr.common import (
-    iosxr_bgp_table_prefixes as iosxr_bgp_table_prefixes,
-)
-from nika.platforms.iosxr.common import (
-    parse_iosxr_bgp_summary as parse_iosxr_bgp_summary,
-)
+from nika.platforms.routeros.common import CLI_COMMAND
 from nika.platforms.routeros.parse import (
     routeros_aspath as _routeros_aspath,
-)
-from nika.platforms.routeros.parse import (
-    routeros_bgp_table as routeros_bgp_table,
 )
 from nika.platforms.routeros.parse import (
     routeros_detail_rows as _ros_rows,
@@ -50,7 +40,6 @@ from nika.probes.collection import (
     VerifyCommand,
     collect_verify_commands,
 )
-from nika.service.lab.routeros_api import CLI_COMMAND
 from nika.service.pingmesh.parser import parse_ping_output
 
 IOSXR_BGP_COMMAND = "/pkg/bin/xr_cli 'show bgp summary'"
@@ -316,7 +305,7 @@ def _routeros_isis_system_id(plan, device: str) -> str:
 
 
 def _routeros_port(plan, device: str, interface: str) -> str:
-    from nika.net_env.utils.routeros.common import routeros_interface
+    from nika.platforms.routeros.common import routeros_interface
 
     node = next(n for n in plan.nodes if n.device_name == device)
     planned = next((i for i in node.interfaces if i.name == interface), None)
@@ -536,8 +525,8 @@ def _isis_established(
             _routeros_port(plan, adjacency.local_node, interface),
         )
     else:
-        from nika.net_env.utils.iosxr.common import iosxr_interface
         from nika.net_env.utils.iosxr.isis import parse_iosxr_isis_adjacencies
+        from nika.platforms.iosxr.common import iosxr_interface
 
         observed = parse_iosxr_isis_adjacencies(output)
         expected = (adjacency.remote_node, iosxr_interface(interface))

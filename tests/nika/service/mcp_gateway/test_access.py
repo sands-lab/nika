@@ -271,8 +271,9 @@ def test_every_registered_tool_declares_its_targets() -> None:
     """Unmapped tools are denied under restricted policies, so map them all."""
     from importlib import import_module
 
+    from agent.runtime.contract import SUBMISSION_SERVER
     from nika.mcp.gateway.access import TOOL_NODE_ARGUMENTS
-    from nika.mcp.registry import MCP_SERVER_SPECS, SUBMISSION_SERVER
+    from nika.mcp.registry import MCP_SERVER_SPECS
 
     for name, spec in MCP_SERVER_SPECS.items():
         if name == SUBMISSION_SERVER:
@@ -342,11 +343,8 @@ def test_ip_targets_pass_default_policy_and_fail_restricted() -> None:
 
 
 def test_every_scenario_selects_only_mountable_servers() -> None:
-    from nika.mcp.registry import (
-        MCP_SERVER_SPECS,
-        SUBMISSION_SERVER,
-        select_diagnosis_servers,
-    )
+    from agent.runtime.contract import SUBMISSION_SERVER
+    from nika.mcp.registry import MCP_SERVER_SPECS, select_diagnosis_servers
     from nika.net_env.net_env_pool import (
         list_all_net_envs,
         scenario_supported_backends,

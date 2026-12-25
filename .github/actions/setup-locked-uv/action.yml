@@ -26,8 +26,29 @@ runs:
         if [[ -f uv.lock ]]; then
           uv lock --check
         elif git rev-parse --verify HEAD >/dev/null 2>&1; then
-          # Match the engine's resolution cutoff for revisions without a lock.
-          uv lock --exclude-newer "$(git show -s --format=%cI HEAD)"
+          # Match the engine's resolution cutoff; for shallow synthetic merge commits inspect raw parents.
+          parents=$(git cat-file -p HEAD 2>/dev/null | awk '/^parent / {print $2}; /^$/ {exit}')
+          set -- $parents
+          if (( $# > 1 )); then
+            for p in "$@"; do
+              if ! git cat-file -e "${p}^{commit}" 2>/dev/null; then
+                git fetch -q --no-tags --depth=1 origin "$p" 2>/dev/null || true
+              fi
+            done
+          fi
+          best_epoch=-1
+          cutoff=""
+          for rev in HEAD "$@"; do
+            if ts=$(git show -s --format='%ct %cI' "$rev" 2>/dev/null); then
+              epoch=${ts%% *}
+              iso=${ts#* }
+              if [[ "$epoch" =~ ^[0-9]+$ ]] && (( epoch > best_epoch )); then
+                best_epoch=$epoch
+                cutoff=$iso
+              fi
+            fi
+          done
+          uv lock --exclude-newer "$cutoff"
         else
           uv lock
         fi

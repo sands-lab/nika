@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from nika.net_env.utils.sonic.common import container_iface, sonic_port
 from nika.net_env.utils.sonic.render import node_files, translate_frr_design
+from nika.platforms.sonic.common import container_iface, sonic_port
 
 pytestmark = pytest.mark.unit
 

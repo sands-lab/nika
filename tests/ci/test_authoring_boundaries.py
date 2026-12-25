@@ -7,7 +7,8 @@ import importlib
 import inspect
 import subprocess
 import sys
-from collections.abc import Iterator
+import warnings
+from collections.abc import Iterable, Iterator
 from importlib.util import resolve_name
 from pathlib import Path
 from typing import NamedTuple
@@ -94,6 +95,37 @@ MAX_SOURCE_LINES = 1000
 
 # Shared failure infrastructure modules that validation/symptom may import from.
 FAILURE_SHARED_PACKAGES = {"rca", "support", "__pycache__"}
+
+# Each gate failure names one fix and the rule it enforces.
+LAYER_RULE = "specs/architecture.md#package-layering-and-ownership"
+GATE_RULE = "specs/architecture.md#enforced-boundaries-and-gates"
+BOUNDARY_RULE = "specs/architecture.md#boundaries"
+API_RULE = "specs/architecture.md#public-python-api-stability-versioning-and-deprecation-policy"
+NAME_FIX = (
+    "declare capability on NetEnvSpec or Failure metadata instead of branching on "
+    "scenario/failure names. Reach scenarios and failures through their registries"
+)
+SHRINK_ONLY = "Allowlists only shrink. Do not add entries"
+SCAN_SCOPE = (
+    "The name gate skipped a shared package. Fix: scan every package outside the "
+    "owning scenario or failure domain. Rule: specs/architecture.md#boundaries."
+)
+
+
+def _gate(violations: Iterable[str], fix: str, rule: str) -> str:
+    """Format violations with the fix to apply and the rule that requires it."""
+    return "\n".join([*sorted(violations), f"Fix: {fix}.", f"Rule: {rule}."])
+
+
+def _warn_stale(name: str, stale: Iterable[str]) -> None:
+    """Report allowlist entries that no file needs, without failing the gate."""
+    if stale := sorted(stale):
+        warnings.warn(
+            f"{name} lists entries that no file needs: {stale}. "
+            f"Fix: remove these entries from {name} in {Path(__file__).name}.",
+            stacklevel=2,
+        )
+
 
 # Explicit reviewed allowlist of dynamic import sites in src/nika/:
 # relative_path -> expected call count.
@@ -237,10 +269,16 @@ def test_static_import_cycles(sources) -> None:
                 if entry.top_level:
                     direct[name].add(target)
 
-    assert not (cycles := _cyclic_components(direct)), cycles
+    cycle_fix = (
+        "move the shared names into a lower module, or import inside the function "
+        "that needs them. Do not raise the cycle caps"
+    )
+    cycles = _cyclic_components(direct)
+    assert not cycles, _gate(map(str, cycles), cycle_fix, GATE_RULE)
     cycles = _cyclic_components(expanded)
-    assert len(cycles) <= 8, cycles
-    assert all(len(group) <= 9 for group in cycles), cycles
+    assert len(cycles) <= 8, _gate(map(str, cycles), cycle_fix, GATE_RULE)
+    too_large = [str(group) for group in cycles if len(group) > 9]
+    assert not too_large, _gate(too_large, cycle_fix, GATE_RULE)
 
     agent_root = SRC_ROOT / "agent"
     agent_modules: dict[str, Path] = {}
@@ -264,12 +302,9 @@ def test_static_import_cycles(sources) -> None:
                 if entry.top_level:
                     agent_direct[name].add(target)
 
-    assert not (agent_direct_cycles := _cyclic_components(agent_direct)), (
-        agent_direct_cycles
-    )
-    assert not (agent_expanded_cycles := _cyclic_components(agent_expanded)), (
-        agent_expanded_cycles
-    )
+    for graph in (agent_direct, agent_expanded):
+        cycles = _cyclic_components(graph)
+        assert not cycles, _gate(map(str, cycles), cycle_fix, GATE_RULE)
 
 
 def _component(target: str) -> str | None:
@@ -286,8 +321,15 @@ def test_every_component_has_one_layer() -> None:
         for path in ROOT.iterdir()
         if (path.is_dir() and any(path.rglob("*.py"))) or path.suffix == ".py"
     } - {"__init__"}
-    assert present | {"agent"} == LAYER_OF.keys()
-    assert sum(map(len, LAYERS)) == len(LAYER_OF)
+    layer_fix = (
+        "list each top-level package in exactly one LAYERS tuple and in the layer "
+        "table of specs/architecture.md. Remove names of deleted packages"
+    )
+    unlisted = sorted((present | {"agent"}) ^ LAYER_OF.keys())
+    assert not unlisted, _gate(unlisted, layer_fix, LAYER_RULE)
+    assert sum(map(len, LAYERS)) == len(LAYER_OF), _gate(
+        ["A package appears in more than one LAYERS tuple."], layer_fix, LAYER_RULE
+    )
 
 
 def test_one_way_package_layering(sources) -> None:
@@ -315,8 +357,17 @@ def test_one_way_package_layering(sources) -> None:
                     violations.append(
                         f"{rel}:{entry.line} imports {entry.target} from a higher layer"
                     )
-    assert not violations, "\n".join(sorted(violations))
-    assert upward == KNOWN_UPWARD_IMPORTS, "Remove the entries no import needs"
+    layer_fix = (
+        "depend on a protocol in a lower layer, or register a callback hook "
+        "(see nika.execution.sandbox_hooks). Do not add entries to "
+        "KNOWN_UPWARD_IMPORTS or remove entries from PACKAGE_FORBIDDEN_IMPORTS"
+    )
+    assert not violations, _gate(violations, layer_fix, LAYER_RULE)
+    assert upward == KNOWN_UPWARD_IMPORTS, _gate(
+        map(str, KNOWN_UPWARD_IMPORTS - upward),
+        "remove these unused entries from KNOWN_UPWARD_IMPORTS",
+        LAYER_RULE,
+    )
 
 
 # State paths follow NIKA_STATE_DIR, which the Python API loads after import.
@@ -354,7 +405,12 @@ def test_state_paths_are_never_resolved_at_import(sources) -> None:
             name = func.id if isinstance(func, ast.Name) else name
             if name in STATE_PATH_FUNCTIONS:
                 frozen.append(f"{path.relative_to(ROOT)}:{call.lineno} calls {name}()")
-    assert not frozen, "\n".join(frozen)
+    assert not frozen, _gate(
+        frozen,
+        "call the state path function inside the function that uses the path. "
+        "Do not call it at module level, in a class body, or in a default argument",
+        GATE_RULE,
+    )
 
 
 def test_import_time_calls_include_defaults_and_class_bodies() -> None:
@@ -362,7 +418,107 @@ def test_import_time_calls_include_defaults_and_class_bodies() -> None:
         "A = f1()\nclass C:\n    x = f2()\n    def m(self, a=f3()):\n        f4()\n"
         "y = lambda: f5()\n"
     )
-    assert [c.func.id for c in _import_time_calls(tree)] == ["f1", "f2", "f3"]
+    assert [ast.unparse(c.func) for c in _import_time_calls(tree)] == ["f1", "f2", "f3"]
+
+
+# Reviewed host home and /tmp references in src/nika/: relative path -> max count.
+# Most are paths inside lab containers. Counts only go down.
+HOST_PATH_BASELINE: dict[str, int] = {
+    "agents/plugins.py": 2,
+    "agents/sandbox/e2b/backend.py": 1,
+    "agents/sandbox/manager.py": 1,
+    "agents/sandbox/sbx/proxy.py": 3,
+    "benchmark_engine/container.py": 1,
+    "cli/commands/agent.py": 1,
+    "cli/commands/observability.py": 1,
+    "config.py": 3,
+    "failures/forwarding_encapsulation_policy/icmp_probes.py": 1,
+    "failures/forwarding_encapsulation_policy/p4_runtime_probes.py": 4,
+    "failures/forwarding_encapsulation_policy/switch_internal_corruption_bpf.py": 1,
+    "failures/link_interface/p4_gateway.py": 1,
+    "failures/service_networking/gateway_helpers.py": 1,
+    "failures/service_networking/nat_probes.py": 2,
+    "failures/support/p4_runtime.py": 2,
+    "inspect/catalog.py": 1,
+    "net_env/campus_lan/capabilities.py": 1,
+    "net_env/dc_clos/containerlab.py": 1,
+    "net_env/isp/kathara/lab.py": 1,
+    "net_env/p4_dc_gateway/symptom_probes.py": 4,
+    "net_env/sdn_l3_clos/symptom_probes.py": 1,
+    "net_env/utils/k8s_workload_cache.py": 1,
+    "net_env/utils/kathara/docker_files/docker_images.py": 1,
+    "net_env/utils/kathara/p4_fabric.py": 5,
+    "net_env/utils/kathara/p4rt_manager.py": 3,
+    "remote/engines.py": 1,
+    "runtime/shared/shell.py": 1,
+    "service/kathara/bmv2_api.py": 1,
+    "service/lab/iosxr_api.py": 1,
+    "service/lab/k8s_api.py": 1,
+    "service/lab/od_flows.py": 1,
+    "service/packet_capture/artifact.py": 1,
+    "service/packet_capture/capture_backend.py": 2,
+    "service/pingmesh/engine.py": 1,
+    "telemetry/pingmesh.py": 1,
+    "traffic/burst.py": 2,
+    "workflows/benchmark/profile_validation.py": 1,
+    "workflows/eval/clean.py": 1,
+}
+_HOME_DIRS = ("~/.cache", "~/.local", "~/.config")
+
+
+def _host_paths(tree: ast.AST) -> Iterator[tuple[int, str]]:
+    """Yield host home lookups and literal /tmp or ~/.cache-style paths."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            owner = node.func.value
+            owner_name = owner.id if isinstance(owner, ast.Name) else ""
+            owner_name = owner.attr if isinstance(owner, ast.Attribute) else owner_name
+            if node.func.attr == "home" and owner_name == "Path":
+                yield node.lineno, "Path.home()"
+            elif node.func.attr == "expanduser":
+                yield node.lineno, "expanduser()"
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = node.value
+            if text == "/tmp" or text.startswith(("/tmp/", *_HOME_DIRS)):
+                yield node.lineno, repr(text[:40])
+
+
+def test_host_path_visitor_finds_home_and_tmp_paths() -> None:
+    tree = ast.parse(
+        "a = Path.home()\nb = pathlib.Path.home()\nc = os.path.expanduser(x)\n"
+        "d = p.expanduser()\ne = '/tmp/x'\nf = f'/tmp/{y}'\ng = '~/.cache/n'\n"
+        "h = '/tmpfs'\ni = 'see /tmp/x'\nj = home()\n"
+    )
+    assert sorted(line for line, _ in _host_paths(tree)) == [1, 2, 3, 4, 5, 6, 7]
+
+
+def test_host_path_hygiene_ratchet(sources) -> None:
+    counts: dict[str, list[str]] = {}
+    for path in sources:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for line, what in _host_paths(tree):
+            rel = path.relative_to(ROOT).as_posix()
+            counts.setdefault(rel, []).append(f"{line}: {what}")
+    grown = [
+        f"src/nika/{rel} has {len(hits)} host paths (baseline "
+        f"{HOST_PATH_BASELINE.get(rel, 0)}): {sorted(hits)}"
+        for rel, hits in counts.items()
+        if len(hits) > HOST_PATH_BASELINE.get(rel, 0)
+    ]
+    assert not grown, _gate(
+        grown,
+        "use runtime_dir() or cache_dir() from nika.config instead of host home "
+        f"or /tmp paths. {SHRINK_ONLY} to HOST_PATH_BASELINE",
+        "specs/architecture.md",
+    )
+    _warn_stale(
+        "HOST_PATH_BASELINE",
+        (
+            f"{rel} (baseline {limit}, found {len(counts.get(rel, []))})"
+            for rel, limit in HOST_PATH_BASELINE.items()
+            if len(counts.get(rel, [])) < limit
+        ),
+    )
 
 
 def test_source_files_stay_modular(sources) -> None:
@@ -371,7 +527,12 @@ def test_source_files_stay_modular(sources) -> None:
         for path, source in sources.items()
         if source.lines >= MAX_SOURCE_LINES
     }
-    assert not oversized, f"Expected fewer than {MAX_SOURCE_LINES} lines: {oversized}"
+    assert not oversized, _gate(
+        (f"{rel} has {lines} lines" for rel, lines in oversized.items()),
+        f"split each file by responsibility into modules under {MAX_SOURCE_LINES} "
+        "lines. Do not raise MAX_SOURCE_LINES",
+        GATE_RULE,
+    )
 
 
 def test_private_names_stay_inside_their_package(sources) -> None:
@@ -385,7 +546,12 @@ def test_private_names_stay_inside_their_package(sources) -> None:
         and module.partition(".")[0] in {"agent", "nika"}
         and not _same_package(path, module)
     ]
-    assert not violations, "\n".join(violations)
+    assert not violations, _gate(
+        violations,
+        "export a public name from the owning package, or move the caller into "
+        "that package",
+        GATE_RULE,
+    )
 
 
 def _same_package(path: Path, module: str) -> bool:
@@ -565,7 +731,12 @@ def test_no_private_failure_attribute_access_outside_failures(sources) -> None:
         visitor.visit(tree)
         for lineno, var_name, access in visitor.violations:
             violations.append(f"{rel}:{lineno} accesses {var_name}{access}")
-    assert not violations, "\n".join(violations)
+    assert not violations, _gate(
+        violations,
+        "read a public Failure attribute such as failure.audit_state, or pass the "
+        "value as an explicit parameter",
+        "specs/fault-lifecycle.md",
+    )
 
 
 def test_scenario_capabilities_use_closed_vocabulary() -> None:
@@ -589,9 +760,11 @@ def test_scenario_capabilities_use_closed_vocabulary() -> None:
                     bad_scenarios.append(
                         f"{name}.variant_capabilities[{variant!r}]: {tag!r}"
                     )
-    assert not bad_scenarios, "Undeclared scenario capability tags:\n" + "\n".join(
-        bad_scenarios
+    vocab_fix = (
+        "use a ScenarioCapability member from nika.net_env.capabilities, or add "
+        "the new tag to ScenarioCapability"
     )
+    assert not bad_scenarios, _gate(bad_scenarios, vocab_fix, BOUNDARY_RULE)
 
     bad_failures: list[str] = []
     orphan_failures: list[str] = []
@@ -601,13 +774,12 @@ def test_scenario_capabilities_use_closed_vocabulary() -> None:
                 bad_failures.append(f"{name}: {tag!r}")
             elif tag not in declared_by_scenarios:
                 orphan_failures.append(f"{name}: {tag!r}")
-    assert not bad_failures, (
-        "Failure required_scenario_capabilities outside ScenarioCapability:\n"
-        + "\n".join(bad_failures)
-    )
-    assert not orphan_failures, (
-        "Failure required_scenario_capabilities not declared by any scenario:\n"
-        + "\n".join(orphan_failures)
+    assert not bad_failures, _gate(bad_failures, vocab_fix, BOUNDARY_RULE)
+    assert not orphan_failures, _gate(
+        orphan_failures,
+        "declare the capability on the NetEnvSpec that supports it, or remove it "
+        "from required_scenario_capabilities",
+        BOUNDARY_RULE,
     )
 
 
@@ -630,7 +802,63 @@ def test_symptom_probes_do_not_depend_on_concrete_failures(sources) -> None:
                 and parts[2] in concrete_failure_domains
             ):
                 violations.append(f"{path.relative_to(ROOT)}:{line} imports {target}")
-    assert not violations, "\n".join(violations)
+    assert not violations, _gate(
+        violations,
+        "move the shared logic into nika.failures.support or nika.probes",
+        BOUNDARY_RULE,
+    )
+
+
+# Reviewed imports between concrete failure domains: importer -> imported modules.
+REVIEWED_CROSS_DOMAIN_FAILURE_IMPORTS: dict[str, set[str]] = {}
+
+
+def test_concrete_failures_do_not_import_each_other(sources) -> None:
+    """A concrete failure domain imports no other domain.
+
+    Shared helpers live in ``nika.failures.support`` or ``nika.failures.rca``,
+    which import no concrete domain. Helpers inside one domain stay private to it.
+    """
+    failures = ROOT / "failures"
+    domains = {
+        path.name
+        for path in failures.iterdir()
+        if path.is_dir() and path.name not in FAILURE_SHARED_PACKAGES
+    }
+    found: dict[str, set[str]] = {}
+    violations = []
+    for path in sorted(failures.rglob("*.py")):
+        rel = path.relative_to(failures)
+        if len(rel.parts) < 2:
+            continue  # Framework modules such as registry.py load every domain.
+        own = rel.parts[0] if rel.parts[0] in domains else None
+        for entry in sources[path].imports:
+            parts = entry.target.split(".")
+            if parts[:2] != ["nika", "failures"] or len(parts) < 3:
+                continue
+            if parts[2] not in domains or parts[2] == own:
+                continue
+            base = entry.source if entry.source.count(".") >= 3 else entry.target
+            module = ".".join(base.split(".")[:4])
+            found.setdefault(rel.as_posix(), set()).add(module)
+            if module not in REVIEWED_CROSS_DOMAIN_FAILURE_IMPORTS.get(
+                rel.as_posix(), set()
+            ):
+                violations.append(f"failures/{rel}:{entry.line} imports {module}")
+    assert not violations, _gate(
+        violations,
+        "move the shared helper into nika.failures.support and import it from "
+        f"both domains. {SHRINK_ONLY} to REVIEWED_CROSS_DOMAIN_FAILURE_IMPORTS",
+        "AGENTS.md",
+    )
+    _warn_stale(
+        "REVIEWED_CROSS_DOMAIN_FAILURE_IMPORTS",
+        (
+            f"{rel}: {module}"
+            for rel, modules in REVIEWED_CROSS_DOMAIN_FAILURE_IMPORTS.items()
+            for module in modules - found.get(rel, set())
+        ),
+    )
 
 
 def test_shared_code_does_not_depend_on_concrete_scenarios(sources) -> None:
@@ -650,6 +878,7 @@ def test_shared_code_does_not_depend_on_concrete_scenarios(sources) -> None:
     declares_names = {"release/splits.py", "tui/art.py"}
 
     violations = []
+    scanned: set[str] = set()
     for path, source in sources.items():
         rel = path.relative_to(ROOT)
         owner = None
@@ -668,6 +897,7 @@ def test_shared_code_does_not_depend_on_concrete_scenarios(sources) -> None:
             ):
                 violations.append(f"{rel}:{item.line} imports {item.target}")
         if owner is None and rel.as_posix() not in declares_names:
+            scanned.add(rel.parts[0])
             tree = ast.parse(path.read_text(encoding="utf-8"))
             tag_constants: set[int] = set()
             for assign in ast.walk(tree):
@@ -690,7 +920,8 @@ def test_shared_code_does_not_depend_on_concrete_scenarios(sources) -> None:
                     violations.append(
                         f"{rel}:{node.lineno} checks scenario prefix {node.value!r}"
                     )
-    assert not violations, "\n".join(violations)
+    assert {"probes", "validation", "workflows"} <= scanned, SCAN_SCOPE
+    assert not violations, _gate(violations, NAME_FIX, BOUNDARY_RULE)
 
 
 def test_shared_code_does_not_name_concrete_failures(sources) -> None:
@@ -719,6 +950,7 @@ def test_shared_code_does_not_name_concrete_failures(sources) -> None:
 
     violations = []
     seen_allowed: dict[str, set[str]] = {}
+    scanned: set[str] = set()
     for path in sources:
         rel = path.relative_to(ROOT)
         if (
@@ -727,6 +959,7 @@ def test_shared_code_does_not_name_concrete_failures(sources) -> None:
             and rel.parts[1] not in FAILURE_SHARED_PACKAGES
         ):
             continue
+        scanned.add(rel.parts[0])
         rel_key = rel.as_posix()
         permitted = allowed_shared.get(rel_key, set())
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -742,8 +975,17 @@ def test_shared_code_does_not_name_concrete_failures(sources) -> None:
                     violations.append(
                         f"{rel}:{node.lineno} names failure {node.value!r}"
                     )
-    assert not violations, "\n".join(violations)
-    assert seen_allowed == allowed_shared, "Remove stale failure-name allowlist entries"
+    assert {"probes", "validation", "workflows"} <= scanned, SCAN_SCOPE
+    assert not violations, _gate(violations, NAME_FIX, BOUNDARY_RULE)
+    assert seen_allowed == allowed_shared, _gate(
+        (
+            f"{rel} no longer names {sorted(names - seen_allowed.get(rel, set()))}"
+            for rel, names in allowed_shared.items()
+            if names != seen_allowed.get(rel, set())
+        ),
+        "remove these stale entries from allowed_shared",
+        BOUNDARY_RULE,
+    )
 
 
 class _DynamicImportVisitor(ast.NodeVisitor):
@@ -828,8 +1070,15 @@ def test_dynamic_imports_are_reviewed(sources) -> None:
         for rel, expected in sorted(REVIEWED_DYNAMIC_IMPORTS.items())
         if counts.get(rel, 0) < expected
     ]
-    assert not unreviewed, "Unreviewed dynamic import(s):\n" + "\n".join(unreviewed)
-    assert not stale, "Stale dynamic import allowlist entries:\n" + "\n".join(stale)
+    assert not unreviewed, _gate(
+        unreviewed,
+        "use a static import or a registry entry. A maintainer reviews each new "
+        f"dynamic import site. {SHRINK_ONLY} to REVIEWED_DYNAMIC_IMPORTS",
+        GATE_RULE,
+    )
+    assert not stale, _gate(
+        stale, "lower or remove these REVIEWED_DYNAMIC_IMPORTS entries", GATE_RULE
+    )
 
 
 def test_cold_imports_stay_lightweight_and_pure() -> None:
@@ -912,8 +1161,11 @@ assert not grading_forbidden, (
         text=True,
         check=False,
     )
-    assert result.returncode == 0, (
-        f"Cold-import subprocess failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    assert result.returncode == 0, _gate(
+        [f"Cold-import probe failed:\n{result.stdout}\n{result.stderr}"],
+        "move the heavy import into the function that uses it, or behind a lazy "
+        "module attribute",
+        GATE_RULE,
     )
 
 
@@ -958,7 +1210,16 @@ def test_sdk_python_isolation_has_zero_nika_imports() -> None:
                 violations.append(
                     f"{path.relative_to(REPO_ROOT)}:{entry.line} imports {entry.target}"
                 )
-    assert not violations, "\n".join(sorted(violations))
+    assert not violations, _gate(
+        violations,
+        "keep the bundled agent SDK free of nika imports. Move shared constants "
+        "into agent.runtime.contract",
+        GATE_RULE,
+    )
+
+
+def _names(text: str) -> set[str]:
+    return set(text.split())
 
 
 PUBLIC_API_EXPECTATIONS: dict[str, set[str]] = {
@@ -980,19 +1241,12 @@ PUBLIC_API_EXPECTATIONS: dict[str, set[str]] = {
         "nested_inject_map",
         "row_failures",
     },
-    "nika.task_identity": {
-        "benchmark_option_id",
-        "benchmark_row_fingerprint",
-        "describe_task_payload",
-        "index_rows_by_task_id",
-        "parse_task_selector",
-        "sanitize_token",
-        "task_catalog_entry",
-        "task_grid_sha256",
-        "task_id_for_row",
-        "task_id_matches_pair",
-        "task_label",
-    },
+    "nika.task_identity": _names(
+        "benchmark_option_id benchmark_row_fingerprint describe_task_payload "
+        "index_rows_by_task_id parse_task_selector sanitize_token "
+        "task_catalog_entry task_grid_sha256 task_id_for_row task_id_matches_pair "
+        "task_label"
+    ),
     "nika.schedule": {
         "Burst",
         "Repeat",
@@ -1022,193 +1276,59 @@ PUBLIC_API_EXPECTATIONS: dict[str, set[str]] = {
         "ensure_routing_failure_check_resolver_registered",
         "interface_on",
     },
-    "nika.probes": {
-        "BGP_SLACK_SEC",
-        "CommandResult",
-        "HttpDownloadStats",
-        "IGP_WAIT_SEC",
-        "POLL_SEC",
-        "PingStats",
-        "TcpSocketStats",
-        "VerifyCollection",
-        "VerifyCommand",
-        "bgp_neighbors",
-        "build_lab_verify_result",
-        "build_verify_result",
-        "collect_verify_commands",
-        "default_route_via",
-        "exec_for_discovery",
-        "exec_or_empty",
-        "frr_bgp_established_peers",
-        "frr_isis_neighbors",
-        "frr_ospf_full_router_ids",
-        "host_addresses",
-        "host_has_ipv4",
-        "http_body_time_ms",
-        "http_command",
-        "http_download_stats",
-        "http_ok",
-        "http_time_ms",
-        "iperf_tcp_metrics",
-        "iperf_throughput_bps",
-        "link_up",
-        "load_json",
-        "median_float",
-        "median_throughput_bps",
-        "mesh_ping_command",
-        "nodes_deployed",
-        "normalize_prefix",
-        "ospf_neighbors",
-        "parse_ping_stats",
-        "parse_tcp_socket_stats",
-        "ping_command",
-        "ping_df_probe",
-        "ping_mtu_blackhole",
-        "ping_ok",
-        "ping_stats",
-        "ping_unreachable",
-        "primary_ipv4",
-        "process_running",
-        "route_query",
-        "service_active",
-        "srl_bgp_established_peers",
-        "start_iperf3_server",
-        "stop_iperf3_server",
-        "tcp_socket_stats",
-        "vtysh_exec",
-    },
-    "nika.release": {
-        "BENCHMARK_ID",
-        "BENCHMARK_ID_ALIASES",
-        "BenchmarkRelease",
-        "CLASS_CLAB",
-        "CLASS_K8S",
-        "CLASS_LARGE",
-        "CLASS_LIGHT",
-        "DEFAULTS_V1",
-        "DEFAULT_RELEASE_VERSION",
-        "EngineProvenance",
-        "FrontendProvenance",
-        "HEAVY_CLASSES",
-        "HostProvenance",
-        "OFFICIAL_REPO",
-        "OfficialReleaseUnavailable",
-        "Provenance",
-        "RELEASES_DIR",
-        "RELEASE_ACCESS_ROLE",
-        "RELEASE_MANIFEST_FILE",
-        "REQUIRED_SPLIT_BACKENDS",
-        "REQUIRED_SPLIT_FAMILIES",
-        "REQUIRED_SPLIT_SCALES",
-        "RESOURCES_V1",
-        "RUN_CONFIG_FILENAME",
-        "ReleaseDrift",
-        "ReleaseError",
-        "ReleaseReference",
-        "ReleaseSource",
-        "ResourceClass",
-        "SCHEMA_VERSION",
-        "SCHEMA_VERSIONS",
-        "SCORING",
-        "SUBMISSION_MODES",
-        "SplitName",
-        "TOOLS_V1",
-        "VALID_SPLITS",
-        "build_provenance",
-        "check_schema_version",
-        "collect_images_for_cases",
-        "collect_images_for_scenarios",
-        "describe_drift",
-        "ensure_release_images",
-        "freeze_release",
-        "freeze_split_release",
-        "list_releases",
-        "load_reference_release",
-        "load_release",
-        "load_release_at",
-        "load_release_from_dir",
-        "load_run_record",
-        "merge_run_config",
-        "normalize_split",
-        "normalize_version_selector",
-        "official_release_drift",
-        "parse_release_ref",
-        "pinned_run_engine",
-        "read_git_commit",
-        "release_drift",
-        "release_tag",
-        "releases_dir",
-        "resolve_release_commit",
-        "resolve_release_dir",
-        "resource_class_for_row",
-        "run_results_fields",
-        "verify_dev_test_isolation",
-        "verify_engine",
-        "verify_local_release_tasks",
-        "verify_task_list",
-        "write_release_manifest",
-    },
-    "nika.execution": {
-        "PreparedFailure",
-        "PresenceWatch",
-        "ScheduleError",
-        "SessionScheduler",
-        "cancel_session_schedule",
-        "cleanup_session_sandbox",
-        "close_session",
-        "generic_eval",
-        "grade_trial",
-        "inject_failure",
-        "inject_prepared_failure",
-        "list_session_containers",
-        "list_sessions",
-        "prepare_failure",
-        "scheduler_for",
-        "session_net_env",
-        "start_net_env",
-        "wipe_all_containerlab_labs",
-        "wipe_kathara_labs",
-    },
-    "nika.benchmark_engine.protocol": {
-        "API_VERSION",
-        "API_VERSIONS",
-        "ATTEMPT_FENCED_HEADER",
-        "AccessPolicy",
-        "AgentAccess",
-        "AgentEndpoints",
-        "AgentTask",
-        "ENGINE_TOKEN_HEADER",
-        "EngineCapabilities",
-        "EngineDescription",
-        "EngineError",
-        "FailureOutcome",
-        "FaultCheck",
-        "GatewayRequest",
-        "HostInfo",
-        "LifecycleProtocol",
-        "RESERVED_METRIC_KEYS",
-        "Resource",
-        "ResourceClass",
-        "SCORE_STATUSES",
-        "SUMMARY_METADATA_COLUMNS",
-        "SUPPORTED_API_VERSIONS",
-        "ScheduleOperation",
-        "ScoreStatus",
-        "ScoreValue",
-        "Scores",
-        "TRACE_KEYS",
-        "TaskInfo",
-        "TaskList",
-        "TrialHandle",
-        "TrialRequest",
-        "TrialState",
-        "TrialStatus",
-        "TrialStopStatus",
-        "UnsupportedContractVersion",
-        "extract_trial_metrics",
-        "negotiate_api_version",
-        "require_supported",
-    },
+    "nika.probes": _names(
+        "BGP_SLACK_SEC CommandResult HttpDownloadStats IGP_WAIT_SEC POLL_SEC "
+        "PingStats TcpSocketStats VerifyCollection VerifyCommand bgp_neighbors "
+        "build_lab_verify_result build_verify_result collect_verify_commands "
+        "default_route_via exec_for_discovery exec_or_empty "
+        "frr_bgp_established_peers frr_isis_neighbors frr_ospf_full_router_ids "
+        "host_addresses host_has_ipv4 http_body_time_ms http_command "
+        "http_download_stats http_ok http_time_ms iperf_tcp_metrics "
+        "iperf_throughput_bps link_up load_json median_float median_throughput_bps "
+        "mesh_ping_command nodes_deployed normalize_prefix ospf_neighbors "
+        "parse_ping_stats parse_tcp_socket_stats ping_command ping_df_probe "
+        "ping_mtu_blackhole ping_ok ping_stats ping_unreachable primary_ipv4 "
+        "process_running route_query service_active srl_bgp_established_peers "
+        "start_iperf3_server stop_iperf3_server tcp_socket_stats vtysh_exec"
+    ),
+    "nika.release": _names(
+        "BENCHMARK_ID BENCHMARK_ID_ALIASES BenchmarkRelease CLASS_CLAB CLASS_K8S "
+        "CLASS_LARGE CLASS_LIGHT DEFAULTS_V1 DEFAULT_RELEASE_VERSION "
+        "EngineProvenance FrontendProvenance HEAVY_CLASSES HostProvenance "
+        "OFFICIAL_REPO OfficialReleaseUnavailable Provenance RELEASES_DIR "
+        "RELEASE_ACCESS_ROLE RELEASE_MANIFEST_FILE REQUIRED_SPLIT_BACKENDS "
+        "REQUIRED_SPLIT_FAMILIES REQUIRED_SPLIT_SCALES RESOURCES_V1 "
+        "RUN_CONFIG_FILENAME ReleaseDrift ReleaseError ReleaseReference "
+        "ReleaseSource ResourceClass SCHEMA_VERSION SCHEMA_VERSIONS SCORING "
+        "SUBMISSION_MODES SplitName TOOLS_V1 VALID_SPLITS build_provenance "
+        "check_schema_version collect_images_for_cases collect_images_for_scenarios "
+        "describe_drift ensure_release_images freeze_release freeze_split_release "
+        "list_releases load_reference_release load_release load_release_at "
+        "load_release_from_dir load_run_record merge_run_config normalize_split "
+        "normalize_version_selector official_release_drift parse_release_ref "
+        "pinned_run_engine read_git_commit release_drift release_tag releases_dir "
+        "resolve_release_commit resolve_release_dir resource_class_for_row "
+        "run_results_fields verify_dev_test_isolation verify_engine "
+        "verify_local_release_tasks verify_task_list write_release_manifest"
+    ),
+    "nika.execution": _names(
+        "PreparedFailure PresenceWatch ScheduleError SessionScheduler "
+        "cancel_session_schedule cleanup_session_sandbox close_session generic_eval "
+        "grade_trial inject_failure inject_prepared_failure list_session_containers "
+        "list_sessions prepare_failure scheduler_for session_net_env start_net_env "
+        "wipe_all_containerlab_labs wipe_kathara_labs"
+    ),
+    "nika.benchmark_engine.protocol": _names(
+        "API_VERSION API_VERSIONS ATTEMPT_FENCED_HEADER AccessPolicy AgentAccess "
+        "AgentEndpoints AgentTask ENGINE_TOKEN_HEADER EngineCapabilities "
+        "EngineDescription EngineError FailureOutcome FaultCheck GatewayRequest "
+        "HostInfo LifecycleProtocol RESERVED_METRIC_KEYS Resource ResourceClass "
+        "SCORE_STATUSES SUMMARY_METADATA_COLUMNS SUPPORTED_API_VERSIONS "
+        "ScheduleOperation ScoreStatus ScoreValue Scores TRACE_KEYS TaskInfo "
+        "TaskList TrialHandle TrialRequest TrialState TrialStatus TrialStopStatus "
+        "UnsupportedContractVersion extract_trial_metrics negotiate_api_version "
+        "require_supported"
+    ),
     "agent": {"CONTRACT_VERSION", "DiagnosisAgent", "__version__"},
     "agent.base": {
         "DiagnosisAgent",
@@ -1217,43 +1337,26 @@ PUBLIC_API_EXPECTATIONS: dict[str, set[str]] = {
         "run_submission_phase",
     },
     "agent.protocols": {"DIAGNOSIS", "PHASES", "SUBMISSION"},
-    "agent.runtime.contract": {
-        "CONTRACT_VERSION",
-        "DEEPSEEK_ANTHROPIC_BASE_URL",
-        "DEEPSEEK_OPENAI_BASE_URL",
-        "DiagnosisReport",
-        "ENV_ANTHROPIC_API_KEY",
-        "ENV_ANTHROPIC_AUTH_TOKEN",
-        "ENV_ANTHROPIC_BASE_URL",
-        "ENV_CLAUDE_CODE_OAUTH_TOKEN",
-        "ENV_DEEPSEEK_API_KEY",
-        "ENV_DEEPSEEK_BASE_URL",
-        "ENV_HOST_MODEL_BUDGET",
-        "ENV_OPENAI_API_KEY",
-        "ENV_OPENAI_BASE_URL",
-        "ENV_WORKSPACE",
-        "ERROR_PREFIX",
-        "MESSAGES_FILENAME",
-        "REASONING_EFFORT_LEVELS",
-        "REPORT_FILENAME",
-        "RUNTIME_ENV_FILENAME",
-        "SESSION_HEADER",
-        "SESSION_TOKEN_HEADER",
-        "SKILLS_DIRNAME",
-        "SUBMISSION_CONTEXT_FILENAME",
-        "SUBMISSION_SERVER",
-        "SUPPORTED_PROVIDERS",
-        "SubmissionContext",
-        "TASK_FILENAME",
-        "TEST_SKILL_NAME",
-        "UNAUTHENTICATED_API_KEY",
-        "filter_phase_servers",
-        "is_report_text",
-        "is_text_map",
-        "normalize_usage",
-    },
+    "agent.runtime.contract": _names(
+        "CONTRACT_VERSION DEEPSEEK_ANTHROPIC_BASE_URL DEEPSEEK_OPENAI_BASE_URL "
+        "DiagnosisReport ENV_ANTHROPIC_API_KEY ENV_ANTHROPIC_AUTH_TOKEN "
+        "ENV_ANTHROPIC_BASE_URL ENV_CLAUDE_CODE_OAUTH_TOKEN ENV_DEEPSEEK_API_KEY "
+        "ENV_DEEPSEEK_BASE_URL ENV_HOST_MODEL_BUDGET ENV_OPENAI_API_KEY "
+        "ENV_OPENAI_BASE_URL ENV_WORKSPACE ERROR_PREFIX MESSAGES_FILENAME "
+        "REASONING_EFFORT_LEVELS REPORT_FILENAME RUNTIME_ENV_FILENAME "
+        "SESSION_HEADER SESSION_TOKEN_HEADER SKILLS_DIRNAME "
+        "SUBMISSION_CONTEXT_FILENAME SUBMISSION_SERVER SUPPORTED_PROVIDERS "
+        "SubmissionContext TASK_FILENAME TEST_SKILL_NAME UNAUTHENTICATED_API_KEY "
+        "filter_phase_servers is_report_text is_text_map normalize_usage"
+    ),
     "agent.submission": {"submit_with_agent_model"},
 }
+
+
+API_FIX = (
+    "change __all__ and PUBLIC_API_EXPECTATIONS in the same commit, and classify "
+    "the public API change under VERSIONING.md"
+)
 
 
 def test_public_api_surface_contract() -> None:
@@ -1279,17 +1382,24 @@ def test_public_api_surface_contract() -> None:
     for module_name, expected in PUBLIC_API_EXPECTATIONS.items():
         mod = importlib.import_module(module_name)
         exported = getattr(mod, "__all__", None)
-        assert isinstance(exported, list), (
-            f"{module_name} must define __all__ as a list"
+        assert isinstance(exported, list), _gate(
+            [f"{module_name} does not define __all__ as a list."], API_FIX, API_RULE
         )
-        assert len(exported) == len(set(exported)), (
-            f"{module_name}.__all__ contains duplicate names"
+        assert len(exported) == len(set(exported)), _gate(
+            [f"{module_name}.__all__ contains duplicate names."], API_FIX, API_RULE
         )
-        assert set(exported) == expected, module_name
-        for symbol in exported:
-            assert hasattr(mod, symbol), (
-                f"{module_name}.__all__ lists {symbol!r}, which cannot be resolved"
-            )
+        drift = sorted(set(exported) ^ expected)
+        assert not drift, _gate(
+            [f"{module_name}.__all__ differs from the contract by {drift}."],
+            API_FIX,
+            API_RULE,
+        )
+        unresolved = [symbol for symbol in exported if not hasattr(mod, symbol)]
+        assert not unresolved, _gate(
+            [f"{module_name}.__all__ lists unresolved names {unresolved}."],
+            API_FIX,
+            API_RULE,
+        )
 
 
 def test_lazy_package_dir_lists_public_exports_without_importing() -> None:
@@ -1353,11 +1463,14 @@ def test_public_api_signature_contract() -> None:
         "score": "(self, handle, *, infra_evidence=..., release=...)",
         "stop_trial": "(self, handle, *, status=...)",
     }
-    assert {
+    actual = {
         name: _call_shape(method)
         for name, method in vars(LifecycleProtocol).items()
         if not name.startswith("_") and callable(method)
-    } == lifecycle
+    }
+    assert actual == lifecycle, _gate(
+        [f"LifecycleProtocol is {actual}."], API_FIX, API_RULE
+    )
 
     signatures = {
         DiagnosisAgent.__init__: (
@@ -1385,7 +1498,12 @@ def test_public_api_signature_contract() -> None:
         Failure.get_task_description: "(self)",
     }
     for function, expected in signatures.items():
-        assert _call_shape(function) == expected, function.__qualname__
+        shape = _call_shape(function)
+        assert shape == expected, _gate(
+            [f"{function.__qualname__}{shape} differs from {expected}."],
+            API_FIX,
+            API_RULE,
+        )
 
 
 def test_registered_failure_lifecycle_signatures() -> None:
@@ -1394,9 +1512,17 @@ def test_registered_failure_lifecycle_signatures() -> None:
 
     failures = failure_classes()
     assert failures
-    for name, failure in failures.items():
-        for hook in ("inject_fault", "verify_fault", "recover_fault"):
-            assert _call_shape(getattr(failure, hook)) == "(self, params)", (name, hook)
+    wrong = [
+        f"{name}.{hook}{_call_shape(getattr(failure, hook))}"
+        for name, failure in failures.items()
+        for hook in ("inject_fault", "verify_fault", "recover_fault")
+        if _call_shape(getattr(failure, hook)) != "(self, params)"
+    ]
+    assert not wrong, _gate(
+        wrong,
+        "define each lifecycle hook as (self, params) and read options from params",
+        "specs/fault-lifecycle.md",
+    )
 
 
 def test_provider_sets_stay_consistent_across_host_registry_and_sdk() -> None:
@@ -1411,17 +1537,21 @@ def test_provider_sets_stay_consistent_across_host_registry_and_sdk() -> None:
         SUPPORTED_PROVIDERS,
     )
 
-    assert SUPPORTED_PROVIDERS == sdk_contract.SUPPORTED_PROVIDERS
-    assert HOST_ALL_PROVIDERS == REGISTRY_ALL_PROVIDERS
-    assert HOST_ALL_PROVIDERS == frozenset(sdk_contract.SUPPORTED_PROVIDERS)
+    fix = _gate(
+        [],
+        "keep the provider sets in agent.runtime.contract, "
+        "nika.run_config.providers, and nika.agents.registry identical",
+        API_RULE,
+    )
+    assert SUPPORTED_PROVIDERS == sdk_contract.SUPPORTED_PROVIDERS, fix
+    assert HOST_ALL_PROVIDERS == REGISTRY_ALL_PROVIDERS, fix
+    assert HOST_ALL_PROVIDERS == frozenset(sdk_contract.SUPPORTED_PROVIDERS), fix
 
     registry_by_id = {spec.id: spec for spec in BUILTIN_AGENTS}
-    assert set(BUILTIN_AGENT_PROVIDERS) == set(registry_by_id)
+    assert set(BUILTIN_AGENT_PROVIDERS) == set(registry_by_id), fix
     for agent_id, spec in registry_by_id.items():
-        if spec.requires_provider:
-            assert BUILTIN_AGENT_PROVIDERS[agent_id] == spec.providers, agent_id
-        else:
-            assert BUILTIN_AGENT_PROVIDERS[agent_id] is None, agent_id
+        expected = spec.providers if spec.requires_provider else None
+        assert BUILTIN_AGENT_PROVIDERS[agent_id] == expected, f"{agent_id}\n{fix}"
 
 
 def _pinned_module_exists(commit: str, module: str) -> bool:
@@ -1463,10 +1593,14 @@ def test_oracle_worker_uses_pinned_engine_compatible_imports(pin: str, sources) 
             for prefix in post_020_modules
         )
     ]
-    assert not bad, (
-        "_oracle_worker.py runs inside pinned release engine containers and must "
-        "not import post-0.2.0 module paths:\n"
-        + "\n".join(f"  _oracle_worker.py:{ln} imports {t}" for ln, t in bad)
+    oracle_fix = (
+        "import only module paths that exist in the pinned 0.2.0 engine, because "
+        "_oracle_worker.py runs inside pinned release engine containers"
+    )
+    assert not bad, _gate(
+        (f"_oracle_worker.py:{ln} imports {t}" for ln, t in bad),
+        oracle_fix,
+        "VERSIONING.md",
     )
 
     expected_020_unconditional = {
@@ -1489,9 +1623,10 @@ def test_oracle_worker_uses_pinned_engine_compatible_imports(pin: str, sources) 
         if target == "nika" or target.startswith("nika.")
     }
     unexpected = nika_imports - (expected_020_unconditional | expected_scheduled_only)
-    assert not unexpected, (
-        "_oracle_worker.py added nika imports outside the pinned 0.2.0 allowlist: "
-        f"{sorted(unexpected)}"
+    assert not unexpected, _gate(
+        [f"_oracle_worker.py imports {sorted(unexpected)} outside the allowlist."],
+        oracle_fix,
+        "VERSIONING.md",
     )
     assert expected_020_unconditional <= nika_imports
 
@@ -1513,6 +1648,8 @@ def test_oracle_worker_uses_pinned_engine_compatible_imports(pin: str, sources) 
                 if not _pinned_module_exists(pin, mod)
             }
         )
-        assert not missing_in_020, (
-            f"0.2.0 ({pin}) is missing _oracle_worker modules: {missing_in_020}"
+        assert not missing_in_020, _gate(
+            [f"0.2.0 ({pin}) lacks _oracle_worker modules {missing_in_020}."],
+            oracle_fix,
+            "VERSIONING.md",
         )

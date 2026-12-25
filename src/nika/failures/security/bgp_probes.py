@@ -14,9 +14,9 @@ from nika.failures.support.bgp_routes import (
 )
 from nika.failures.support.oracle import srl_cli
 from nika.net_env.net_env_pool import get_probe_path
+from nika.platforms.srlinux.common import srl_bgp_prefix_paths
 from nika.probes.network import ping_stats
 from nika.probes.results import build_verify_result
-from nika.service.containerlab.srl_api import srl_bgp_prefix_paths
 from nika.traffic.matrix.models import stub_host_name
 
 _ROUTE_WAIT_SEC = 60.0

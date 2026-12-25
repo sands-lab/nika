@@ -343,10 +343,10 @@ def link_detach_oracle_playbook(net_env, params) -> OraclePlaybook:
     host = params.host_name
     profile = native_router_profile(net_env, host)
     if profile or srl_cli(net_env, host):
-        from nika.net_env.utils.iosxr.common import iosxr_interface
-        from nika.net_env.utils.routeros.common import routeros_port
-        from nika.net_env.utils.sonic.common import sonic_port
-        from nika.service.containerlab.srl_api import srl_subif
+        from nika.platforms.iosxr.common import iosxr_interface
+        from nika.platforms.routeros.common import routeros_port
+        from nika.platforms.sonic.common import sonic_port
+        from nika.platforms.srlinux.common import srl_subif
 
         if profile == "iosxr":
             port, data_port = iosxr_interface(intf), r"GigabitEthernet[\d/]+"

@@ -226,7 +226,7 @@ class SrlApiTest:
         assert adapter.srl_bgp_prefix_withdrawn("leaf1", "10.0.0.24/31")
 
     def test_srl_e1_name_conversion(self) -> None:
-        from nika.service.containerlab.srl_api import srl_e1_name, srl_linux_intf
+        from nika.platforms.srlinux.common import srl_e1_name, srl_linux_intf
 
         assert srl_e1_name("eth0") == "e1-1"
         assert srl_e1_name("eth3") == "e1-4"

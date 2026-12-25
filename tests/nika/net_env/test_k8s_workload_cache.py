@@ -527,3 +527,18 @@ def test_helm_concurrent_install(
     assert len(set(paths)) == 1
     assert paths[0].read_bytes() == b"helm"
     assert paths[0].stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.unit
+def test_k3s_node_args_run_k3s_after_the_node_setup() -> None:
+    import shlex
+
+    server = cache.k3s_server_args("--disable servicelb")
+    agent = cache.k3s_agent_args("10.0.0.1")
+    for args in (server, agent):
+        flag, script = shlex.split(args)
+        assert flag == "-c"
+        assert script.startswith(cache.K3S_ENTRYPOINT_PREFIX)
+    assert server.endswith('exec /bin/k3s server --disable servicelb"')
+    assert "https://10.0.0.1:6443/cacerts" in agent
+    assert agent.endswith('exec /bin/k3s agent --disable-default-registry-endpoint"')

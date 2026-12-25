@@ -361,7 +361,7 @@ def test_shared_session_mcp_server_selection_matches_diagnosis_servers(
     device_profile: str | None,
 ) -> None:
     """Gateway diagnosis selection and engine advertised servers share one source."""
-    from nika.mcp.registry import SUBMISSION_SERVER
+    from agent.runtime.contract import SUBMISSION_SERVER
 
     row = {
         "scenario_name": scenario,

@@ -6,15 +6,8 @@ import subprocess
 import time
 from collections.abc import Iterable
 
-from nika.platforms.srlinux.common import (
-    SRL_IMAGE as SRL_IMAGE,
-)
-from nika.platforms.srlinux.common import (
-    SRL_PASSWORD as SRL_PASSWORD,
-)
-from nika.platforms.srlinux.common import (
-    SRL_TYPE as SRL_TYPE,
-)
+from nika.platforms.srlinux.common import SRL_IMAGE as SRL_IMAGE
+from nika.platforms.srlinux.common import SRL_PASSWORD
 
 
 def gnmi_ready(mgmt_ipv4: str, *, password: str = SRL_PASSWORD) -> bool:

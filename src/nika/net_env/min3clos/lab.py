@@ -17,17 +17,7 @@ from nika.net_env.utils.containerlab.base import (
     LINUX_IMAGE,
     ContainerlabNetworkEnv,
 )
-from nika.net_env.utils.nokia_srlinux.common import (
-    SRL_IMAGE,
-    gnmi_ready,
-    wait_for_gnmi,
-)
-from nika.net_env.utils.sonic.common import (
-    KIND as SONIC_KIND,
-)
-from nika.net_env.utils.sonic.common import (
-    sonic_port,
-)
+from nika.net_env.utils.nokia_srlinux.common import gnmi_ready, wait_for_gnmi
 from nika.net_env.utils.sonic.deploy import SonicDeployMixin
 from nika.net_env.utils.sonic.render import (
     SonicRouter,
@@ -39,6 +29,9 @@ from nika.net_env.utils.sonic.render import (
 from nika.net_env.utils.sonic.render import (
     write_node_files as write_sonic_node_files,
 )
+from nika.platforms.sonic.common import KIND as SONIC_KIND
+from nika.platforms.sonic.common import sonic_port
+from nika.platforms.srlinux.common import SRL_IMAGE
 from nika.runtime.containerlab import render_topology
 from nika.runtime.containerlab.parse import parse_clab_topology
 from nika.runtime.spec import LabSpec

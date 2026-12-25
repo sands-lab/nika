@@ -42,6 +42,7 @@ from nika.net_env.net_env_pool import (
 )
 from nika.net_env.utils.kathara.docker_files.docker_images import (
     ensure_nika_docker_images,
+    nika_image,
 )
 from nika.release.errors import ReleaseError as ReleaseError
 from nika.release.load_config import (
@@ -256,6 +257,8 @@ def collect_images_for_cases(cases: list[dict[str, Any]]) -> list[str]:
             continue
         seen.add(key)
         images.update(get_net_env_instance(name, **kwargs)._collect_lab_images())
+    if any(row.get("telemetry") for row in cases):
+        images.add(nika_image("telemetry-collector"))
     return sorted(images)
 
 

@@ -13,7 +13,6 @@ from nika.traffic.matrix import (
     dynamic_cache_dir,
     resolve_traffic_series,
     series_from_demands,
-    series_to_od_dicts,
     stub_host_name,
     write_normalized_series,
 )
@@ -87,7 +86,7 @@ def test_attach_stubs_and_od_mapping() -> None:
     assert stub_host_name("warsaw") == "pc_warsaw"
     assert any(i.passive for n in attachment.plan.nodes for i in n.interfaces)
     assert attachment.edge_links[0].prefixlen == 30
-    od_list = series_to_od_dicts(series, scale=2.0, inventory=attachment.plan.inventory)
+    od_list = series.to_od_dicts(scale=2.0, inventory=attachment.plan.inventory)
     assert len(od_list) == 1
     assert od_list[0]
     src = next(iter(od_list[0]))

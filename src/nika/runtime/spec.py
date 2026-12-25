@@ -6,19 +6,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from nika.platforms.routeros.common import (
-    CLI_COMMAND as ROUTEROS_CLI_COMMAND,
-)
-from nika.platforms.routeros.common import (
-    MGMT_ADDR as ROUTEROS_MGMT_ADDR,
-)
-from nika.platforms.routeros.common import (
-    MGMT_PASSWORD as ROUTEROS_MGMT_PASSWORD,
-)
-from nika.platforms.routeros.common import (
-    MGMT_USER as ROUTEROS_MGMT_USER,
-)
-
 __all__ = [
     "FLOW_PROBE_PREFIX",
     "LabSpec",
@@ -27,10 +14,6 @@ __all__ = [
     "NodeIdentity",
     "NodeRole",
     "NodeSpec",
-    "ROUTEROS_CLI_COMMAND",
-    "ROUTEROS_MGMT_ADDR",
-    "ROUTEROS_MGMT_PASSWORD",
-    "ROUTEROS_MGMT_USER",
 ]
 
 

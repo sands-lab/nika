@@ -29,11 +29,6 @@ def router_cli_argument(command: str) -> str:
     return escape_for_shell_c(command)
 
 
-def program_arguments(args: str) -> str:
-    """Quote each word of *args*, so they reach the program as arguments only."""
-    return shlex.join(shlex.split(args))
-
-
 IPERF_MAX_DURATION_SEC = 300
 CURL_MAX_TIMES = 100
 

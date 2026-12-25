@@ -101,7 +101,7 @@ NIKA closes the environment and saves the results when the run finishes. To expl
 
 ![NIKA Inspect timeline: model reasoning, MCP tool calls, and a selected router command with its output](./assets/images/nika-inspect-timeline.png)
 
-To evaluate the same agent on the full Test split, review the [release requirements](docs/benchmarks/benchmark-configuration.md) and allow for multiple model calls per task.
+To evaluate the same agent on every mandatory Test task, review the [release requirements](docs/benchmarks/benchmark-configuration.md) and allow for multiple model calls per task. [Optional vendor-twin tasks](docs/benchmarks/benchmark-configuration.md#optional-vendor-twin-tasks) run only when you select them.
 
 ```shell
 nika benchmark run --release 0.2.0 --split test --result_dir results/my-run

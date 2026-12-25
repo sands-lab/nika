@@ -22,7 +22,6 @@ from nika.traffic.matrix.models import (
     normalize_traffic_mode,
     stub_host_name,
 )
-from nika.traffic.matrix.od import series_to_od_dicts
 from nika.traffic.matrix.resolve import resolve_traffic_series, series_from_demands
 
 __all__ = [
@@ -44,7 +43,6 @@ __all__ = [
     "normalize_traffic_mode",
     "resolve_traffic_series",
     "series_from_demands",
-    "series_to_od_dicts",
     "stub_host_name",
     "write_normalized_series",
 ]

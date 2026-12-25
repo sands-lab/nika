@@ -362,8 +362,10 @@ def test_p4_dc_fabric_partial_write_pins_ingress_leaf():
 
 def test_p4_dc_gateway_partial_write_draws_leaves_with_crossable_routes():
     from nika.failures.forwarding_encapsulation_policy.p4_runtime import (
-        declared_intent,
         partial_write_routes,
+    )
+    from nika.failures.forwarding_encapsulation_policy.p4_runtime_helpers import (
+        declared_intent,
     )
     from nika.failures.rca.inventory import load_offline_net_env
 

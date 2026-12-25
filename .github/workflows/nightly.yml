@@ -1,5 +1,5 @@
 name: Nightly
-run-name: Nightly · ${{ github.ref_name }}
+run-name: Nightly · ${{ github.ref_name }}${{ inputs.deflake_repeat != '' && inputs.deflake_repeat != '0' && ' · deflake' || '' }}
 
 on:
   schedule:
@@ -7,19 +7,36 @@ on:
     # starts dev's own copies of this workflow and of CI (every standard job).
     - cron: "15 5 * * *"
   workflow_dispatch:
+    inputs:
+      include_arm64:
+        description: Run ARM64 matrix legs in addition to AMD64
+        required: false
+        default: false
+        type: boolean
+      deflake_select:
+        description: pytest -k expression for failure e2e cases to repeat in the deflake job
+        required: false
+        default: ""
+        type: string
+      deflake_repeat:
+        description: Number of times the deflake job repeats the selected cases; 0 skips it
+        required: false
+        default: "0"
+        type: string
 
 # Jobs only read the repository; a poisoned Actions cache must not gain write access.
 permissions:
   contents: read
 
+# A deflake run gets its own group, so it never queues behind or cancels the real Nightly.
 concurrency:
-  group: nightly-${{ github.workflow }}-${{ github.ref }}
+  group: nightly-${{ github.workflow }}-${{ inputs.deflake_repeat != '' && inputs.deflake_repeat != '0' && format('deflake-{0}', github.run_id) || github.ref }}
   cancel-in-progress: false
 
 env:
   UV_VERSION: "0.8.22"
   GNMIC_VERSION: "0.48.0"
-  # Boot / artifact checks only — no deep evaluate_scenario or symptom E2E.
+  # Boot / artifact checks by default; full-scenario-verify and benchmark-failures override to full.
   NIKA_CI_VERIFY_DEPTH: artifact
   # GHA wall-clock subset of the release ISP variants the tests run locally.
   NIKA_CI_ISP_TOPOS: "pdh,abilene,janos-us"
@@ -41,47 +58,108 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/dev" --jq .sha)
+          sunday=false
+          if [ "$(date -u +%u)" = 7 ]; then
+            sunday=true
+          fi
           for workflow in nightly.yml ci.yml; do
-            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=dev&head_sha=$sha&status=success&per_page=1" --jq .total_count)
-            # Sunday reruns an unchanged head to catch drift in pulled images and packages.
-            if [ "$passed" = 0 ] || [ "$(date -u +%u)" = 7 ]; then
-              gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev
+            # A deflake dispatch is not a Nightly verdict.
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=dev&head_sha=$sha&status=success&per_page=50" \
+              --jq '[.workflow_runs[] | select(.display_title | endswith(" · deflake") | not)] | length')
+            # Sunday reruns an unchanged head (with ARM64 enabled on Nightly) to catch drift in pulled images and packages.
+            if [ "$passed" = 0 ] || [ "$sunday" = true ]; then
+              if [ "$workflow" = nightly.yml ] && [ "$sunday" = true ]; then
+                gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev -f include_arm64=true
+              else
+                gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev
+              fi
             else
               echo "dev $sha already passed $workflow; not starting it again." >> "$GITHUB_STEP_SUMMARY"
             fi
           done
 
+  plan:
+    name: select Nightly architectures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.arch.outputs.os }}
+      # A deflake dispatch runs only the deflake job.
+      deflake: ${{ steps.arch.outputs.deflake }}
+    steps:
+      - name: Select target runner architectures
+        id: arch
+        env:
+          INCLUDE_ARM64: ${{ inputs.include_arm64 }}
+          DEFLAKE_REPEAT: ${{ inputs.deflake_repeat }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$DEFLAKE_REPEAT" ] && [ "$DEFLAKE_REPEAT" != 0 ]; then
+            echo deflake=true >> "$GITHUB_OUTPUT"
+          else
+            echo deflake=false >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$INCLUDE_ARM64" = true ] || [ "$GITHUB_EVENT_NAME" = push ] || [ "$(date -u +%u)" = 7 ]; then
+            echo 'os=["ubuntu-24.04","ubuntu-24.04-arm"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'os=["ubuntu-24.04"]' >> "$GITHUB_OUTPUT"
+          fi
+
   full-scenario-verify:
-    name: scenario startup (${{ matrix.os }})
+    name: scenario verify (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.deflake != 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
+    env:
+      NIKA_CI_VERIFY_DEPTH: ${{ matrix.os == 'ubuntu-24.04' && 'full' || 'artifact' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/docker-registry-mirror
+      - if: matrix.os == 'ubuntu-24.04'
+        uses: ./.github/actions/disk-space
+        with:
+          require: "true"
       - uses: ./.github/actions/lab-host
       - uses: ./.github/actions/setup-locked-uv
         with:
           uv-version: ${{ env.UV_VERSION }}
       - name: Install (labs)
         run: uv sync --frozen --group labs --group dev
-      - name: Kathara scenario light startup (artifact)
+      - name: Kathara scenario verification
         run: >
           uv run --frozen pytest --require-docker
           tests/nika/net_env/test_scenario_e2e.py::KatharaScenarioE2ETest
-          -q -ra
+          -q -ra --junitxml "$RUNNER_TEMP/junit/kathara.xml"
+      - name: k8s_lab + llmd_lab full scenario verification (serial)
+        if: matrix.os == 'ubuntu-24.04'
+        run: >
+          uv run --frozen pytest --require-docker
+          tests/nika/net_env/test_scenario_e2e.py::K8sScenarioE2ETest
+          -q -ra --maxfail=1 --junitxml "$RUNNER_TEMP/junit/k8s.xml"
+      - name: Upload JUnit reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # dev_nightly.py maps "junit-a<attempt> <job name>" to the job to tell test failures from infrastructure failures.
+          name: junit-a${{ github.run_attempt }} scenario verify (${{ matrix.os }})
+          path: ${{ runner.temp }}/junit/
+          if-no-files-found: ignore
+          retention-days: 14
 
   failure-inject-contract:
     name: failure inject contract (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.deflake != 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/docker-registry-mirror
@@ -92,16 +170,27 @@ jobs:
       - name: Install (labs)
         run: uv sync --frozen --group labs --group dev
       - name: Kathara failure inject contract
-        run: uv run --frozen pytest --require-docker tests/nika/failures/test_failure_inject_contract.py::test_kathara_failure_inject_contract -q -ra
+        run: uv run --frozen pytest --require-docker tests/nika/failures/test_failure_inject_contract.py::test_kathara_failure_inject_contract -q -ra --junitxml "$RUNNER_TEMP/junit/contract.xml"
+      - name: Upload JUnit reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # dev_nightly.py maps "junit-a<attempt> <job name>" to the job to tell test failures from infrastructure failures.
+          name: junit-a${{ github.run_attempt }} failure inject contract (${{ matrix.os }})
+          path: ${{ runner.temp }}/junit/
+          if-no-files-found: ignore
+          retention-days: 14
 
   clab-failure-inject-contract:
     name: clab failure inject contract (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.deflake != 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/docker-registry-mirror
@@ -115,16 +204,27 @@ jobs:
       - name: Install (labs)
         run: uv sync --frozen --group labs --group dev
       - name: Clab failure inject contract
-        run: uv run --frozen pytest --require-docker tests/nika/failures/test_failure_inject_contract.py::test_clab_failure_inject_contract -q -ra
+        run: uv run --frozen pytest --require-docker tests/nika/failures/test_failure_inject_contract.py::test_clab_failure_inject_contract -q -ra --junitxml "$RUNNER_TEMP/junit/contract.xml"
       - name: Check release admission controls and recovery
         env:
           NIKA_CI_VERIFY_DEPTH: full
-        run: uv run --frozen pytest --require-docker tests/benchmark/test_admission_lifecycle_e2e.py -q -ra
+        run: uv run --frozen pytest --require-docker tests/benchmark/test_admission_lifecycle_e2e.py -q -ra --junitxml "$RUNNER_TEMP/junit/admission.xml"
       - name: Close stopped Containerlab nodes after topology loss
-        run: uv run --frozen pytest --require-docker tests/nika/workflows/test_session_containerlab_cleanup_live.py -q -ra
+        run: uv run --frozen pytest --require-docker tests/nika/workflows/test_session_containerlab_cleanup_live.py -q -ra --junitxml "$RUNNER_TEMP/junit/cleanup.xml"
+      - name: Upload JUnit reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # dev_nightly.py maps "junit-a<attempt> <job name>" to the job to tell test failures from infrastructure failures.
+          name: junit-a${{ github.run_attempt }} clab failure inject contract (${{ matrix.os }})
+          path: ${{ runner.temp }}/junit/
+          if-no-files-found: ignore
+          retention-days: 14
 
   failure-e2e:
     name: failure artifact e2e ${{ matrix.shard.name }} (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.deflake != 'true'
     # A manual run on a contributor branch must stay on hosted runners.
     runs-on: >-
       ${{ github.repository == 'sands-lab/nika' &&
@@ -134,26 +234,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Start long deployments on both architectures first. Keep link-flap
-        # cases with their platform so they can reuse the same images.
+        # Start long deployments first. Keep link-flap cases with their
+        # platform so they reuse the same images.
         shard:
           - name: baseline-k8s
             select: k8s_lab
-          # SR Linux ISP labs can exceed the memory on hosted x64 runners.
+          # SR Linux ISP labs exceed the 16 GiB memory on hosted runners.
           - name: baseline-srlinux
             amd64_runner: nika-heavy-lab
             select: containerlab
-          - name: baseline
+          - name: baseline-clos
+            select: (dc_clos or simple_bgp or min3clos) and not containerlab
+          - name: baseline-lan-wan
             select: >-
               not (k8s_lab or llmd_lab or containerlab or isp_ or
-              p4_dc_ or sdn_l3_clos)
+              p4_dc_ or sdn_l3_clos or dc_clos or simple_bgp or min3clos or
+              (TestEnterpriseOracleE2E and frr))
           - name: baseline-llmd
             select: llmd_lab
           - name: isp
             select: isp_ and not containerlab
           - name: programmable
             select: p4_dc_ or sdn_l3_clos
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
+        exclude:
+          - os: ubuntu-24.04-arm
+            shard:
+              name: baseline-srlinux
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -174,7 +281,7 @@ jobs:
             exit 1
           fi
       - uses: ./.github/actions/nightly-containerlab
-        if: matrix.shard.name == 'baseline' || matrix.shard.name == 'baseline-srlinux'
+        if: matrix.shard.name == 'baseline-clos' || matrix.shard.name == 'baseline-srlinux'
         with:
           gnmic-version: ${{ env.GNMIC_VERSION }}
       - name: Install (labs)
@@ -201,10 +308,22 @@ jobs:
           monitor_pid=$!
           trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" || true' EXIT
           uv run --frozen pytest --require-docker tests/nika/failures/test_failure_e2e.py \
-            -v -ra --durations=15 -o faulthandler_timeout=900 -k "$PYTEST_SELECT"
+            -v -ra --durations=15 -o faulthandler_timeout=900 -k "$PYTEST_SELECT" \
+            --junitxml "$RUNNER_TEMP/junit/failure-e2e.xml"
+      - name: Upload JUnit reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # dev_nightly.py maps "junit-a<attempt> <job name>" to the job to tell test failures from infrastructure failures.
+          name: junit-a${{ github.run_attempt }} failure artifact e2e ${{ matrix.shard.name }} (${{ matrix.os }})
+          path: ${{ runner.temp }}/junit/
+          if-no-files-found: ignore
+          retention-days: 14
 
   isp-integration:
     name: ISP integration ${{ matrix.shard.name }} (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.deflake != 'true'
     # A manual run on a contributor branch must stay on hosted runners.
     runs-on: >-
       ${{ github.repository == 'sands-lab/nika' &&
@@ -214,7 +333,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
         shard:
           - name: kathara
             select: "not IspClabReprSmokeTest"
@@ -270,28 +389,104 @@ jobs:
           monitor_pid=$!
           trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" || true' EXIT
           uv run --frozen pytest --require-docker tests/nika/net_env/isp/test_isp_integration.py \
-            -v -ra --durations=15 -k "$PYTEST_SELECT"
-
-  k8s-llmd-sequential:
-    name: k8s + llmd startup (amd64)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: ./.github/actions/docker-registry-mirror
-      - uses: ./.github/actions/disk-space
+            -v -ra --durations=15 -k "$PYTEST_SELECT" \
+            --junitxml "$RUNNER_TEMP/junit/isp.xml"
+      - name: Upload JUnit reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          require: "true"
-      - uses: ./.github/actions/setup-locked-uv
-        with:
-          uv-version: ${{ env.UV_VERSION }}
-      - name: Install (labs)
-        run: uv sync --frozen --group labs --group dev
-      - name: k8s_lab + llmd_lab light startup (serial)
-        run: uv run --frozen pytest --require-docker tests/nika/net_env/test_scenario_e2e.py::K8sScenarioE2ETest -q -ra --maxfail=1
+          # dev_nightly.py maps "junit-a<attempt> <job name>" to the job to tell test failures from infrastructure failures.
+          name: junit-a${{ github.run_attempt }} ISP integration ${{ matrix.shard.name }} (${{ matrix.os }})
+          path: ${{ runner.temp }}/junit/
+          if-no-files-found: ignore
+          retention-days: 14
 
   benchmark-failures:
     name: every failure on the current engine
+    needs: plan
+    if: needs.plan.outputs.deflake != 'true'
     uses: ./.github/workflows/release-engine-verify.yml
     with:
       build_current: true
+
+  deflake:
+    name: deflake ${{ inputs.deflake_repeat }}x (ubuntu-24.04)
+    # Repeats the selected failure e2e cases on a 4-vCPU hosted runner. A fix is
+    # accepted only when every iteration passes.
+    needs: plan
+    if: needs.plan.outputs.deflake == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      NIKA_CI_VERIFY_DEPTH: full
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/docker-registry-mirror
+      - uses: ./.github/actions/disk-space
+      - uses: ./.github/actions/lab-host
+      - uses: ./.github/actions/setup-locked-uv
+        with:
+          uv-version: ${{ env.UV_VERSION }}
+      - uses: ./.github/actions/nightly-containerlab
+        with:
+          gnmic-version: ${{ env.GNMIC_VERSION }}
+      - name: Install (labs)
+        run: uv sync --frozen --group labs --group dev
+      - name: Repeat the selected failure e2e cases
+        env:
+          DEFLAKE_SELECT: ${{ inputs.deflake_select }}
+          DEFLAKE_REPEAT: ${{ inputs.deflake_repeat }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          if ! [[ "$DEFLAKE_REPEAT" =~ ^[1-9][0-9]?$ ]]; then
+            echo "::error::deflake_repeat must be a whole number from 1 to 99, got '$DEFLAKE_REPEAT'."
+            exit 1
+          fi
+          if [ -z "$DEFLAKE_SELECT" ]; then
+            echo "::error::deflake_select must name the cases to repeat as a -k expression."
+            exit 1
+          fi
+          failed=0
+          for i in $(seq "$DEFLAKE_REPEAT"); do
+            echo "::group::Iteration $i of $DEFLAKE_REPEAT"
+            uv run --frozen pytest --require-docker tests/nika/failures/test_failure_e2e.py \
+              -v -ra --durations=15 -o faulthandler_timeout=900 -k "$DEFLAKE_SELECT" \
+              --junitxml "$RUNNER_TEMP/junit/deflake-$i.xml" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Summarize passes per test
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import os
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          passed: Counter[str] = Counter()
+          runs: Counter[str] = Counter()
+          for report in sorted(Path(os.environ["RUNNER_TEMP"], "junit").glob("deflake-*.xml")):
+              for case in ElementTree.parse(report).iter("testcase"):
+                  name = case.get("name") or "?"
+                  if case.find("skipped") is not None:
+                      continue
+                  runs[name] += 1
+                  if case.find("failure") is None and case.find("error") is None:
+                      passed[name] += 1
+          print("### Deflake passes per test\n")
+          print("| Test | Passed | Runs |\n| --- | --- | --- |")
+          for name in sorted(runs):
+              print(f"| `{name}` | {passed[name]} | {runs[name]} |")
+          PY
+      - name: Upload JUnit reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # dev_nightly.py maps "junit-a<attempt> <job name>" to the job to tell test failures from infrastructure failures.
+          name: junit-a${{ github.run_attempt }} deflake ${{ inputs.deflake_repeat }}x (ubuntu-24.04)
+          path: ${{ runner.temp }}/junit/
+          if-no-files-found: ignore
+          retention-days: 14

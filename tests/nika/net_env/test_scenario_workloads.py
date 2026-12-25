@@ -46,20 +46,24 @@ def test_campus_load_balancer_scheduling_is_set_at_deploy(monkeypatch):
     from unittest.mock import MagicMock
 
     from nika.net_env.native_env import NativeRouterEnv
+    from nika.runtime.shared.cpu_pin import expand_cpu_list
 
     env = get_net_env_instance("campus_lan", topo_size="s")
-    assert env.lab.machines["load_balancer"].get_cpu(1000) == 500
-    assert "nice -n 19 /usr/sbin/nginx" in env.lab.fs.readtext("load_balancer.startup")
+    # Every campus LB runs NGINX at normal priority on the same CPU budget.
+    assert env.lab.machines["load_balancer"].get_cpu(1000) == 80
+    startup = env.lab.fs.readtext("load_balancer.startup")
+    assert "/usr/sbin/nginx" in startup and "nice" not in startup
     runtime = MagicMock()
     runtime.exec.return_value = "Cpus_allowed_list:\t2-5,8\n"
     monkeypatch.setattr(NativeRouterEnv, "deploy", lambda self: None)
     monkeypatch.setattr(env, "get_runtime", lambda: runtime)
     env.deploy()
     runtime.get_container.assert_called_once_with("load_balancer")
-    runtime.get_container.return_value.update.assert_called_once_with(cpuset_cpus="2")
+    (call,) = runtime.get_container.return_value.update.call_args_list
+    assert int(call.kwargs["cpuset_cpus"]) in expand_cpu_list("2-5,8")
+    # A host that cannot report or change the cpuset keeps the default.
     runtime.exec.return_value = "[TIMEOUT]"
-    with pytest.raises(RuntimeError, match="allowed CPUs"):
-        env.deploy()
+    env.deploy()
 
 
 def _assert_browser_budget(workload: BusinessWorkload) -> None:

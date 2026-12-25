@@ -283,26 +283,48 @@ def prune_stale_caches() -> list[str]:
     return actions
 
 
-def prepare_all_images(*, force_rebuild: bool = False) -> None:
-    """Reconcile, then build, pull, and cache everything benchmarks deploy."""
+def prepare_all_images(
+    *,
+    force_rebuild: bool = False,
+    scenarios: Iterable[str] | None = None,
+) -> None:
+    """Reconcile, then build, pull, and cache everything benchmarks deploy.
+
+    When *scenarios* is provided, prepare only the images and workload caches
+    needed by those scenarios while still running stale-cache and stale-image
+    reconciliation against the full release inventory.
+    """
     from nika.agents.sandbox.backend import prepare_configured_sandbox_templates
     from nika.net_env.net_env_pool import list_all_net_envs
     from nika.net_env.utils.k8s_workload_cache import cache_scenario
     from nika.net_env.utils.sonic.common import ensure_sonic_image
+    from nika.release.catalog import collect_images_for_scenarios
 
     # Images are pruned only after ensure: it retags identical builds from
     # other NIKA versions (e.g. nika/base:latest) instead of rebuilding them.
     for action in prune_stale_caches():
         print(action)
-    runtime = runtime_images()
-    ensure_nika_docker_images(runtime, force_rebuild=force_rebuild)
-    ensure_sonic_image()
-    for scenario, spec in sorted(list_all_net_envs().items()):
-        if spec.k8s_image_cache:
-            cache_scenario(scenario)
+    all_envs = list_all_net_envs()
+    full_runtime = runtime_images()
+    if scenarios is None:
+        ensure_nika_docker_images(full_runtime, force_rebuild=force_rebuild)
+        ensure_sonic_image()
+        for scenario, spec in sorted(all_envs.items()):
+            if spec.k8s_image_cache:
+                cache_scenario(scenario)
+    else:
+        selected = {name.strip() for name in scenarios if name.strip()}
+        unknown = sorted(selected - set(all_envs))
+        if unknown:
+            raise ValueError(f"Unknown scenario(s) for image preparation: {unknown}")
+        scoped = collect_images_for_scenarios(selected)
+        ensure_nika_docker_images(scoped, force_rebuild=force_rebuild)
+        for scenario in sorted(selected):
+            if all_envs[scenario].k8s_image_cache:
+                cache_scenario(scenario)
     images = prepare_configured_sandbox_templates()
     ensure_nika_docker_images(images)
-    actions = _prune_stale_images(owned_images(runtime))
+    actions = _prune_stale_images(owned_images(full_runtime))
     for action in actions:
         print(action)
     if not actions:

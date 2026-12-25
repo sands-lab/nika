@@ -31,7 +31,6 @@ from nika.agents.sandbox.sbx.client import (
     run_sbx_checked,
     run_sbx_optional,
     sbx_available,
-    sbx_host_lock,
     stream_sbx,
 )
 from nika.agents.sandbox.sbx.policy import (
@@ -49,6 +48,7 @@ from nika.agents.sandbox.sbx.policy import (
 from nika.agents.sandbox.sbx.proxy import (
     ensure_sbx_proxy_config,
     resolve_sbx_upstream_proxy,
+    sbx_host_lock,
 )
 from nika.agents.sandbox.sbx.wheels import install_agent_packages_in_sandbox
 from nika.agents.sandbox.wheels import needs_agent_venv, stage_wheels

@@ -17,27 +17,8 @@ from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
 from nika.net_env.utils.kathara.docker_files.docker_images import image_exists
-from nika.platforms.routeros.common import (
-    CLI_COMMAND as CLI_COMMAND,
-)
-from nika.platforms.routeros.common import (
-    IMAGE as IMAGE,
-)
-from nika.platforms.routeros.common import (
-    INTERFACE_RATE_KBPS as INTERFACE_RATE_KBPS,
-)
-from nika.platforms.routeros.common import (
-    bridged_interface as bridged_interface,
-)
-from nika.platforms.routeros.common import (
-    routeros_interface as routeros_interface,
-)
-from nika.platforms.routeros.common import (
-    routeros_port as routeros_port,
-)
-from nika.platforms.routeros.common import (
-    routeros_restore_script as routeros_restore_script,
-)
+from nika.platforms.routeros.common import CLI_COMMAND
+from nika.platforms.routeros.common import IMAGE as IMAGE
 
 if TYPE_CHECKING:
     from Kathara.model.Lab import Lab
@@ -95,7 +76,7 @@ def require_routeros_image(image: str = IMAGE) -> None:
         "  ./scripts/install.sh --with-vendor-images\n"
         "That downloads CHR, clones hellt/vrnetlab into "
         ".nika_cache/vendor/vrnetlab, and tags the image. See "
-        "docs/operations/network-scenarios.md#install-the-routeros-image "
+        "docs/operations/scenarios/isp-wan-vendor.md#install-the-routeros-image "
         "for the manual fallback under the same cache path."
     )
 

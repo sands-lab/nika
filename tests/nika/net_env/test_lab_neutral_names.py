@@ -40,6 +40,9 @@ def test_device_files_do_not_name_the_host() -> None:
         for path in root.rglob("*"):
             if path.suffix in {".py", ".pyc"} or not path.is_file():
                 continue
+            # Agent instruction files describe the code and never reach a node.
+            if path.name in {"AGENTS.md", "CLAUDE.md"}:
+                continue
             script = path.suffix in {".startup", ".sh", ".conf"}
             device = (
                 root == _NET_ENV

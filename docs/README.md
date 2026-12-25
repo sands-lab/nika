@@ -10,6 +10,7 @@
 | Run local tasks from Python | [Launch a batch with `nika.run`](benchmarks/benchmark-configuration.md#run-a-task-from-python) · [Get a reward for one attempt with `nika.rollout`](development/rollout-clients.md) |
 | Review an investigation | [Inspect sessions](operations/session-inspect.md) · [Read the scores](benchmarks/evaluation-pipeline.md) · [Scoring rules](benchmarks/root-cause-evaluation.md) |
 | Publish results | [Leaderboard submission](benchmarks/leaderboard-submission.md) · [Release versions](../VERSIONING.md) |
+| Run the original release | [Run release 0.1.0](compat/release-0.1.0.md) |
 
 ## Use your own agent
 
@@ -20,6 +21,8 @@
 ## Build a task
 
 [Choose an environment](operations/network-scenarios.md) and [find a failure](operations/failures.md). Then [define a task](development/creating-benchmark-tasks.md), [schedule events](benchmarks/scheduling.md) and [check release eligibility](benchmarks/release-admission.md).
+
+Each environment family has its own guide: [data-center Clos](operations/scenarios/clos-datacenter.md) · [campus and enterprise](operations/scenarios/campus-enterprise.md) · [programmable SDN and P4](operations/scenarios/programmable-sdn-p4.md) · [ISP backbone and vendor routers](operations/scenarios/isp-wan-vendor.md) · [Kubernetes and AI inference](operations/scenarios/kubernetes-ai.md).
 
 ## Extend NIKA
 

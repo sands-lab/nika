@@ -16,8 +16,8 @@ from nika.net_env.utils.routeros.common import (
     require_routeros_image,
 )
 from nika.net_env.vendor_validation import ROUTEROS_BGP_COMMAND
+from nika.platforms.routeros.common import CLI_COMMAND
 from nika.runtime.spec import NodeRole
-from nika.service.lab.routeros_api import CLI_COMMAND
 
 # Real data-link count per router (router-to-router + router-to-pc).
 CLAB_INTFS = 2

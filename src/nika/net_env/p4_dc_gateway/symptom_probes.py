@@ -178,32 +178,55 @@ _LB_TRIAL_BROKEN_MIN = 6
 # longer between opening its connections and the routine pool update.
 _LB_TRIAL_LEAD_SEC = 1.0
 _LB_TRIAL_SETTLE_SEC = 3.0
+# Opening the connections can take seconds on a loaded software switch.
+_LB_START_WAIT_SEC = 45.0
+_LB_START_POLL_SEC = 0.25
 # Each connection repeats a keep-alive request every PERIOD seconds for
-# DURATION seconds (0: forever) and records whether it is still serving.
+# DURATION seconds (0: forever) and records whether it is still serving. All
+# connections open and probe concurrently, so a slow handshake on one does not
+# delay the others. A failed connect is retried before the flow counts as
+# opened, and a request that http.client silently re-sent on a new connection
+# marks its flow broken.
 _LB_KEEPALIVE = r"""
 import http.client, json, os, sys, time
+from concurrent.futures import ThreadPoolExecutor
 host, count, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 period, duration = float(sys.argv[4]), float(sys.argv[5])
-conns = {}
-for _ in range(count):
-    conn = http.client.HTTPConnection(host, 80, timeout=3)
-    conn.connect()
-    conns[conn.sock.getsockname()[1]] = conn
-opened = time.time()
-state = {port: "alive" for port in conns}
-while not duration or time.time() < opened + duration:
-    for port, conn in conns.items():
-        if state[port] != "alive":
-            continue
+def open_one(_):
+    for attempt in range(3):
+        conn = http.client.HTTPConnection(host, 80, timeout=10)
         try:
-            conn.request("GET", "/")
-            conn.getresponse().read()
-        except Exception:
-            state[port] = "broken"
+            conn.connect()
+            return conn.sock.getsockname()[1], conn
+        except OSError:
+            conn.close()
+            if attempt == 2:
+                raise
+            time.sleep(0.2)
+def probe(item):
+    port, conn = item
+    try:
+        conn.request("GET", "/")
+        conn.getresponse().read()
+        if conn.sock is not None and conn.sock.getsockname()[1] == port:
+            return port, "alive"
+    except Exception:
+        pass
+    conn.close()
+    return port, "broken"
+def write(state):
     with open(path + ".tmp", "w") as out:
         json.dump({"opened": opened, "flows": state}, out)
     os.replace(path + ".tmp", path)
-    time.sleep(period)
+with ThreadPoolExecutor(max_workers=max(count, 1)) as pool:
+    conns = dict(pool.map(open_one, range(count)))
+    opened = time.time()
+    state = {port: "alive" for port in conns}
+    while not duration or time.time() < opened + duration:
+        alive = [item for item in conns.items() if state[item[0]] == "alive"]
+        state.update(pool.map(probe, alive))
+        write(state)
+        time.sleep(period)
 """
 
 
@@ -243,8 +266,9 @@ def _lb_start(
         timeout=20,
     )
     flows: dict[str, Any] = {}
-    for _ in range(20):
-        time.sleep(0.25)
+    deadline = time.monotonic() + _LB_START_WAIT_SEC
+    while time.monotonic() < deadline:
+        time.sleep(_LB_START_POLL_SEC)
         flows = _lb_flows(failure, client, path)
         if len(flows.get("flows") or {}) == count:
             break
@@ -353,7 +377,17 @@ def _half_open(failure: Any, node: str, port: int) -> int:
 def _syn_ends(failure: Any, params: Any) -> dict | None:
     services = failure.net_env.model.services
     target = next((s for s in services if s.ip == params.target_ip), None)
-    control = next((s for s in services if s is not target), None)
+    others = [s for s in services if s is not target]
+    # A control on the flooded service's leaf shares its switch queue; prefer
+    # one behind another leaf so it reads only the target's own backlog.
+    control = next(
+        (
+            s
+            for s in others
+            if target is not None and s.attached_switch != target.attached_switch
+        ),
+        next(iter(others), None),
+    )
     if target is None or control is None:
         return None
     return {"target": target.name, "control": control.name}

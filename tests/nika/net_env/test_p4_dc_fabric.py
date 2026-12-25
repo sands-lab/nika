@@ -10,7 +10,9 @@ from typing import Any
 
 import pytest
 
-from nika.failures.forwarding_encapsulation_policy.p4_runtime import _BLACKHOLE_P4
+from nika.failures.forwarding_encapsulation_policy.p4_runtime_helpers import (
+    _BLACKHOLE_P4,
+)
 from nika.mcp.registry import select_diagnosis_servers
 from nika.net_env.net_env_pool import list_all_net_envs
 from nika.net_env.p4_dc_fabric.fabric_manager.intent import (

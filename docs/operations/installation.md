@@ -55,7 +55,7 @@ NIKA can compile eBPF classifiers locally with a BPF-capable `clang` and Linux h
 
 The installer loads `vrf` and raises the [inotify](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd) and [neighbor table](troubleshooting.md#host-neighbor-table-overflows-large-or-concurrent-labs) limits. It persists those settings under `/etc/modules-load.d/` and `/etc/sysctl.d/`. If your user lacks access to Docker, the installer adds you to the `docker` group.
 
-Check that no other route on the host, such as one from a VPN or the host network, overlaps a subnet Docker uses (by default `172.17.0.0/16`–`172.31.0.0/16` and `192.168.0.0/16`). Overlapping routes break container networking and the Kubernetes API of `k8s_lab` and `llmd_lab`. See [Host routes overlap Docker subnets](troubleshooting.md#host-routes-overlap-docker-subnets).
+Check that no other route on the host, such as one from a VPN or the host network, overlaps a subnet Docker uses (by default `172.17.0.0/16` to `172.31.0.0/16` and `192.168.0.0/16`). Overlapping routes break container networking and the Kubernetes API of `k8s_lab` and `llmd_lab`. See [Host routes overlap Docker subnets](troubleshooting.md#host-routes-overlap-docker-subnets).
 
 ## Runtime images
 
@@ -86,7 +86,7 @@ Re-run `./scripts/install.sh` after `git pull` or on a host with an older or par
 - Rebuilds a `nika/*` image when its Dockerfile, the files the Dockerfile copies, or a parent image changed. Builds carry an `io.nika.build-hash` label that records these inputs. Images built by older installers have no label, so they rebuild once.
 - Tags `nika/*` images with the benchmark version (for example `nika/base:0.2.0` for nika-bench 0.2.0). When the current tag is missing but a build from another version (such as `nika/base:latest`) has the same build hash, the installer adds the current tag to that build. Otherwise it rebuilds the image.
 - Removes image tags that the current release no longer references, from dedicated dependency repositories (`rancher/k3s`, MetalLB, llm-d, agentgateway, Routinator, Batfish, SR Linux, SONiC, and the vendor router images). It also removes the Docker copies of Kubernetes workload images that older releases pulled; those images now live only in `.nika_cache/k8s-images/`. The installer keeps tagged `nika/*` builds and images used by any container. Generic images such as `postgres` or `debian` are never pruned.
-- Removes stale `.nika_cache/` entries: workload archives the labs no longer use, other Helm versions and charts, and RouterOS CHR downloads for other versions. User-supplied XRd tarballs and SNDlib traffic are kept.
+- Removes stale `.nika_cache/` entries: workload archives the environments no longer use, other Helm versions and charts, and RouterOS CHR downloads for other versions. User-supplied XRd tarballs and SNDlib traffic are kept.
 - Reinstalls gnmic into `.venv/bin` when the `gnmic` on `PATH` differs from the pinned version, and installs Containerlab there when the `clab` on `PATH` is older than the minimum version. A newer Containerlab is kept, including one installed from a package by an older installer.
 - Rewrites an inotify sysctl file from an older installer into the current format.
 
@@ -127,14 +127,14 @@ To run an agent, [compare sandbox runtimes](agent-sandbox.md#choose-a-sandbox-ru
 
 ## Prepare vendor images
 
-Skip this unless you need a lab that depends on a third-party router image (for example [`iosxr_simple_bgp`](network-scenarios.md#ios-xr-simple-bgp-scenario) or [`routeros_simple_bgp`](network-scenarios.md#routeros-simple-bgp-scenario)). Ordinary FRR and Containerlab labs do not need it.
+Skip this unless you need an environment that depends on a third-party router image (for example [`iosxr_simple_bgp`](scenarios/isp-wan-vendor.md#ios-xr-simple-bgp-scenario) or [`routeros_simple_bgp`](scenarios/isp-wan-vendor.md#routeros-simple-bgp-scenario)). Ordinary FRR and Containerlab environments do not need it.
 
 Pass `--with-vendor-images` so the installer builds or loads those Docker images. Without the flag, nothing vendor-related is downloaded. Today's supported images:
 
 | Scenario | Docker image | What you provide |
 | --- | --- | --- |
 | RouterOS | `vrnetlab/mikrotik_routeros:7.21.5` | Nothing. The script downloads CHR from MikroTik and builds the image. Needs `/dev/kvm`. |
-| IOS-XR (XRd) | `ios-xr/xrd-control-plane:26.2.1` | A local Cisco `.tgz` (CCO / Modeling Labs). There is no public download URL. The installer accepts the CCO bundle as downloaded and loads the `*.dockerv1.tgz` image inside it. |
+| IOS XR (XRd) | `ios-xr/xrd-control-plane:26.2.1` | A local Cisco `.tgz` (CCO / Modeling Labs). There is no public download URL. The installer accepts the CCO bundle as downloaded and loads the `*.dockerv1.tgz` image inside it. |
 
 ```shell
 ./scripts/install.sh --with-vendor-images
@@ -144,7 +144,7 @@ That prepares both images when possible: RouterOS always (CHR download + build),
 
 Vendor artifacts land under `.nika_cache/vendor/` (gitignored): XRd tarballs as `xrd-*.tgz`, CHR zip downloads, and the `hellt/vrnetlab` clone at `vrnetlab/`. Provide XRd via `--xrd-tarball`, `NIKA_XRD_TARBALL`, or a file in that directory. Override the cache root with `NIKA_VENDOR_CACHE`. If the target Docker image tag already exists, the step is skipped.
 
-Manual fallback for each lab: [IOS-XR](network-scenarios.md#ios-xr-simple-bgp-scenario), [RouterOS](network-scenarios.md#routeros-simple-bgp-scenario).
+Manual fallback for each environment: [IOS XR](scenarios/isp-wan-vendor.md#install-the-xrd-image), [RouterOS](scenarios/isp-wan-vendor.md#install-the-routeros-image).
 
 ## Set up Firecracker execution
 
@@ -196,7 +196,7 @@ The last command now prints the loopback qdisc without a password prompt.
 
 | Removed | Kept |
 | --- | --- |
-| Running sessions, Kathará and Containerlab labs, the Batfish container, the AgentENV container | Docker and your docker group membership; sbx and your kvm group membership |
+| Running sessions, Kathará and Containerlab environments, the Batfish container, the AgentENV container | Docker and your docker group membership; sbx and your kvm group membership |
 | Docker images NIKA built or pulled, including vendor router images and build parents such as `debian:bookworm-slim` | A uv installed outside the repository |
 | The Kathará Docker network plugins and `~/.config/kathara.conf` | apt packages that installers added: btrfs-progs, and clang and skopeo from older ones |
 | `/etc/sysctl.d/99-nika-inotify.conf` and `/etc/sysctl.d/99-nika-neigh.conf`, with the original limits restored | The source tree |

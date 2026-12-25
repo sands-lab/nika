@@ -6,7 +6,7 @@ import pytest
 
 from nika.net_env.iosxr_simple_bgp.lab import IosXrSimpleBGP
 from nika.net_env.routeros_simple_bgp.lab import RouterOsSimpleBGP
-from nika.service.lab.routeros_api import CLI_COMMAND
+from nika.platforms.routeros.common import CLI_COMMAND
 from tests.support.net_env import (  # noqa: F401
     assert_verify_success,
     stub_verify_collection,

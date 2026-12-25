@@ -9,10 +9,10 @@ import pytest
 from nika.agents.mcp_config import load_session_mcp_config
 from nika.execution.env_start import start_net_env
 from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
-from nika.net_env.utils.iosxr.common import IMAGE as XRD_IMAGE
-from nika.net_env.utils.routeros.common import IMAGE as ROS_IMAGE
+from nika.platforms.iosxr.common import IMAGE as XRD_IMAGE
+from nika.platforms.routeros.common import CLI_COMMAND
+from nika.platforms.routeros.common import IMAGE as ROS_IMAGE
 from nika.runtime.factory import runtime_for_session
-from nika.service.lab.routeros_api import CLI_COMMAND
 from nika.utils.session_id import resolve_session_tag
 from tests.support.integration_base import IntegrationTestCase
 from tests.support.prerequisites import docker_image_available

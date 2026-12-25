@@ -7,10 +7,10 @@ from typing import Any
 
 from nika.failures.support.oracle import srl_cli
 from nika.platforms.fault_ops import profile_routes_with_frr, router_fault_ops
+from nika.platforms.srlinux.common import srl_bgp_prefix_paths, srl_json
 from nika.probes.routing import host_addresses
 from nika.probes.routing import vtysh_exec as _vtysh
 from nika.runtime.base import LabRuntime
-from nika.service.containerlab.srl_api import srl_bgp_prefix_paths, srl_json
 
 
 def _json(runtime: LabRuntime, node: str, command: str) -> Any:

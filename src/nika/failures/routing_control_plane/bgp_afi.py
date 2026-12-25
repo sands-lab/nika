@@ -47,6 +47,44 @@ def _ipv4_family_missing(output: str, peer: str | None) -> bool:
     return False
 
 
+def ipv4_family_baseline(failure, params):
+    baseline = failure.record_baseline(params)
+    failure._audit_ipv4_family = dict(baseline)
+    return True, baseline
+
+
+def ipv4_family_missing(failure, params):
+    baseline = getattr(failure, "_audit_ipv4_family", None)
+    if not baseline:
+        return False, {"error": "no_healthy_ipv4_family_baseline"}
+    reading = {}
+
+    def missing():
+        status = failure.ipv4_status(params.host_name, baseline["neighbor_ip"])
+        prefixes = failure.ipv4_prefixes(params.host_name, baseline["neighbor_ip"])
+        reading.update(status)
+        reading["prefixes"] = sorted(prefixes)
+        return (
+            not status["configured"]
+            and not status["negotiated"]
+            and status["state"] == "Established"
+            and status["received_prefix_count"] == 0
+            and not prefixes
+        )
+
+    ok = wait_until(missing, 120, interval_s=3)
+    return ok, build_verify_result(
+        failure,
+        ok,
+        {
+            "host": params.host_name,
+            "neighbor_ip": baseline["neighbor_ip"],
+            "baseline": baseline,
+            **reading,
+        },
+    )
+
+
 class BGPAddressFamilyNotActivatedParams(BaseModel):
     host_name: str = Field(description="Target router host name.")
     neighbor_ip: ipaddress.IPv4Address | None = Field(
@@ -80,11 +118,7 @@ class BGPAddressFamilyNotActivated(HostFailure):
 
     @staticmethod
     def custom_probes() -> CustomProbes:
-        from nika.failures.routing_control_plane import bgp_afi_probes as probes
-
-        return CustomProbes(
-            baseline=probes.ipv4_family_baseline, symptom=probes.ipv4_family_missing
-        )
+        return CustomProbes(baseline=ipv4_family_baseline, symptom=ipv4_family_missing)
 
     TAGS = ["bgp"]
     required_scenario_capabilities = frozenset({"bgp_afi_activation"})

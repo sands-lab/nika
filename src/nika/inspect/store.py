@@ -34,6 +34,7 @@ from nika.utils.session_artifacts import (
     normalize_session_status,
     write_json_atomic,
 )
+from nika.utils.session_resolve import session_dir_key
 
 ANNOTATIONS_FILENAME = "annotations.json"
 
@@ -316,31 +317,6 @@ def _benchmark_fields(
     }
 
 
-def _session_key(session_dir: Path, results_root: Path | None = None) -> str:
-    """Relative POSIX path under the results root; falls back to dir name.
-
-    Uses ``absolute()`` (not ``resolve()``) so symlink components under the
-    results root are preserved in the key (needed for folder-tree navigation).
-    """
-    if results_root is not None:
-        try:
-            return (
-                session_dir.absolute()
-                .relative_to(Path(results_root).absolute())
-                .as_posix()
-            )
-        except ValueError:
-            try:
-                return (
-                    session_dir.resolve()
-                    .relative_to(Path(results_root).resolve())
-                    .as_posix()
-                )
-            except ValueError:
-                pass
-    return session_dir.name
-
-
 def summarize_session_dir(
     session_dir: Path, *, results_root: Path | None = None
 ) -> SessionSummary | None:
@@ -372,7 +348,7 @@ def summarize_session_dir(
 
     summary = SessionSummary(
         session_id=session_id,
-        session_key=_session_key(session_dir, results_root),
+        session_key=session_dir_key(session_dir, results_root),
         session_dir=str(resolved),
         status=status,
         stage=_running_stage(session_dir) if status == "running" else None,
