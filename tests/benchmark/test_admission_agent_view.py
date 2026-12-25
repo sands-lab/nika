@@ -545,7 +545,7 @@ def test_leak_scan_reads_shell_and_vendor_history_in_user_homes(tmp_path, monkey
         (
             "nokia_srlinux",
             "srl_checkpoints",
-            "show system configuration checkpoint",
+            "info flat from state system configuration",
         ),
         ("sonic", "sonic_config", "show runningconfiguration all"),
         ("iosxr", "iosxr_commits", "show configuration commit list detail"),
@@ -986,3 +986,44 @@ def test_disk_warning_history_and_current_pressure_are_distinct():
     assert result["violated"] == [f"k8s no Warning event: {event}"]
     assert result["k8s"][0]["node_disk_pressure"] == ["controller False"]
     assert result["k8s"][1]["warnings"] == [f"{event} 2 2026-12-13T14:01:00Z"]
+
+
+def test_agent_view_waits_past_pingmesh_window_only_after_pingmesh_failure(monkeypatch):
+    from scripts.release_admission import agent_view
+
+    slept: list[float] = []
+    monkeypatch.setattr(agent_view.time, "sleep", slept.append)
+
+    def make_probe(round_results):
+        responses = iter(round_results)
+        return agent_view.AgentViewProbe(
+            lambda *_args, **_kwargs: "",
+            machines={},
+            endpoints=[],
+            backend="kathara",
+            isolated=lambda *_: False,
+            zone_files={},
+            pingmesh=lambda: next(responses),
+        )
+
+    clean = make_probe([{"anomalies": []}, {"anomalies": []}])
+    res_clean = clean.run()
+    assert slept == [agent_view.ROUND_GAP_SEC]
+    assert res_clean["round_gap_sec"] == agent_view.ROUND_GAP_SEC
+
+    slept.clear()
+    transient = make_probe(
+        [
+            {
+                "anomalies": [
+                    {"source": "a", "target": "b", "type": "unreachable", "detail": ""}
+                ]
+            },
+            {"anomalies": []},
+        ]
+    )
+    res_transient = transient.run()
+    assert slept == [agent_view.PINGMESH_WINDOW_GAP_SEC]
+    assert res_transient["round_gap_sec"] == agent_view.PINGMESH_WINDOW_GAP_SEC
+    assert res_transient["violated"] == []
+    assert res_transient["flaky"] == ["pingmesh unreachable a -> b"]

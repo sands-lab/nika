@@ -17,7 +17,7 @@ DHCPD_CONF = "/etc/dhcp/dhcpd.conf"
 
 def restart_dhcp_server(exec_cmd, server: str, *, service="isc-dhcp-server") -> None:
     """Restart DHCP and remove the previous lease database left by dhcpd."""
-    exec_cmd(server, f"systemctl restart {shlex.quote(service)}")
+    exec_cmd(server, f"systemctl restart {shlex.quote(service)}", timeout=30)
     remove_lease_backup(exec_cmd, server)
 
 

@@ -255,11 +255,13 @@ def paused_workload(
     """Hold the lab's traffic programs still while a measurement needs a quiet lab.
 
     For test-path probes that read whole-port counters. The workload's
-    programs, and any case background traffic on ``hosts``
-    (:mod:`nika.traffic.profiles`), stop (SIGSTOP); transfers already handed
-    to the kernel get ``settle_sec`` to drain. They resume (SIGCONT)
+    programs, any case background traffic on ``hosts``
+    (:mod:`nika.traffic.profiles`), and Prometheus scrapes on
+    ``telemetry_collector`` (if deployed) stop (SIGSTOP); transfers already
+    handed to the kernel get ``settle_sec`` to drain. They resume (SIGCONT)
     afterwards, also on error.
     """
+    from nika.telemetry.management import TELEMETRY_COLLECTOR
     from nika.traffic.profiles import BACKGROUND_COMMANDS, POD_PROGRAMS
 
     paths: dict[str, set[str]] = defaultdict(set)
@@ -268,12 +270,20 @@ def paused_workload(
     for host in hosts:
         paths[host].update(f"{INSTALL_DIR}/{c}" for c in BACKGROUND_COMMANDS)
         paths[host].update(POD_PROGRAMS)
-    if not paths:
+    nodes = set(runtime.list_nodes()) if hasattr(runtime, "list_nodes") else set()
+    has_collector = TELEMETRY_COLLECTOR in nodes
+    if not paths and not has_collector:
         yield
         return
-    _signal_processes(runtime, paths, "STOP")
+    if paths:
+        _signal_processes(runtime, paths, "STOP")
+    if has_collector:
+        runtime.exec(TELEMETRY_COLLECTOR, "pkill -STOP -x prometheus || true")
     try:
         time.sleep(settle_sec)
         yield
     finally:
-        _signal_processes(runtime, paths, "CONT")
+        if has_collector:
+            runtime.exec(TELEMETRY_COLLECTOR, "pkill -CONT -x prometheus || true")
+        if paths:
+            _signal_processes(runtime, paths, "CONT")

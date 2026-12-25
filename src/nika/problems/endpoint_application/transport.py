@@ -33,6 +33,7 @@ from nika.problems.support.oracle import (
 from nika.problems.support.cpu_quota_helpers import (
     container_commands,
     cpu_quota_to_nano_cpus,
+    pin_single_cpu,
     read_nano_cpus,
     set_nano_cpus,
 )
@@ -81,11 +82,12 @@ def _stage_archive_job(runtime: Any, host: str, workers: int) -> dict[str, Any]:
     return {"created": created, "config": config}
 
 
-def _launch_archive_job(runtime: Any, host: str) -> None:
+def _launch_archive_job(runtime: Any, host: str, *, nice: int = 0) -> None:
     """Start the batch without waiting inside a CPU-starved container."""
+    nice_prefix = f"nice -n {int(nice)} " if nice > 0 else ""
     runtime.exec(
         host,
-        f"nohup setsid python3 {_ARCHIVE_JOB} run --duration 0 "
+        f"nohup setsid {nice_prefix}python3 {_ARCHIVE_JOB} run --duration 0 "
         f"</dev/null >>{_ARCHIVE_LOG} 2>&1 &",
         timeout=15,
     )
@@ -430,11 +432,13 @@ class SenderResourceContention(ProblemBase):
         super().__init__(scenario_name, **kwargs)
         self._original_nano_cpus: int | None = None
         self._injected_nano_cpus: int | None = None
+        self._original_cpuset_cpus: str | None = None
         self._baseline_throughput_bps: float | None = None
         self._baseline_time_s: float | None = None
         self._baseline_rtt_ms: float | None = None
         self._baseline_loss_percent: float | None = None
         self._archive: dict[str, Any] | None = None
+        self._original_cpuset_cpus: str | None = None
 
     def root_cause_resources(self, params: SenderResourceContentionParams):
         return [node_resource(params.host_name)]
@@ -519,10 +523,12 @@ class SenderResourceContention(ProblemBase):
             "sleep 0.3",
             timeout=15,
         )
+        # Run the server and competing archive workers at nice 19 so both keep
+        # the same CFS weight ratio while nice-0 diagnostic execs stay responsive.
         start_out = self.runtime.exec(
             host,
             (
-                f"nohup python3 {_CPU_HTTP_SERVER} {port} </dev/null "
+                f"nohup nice -n 19 python3 {_CPU_HTTP_SERVER} {port} </dev/null "
                 f">{_CPU_HTTP_LOG} 2>&1 & echo START:$!"
             ),
             timeout=15,
@@ -638,6 +644,14 @@ class SenderResourceContention(ProblemBase):
         )
         original = read_nano_cpus(self.runtime, params.host_name)
         self._original_nano_cpus = original
+        seed = (
+            getattr(getattr(self, "net_env", None), "name", "")
+            or getattr(self, "scenario_name", "")
+            or ""
+        )
+        self._original_cpuset_cpus = pin_single_cpu(
+            self.runtime, params.host_name, seed=seed
+        )
 
         applied_quota = float(params.cpu_quota)
         injected = cpu_quota_to_nano_cpus(applied_quota)
@@ -647,7 +661,7 @@ class SenderResourceContention(ProblemBase):
         # Restart the CPU-bound server under the new quota.
         self._ensure_http_objects(params)
 
-        _launch_archive_job(self.runtime, params.host_name)
+        _launch_archive_job(self.runtime, params.host_name, nice=19)
         # Let CFS + the archive workers saturate before verify/symptom samples.
         deadline = time.time() + 30.0
         while time.time() < deadline:
@@ -741,6 +755,19 @@ class SenderResourceContention(ProblemBase):
 
         # Give the node its CPU back first so the batch stops promptly.
         set_nano_cpus(self.runtime, params.host_name, original)
+        original_cpuset = getattr(self, "_original_cpuset_cpus", None)
+        if original_cpuset:
+            try:
+                self.runtime.get_container(params.host_name).update(
+                    cpuset_cpus=original_cpuset
+                )
+            except Exception as exc:  # noqa: BLE001 - best-effort cpuset restore
+                system_logger.warning(
+                    "Failed to restore cpuset_cpus=%s on %s: %s",
+                    original_cpuset,
+                    params.host_name,
+                    exc,
+                )
         _remove_archive_job(self.runtime, params.host_name, self._archive or {})
         deadline = time.monotonic() + 8.0
         while (
@@ -881,6 +908,7 @@ class ReceiverResourceContention(ProblemBase):
         self._archive_pid: int | None = None
         self._archive_config: str | None = None
         self._archive: dict[str, Any] | None = None
+        self._original_cpuset_cpus: str | None = None
 
     def _archive_job(self, host: str, action: str) -> dict:
         output = self.runtime.exec(
@@ -1063,8 +1091,14 @@ class ReceiverResourceContention(ProblemBase):
             self.runtime, params.host_name, params.stress_cpus
         )
         self._receiver_quota_applied = False
+        self._original_cpuset_cpus = None
         try:
             self._original_nano_cpus = read_nano_cpus(self.runtime, params.host_name)
+            self._original_cpuset_cpus = pin_single_cpu(
+                self.runtime,
+                params.host_name,
+                seed=getattr(self.net_env, "name", "") or self.scenario_name or "",
+            )
             set_nano_cpus(
                 self.runtime,
                 params.host_name,
@@ -1073,7 +1107,11 @@ class ReceiverResourceContention(ProblemBase):
             self._receiver_quota_applied = True
         except Exception:  # noqa: BLE001
             self._receiver_quota_applied = False
-        _launch_archive_job(self.runtime, params.host_name)
+        _launch_archive_job(
+            self.runtime,
+            params.host_name,
+            nice=19 if self._receiver_quota_applied else 0,
+        )
         deadline = time.time() + 30.0
         while time.time() < deadline:
             if _archive_job_running(container_commands(self.runtime, params.host_name)):
@@ -1181,6 +1219,19 @@ class ReceiverResourceContention(ProblemBase):
             except Exception as exc:  # noqa: BLE001
                 quota_restored = False
                 quota_error = str(exc)
+        original_cpuset = getattr(self, "_original_cpuset_cpus", None)
+        if original_cpuset:
+            try:
+                self.runtime.get_container(params.host_name).update(
+                    cpuset_cpus=original_cpuset
+                )
+            except Exception as exc:  # noqa: BLE001
+                system_logger.warning(
+                    "Could not restore cpuset_cpus=%s on %s: %s",
+                    original_cpuset,
+                    params.host_name,
+                    exc,
+                )
         _remove_archive_job(self.runtime, params.host_name, self._archive or {})
         time.sleep(1.0)
         gone = not _archive_driver_running(

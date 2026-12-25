@@ -106,7 +106,7 @@ class TcpSynFloodAttack(ProblemBase):
                 ),
                 shell(
                     server,
-                    f"timeout 2 tcpdump -nl -c 3000 'tcp dst port {port} and "
+                    f"timeout 2 tcpdump -nl -i any -c 3000 'tcp dst port {port} and "
                     "(tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn)' 2>/dev/null "
                     '| awk \'{for (i = 1; i < NF; i++) if ($i == "IP") '
                     '{sub(/\\.[0-9]+$/, "", $(i+1)); print $(i+1); break}}\' '
@@ -165,6 +165,22 @@ class TcpSynFloodAttack(ProblemBase):
             steps=steps,
         )
 
+    def _running_flows(self, params: TcpSynFloodAttackParams) -> int:
+        # Bracket the first character so pgrep does not match its own shell.
+        pattern = (
+            f"[{NEUTRAL_PROBE_NAME[0]}]{NEUTRAL_PROBE_NAME[1:]} -S "
+            f".*-p {params.target_port} .*{params.target_ip}"
+        )
+        output = self.runtime.exec(
+            params.attacker_device,
+            f"pgrep -fc '{pattern}' 2>/dev/null || true",
+            timeout=10,
+        ).strip()
+        try:
+            return int(output.splitlines()[-1])
+        except (IndexError, ValueError):
+            return 0
+
     def inject_fault(self, params: TcpSynFloodAttackParams):
         interval_us = max(1, 1_000_000 // params.rate_pps)
         per_flow_interval_us = max(1, round(1_000_000 * params.flows / params.rate_pps))
@@ -188,6 +204,13 @@ class TcpSynFloodAttack(ProblemBase):
             int(pid) for pid in output.splitlines() if pid.strip().isdigit()
         ]
         self._profile = {**params.model_dump(), "interval_us": interval_us}
+        # Background shells may not have exec'd the probe binary yet when the
+        # spawn loop exits; wait briefly before returning to inject verification.
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if self._running_flows(params) >= 1:
+                break
+            time.sleep(0.25)
 
     def recover_fault(self, params: TcpSynFloodAttackParams) -> dict:
         for pid in getattr(self, "_flow_pids", []):
@@ -205,20 +228,7 @@ class TcpSynFloodAttack(ProblemBase):
         """Verify SYN flood processes and that INT collection is still live."""
         from nika.net_env.p4_dc_gateway.topology_model import INT_REPORTS
 
-        # Bracket the first character so pgrep does not match its own shell.
-        pattern = (
-            f"[{NEUTRAL_PROBE_NAME[0]}]{NEUTRAL_PROBE_NAME[1:]} -S "
-            f".*-p {params.target_port} .*{params.target_ip}"
-        )
-        output = self.runtime.exec(
-            params.attacker_device,
-            f"pgrep -fc '{pattern}' 2>/dev/null || true",
-            timeout=10,
-        ).strip()
-        try:
-            flows_running = int(output.splitlines()[-1])
-        except (IndexError, ValueError):
-            flows_running = 0
+        flows_running = self._running_flows(params)
         collector_alive = (
             self.runtime.exec(
                 "collector",

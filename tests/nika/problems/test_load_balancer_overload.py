@@ -151,7 +151,7 @@ def test_lb_injection_and_recovery_only_change_quota_and_load(monkeypatch):
     params = problem.Params(host_name="lb", client_host="client")
 
     problem.inject_fault(params)
-    assert events == [("nano", 10_000_000), ("load", [params.load_client_hosts])]
+    assert events == [("nano", 30_000_000), ("load", [params.load_client_hosts])]
 
     events.clear()
     monkeypatch.setattr(problem, "_stop_background_load", lambda hosts: None)
@@ -214,10 +214,57 @@ def test_missing_connection_sample_remains_unknown_in_fault_evidence(monkeypatch
     params = problem.Params(host_name="lb", client_host="client")
     problem.runtime = MagicMock()
     problem.runtime.exec.return_value = "[TIMEOUT]"
-    monkeypatch.setattr(lb, "read_nano_cpus", lambda *_: 10_000_000)
+    monkeypatch.setattr(lb, "read_nano_cpus", lambda *_: 30_000_000)
     monkeypatch.setattr(problem, "_nginx_running", lambda _: True)
     monkeypatch.setattr(problem, "_worker_counts", lambda _: (4, 4))
-    problem._pinned_nano_cpus = 10_000_000
+    problem._pinned_nano_cpus = 30_000_000
     result = problem.verify_fault(params)
     assert result["verified"]
     assert result["details"]["active_connections"] is None
+
+
+def test_collect_baseline_samples_cpu_before_running_probes(monkeypatch):
+    from types import SimpleNamespace
+
+    from nika.problems.service_networking import load_balancer as lb
+
+    order: list[str] = []
+    quotas: dict[str, float] = {}
+    problem = lb.LoadBalancerOverload()
+    problem.runtime = object()
+    params = problem.Params(host_name="load_balancer", client_host="pc_1_1_1_1")
+    healthy = AbSummary(complete_requests=60, percentiles_ms={50: 8.0, 95: 12.0})
+
+    def fake_cpu(host: str, *, quota_cpus: float, sample_sec: float) -> float:
+        order.append(f"cpu:{host}")
+        quotas[host] = quota_cpus
+        return 0.15
+
+    def fake_ab(host: str, url: str, **_kw) -> AbSummary:
+        order.append(f"ab:{url}")
+        return healthy
+
+    def fake_http(_rt, host: str, url: str, **_kw):
+        order.append(f"http:{host}:{url}")
+        return SimpleNamespace(ok=True, time_total_s=0.01, raw="200")
+
+    def fake_ping(*_a, **_kw):
+        order.append("ping")
+        return SimpleNamespace(rtt_avg_ms=1.0, loss_percent=0.0)
+
+    monkeypatch.setattr(lb, "ensure_ab", lambda *_a: order.append("ensure_ab"))
+    monkeypatch.setattr(problem, "_cpu_ratio_of_quota", fake_cpu)
+    monkeypatch.setattr(problem, "_run_ab", fake_ab)
+    monkeypatch.setattr(lb, "http_download_stats", fake_http)
+    monkeypatch.setattr(lb, "ping_stats", fake_ping)
+    monkeypatch.setattr(problem, "_nginx_running", lambda _: True)
+    monkeypatch.setattr(problem, "_active_connections", lambda _: 2)
+
+    baseline = problem._collect_baseline(params)
+    assert baseline["lb_cpu_ratio"] == 0.15
+    assert quotas["load_balancer"] == pytest.approx(0.03)
+    assert order[:2] == ["cpu:load_balancer", "cpu:backend_web_0"]
+    assert order.index("cpu:load_balancer") < order.index(f"ab:{params.vip_url}")
+    assert order.index("cpu:load_balancer") < order.index(
+        f"http:{params.backend_probe_host}:{params.backend_url}"
+    )

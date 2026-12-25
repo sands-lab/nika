@@ -64,3 +64,39 @@ def test_deploy_skips_settle_when_lab_already_exists(monkeypatch) -> None:
 
     Existing().deploy()
     assert slept == []
+
+
+def test_deploy_sets_container_scoped_rp_filter_without_overwriting_existing() -> None:
+    class _FakeMachine:
+        def __init__(self, sysctls: dict[str, int] | None = None) -> None:
+            self.meta = {"sysctls": dict(sysctls or {})}
+            self.calls: list[tuple[str, str]] = []
+
+        def add_meta(self, name: str, value: str) -> None:
+            self.calls.append((name, value))
+            if name == "sysctl":
+                key, val = value.split("=", 1)
+                self.meta["sysctls"][key] = int(val)
+
+    plain = _FakeMachine({"net.ipv4.fib_multipath_hash_policy": 1})
+    custom = _FakeMachine({"net.ipv4.conf.all.rp_filter": 1})
+    minimal = object()
+
+    class _KatharaEnv(_StartupEnv):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lab = type(
+                "Lab", (), {"machines": {"r1": plain, "r2": custom, "r3": minimal}}
+            )()
+
+    _KatharaEnv().deploy()
+
+    assert plain.meta["sysctls"] == {
+        "net.ipv4.fib_multipath_hash_policy": 1,
+        "net.ipv4.conf.all.rp_filter": 0,
+        "net.ipv4.conf.default.rp_filter": 0,
+    }
+    assert custom.meta["sysctls"] == {
+        "net.ipv4.conf.all.rp_filter": 1,
+        "net.ipv4.conf.default.rp_filter": 0,
+    }

@@ -183,6 +183,150 @@ def _oracle_bgp_peers(net_env, host: str) -> list[str]:
     ]
 
 
+def _symmetric_bgp_peer(net_env, host: str) -> str | None:
+    """Return the sole BGP peer of ``host`` when it peers with exactly one router."""
+    peers = [peer for peer in _oracle_bgp_peers(net_env, host) if peer != host]
+    return peers[0] if len(peers) == 1 else None
+
+
+def _design_bgp_neighbor_peers(
+    net_env, host: str, *, ebgp_only: bool = False
+) -> list[tuple[ipaddress.IPv4Address, str]]:
+    """Resolve ``(neighbor_ip, remote_router)`` pairs from ``routing_design``."""
+    design = getattr(net_env, "routing_design", None)
+    routers = getattr(design, "routers", None)
+    if not isinstance(routers, dict):
+        return []
+    router = routers.get(host)
+    if router is None:
+        return []
+    ip_to_router: dict[ipaddress.IPv4Address, str] = {}
+    for name, item in routers.items():
+        for iface in getattr(item, "interfaces", ()):
+            addr = getattr(iface, "address", None)
+            if not addr:
+                continue
+            try:
+                ip = ipaddress.ip_interface(str(addr)).ip
+            except ValueError:
+                continue
+            if isinstance(ip, ipaddress.IPv4Address):
+                ip_to_router[ip] = name
+    local_asn = getattr(router, "asn", None)
+    pairs: list[tuple[ipaddress.IPv4Address, str]] = []
+    for nbr in getattr(router, "neighbors", ()):
+        if (
+            ebgp_only
+            and local_asn is not None
+            and getattr(nbr, "remote_as", None) == local_asn
+        ):
+            continue
+        addr = getattr(nbr, "address", None)
+        if not addr:
+            continue
+        try:
+            ip = ipaddress.IPv4Address(str(addr))
+        except ValueError:
+            continue
+        peer = ip_to_router.get(ip)
+        if peer and peer != host:
+            pairs.append((ip, peer))
+    return pairs
+
+
+def _ttl_security_symmetric_peer(net_env, host: str) -> str | None:
+    """Return the sole affected peer for a one-sided BGP TTL security fault.
+
+    FRR and SONiC enable ``ttl-security hops 1`` on every BGP neighbor of
+    ``host``; IOS XR enables ``ttl-security`` only on external (eBGP) neighbors.
+    Attribution is symmetric only when that mutation touches one peer router.
+    """
+    if native_router_profile(net_env, host) == "iosxr":
+        bgp = loaded_inventory(net_env).get("bgp")
+        sessions = bgp.get("sessions") if isinstance(bgp, dict) else None
+        if sessions:
+            ebgp_peers = sorted(
+                {
+                    str(s["remote_device"])
+                    for s in sessions
+                    if s.get("local_device") == host
+                    and s.get("session_type") == "ebgp"
+                    and s.get("remote_device")
+                    and s["remote_device"] != host
+                }
+            )
+            return ebgp_peers[0] if len(ebgp_peers) == 1 else None
+        design_peers = sorted(
+            {
+                peer
+                for _ip, peer in _design_bgp_neighbor_peers(
+                    net_env, host, ebgp_only=True
+                )
+            }
+        )
+        if design_peers:
+            return design_peers[0] if len(design_peers) == 1 else None
+    return _symmetric_bgp_peer(net_env, host)
+
+
+def _md5_neighbor_pairs(net_env, host: str) -> list[tuple[ipaddress.IPv4Address, str]]:
+    """Return inventory or design ``(remote_ip, remote_device)`` BGP peers for *host*."""
+    bgp = loaded_inventory(net_env).get("bgp")
+    sessions = bgp.get("sessions") if isinstance(bgp, dict) else None
+    pairs: list[tuple[ipaddress.IPv4Address, str]] = []
+    if sessions:
+        for s in sessions:
+            if (
+                s.get("local_device") == host
+                and s.get("remote_device")
+                and s["remote_device"] != host
+                and s.get("remote_ip")
+            ):
+                try:
+                    ip = ipaddress.IPv4Address(str(s["remote_ip"]))
+                except ValueError:
+                    continue
+                pairs.append((ip, str(s["remote_device"])))
+    if not pairs:
+        pairs = _design_bgp_neighbor_peers(net_env, host)
+    return pairs
+
+
+def _md5_expected_neighbor_ip(net_env, host: str) -> str | None:
+    """Return the lowest inventory/design neighbor IP targeted by MD5 injection."""
+    pairs = _md5_neighbor_pairs(net_env, host)
+    if not pairs:
+        return None
+    return str(min(pairs, key=lambda item: item[0])[0])
+
+
+def _md5_target_peer(net_env, host: str, neighbor_ip: str | None = None) -> str | None:
+    """Return the peer router of the single BGP session modified by MD5 injection.
+
+    ``BGPMd5PasswordMismatch.inject_fault`` sets TCP MD5 on one neighbor:
+    ``neighbor_ip`` when provided, else the lowest IPv4 BGP neighbor.
+    """
+    target_ip: ipaddress.IPv4Address | None = None
+    if neighbor_ip:
+        try:
+            target_ip = ipaddress.IPv4Address(str(neighbor_ip))
+        except ValueError:
+            return None
+
+    pairs = _md5_neighbor_pairs(net_env, host)
+    if pairs:
+        if target_ip is not None:
+            for ip, peer in pairs:
+                if ip == target_ip:
+                    return peer
+            return None
+        return min(pairs, key=lambda item: item[0])[1]
+
+    if target_ip is not None:
+        return None
+    return _symmetric_bgp_peer(net_env, host)
+
+
 def _oracle_password_peers(output: str) -> list[str]:
     """Neighbors with authentication in observed FRR, XR, or RouterOS output."""
     peers = re.findall(r"^\s*neighbor (\S+) password \S+", output, re.M)
@@ -358,6 +502,7 @@ class BGPAsnMisconfig(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name: str = "bgp_asn_misconfig"
+    root_cause_resource_match = "any"
     # SR Linux splits gNMI payloads at byte boundaries, including inside "default".
     NATIVE_LOG_KEYWORDS = (r"(\{part#[0-9]+/[0-9]+\} )fault_bgp_export",)
     NATIVE_LOG_COPIES = tuple(
@@ -384,6 +529,12 @@ class BGPAsnMisconfig(ProblemBase):
     @classmethod
     def benchmark_inject_params(cls, ctx):
         return {"host_name": ctx.router0}
+
+    @classmethod
+    def benchmark_inject_options(cls, ctx, base):
+        from nika.problems.support.benchmark_targets import node_target_options
+
+        return node_target_options(cls, ctx, base, node=base["host_name"])
 
     @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
@@ -426,6 +577,11 @@ class BGPAsnMisconfig(ProblemBase):
         self.logger = system_logger
 
     def root_cause_resources(self, params: BGPAsnMisconfigParams):
+        if getattr(self, "_legacy_asn", False):
+            return [node_resource(params.host_name)]
+        peer = _symmetric_bgp_peer(self.net_env, params.host_name)
+        if peer is not None:
+            return [node_resource(params.host_name), node_resource(peer)]
         return [node_resource(params.host_name)]
 
     def oracle_playbook(self, params: BGPAsnMisconfigParams) -> OraclePlaybook:
@@ -3852,6 +4008,7 @@ class BGPTtlSecurityMismatch(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name = "bgp_ttl_security_mismatch"
+    root_cause_resource_match = "any"
     CONFUSABLE_WITH = ("bgp_acl_block", "bgp_md5_password_mismatch")
     description = "BGP TTL security is configured on one side of the sessions only."
     effect_protocol = "bgp"
@@ -3881,6 +4038,12 @@ class BGPTtlSecurityMismatch(ProblemBase):
         return {"host_name": host}
 
     @classmethod
+    def benchmark_inject_options(cls, ctx, base):
+        from nika.problems.support.benchmark_targets import node_target_options
+
+        return node_target_options(cls, ctx, base, node=base["host_name"])
+
+    @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
         from nika.problems.support.benchmark_targets import require_node_capability
 
@@ -3890,10 +4053,18 @@ class BGPTtlSecurityMismatch(ProblemBase):
             raise ValueError(f"{cls.root_cause_name} needs a router with eBGP sessions")
 
     def __init__(self, scenario_name: str | None, **kwargs):
+        self._legacy_release = is_published_legacy_release(
+            kwargs.get("environment_release")
+        )
         super().__init__(scenario_name, **kwargs)
         self.logger = system_logger
 
     def root_cause_resources(self, params: BGPTtlSecurityMismatchParams):
+        if getattr(self, "_legacy_release", False):
+            return [node_resource(params.host_name)]
+        peer = _ttl_security_symmetric_peer(self.net_env, params.host_name)
+        if peer is not None:
+            return [node_resource(params.host_name), node_resource(peer)]
         return [node_resource(params.host_name)]
 
     def _neighbors(self, host: str) -> dict[str, list[str]]:
@@ -4442,6 +4613,7 @@ class BGPMd5PasswordMismatch(ProblemBase):
     symptom_probe = "custom"
     symptom_class = "control_plane"
     root_cause_name = "bgp_md5_password_mismatch"
+    root_cause_resource_match = "any"
     CONFUSABLE_WITH = ("bgp_acl_block", "bgp_ttl_security_mismatch")
     description = (
         "A BGP neighbor requires a TCP MD5 password configured on one side only."
@@ -4486,6 +4658,12 @@ class BGPMd5PasswordMismatch(ProblemBase):
         return {"host_name": choice(ctx.rng, originators, ctx.router0)}
 
     @classmethod
+    def benchmark_inject_options(cls, ctx, base):
+        from nika.problems.support.benchmark_targets import node_target_options
+
+        return node_target_options(cls, ctx, base, node=base["host_name"])
+
+    @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
         from nika.problems.support.benchmark_targets import require_node_capability
 
@@ -4500,7 +4678,19 @@ class BGPMd5PasswordMismatch(ProblemBase):
                 f"{cls.root_cause_name} needs a router with a declared BGP prefix"
             )
 
+    def __init__(self, scenario_name: str | None = None, **kwargs):
+        self._legacy_release = is_published_legacy_release(
+            kwargs.get("environment_release")
+        )
+        super().__init__(scenario_name, **kwargs)
+
     def root_cause_resources(self, params: BGPMd5PasswordMismatchParams):
+        if getattr(self, "_legacy_release", False):
+            return [node_resource(params.host_name)]
+        neighbor_ip = params.neighbor_ip or getattr(self, "neighbor_ip", None)
+        peer = _md5_target_peer(self.net_env, params.host_name, neighbor_ip)
+        if peer is not None:
+            return [node_resource(params.host_name), node_resource(peer)]
         return [node_resource(params.host_name)]
 
     def _established(self, host: str) -> set[str]:
@@ -4619,12 +4809,16 @@ class BGPMd5PasswordMismatch(ProblemBase):
         peers = self._established(params.host_name)
         selected = params.neighbor_ip or getattr(self, "neighbor_ip", None)
         if not selected:
-            addresses = sorted(
-                ipaddress.IPv4Address(p)
-                for p in peers
-                if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", p)
-            )
-            selected = str(addresses[0]) if addresses else None
+            expected_ip = _md5_expected_neighbor_ip(self.net_env, params.host_name)
+            if expected_ip and expected_ip in peers:
+                selected = expected_ip
+            else:
+                addresses = sorted(
+                    ipaddress.IPv4Address(p)
+                    for p in peers
+                    if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", p)
+                )
+                selected = str(addresses[0]) if addresses else None
         if selected is None or str(ipaddress.IPv4Address(selected)) not in peers:
             raise RuntimeCapabilityError(
                 f"No established IPv4 BGP peer {selected!r} on {params.host_name!r}."

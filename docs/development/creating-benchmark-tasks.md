@@ -155,6 +155,7 @@ from nika.problems.base import (
     build_verify_result,
 )
 from nika.problems.rca.inventory import interface_on
+from nika.problems.support.oracle import OraclePlaybook, contains, shell
 
 
 class MyFaultParams(BaseModel):
@@ -164,6 +165,8 @@ class MyFaultParams(BaseModel):
 
 class MyFault(ProblemBase):
     failure_domain = FailureDomain.LINK_INTERFACE
+    symptom_probe = "path_ping"
+    symptom_class = "unreachable"
     root_cause_name = "my_fault"
     description = "Link attachment is down on the target interface."
     TAGS = ["link"]
@@ -191,6 +194,21 @@ class MyFault(ProblemBase):
             details={"host": params.host_name, "intf": params.intf_name, "operstate": operstate},
         )
 
+    def oracle_playbook(self, params: MyFaultParams) -> OraclePlaybook:
+        host, intf = params.host_name, params.intf_name
+        return OraclePlaybook(
+            finding=f"{host}:{intf} is operationally down.",
+            steps=[
+                shell(
+                    host,
+                    f"ip -d link show dev {intf}",
+                    f"Check the operational state of {host}:{intf}.",
+                    contains(r"state DOWN|NO-CARRIER", f"{host}:{intf} is operationally down"),
+                    evidence=True,
+                ),
+            ],
+        )
+
     def recover_fault(self, params: MyFaultParams) -> dict:
         original = getattr(self, "_original_state", None)
         if original not in {"up", "down"}:
@@ -202,7 +220,7 @@ class MyFault(ProblemBase):
 
 Notes:
 
-- Set `failure_domain`, `root_cause_name`, and `Params` on the class. `META` is auto-generated; you do not define it by hand.
+- Set `failure_domain`, `symptom_probe`, `symptom_class`, `root_cause_name`, and `Params` on the class. `META` is auto-generated; you do not define it by hand.
 - Place the implementation under the matching subsystem directory.
 - `description` is a short explanation of what the failure ID means for the agent submission ontology (and preferred registry text). Name the root cause only. Do not include injection method, artifact names, verification evidence, or differential shortcuts such as "X fails while Y still works".
 - `symptom_desc` is optional user-facing symptom text. When `description` is omitted, the registry description falls back to `symptom_desc`, then `root_cause_name`.

@@ -50,9 +50,10 @@ _VIP_PING_HOST = "web99.local"
 # Behavioral gates (fixed workload; not adaptive at runtime).
 # Pinned LB under ab flood typically lands ~0.7–0.9 of quota; 0.80 was flaky.
 _NGINX_CPU_MIN_RATIO = 0.65
-# Bound LB capacity so the surge queues at the LB while the parallel web
-# path remains responsive on small hosts.
-_APPLIED_QUOTA_CAP = 0.01
+# Bound LB capacity so the ab surge saturates the LB while giving large-campus
+# baseline browsing enough headroom and keeping the parallel web path
+# responsive on small hosts.
+_APPLIED_QUOTA_CAP = 0.03
 _VIP_TAIL_MIN_RATIO = 2.0
 # web0 shares the campus farm uplink with VIP flood traffic, so mild inflation
 # is expected. Require success and that control stays clearly healthier than VIP.
@@ -522,6 +523,17 @@ class LoadBalancerOverload(ProblemBase):
             )
 
     def _collect_baseline(self, params: LoadBalancerOverloadParams) -> dict[str, Any]:
+        # Sample steady-state CPU first, before baseline probes touch the LB.
+        lb_cpu = self._cpu_ratio_of_quota(
+            params.host_name,
+            quota_cpus=self._applied_quota(params),
+            sample_sec=params.cpu_sample_sec,
+        )
+        backend_cpu = self._cpu_ratio_of_quota(
+            params.backend_cpu_host,
+            quota_cpus=0.5,
+            sample_sec=params.cpu_sample_sec,
+        )
         ensure_ab(self.runtime, params.client_host)
 
         vip = self._run_ab(
@@ -560,16 +572,6 @@ class LoadBalancerOverload(ProblemBase):
             _VIP_PING_HOST,
             count=10,
             interval_sec=0.2,
-        )
-        lb_cpu = self._cpu_ratio_of_quota(
-            params.host_name,
-            quota_cpus=self._applied_quota(params),
-            sample_sec=params.cpu_sample_sec,
-        )
-        backend_cpu = self._cpu_ratio_of_quota(
-            params.backend_cpu_host,
-            quota_cpus=0.5,
-            sample_sec=params.cpu_sample_sec,
         )
 
         if (

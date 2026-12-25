@@ -27,6 +27,14 @@ def available_gib() -> float:
     return 0.0
 
 
+def total_gib() -> float:
+    """Total memory in GiB from ``/proc/meminfo`` (``MemTotal``)."""
+    for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+        if line.startswith("MemTotal:"):
+            return int(line.split()[1]) / 1024 / 1024
+    return 0.0
+
+
 def load_average() -> tuple[float, float, float]:
     """1, 5 and 15 minute load averages from ``/proc/loadavg``."""
     one, five, fifteen = Path("/proc/loadavg").read_text(encoding="utf-8").split()[:3]
@@ -50,6 +58,7 @@ def wait_for_admission(
     on_wait: Callable[[dict], None] | None = None,
     poll_sec: float = POLL_SEC,
     read_memory: Callable[[], float] = available_gib,
+    read_total_memory: Callable[[], float] | None = total_gib,
     read_load: Callable[[], float] = lambda: load_average()[0],
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], float] = time.time,
@@ -62,6 +71,18 @@ def wait_for_admission(
     after that long. Returns the seconds waited; ``on_wait`` gets each refusal.
     """
     floor = floors[resource_class]
+    check_total = (
+        read_total_memory
+        if (read_total_memory is not total_gib or read_memory is available_gib)
+        else None
+    )
+    if check_total is not None:
+        total = check_total()
+        if 0 < total < floor:
+            raise RuntimeError(
+                f"Host has {total:.1f} GiB total memory, below the {floor:.0f} GiB "
+                f"floor for resource class {resource_class!r}"
+            )
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     started = now()
     while True:

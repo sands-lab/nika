@@ -204,3 +204,211 @@ def test_gateway_spine_probe_sweeps_flows_and_keeps_a_healthy_control(problem_na
     answered = []
     ok, symptom = observe()
     assert symptom["after"]["control_ok"] is False
+
+
+@pytest.mark.parametrize(
+    "problem_name", ["p4_table_entry_missing", "p4_table_entry_misconfig"]
+)
+@pytest.mark.parametrize("size", ["s", "m", "l"])
+def test_gateway_target_probe_uses_other_gateway_client_as_peer(
+    problem_name: str, size: str
+) -> None:
+    from nika.problems.registry import get_problem_instance
+
+    problem = get_problem_instance(
+        [problem_name], "p4_dc_gateway", offline=True, topo_size=size
+    )
+    params = problem.parse_params({"host_name": "gateway_1"})
+    assert params.observer_device == "client_1"
+    assert params.probe_dst_ip == "10.0.1.11"
+    assert params.peer_host == "client_2"
+    assert params.probe_flows is False
+
+
+@pytest.mark.parametrize("match_kind", ["lpm", "ternary"])
+def test_table_capacity_probe_reads_only_ipv4_lpm_table_rows(
+    tmp_path, match_kind: str
+) -> None:
+    import ipaddress
+    import json
+    import subprocess
+    import sys
+
+    from nika.problems.forwarding_encapsulation_policy.p4runtime_helpers import (
+        TABLE_CAPACITY_PROBE,
+        TABLE_PROBE_PREFIX,
+    )
+
+    # Stub p4rt_manager that fails if observed_switch is ever called.
+    stub_dir = tmp_path / "mgr"
+    stub_dir.mkdir()
+    probe_net = ipaddress.IPv4Network(TABLE_PROBE_PREFIX)
+    probe_row = (
+        {"match": {"dstAddr": TABLE_PROBE_PREFIX}}
+        if match_kind == "lpm"
+        else {
+            "match": {
+                "dstAddr": [
+                    int(probe_net.network_address),
+                    int(probe_net.netmask),
+                ]
+            }
+        }
+    )
+    base_row = (
+        {"match": {"dstAddr": "10.0.1.0/24"}}
+        if match_kind == "lpm"
+        else {
+            "match": {
+                "dstAddr": [
+                    int(ipaddress.IPv4Address("10.0.1.0")),
+                    int(ipaddress.IPv4Address("255.255.255.0")),
+                ]
+            }
+        }
+    )
+    (stub_dir / "p4rt_manager.py").write_text(
+        f"""
+TABLE_IPV4 = "ipv4_lpm"
+_PRESENT = False
+
+def load_json(_path):
+    return {{"switches": {{"leaf_1": {{"ipv4_lpm": [{{"group_id": 1}}]}}}}}}
+
+def load_p4info(_path):
+    return object()
+
+class P4InfoIndex:
+    def __init__(self, _info):
+        pass
+
+class _Client:
+    def close(self):
+        pass
+
+def connect(_sw):
+    return _Client()
+
+def observed_switch(_client, _index):
+    raise AssertionError("observed_switch must not be called")
+
+def table_rows(_client, _index, table_name):
+    assert table_name == TABLE_IPV4
+    rows = [{base_row!r}]
+    if _PRESENT:
+        rows.append({probe_row!r})
+    return rows
+
+def lpm_entity(_index, entry, kind="INSERT"):
+    return (kind, entry)
+
+def write_updates(_client, updates):
+    global _PRESENT
+    kind, _entry = updates[0]
+    if kind == "INSERT":
+        _PRESENT = True
+    elif kind == "DELETE":
+        _PRESENT = False
+    return [{{"code": "OK", "message": ""}}]
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            TABLE_CAPACITY_PROBE,
+            "leaf_1",
+            TABLE_PROBE_PREFIX,
+            "intent.json",
+            "p4info.txt",
+            str(stub_dir),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert "error" not in result
+    assert result["prefix"] == TABLE_PROBE_PREFIX
+    assert result["occupancy"] == 1
+    assert result["inserted"] is True
+    assert result["present_after"] is False
+    assert result["codes"] == ["OK"]
+
+
+def test_probe_table_capacity_retries_once_on_transient_grpc_error(
+    monkeypatch,
+) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from nika.problems.forwarding_encapsulation_policy import p4runtime_helpers
+
+    monkeypatch.setattr(p4runtime_helpers.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        p4runtime_helpers, "table_capacity_command", lambda switch: f"probe {switch}"
+    )
+
+    # Transient gRPC deadline error followed by success -> retries once and succeeds.
+    responses = iter(
+        [
+            json.dumps({"error": "StatusCode.DEADLINE_EXCEEDED: timed out"}),
+            json.dumps(
+                {
+                    "prefix": p4runtime_helpers.TABLE_PROBE_PREFIX,
+                    "occupancy": 256,
+                    "inserted": False,
+                    "present_after": False,
+                    "codes": ["RESOURCE_EXHAUSTED"],
+                    "messages": [],
+                }
+            ),
+        ]
+    )
+    calls = 0
+
+    def fake_exec(_host, _cmd, timeout=60):
+        nonlocal calls
+        calls += 1
+        return next(responses)
+
+    result = p4runtime_helpers.probe_table_capacity(
+        SimpleNamespace(exec=fake_exec), "leaf_1"
+    )
+    assert calls == 2
+    assert p4runtime_helpers.table_capacity_rejected(result)
+
+    # Deterministic errors (including non-transient gRPC status codes) do not retry.
+    for msg in (
+        "Diagnostic prefix already exists",
+        "StatusCode.INVALID_ARGUMENT: bad match",
+        "gRPC permission denied",
+    ):
+        calls = 0
+
+        def det_exec(_host, _cmd, timeout=60, message=msg):
+            nonlocal calls
+            calls += 1
+            return json.dumps({"error": message})
+
+        result = p4runtime_helpers.probe_table_capacity(
+            SimpleNamespace(exec=det_exec), "leaf_1"
+        )
+        assert calls == 1
+        assert result["error"] == msg
+
+    # Persistent transient timeout -> bounded to 1 retry (2 calls total).
+    calls = 0
+
+    def always_timeout(_host, _cmd, timeout=60):
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("gRPC deadline exceeded timeout")
+
+    result = p4runtime_helpers.probe_table_capacity(
+        SimpleNamespace(exec=always_timeout), "leaf_1"
+    )
+    assert calls == 2
+    assert "timeout" in result["error"]

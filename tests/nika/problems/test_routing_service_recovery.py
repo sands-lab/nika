@@ -141,6 +141,167 @@ def test_sender_contention_presence_survives_stale_process_listing(monkeypatch):
     assert problem.verify_fault(params)["verified"] is False
 
 
+def test_sender_contention_runs_server_and_archive_at_nice_19(monkeypatch):
+    commands: list[str] = []
+    cpuset_updates: list[str] = []
+
+    def fake_exec(host: str, cmd: str, timeout: int = 15) -> str:
+        commands.append(cmd)
+        if "cat /proc/1/status" in cmd:
+            return "Name:\tinit\nCpus_allowed_list:\t0-7\n"
+        if "curl -s -o /dev/null" in cmd:
+            return "200"
+        return ""
+
+    container = SimpleNamespace(
+        update=lambda **kw: cpuset_updates.append(kw["cpuset_cpus"])
+    )
+    runtime = SimpleNamespace(
+        exec=fake_exec, write_file=Mock(), get_container=lambda _host: container
+    )
+    problem = object.__new__(transport.SenderResourceContention)
+    problem.runtime = runtime
+    problem.scenario_name = "llmd_lab"
+    monkeypatch.setattr(
+        transport,
+        "ping_stats",
+        lambda *_a, **_kw: SimpleNamespace(rtt_avg_ms=1.0, loss_percent=0.0),
+    )
+    monkeypatch.setattr(
+        problem, "_median_large_stats", lambda *_a, **_kw: (100_000_000.0, 1.0)
+    )
+    monkeypatch.setattr(transport, "_stage_archive_job", lambda *_a, **_kw: {})
+    monkeypatch.setattr(transport, "_remove_archive_job", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        transport, "median_throughput_bps", lambda *_a, **_kw: 100_000_000.0
+    )
+    monkeypatch.setattr(transport, "read_nano_cpus", lambda *_a: 0)
+    monkeypatch.setattr(transport, "set_nano_cpus", lambda *_a: None)
+    monkeypatch.setattr(transport, "container_commands", lambda *_a: [])
+    monkeypatch.setattr(transport, "_archive_job_running", lambda *_a: True)
+    monkeypatch.setattr(transport.time, "sleep", lambda *_a: None)
+
+    params = transport.SenderResourceContentionParams(host_name="web")
+    problem.inject_fault(params)
+
+    http_starts = [c for c in commands if f"{transport._CPU_HTTP_SERVER} 80" in c]
+    archive_starts = [c for c in commands if f"{transport._ARCHIVE_JOB} run" in c]
+    assert http_starts and all(
+        f"nohup nice -n 19 python3 {transport._CPU_HTTP_SERVER} 80" in c
+        for c in http_starts
+    )
+    assert len(archive_starts) == 1
+    assert (
+        f"nohup setsid nice -n 19 python3 {transport._ARCHIVE_JOB} run"
+        in archive_starts[0]
+    )
+    import hashlib
+
+    expected_cpu = str(int(hashlib.sha256(b"llmd_lab:web").hexdigest(), 16) % 8)
+    assert cpuset_updates == [expected_cpu]
+    assert problem._original_cpuset_cpus == "0-7"
+
+    assert problem.recover_fault(params)["verified"] is True
+    assert cpuset_updates == [expected_cpu, "0-7"]
+
+
+def test_expand_cpu_list_and_pin_single_cpu_portability() -> None:
+    from nika.problems.support.cpu_quota_helpers import expand_cpu_list, pin_single_cpu
+
+    assert expand_cpu_list("0-3,8-11") == [0, 1, 2, 3, 8, 9, 10, 11]
+    assert expand_cpu_list("5") == [5]
+
+    # Spreads deterministic pins across multiple CPUs for distinct lab seeds.
+    chosen: set[str] = set()
+    for idx in range(16):
+        updates: list[str] = []
+        runtime = SimpleNamespace(
+            exec=lambda _h, _c, timeout=15: "Cpus_allowed_list:\t0-3,8-11\n",
+            get_container=lambda _h, u=updates: SimpleNamespace(
+                update=lambda **kw: u.append(kw["cpuset_cpus"])
+            ),
+        )
+        previous = pin_single_cpu(runtime, "load_balancer", seed=f"lab-{idx}")
+        assert previous == "0-3,8-11"
+        assert len(updates) == 1
+        assert int(updates[0]) in {0, 1, 2, 3, 8, 9, 10, 11}
+        chosen.add(updates[0])
+    assert len(chosen) > 1
+
+    # Single-CPU container is skipped without calling update.
+    single_updates: list[str] = []
+    single_rt = SimpleNamespace(
+        exec=lambda _h, _c, timeout=15: "Cpus_allowed_list:\t3\n",
+        get_container=lambda _h: SimpleNamespace(
+            update=lambda **kw: single_updates.append(kw["cpuset_cpus"])
+        ),
+    )
+    assert pin_single_cpu(single_rt, "web", seed="s") is None
+    assert single_updates == []
+
+    # Cgroup cpuset rejection (e.g. rootless Docker / APIError) falls back cleanly.
+    def _reject_cpuset(**_kw):
+        raise RuntimeError("cpuset cgroup not delegated")
+
+    unpriv_rt = SimpleNamespace(
+        exec=lambda _h, _c, timeout=15: "Cpus_allowed_list:\t0-3\n",
+        get_container=lambda _h: SimpleNamespace(update=_reject_cpuset),
+    )
+    assert pin_single_cpu(unpriv_rt, "web", seed="s") is None
+
+
+def test_receiver_contention_pins_cpu_and_uses_nice_when_quota_applied(monkeypatch):
+    commands: list[str] = []
+    cpuset_updates: list[str] = []
+
+    def _exec(host, cmd, timeout=15):
+        commands.append(cmd)
+        if cmd == "cat /proc/1/status":
+            return "Name:\tsleep\nCpus_allowed_list:\t0-7\n"
+        return ""
+
+    runtime = SimpleNamespace(
+        exec=_exec,
+        get_container=lambda _h: SimpleNamespace(
+            update=lambda **kw: cpuset_updates.append(kw["cpuset_cpus"])
+        ),
+    )
+    problem = object.__new__(transport.ReceiverResourceContention)
+    problem.runtime = runtime
+    problem.net_env = SimpleNamespace(name="dc_clos")
+    problem.scenario_name = "dc_clos"
+    monkeypatch.setattr(
+        problem, "_ensure_peer_large_object", lambda _p: "http://10.0.1.2/large.bin"
+    )
+    monkeypatch.setattr(
+        problem, "_median_large_stats", lambda *_a, **_kw: (100_000_000.0, 1.0)
+    )
+    monkeypatch.setattr(transport, "_stage_archive_job", lambda *_a, **_kw: {})
+    monkeypatch.setattr(transport, "read_nano_cpus", lambda *_a: 0)
+    monkeypatch.setattr(transport, "set_nano_cpus", lambda *_a: None)
+    monkeypatch.setattr(transport, "container_commands", lambda *_a: [])
+    monkeypatch.setattr(transport, "_archive_job_running", lambda *_a: True)
+    monkeypatch.setattr(transport, "_archive_driver_running", lambda *_a: False)
+    monkeypatch.setattr(transport, "_remove_archive_job", lambda *_a: None)
+    monkeypatch.setattr(transport.time, "sleep", lambda *_a: None)
+
+    params = transport.ReceiverResourceContentionParams(host_name="client_0")
+    problem.inject_fault(params)
+
+    archive_starts = [c for c in commands if f"{transport._ARCHIVE_JOB} run" in c]
+    assert len(archive_starts) == 1
+    assert (
+        f"nohup setsid nice -n 19 python3 {transport._ARCHIVE_JOB} run"
+        in archive_starts[0]
+    )
+    assert len(cpuset_updates) == 1
+    assert cpuset_updates[0] in {str(i) for i in range(8)}
+
+    recovered = problem.recover_fault(params)
+    assert recovered["verified"] is True
+    assert cpuset_updates[-1] == "0-7"
+
+
 def test_service_recovery_requires_own_injection_snapshot():
     from nika.problems.management_orchestration_plane.sdn import (
         SDNControllerCrash,

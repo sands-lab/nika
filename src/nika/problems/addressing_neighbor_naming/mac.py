@@ -3,6 +3,7 @@ import re
 
 from pydantic import BaseModel, Field
 
+from nika.problems.compat import is_published_legacy_release
 from nika.problems.rca.inventory import interface_on, topology_for_targets
 from nika.problems.base import (
     FailureDomain,
@@ -75,6 +76,7 @@ class MacAddressConflict(ProblemBase):
     symptom_class = "unreachable"
     root_cause_name: str = "mac_address_conflict"
     root_cause_owner = "interface"
+    root_cause_resource_match = "any"
     description = "Two hosts share the same MAC address."
     TAGS: str = ["mac"]
 
@@ -99,11 +101,20 @@ class MacAddressConflict(ProblemBase):
         require_l2_capability(ctx, cls.root_cause_name, "mac-learning")
 
     def __init__(self, scenario_name: str | None, **kwargs):
+        self._legacy_release = is_published_legacy_release(
+            kwargs.get("environment_release")
+        )
         super().__init__(scenario_name, **kwargs)
         self.logger = system_logger
 
     def root_cause_resources(self, params: MacAddressConflictParams):
-        return [interface_on(self.net_env, params.host_name, "eth0")]
+        primary = interface_on(self.net_env, params.host_name, "eth0")
+        if (
+            getattr(self, "_legacy_release", False)
+            or params.host_name_2 == params.host_name
+        ):
+            return [primary]
+        return [primary, interface_on(self.net_env, params.host_name_2, "eth0")]
 
     def inject_fault(self, params: MacAddressConflictParams):
         device_0 = params.host_name

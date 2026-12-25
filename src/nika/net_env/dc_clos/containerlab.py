@@ -25,6 +25,7 @@ from nika.net_env.utils.containerlab.mgmt_subnet import (
     mgmt_ipv4_network,
 )
 from nika.net_env.utils.sonic.common import (
+    IMAGE as SONIC_IMAGE,
     KIND as SONIC_KIND,
     PORT_MTU,
     sonic_port,
@@ -425,8 +426,13 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
             bounded_parallel_map(remove_source, self.routers)
 
     def _collect_lab_images(self):
+        router_image = SONIC_IMAGE if self.sonic else SRL_IMAGE
         return {
-            self._design_lab.machines[e.name].get_image() for e in self.model.endpoints
+            router_image,
+            *(
+                self._design_lab.machines[e.name].get_image()
+                for e in self.model.endpoints
+            ),
         }
 
     def verify_lab(self):

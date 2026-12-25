@@ -335,6 +335,25 @@ class NetworkEnvBase:
             return True
         return cls.verify_lab is not NetworkEnvBase.verify_lab
 
+    def _ensure_kathara_rp_filter(self) -> None:
+        """Disable container-scoped rp_filter so asymmetric paths stay independent of host sysctls."""
+        lab = getattr(self, "lab", None)
+        machines = getattr(lab, "machines", None)
+        if not isinstance(machines, dict):
+            return
+        for machine in machines.values():
+            add_meta = getattr(machine, "add_meta", None)
+            if not callable(add_meta):
+                continue
+            meta = getattr(machine, "meta", None)
+            sysctls = meta.get("sysctls", {}) if isinstance(meta, dict) else {}
+            for key in (
+                "net.ipv4.conf.all.rp_filter",
+                "net.ipv4.conf.default.rp_filter",
+            ):
+                if key not in sysctls:
+                    add_meta("sysctl", f"{key}=0")
+
     def deploy(self):
         """Deploy the lab.
 
@@ -345,6 +364,7 @@ class NetworkEnvBase:
         readiness instead.
         """
         self._ensure_runtime_files()
+        self._ensure_kathara_rp_filter()
         deployed = self._build_runtime().deploy()
         if deployed is False or self._has_readiness_verifier():
             return

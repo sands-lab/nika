@@ -371,6 +371,10 @@ failure:
         kind: node
         node: n_1
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: n_10
+      fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
     bgp_mode: ebgp

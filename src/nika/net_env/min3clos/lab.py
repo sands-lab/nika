@@ -258,9 +258,11 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
         return spec
 
     def _collect_lab_images(self) -> set[str]:
-        from nika.net_env.isp.containerlab.lab import LINUX_IMAGE
+        from nika.net_env.isp.containerlab.lab import LINUX_IMAGE, SRL_IMAGE
+        from nika.net_env.utils.sonic.common import IMAGE as SONIC_IMAGE
 
-        return {LINUX_IMAGE}
+        router_image = SONIC_IMAGE if self.sonic else SRL_IMAGE
+        return {LINUX_IMAGE, router_image}
 
     def _gnmi_ready(self, mgmt_ipv4: str) -> bool:
         result = subprocess.run(

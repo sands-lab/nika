@@ -86,7 +86,72 @@ def test_capped_table_oracle_accepts_pins_above_the_cap():
         ["lb_connection_state_exhaustion"], "p4_dc_gateway", offline=True, topo_size="s"
     )
     params = problem.resolve_params({"host_name": "gateway_1", "max_connections": 4})
-    step = problem.oracle_playbook(params).steps[-1]
+    steps = problem.oracle_playbook(params).steps
+    assert "status.json" in steps[0].args["command"]
+    assert steps[0].attempts == 1
+    step = steps[-1]
     assert step.tool == "p4rt_exec"
     rows = ['"set_lb_dip"\n' * n for n in (0, 3, 4, 16)]
     assert [step.expect(row) for row in rows] == [False, False, True, True]
+
+
+def test_lb_race_oracle_checks_config_and_starts_sessions_before_status_poll():
+    import json
+    from nika.problems.registry import get_problem_instance
+
+    problem = get_problem_instance(
+        ["lb_pending_connection_update_race"],
+        "p4_dc_gateway",
+        offline=True,
+        topo_size="s",
+    )
+    params = problem.resolve_params(
+        {"host_name": "gateway_1", "learning_delay_ms": 8000, "seed": 1}
+    )
+    steps = problem.oracle_playbook(params).steps
+    config_step, session_step, status_step = steps[0], steps[1], steps[2]
+
+    assert "config.json" in config_step.args["command"]
+    assert config_step.evidence is True
+    assert config_step.attempts == 1
+    assert not config_step.expect(json.dumps({"learning_delay_ms": 5}))
+    assert config_step.expect(json.dumps({"learning_delay_ms": 8000}))
+
+    assert "portal-session" in session_step.args["command"]
+    assert session_step.args["host_name"] == "client_1"
+
+    assert "status.json" in status_step.args["command"]
+    assert status_step.evidence is True
+    assert status_step.attempts == 5
+    assert status_step.interval_sec == 4
+    # Pre-inject last_learn_ms=8 and healthy sham both fail status_check.
+    assert not status_step.expect(
+        json.dumps(
+            {
+                "learning_delay_ms": 8000,
+                "last_learn_ms": 8,
+                "learned": 2,
+                "max_connections": 256,
+            }
+        )
+    )
+    assert not status_step.expect(
+        json.dumps(
+            {
+                "learning_delay_ms": 5,
+                "last_learn_ms": 8000,
+                "learned": 2,
+                "max_connections": 256,
+            }
+        )
+    )
+    assert status_step.expect(
+        json.dumps(
+            {
+                "learning_delay_ms": 8000,
+                "last_learn_ms": 8010,
+                "learned": 2,
+                "max_connections": 256,
+            }
+        )
+    )

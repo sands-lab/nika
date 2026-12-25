@@ -166,30 +166,48 @@ def _observe(problem: Any, params: Any) -> tuple[dict | None, dict]:
     return base, {"client": client, "baseline_state": base["state"], "state": state}
 
 
+_GATEWAY_REBIND_RETRIES = 3
+
+
+def _unleased(state: dict[str, Any] | None) -> bool:
+    return state is not None and (state["address"] is None or state["gateway"] is None)
+
+
 def dhcp_spoofed_gateway(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The client routes via the leased gateway and loses off-subnet hosts."""
-    base, details = _observe(problem, params)
-    if base is None:
-        return False, details
-    runtime, client = problem.runtime, details["client"]
-    remote = _ping(runtime, client, base["state"]["dns"][0])
-    control = _ping(runtime, client, base["state"]["gateway"])
-    if remote is None or control is None:
-        return False, {**details, "error": "ping_unparsed"}
-    gateway = details["state"]["gateway"]
-    changed = gateway is not None and gateway != base["state"]["gateway"]
-    control_ok = control > 0
-    return _result(
-        problem,
-        changed and remote == 0 and control_ok,
-        {
-            **details,
-            "gateway_changed": changed,
-            "remote_replies": remote,
-            "baseline_gateway_replies": control,
-            "control_ok": control_ok,
-        },
-    )
+    for attempt in range(_GATEWAY_REBIND_RETRIES + 1):
+        base, details = _observe(problem, params)
+        if base is None:
+            return False, details
+        if _unleased(details["state"]) and attempt < _GATEWAY_REBIND_RETRIES:
+            time.sleep(_RENEWAL_REREAD_SEC)
+            continue
+        runtime, client = problem.runtime, details["client"]
+        # Probe the on-link gateway before the blackholed remote address so a
+        # 3-4 s remote timeout does not push the control check into lease expiry.
+        control = _ping(runtime, client, base["state"]["gateway"])
+        if control == 0 and attempt < _GATEWAY_REBIND_RETRIES:
+            if _unleased(_client_state(runtime, client)):
+                time.sleep(_RENEWAL_REREAD_SEC)
+                continue
+        remote = _ping(runtime, client, base["state"]["dns"][0])
+        if remote is None or control is None:
+            return False, {**details, "error": "ping_unparsed"}
+        gateway = details["state"]["gateway"]
+        changed = gateway is not None and gateway != base["state"]["gateway"]
+        control_ok = control > 0
+        return _result(
+            problem,
+            changed and remote == 0 and control_ok,
+            {
+                **details,
+                "gateway_changed": changed,
+                "remote_replies": remote,
+                "baseline_gateway_replies": control,
+                "control_ok": control_ok,
+            },
+        )
+    raise AssertionError("unreachable")
 
 
 def dhcp_spoofed_dns(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
@@ -219,19 +237,24 @@ def dhcp_spoofed_dns(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
 
 def dhcp_spoofed_subnet(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The leased prefix no longer covers the gateway, so it is unreachable."""
-    base, details = _observe(problem, params)
-    if base is None:
-        return False, details
-    gateway = _ping(problem.runtime, details["client"], base["state"]["gateway"])
-    if gateway is None:
-        return False, {**details, "error": "ping_unparsed"}
-    address = details["state"]["address"]
-    changed = address is not None and address != base["state"]["address"]
-    return _result(
-        problem,
-        changed and gateway == 0,
-        {**details, "address_changed": changed, "gateway_replies": gateway},
-    )
+    for attempt in range(_GATEWAY_REBIND_RETRIES + 1):
+        base, details = _observe(problem, params)
+        if base is None:
+            return False, details
+        address = details["state"]["address"]
+        if address is None and attempt < _GATEWAY_REBIND_RETRIES:
+            time.sleep(_RENEWAL_REREAD_SEC)
+            continue
+        gateway = _ping(problem.runtime, details["client"], base["state"]["gateway"])
+        if gateway is None:
+            return False, {**details, "error": "ping_unparsed"}
+        changed = address is not None and address != base["state"]["address"]
+        return _result(
+            problem,
+            changed and gateway == 0,
+            {**details, "address_changed": changed, "gateway_replies": gateway},
+        )
+    raise AssertionError("unreachable")
 
 
 def _no_offer(problem: Any, params: Any, details: dict) -> tuple[bool, dict]:

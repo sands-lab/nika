@@ -16,6 +16,11 @@ failure:
         node: client
         name: eth0
       fault_type: mac_address_conflict
+    - resource:
+        kind: interface
+        node: web
+        name: eth0
+      fault_type: mac_address_conflict
   - topo_size: m
     traffic:
       pattern: uniform
@@ -29,6 +34,11 @@ failure:
         node: client
         name: eth0
       fault_type: mac_address_conflict
+    - resource:
+        kind: interface
+        node: web
+        name: eth0
+      fault_type: mac_address_conflict
   - topo_size: l
     traffic:
       pattern: uniform
@@ -40,5 +50,10 @@ failure:
     - resource:
         kind: interface
         node: client
+        name: eth0
+      fault_type: mac_address_conflict
+    - resource:
+        kind: interface
+        node: web
         name: eth0
       fault_type: mac_address_conflict

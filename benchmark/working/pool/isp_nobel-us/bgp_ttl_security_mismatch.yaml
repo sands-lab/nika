@@ -403,6 +403,10 @@ failure:
         kind: node
         node: ithaca
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: pittsburgh
+      fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
     bgp_mode: ebgp
@@ -451,6 +455,10 @@ failure:
         kind: node
         node: princeton
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: pittsburgh
+      fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
     bgp_mode: ebgp
@@ -466,6 +474,10 @@ failure:
     - resource:
         kind: node
         node: salt_lake_city
+      fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: boulder
       fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
@@ -515,6 +527,10 @@ failure:
         kind: node
         node: urbana_champaign
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: pittsburgh
+      fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
     bgp_mode: ebgp
@@ -530,4 +546,8 @@ failure:
     - resource:
         kind: node
         node: washington
+      fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: houston
       fault_type: bgp_ttl_security_mismatch

@@ -354,10 +354,15 @@ def _mtu_ends(problem: Any, params: Any) -> dict[str, str] | None:
 
 
 def _largest_packet(runtime: LabRuntime, ends: dict[str, str]) -> int | None:
-    measure = (
-        largest_df_packet if ends["probe"] == "forward_df" else largest_reply_packet
-    )
-    return measure(runtime, ends["src"], ends["dst"])
+    if ends["probe"] == "forward_df":
+        return largest_df_packet(runtime, ends["src"], ends["dst"])
+    largest = largest_reply_packet(runtime, ends["src"], ends["dst"])
+    if largest is not None:
+        return largest
+    # A veth peer on a Linux bridge silently drops received frames above its MTU,
+    # so large echoes never elicit fragmented replies; fall back to a DF search
+    # (which still requires small echoes to pass first).
+    return largest_df_packet(runtime, ends["src"], ends["dst"])
 
 
 def mtu_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:

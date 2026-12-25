@@ -59,8 +59,10 @@ from scripts.release_admission.provenance import (
 _ROW_KEYS = (
     "scenario",
     "problem",
+    "problems",
     "topo_size",
     "inject",
+    "root_causes",
     "topo",
     "igp",
     "bgp_mode",
@@ -102,9 +104,22 @@ def effective_class(row: dict[str, Any]) -> str:
 def _copy_row(row: dict[str, Any]) -> dict[str, Any]:
     copied = {key: row[key] for key in _ROW_KEYS if key in row and row[key] is not None}
     copied["scenario"] = str(row["scenario"])
-    copied["problem"] = str(row.get("problem") or row.get("fault") or "")
+    problems = row_problems(row)
+    copied["problem"] = str(
+        row.get("problem") or row.get("fault") or "+".join(problems)
+    )
+    if "problems" in copied and isinstance(copied["problems"], list):
+        copied["problems"] = [str(item) for item in copied["problems"]]
     if "inject" in copied and isinstance(copied["inject"], dict):
-        copied["inject"] = dict(copied["inject"])
+        copied["inject"] = {
+            key: dict(value) if isinstance(value, dict) else value
+            for key, value in copied["inject"].items()
+        }
+    if "root_causes" in copied and isinstance(copied["root_causes"], list):
+        copied["root_causes"] = [
+            dict(item) if isinstance(item, dict) else item
+            for item in copied["root_causes"]
+        ]
     return copied
 
 
@@ -118,13 +133,11 @@ def admission_plan(release=None, cases_file=None) -> list[dict[str, Any]]:
     rows = []
     for row in source:
         concrete = _copy_row(row)
-        if (
-            len(row_problems(row)) > 1
-            or case_id(concrete) != case_id(row)
-            or row.get("schedule")
-        ):
+        if row.get("schedule"):
+            raise ValueError("Live admission does not support scheduled tasks")
+        if case_id(concrete) != case_id(row):
             raise ValueError(
-                "Live admission requires a single concrete fault or healthy task"
+                "Live admission requires a concrete fault, multi-fault, or healthy task"
             )
         rows.append(concrete)
     seen: set[str] = set()
@@ -478,12 +491,13 @@ def share_neighbors(rows):
         )
 
     for row in rows:
-        by_deployment[binding(row, row["problem"])].append(row)
         row.pop("_reverse", None)
+        if len(row_problems(row)) == 1:
+            by_deployment[binding(row, row["problem"])].append(row)
     for row in rows:
         source = _copy_row(row)
         row["_shared"] = {}
-        if is_healthy_case(row["problem"]):
+        if is_healthy_case(row["problem"]) or len(row_problems(row)) > 1:
             continue
         for fault in neighbors(row["problem"]):
             matches = [
@@ -597,11 +611,15 @@ def run_matrix(
     selected = shard_rows(selected, shard_count)[shard_index]
     from scripts.release_admission.static_gate import run_static
 
-    static_report = (
-        json.loads(static.read_text())
-        if static
-        else run_static(selected, RESULTS_DIR / "static")
-    )
+    if static:
+        static_report = json.loads(static.read_text())
+    else:
+        from nika.validation.batfish.service import stop_batfish_service
+
+        try:
+            static_report = run_static(selected, RESULTS_DIR / "static")
+        finally:
+            stop_batfish_service()
     if any(case_id(row) not in static_report["cases"] for row in selected):
         return _refuse("static evidence does not cover the selection")
     commit, dirty = read_git_commit()

@@ -104,14 +104,12 @@ def _gateway_table_entry_probe(problem, parsed):
         if service is None:
             return parsed
         client = next((e for e in near if e in model.clients), model.clients[0])
-    # Clients are isolated from one another. A service on another leaf can
+    # For a gateway target, another gateway's client can reach this service
+    # independently. For leaf/spine targets, a service on another leaf can
     # reach this client independently.
+    peer_pool = model.clients if switch == client.attached_switch else model.services
     peer = parsed.peer_host or next(
-        (
-            e.name
-            for e in model.services
-            if e.attached_switch != switch and e not in covered
-        ),
+        (e.name for e in peer_pool if e.attached_switch != switch and e not in covered),
         None,
     )
     return parsed.model_copy(

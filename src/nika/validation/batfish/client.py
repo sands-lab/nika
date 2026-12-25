@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import re
 import time
 from collections import defaultdict
@@ -99,7 +101,10 @@ class BatfishClient:
 
     def initialize(self, snapshot: ValidationSnapshot) -> dict[str, Any]:
         identity = snapshot.snapshot_id.replace(".", "_")
-        network = f"nika_{identity}"
+        scope = hashlib.sha256(
+            f"{os.getpid()}:{snapshot.path.resolve()}".encode()
+        ).hexdigest()[:12]
+        network = f"nika_{identity}_{scope}"
         snapshot_name = f"snapshot_{identity}"
         self._session.set_network(network)
         self._snapshot_metadata = snapshot.metadata

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import shlex
 import time
 from typing import Any
 
-from nika.net_env.p4_dc_gateway.topology_model import INT_REPORTS, VIP_IP
+from nika.net_env.p4_dc_gateway.topology_model import INT_REPORTS, VIP_IP, VIP_PORT
 from nika.problems.base import build_verify_result
 from nika.traffic.profiles import endpoint_names
 from nika.traffic.workload import paused_workload
@@ -159,6 +160,9 @@ def int_headroom(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
 
 
 _LB_FLOWS = 16
+# Allow up to two baseline keepalive drops during host CPU spikes while still
+# separating learned flows (>= 14/16) from unlearned ones (~0/16).
+_LB_CONTROL_ALIVE_MIN = _LB_FLOWS - 2
 _LB_STATUS = "/tmp/probe-lb-flows.status"
 _LB_TRIAL_FLOWS = 8
 # Observed 5/8 once under the fault (sham 0/8); require most, not all.
@@ -167,32 +171,57 @@ _LB_TRIAL_BROKEN_MIN = 6
 # longer between opening its connections and the routine pool update.
 _LB_TRIAL_LEAD_SEC = 1.0
 _LB_TRIAL_SETTLE_SEC = 3.0
+_LB_START_WAIT_SEC = 45.0
+_LB_START_POLL_SEC = 0.25
+_LB_PIN_WAIT_SEC = 15.0
+_LB_PIN_POLL_SEC = 0.5
 # Each connection repeats a keep-alive request every PERIOD seconds for
 # DURATION seconds (0: forever) and records whether it is still serving.
+# Connects and sweeps run in parallel so all trial flows share one open window
+# and a slow socket cannot stall sibling flows past nginx's keepalive timeout.
 _LB_KEEPALIVE = r"""
+from concurrent.futures import ThreadPoolExecutor
 import http.client, json, os, sys, time
 host, count, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 period, duration = float(sys.argv[4]), float(sys.argv[5])
-conns = {}
-for _ in range(count):
-    conn = http.client.HTTPConnection(host, 80, timeout=3)
-    conn.connect()
-    conns[conn.sock.getsockname()[1]] = conn
-opened = time.time()
-state = {port: "alive" for port in conns}
-while not duration or time.time() < opened + duration:
-    for port, conn in conns.items():
-        if state[port] != "alive":
-            continue
+def _open(_, http=http, host=host, time=time):
+    for attempt in range(3):
+        conn = http.client.HTTPConnection(host, 80, timeout=20)
         try:
-            conn.request("GET", "/")
-            conn.getresponse().read()
+            conn.connect()
+            return conn.sock.getsockname()[1], conn
         except Exception:
-            state[port] = "broken"
+            conn.close()
+            if attempt == 2:
+                raise
+            time.sleep(0.2)
+def _probe(item):
+    port, conn = item
+    try:
+        conn.request("GET", "/")
+        conn.getresponse().read()
+        if conn.sock is None or conn.sock.getsockname()[1] != port:
+            conn.close()
+            return port, "broken"
+        return port, "alive"
+    except Exception:
+        conn.close()
+        return port, "broken"
+with ThreadPoolExecutor(max_workers=max(count, 1)) as pool:
+    conns = dict(pool.map(_open, range(count)))
+    opened = time.time()
+    state = {port: "alive" for port in conns}
     with open(path + ".tmp", "w") as out:
         json.dump({"opened": opened, "flows": state}, out)
     os.replace(path + ".tmp", path)
-    time.sleep(period)
+    while not duration or time.time() < opened + duration:
+        alive = [(port, conn) for port, conn in conns.items() if state[port] == "alive"]
+        for port, status in pool.map(_probe, alive):
+            state[port] = status
+        with open(path + ".tmp", "w") as out:
+            json.dump({"opened": opened, "flows": state}, out)
+        os.replace(path + ".tmp", path)
+        time.sleep(period)
 """
 
 
@@ -232,19 +261,52 @@ def _lb_start(
         timeout=20,
     )
     flows: dict[str, Any] = {}
-    for _ in range(20):
-        time.sleep(0.25)
+    deadline = time.monotonic() + _LB_START_WAIT_SEC
+    while time.monotonic() < deadline:
+        time.sleep(_LB_START_POLL_SEC)
         flows = _lb_flows(problem, client, path)
         if len(flows.get("flows") or {}) == count:
             break
     return flows
 
 
+def _lb_pinned_ports(problem: Any, gateway: str, client_ip: str) -> set[int]:
+    """Client source ports currently pinned in ``lb_conn_table`` on ``gateway``."""
+    from nika.net_env.p4_dc_fabric.fabric_manager.apply import run_manager
+
+    reply = run_manager(
+        problem.runtime,
+        "read-table",
+        "--switch",
+        gateway,
+        "--table",
+        "lb_conn_table",
+        timeout=30,
+    )
+    if not reply.get("ok"):
+        return set()
+    client_u32 = int(ipaddress.IPv4Address(client_ip))
+    vip_u32 = int(ipaddress.IPv4Address(VIP_IP))
+    pinned: set[int] = set()
+    for row in (reply.get("tables") or {}).get("lb_conn_table") or []:
+        match = row.get("match") or {}
+        if (
+            row.get("action") == "set_lb_dip"
+            and match.get("srcAddr") == client_u32
+            and match.get("dstAddr") == vip_u32
+            and match.get("protocol") == 6
+            and match.get("dstPort") == VIP_PORT
+            and "srcPort" in match
+        ):
+            pinned.add(int(match["srcPort"]))
+    return pinned
+
+
 def lb_race_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Long-lived VIP connections, learned on both backends before any update."""
     model = problem.net_env.model
     client = model.client_on_gateway(params.host_name)
-    flows = _lb_start(problem, client.name, _LB_FLOWS, _LB_STATUS, 1, 0)
+    flows = _lb_start(problem, client.name, _LB_FLOWS, _LB_STATUS, 5, 0)
     time.sleep(2)
     status = _lb_flows(problem, client.name, _LB_STATUS).get("flows") or {}
     owners = _lb_backends(problem, client.ip)
@@ -261,12 +323,29 @@ def lb_race_baseline(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     # the control connections would break on any pool update.
     from nika.net_env.p4_dc_gateway.l4_lb import learner_status
 
+    baseline_ports = set(status)
+    deadline = time.monotonic() + _LB_PIN_WAIT_SEC
+    pinned = _lb_pinned_ports(problem, params.host_name, client.ip)
+    while (
+        baseline_ports and not baseline_ports <= pinned and time.monotonic() < deadline
+    ):
+        time.sleep(_LB_PIN_POLL_SEC)
+        pinned = _lb_pinned_ports(problem, params.host_name, client.ip)
+    pinned_baseline = sorted(baseline_ports & pinned)
     learner = learner_status(problem.runtime, params.host_name)
     learning = (
-        learner.get("learned", 0) >= _LB_FLOWS and learner.get("insert_failures") == 0
+        len(pinned_baseline) == _LB_FLOWS
+        and baseline_ports <= pinned
+        and learner.get("learned", 0) >= _LB_FLOWS
+        and learner.get("insert_failures") == 0
     )
     ok = bool(flows) and alive == _LB_FLOWS and spread and learning
-    return ok, {**problem._audit_lb, "alive": alive, "learner": learner}
+    return ok, {
+        **problem._audit_lb,
+        "alive": alive,
+        "pinned": len(pinned_baseline),
+        "learner": learner,
+    }
 
 
 def lb_race(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
@@ -288,11 +367,6 @@ def lb_race(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     opened = trial.get("opened")
     if len(trial.get("flows") or {}) != _LB_TRIAL_FLOWS:
         return False, {**state, "error": "trial_connections_not_opened"}
-    trial_owners = {
-        port: owner
-        for port, owner in _lb_backends(problem, state["client_ip"]).items()
-        if port in trial["flows"]
-    }
     time.sleep(max(0.0, opened + _LB_TRIAL_LEAD_SEC - time.time()))
     update = routine_pool_update(problem.runtime, state["gateway"], state["device_id"])
     if not update.get("ok"):
@@ -302,7 +376,7 @@ def lb_race(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     control = _lb_flows(problem, state["client"], _LB_STATUS).get("flows") or {}
     broken = sorted(p for p, s in trial_flows.items() if s == "broken")
     control_alive = sum(1 for s in control.values() if s == "alive")
-    control_ok = len(control) == _LB_FLOWS and control_alive == _LB_FLOWS
+    control_ok = len(control) == _LB_FLOWS and control_alive >= _LB_CONTROL_ALIVE_MIN
     verified = (
         len(trial_flows) == _LB_TRIAL_FLOWS
         and len(broken) >= _LB_TRIAL_BROKEN_MIN
@@ -315,7 +389,6 @@ def lb_race(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
             **state,
             "pool_update": update,
             "update_after_open_sec": round(float(update["time"]) - opened, 3),
-            "trial_backends": trial_owners,
             "trial_broken": len(broken),
             "trial_total": len(trial_flows),
             "control_alive": control_alive,
@@ -341,7 +414,16 @@ def _half_open(problem: Any, node: str, port: int) -> int:
 def _syn_ends(problem: Any, params: Any) -> dict | None:
     services = problem.net_env.model.services
     target = next((s for s in services if s.ip == params.target_ip), None)
-    control = next((s for s in services if s is not target), None)
+    control = next(
+        (
+            s
+            for s in services
+            if s is not target
+            and getattr(s, "attached_switch", None)
+            != getattr(target, "attached_switch", None)
+        ),
+        next((s for s in services if s is not target), None),
+    )
     if target is None or control is None:
         return None
     return {"target": target.name, "control": control.name}

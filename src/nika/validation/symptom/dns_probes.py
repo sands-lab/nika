@@ -56,6 +56,7 @@ def _fetch(
         "http_code": code,
         "exit_code": int(rc),
         "lookup_ms": round(float(lookup) * 1000.0, 1),
+        "connect_ms": round(float(connect) * 1000.0, 1),
         "connected": float(connect) > 0.0,
         "total_ms": round(float(total) * 1000.0, 1),
     }
@@ -76,6 +77,7 @@ def _sweep(
             not s["connected"] and s["exit_code"] in _RESOLVE_FAILED for s in parsed
         ),
         "median_lookup_ms": median_float([s["lookup_ms"] for s in parsed if s["ok"]]),
+        "median_connect_ms": median_float([s["connect_ms"] for s in parsed if s["ok"]]),
         "median_total_ms": median_float([s["total_ms"] for s in parsed if s["ok"]]),
     }
 
@@ -169,7 +171,6 @@ def dns_lookup_slow(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         return False, details
     before = ((base or {}).get("by_name") or {}).get("median_lookup_ms")
     after = details["by_name"]["median_lookup_ms"]
-    pinned = details["by_address"]["median_total_ms"]
     slow = bool(
         before is not None
         and after is not None
@@ -177,14 +178,20 @@ def dns_lookup_slow(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         and after >= _LOOKUP_MIN_MS
         and after >= before * _LOOKUP_FACTOR
     )
-    # The page itself may be slow (campus web0 answers in about a second), so
-    # the pinned fetch is judged against its own healthy time.
+    # Check the pinned fetch's TCP connect time (plus HTTP 200 completion in
+    # details["control_ok"]): a network-path or netem delay slows TCP connect,
+    # whereas background queueing on a slow app handler (such as campus web0's
+    # ~1 s backend) only affects response body time.
+    pinned_connect = details["by_address"]["median_connect_ms"]
+    pinned_connect_before = ((base or {}).get("by_address") or {}).get(
+        "median_connect_ms"
+    )
     pinned_before = ((base or {}).get("by_address") or {}).get("median_total_ms")
     control_ok = bool(
         details["control_ok"]
-        and pinned is not None
-        and pinned_before is not None
-        and pinned < pinned_before + _LOOKUP_MIN_MS
+        and pinned_connect is not None
+        and pinned_connect_before is not None
+        and pinned_connect < pinned_connect_before + _LOOKUP_MIN_MS
     )
     verified = slow and control_ok
     return verified, build_verify_result(
@@ -193,6 +200,7 @@ def dns_lookup_slow(problem: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         details={
             **details,
             "baseline_median_lookup_ms": before,
+            "baseline_pinned_connect_ms": pinned_connect_before,
             "baseline_pinned_total_ms": pinned_before,
             "lookup_slow": slow,
             "control_ok": control_ok,

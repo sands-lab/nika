@@ -10,7 +10,7 @@ User=@RUNNER_USER@
 WorkingDirectory=@RUNNER_ROOT@/github-runners/%i
 ExecStart=@RUNNER_ROOT@/github-runners/%i/run.sh
 Environment=HOME=@RUNNER_ROOT@/home
-Environment=PATH=@RUNNER_ROOT@/home/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=@RUNNER_ROOT@/home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 # Optional: extra variables, such as PATH entries for reviewer CLIs.
 EnvironmentFile=-@RUNNER_ROOT@/github-runner.env
 Restart=on-failure

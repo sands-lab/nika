@@ -323,6 +323,10 @@ failure:
         kind: node
         node: gdansk
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: kolobrzeg
+      fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
     bgp_mode: ebgp
@@ -371,6 +375,10 @@ failure:
         kind: node
         node: lodz
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: warsaw
+      fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
     bgp_mode: ebgp
@@ -403,6 +411,10 @@ failure:
         kind: node
         node: rzeszow
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: krakow
+      fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
     bgp_mode: ebgp
@@ -434,4 +446,8 @@ failure:
     - resource:
         kind: node
         node: wroclaw
+      fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: poznan
       fault_type: bgp_ttl_security_mismatch

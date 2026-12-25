@@ -152,7 +152,12 @@ def test_readiness_checks_exporter_http_health_on_minimal_nodes(monkeypatch):
         calls.append((node, command))
         if node == "collector":
             if "/api/v1/targets" in command:
-                return '{"data":{"activeTargets":[{"labels":{"job":"pingmesh"},"health":"up"}]}}'
+                return (
+                    '{"data":{"activeTargets":['
+                    '{"labels":{"job":"pingmesh"},"health":"up"},'
+                    '{"labels":{"job":"pingmesh_status"},"health":"up"}'
+                    "]}}"
+                )
             return "probe_budget 128"
         return "200\n" if "urllib.request" in command else "pgrep: not found"
 
@@ -161,7 +166,17 @@ def test_readiness_checks_exporter_http_health_on_minimal_nodes(monkeypatch):
     assert pingmesh.running(runtime, "collector", {"worker": "172.28.0.1"})
     assert any("/-/healthy" in command for _, command in calls)
     runtime.exec = lambda *_args, **_kwargs: (
-        '{"data":{"activeTargets":[{"labels":{"job":"pingmesh"},"health":"down"}]}}'
+        '{"data":{"activeTargets":['
+        '{"labels":{"job":"pingmesh"},"health":"down"},'
+        '{"labels":{"job":"pingmesh_status"},"health":"up"}'
+        "]}}"
+    )
+    assert not pingmesh._scrapes_running(runtime, "collector")
+    runtime.exec = lambda *_args, **_kwargs: (
+        '{"data":{"activeTargets":['
+        '{"labels":{"job":"pingmesh"},"health":"up"},'
+        '{"labels":{"job":"pingmesh_status"},"health":"unknown"}'
+        "]}}"
     )
     assert not pingmesh._scrapes_running(runtime, "collector")
     runtime.exec = lambda *_args, **_kwargs: ""
@@ -169,18 +184,26 @@ def test_readiness_checks_exporter_http_health_on_minimal_nodes(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "health,ready",
+    "health,status_health,ready",
     [
-        (["unknown"], False),
-        (["up", "unknown"], True),
-        (["up", "down", "unknown"], False),
+        (["unknown"], ["up"], False),
+        (["up", "unknown"], ["up"], True),
+        (["up", "down", "unknown"], ["up"], False),
+        (["up"], [], False),
+        (["up"], ["unknown"], False),
+        (["up"], ["down"], False),
     ],
 )
-def test_readiness_distinguishes_rotated_targets_from_failed_scrapes(health, ready):
+def test_readiness_distinguishes_rotated_targets_from_failed_scrapes(
+    health, status_health, ready
+):
     import json
     from types import SimpleNamespace
 
-    targets = [{"labels": {"job": "pingmesh"}, "health": state} for state in health]
+    targets = [{"labels": {"job": "pingmesh"}, "health": state} for state in health] + [
+        {"labels": {"job": "pingmesh_status"}, "health": state}
+        for state in status_health
+    ]
     runtime = SimpleNamespace(
         exec=lambda *_args, **_kwargs: json.dumps({"data": {"activeTargets": targets}})
     )
@@ -218,3 +241,27 @@ def test_minimal_node_uses_only_declared_data_interface():
     runtime = SimpleNamespace(exec=execute)
     assert pingmesh.endpoint_address(runtime, "worker", ["eth0"]) == "201.1.1.2"
     assert pingmesh.endpoint_address(runtime, "worker", ["eth1"]) is None
+
+
+def test_endpoint_address_follows_declared_interface_order_over_ifindex():
+    import json
+    from types import SimpleNamespace
+
+    # Kernel ifindex order lists eth1 (private backend) before eth0 (public).
+    payload = json.dumps(
+        [
+            {
+                "ifname": "eth1",
+                "addr_info": [{"scope": "global", "local": "20.200.0.1"}],
+            },
+            {
+                "ifname": "eth0",
+                "addr_info": [{"scope": "global", "local": "10.200.0.7"}],
+            },
+        ]
+    )
+    runtime = SimpleNamespace(exec=lambda *_args, **_kwargs: payload)
+    assert (
+        pingmesh.endpoint_address(runtime, "load_balancer", ["eth0", "eth1"])
+        == "10.200.0.7"
+    )

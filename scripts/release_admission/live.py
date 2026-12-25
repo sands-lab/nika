@@ -49,10 +49,12 @@ from nika.validation.symptom.custom import evaluate_custom_baseline
 from nika.validation.symptom.evaluate import evaluate_symptom
 from nika.validation.symptom.probe import _resolve_path, run_probe_snapshot
 from nika.workflows.benchmark.healthy import is_healthy_case
+from nika.workflows.benchmark.multi_fault import nested_inject_map, row_problems
 from scripts.release_admission.confusable import neighbors
 from scripts.release_admission.environment import (
     CaseResult,
     StageResult,
+    admission_status,
     classify_observation,
     identity_from_row,
 )
@@ -70,6 +72,10 @@ _SYMPTOM_STAGES = frozenset({"symptom", "persistence_symptom", "final_symptom"})
 
 def declared_probe(fault: str) -> str:
     """Return the symptom probe the fault class declares, or ``undeclared``."""
+    parts = [part for part in fault.split("+") if part]
+    if len(parts) > 1:
+        probes = [declared_probe(part) for part in parts]
+        return "undeclared" if "undeclared" in probes else "+".join(probes)
     contract = get_symptom_contract(fault)
     return contract.probe if contract is not None else "undeclared"
 
@@ -423,7 +429,11 @@ def _independent_control_ip(
     own = [ep for eps in links for ep in eps if _node(ep) == source]
     if not in_fault_prefix and not any(address(ep) in (None, dst_ip) for ep in behind):
         if not any(address(ep) == dst_ip for ep in own):
-            if not crosses_fault(source, dst_ip):
+            if not any(
+                isolated(source, _node(ep))
+                for ep in unaffected
+                if address(ep) == dst_ip
+            ) and not crosses_fault(source, dst_ip):
                 return source, dst_ip
         else:
             neighbors += [ep for eps in links if set(own) & set(eps) for ep in eps]
@@ -571,6 +581,12 @@ def _lab_stage(name: str, net_env: Any) -> StageResult:
 
 def _deployed_effect_stage(problem, directory):
     """Check the failure's declared intents against its deployed FRR configuration."""
+    if hasattr(problem, "sub_faults"):
+        return _stage(
+            "deployed_effect",
+            "not_applicable",
+            "Deployed effect check is not applicable to multi-fault tasks",
+        )
     from nika.net_env.isp.identity import is_isp_scenario
     from nika.validation.effect import (
         _faulty_batfish_report,
@@ -900,40 +916,42 @@ def _oracle_stage(
     return _timed("oracle", diagnose)
 
 
-def _negative_control(session_id, fault, inject, stage):
-    """Only a completed observation can rule out the planned failure."""
+def _negative_control_plan(
+    session_id: str, planned: dict[str, dict[str, Any]], stage: str
+) -> StageResult:
+    """Only completed observations across every planned fault can rule them out."""
 
     def diagnose():
         from nika.agents.oracle.agent import _FAILED_CALL
 
-        _, result = _run_oracle(session_id, planned={fault: inject})
+        _, result = _run_oracle(session_id, planned=planned)
+        raw_faults = result.get("faults") or []
         faults = _fault_summaries(result)
         evidence = {"faults": faults}
         if (
-            len(faults) != 1
-            or faults[0].get("fault_type") != fault
-            or faults[0].get("error")
-            or type(faults[0].get("confirmed")) is not bool
+            len(raw_faults) != len(planned)
+            or {entry.get("fault_type") for entry in raw_faults} != set(planned)
+            or any(
+                entry.get("error") or type(entry.get("confirmed")) is not bool
+                for entry in raw_faults
+            )
         ):
             return _stage(stage, "no_evidence", "missing diagnosis", evidence)
-        steps = [
-            step
-            for step in result["faults"][0].get("steps", [])
-            if step.get("evidence")
-        ]
-        if not steps or any(
-            type(step.get("passed")) is not bool
-            or not step.get("attempts")
-            or _FAILED_CALL.match(step.get("excerpt", "").lstrip())
-            for step in steps
-        ):
-            return _stage(
-                stage,
-                "no_evidence",
-                "reference diagnosis did not complete its observations",
-                evidence,
-            )
-        if faults[0]["confirmed"]:
+        for entry in raw_faults:
+            steps = [step for step in entry.get("steps", []) if step.get("evidence")]
+            if not steps or any(
+                type(step.get("passed")) is not bool
+                or not step.get("attempts")
+                or _FAILED_CALL.match(step.get("excerpt", "").lstrip())
+                for step in steps
+            ):
+                return _stage(
+                    stage,
+                    "no_evidence",
+                    "reference diagnosis did not complete its observations",
+                    evidence,
+                )
+        if any(entry["confirmed"] for entry in raw_faults):
             return _stage(
                 stage, "fail", "diagnosis confirmed on a negative control", evidence
             )
@@ -942,8 +960,19 @@ def _negative_control(session_id, fault, inject, stage):
     return _timed(stage, diagnose)
 
 
+def _negative_control(session_id, fault, inject, stage):
+    """Only a completed observation can rule out the planned failure."""
+    return _negative_control_plan(session_id, {fault: inject}, stage)
+
+
 def _sham_oracle_stage(session_id, fault, inject):
     return _negative_control(session_id, fault, inject, "sham_oracle")
+
+
+def _multi_sham_oracle_stage(
+    session_id: str, planned: dict[str, dict[str, Any]]
+) -> StageResult:
+    return _negative_control_plan(session_id, planned, "sham_oracle")
 
 
 def _confusable_plans(
@@ -1097,6 +1126,10 @@ def load_neighbor_environment(row):
 
 def neighbor_rows(row, shared=()):
     """Resolve concrete look-alike deployments for one reference diagnosis."""
+    if len(row_problems(row)) > 1:
+        return [], {
+            "multi_fault": "Confusable neighbor controls are not applicable to multi-fault tasks"
+        }
     identity = identity_from_row(row)
     if is_healthy_case(identity.fault) or not set(neighbors(identity.fault)).difference(
         shared
@@ -1173,6 +1206,117 @@ def neighbor_stage(checks, skipped):
     )
 
 
+def _member_baseline(
+    runtime: Any,
+    scenario: str,
+    topo_size: str,
+    fault: str,
+    problem: Any,
+    parsed: Any,
+) -> tuple[StageResult, Any]:
+    probe = declared_probe(fault)
+    if probe == "custom":
+        return _custom_baseline_stage(fault, problem, parsed), None
+    path = _resolve_path(scenario, parsed, topo_size=topo_size, net_env=problem.net_env)
+    if path is None:
+        return _stage("baseline_path", "no_evidence", "no_probe_path"), None
+    snap = run_probe_snapshot(runtime, probe, path, params=parsed)
+    return _baseline_path(probe, snap), snap
+
+
+def _multi_baseline_path_stage(
+    runtime: Any,
+    scenario: str,
+    topo_size: str,
+    fault_pairs: list[tuple[str, Any]],
+    sub_params: dict[str, Any],
+    before_by_problem: dict[str, Any],
+) -> StageResult:
+    results: dict[str, StageResult] = {}
+    for name, sub_fault in fault_pairs:
+        stage, snap = _member_baseline(
+            runtime, scenario, topo_size, name, sub_fault, sub_params.get(name)
+        )
+        before_by_problem[name] = snap
+        results[name] = stage
+    status = admission_status([stage.status for stage in results.values()])
+    failed = [name for name, stage in results.items() if stage.status != "pass"]
+    reason = (
+        None
+        if status == "pass"
+        else f"member baseline_path failed for {', '.join(failed)}"
+    )
+    return _stage(
+        "baseline_path",
+        status,
+        reason,
+        {"problems": {name: stage.model_dump() for name, stage in results.items()}},
+    )
+
+
+def _multi_sham_symptom_stage(
+    fault_pairs: list[tuple[str, Any]],
+    observe_member: Callable[[str, Any], tuple[bool, dict[str, Any]]],
+) -> StageResult:
+    results = {
+        name: _sham_stage(
+            lambda name=name, sub_fault=sub_fault: observe_member(name, sub_fault)
+        )
+        for name, sub_fault in fault_pairs
+    }
+    status = admission_status([stage.status for stage in results.values()])
+    failed = [name for name, stage in results.items() if stage.status != "pass"]
+    reason = (
+        None
+        if status == "pass"
+        else f"member sham_symptom failed for {', '.join(failed)}"
+    )
+    return _stage(
+        "sham_symptom",
+        status,
+        reason,
+        {"problems": {name: stage.model_dump() for name, stage in results.items()}},
+    )
+
+
+def _composite_symptom_stage(
+    stage_name: str,
+    fault_pairs: list[tuple[str, Any]],
+    observe_member: Callable[[str, Any], tuple[bool, dict[str, Any]]],
+) -> StageResult:
+    """Evaluate each member symptom probe; pass when at least one observes a symptom."""
+    per_member: dict[str, dict[str, Any]] = {}
+    for name, sub_fault in fault_pairs:
+        ok, payload = observe_member(name, sub_fault)
+        member = _from_observation(stage_name, payload, ok=ok)
+        per_member[name] = {
+            "status": member.status,
+            "reason": member.reason,
+            "observed": bool(ok and member.status == "pass"),
+            "evidence": member.evidence,
+        }
+    observed = [name for name, item in per_member.items() if item["observed"]]
+    unobserved = [name for name in per_member if name not in observed]
+    evidence = {
+        "problems": per_member,
+        "observed_problems": observed,
+        "unobserved_problems": unobserved,
+    }
+    if observed:
+        return _stage(stage_name, "pass", evidence=evidence)
+    status = (
+        admission_status([item["status"] for item in per_member.values()])
+        if per_member
+        else "no_evidence"
+    )
+    return _stage(
+        stage_name,
+        status,
+        "no member symptom probe observed a network effect",
+        evidence,
+    )
+
+
 def check_open_session(
     session_id: str, row: dict[str, Any], *, reverse=(), defer_neighbors=False
 ) -> CaseResult:
@@ -1241,28 +1385,47 @@ def check_open_session(
         stages.append(_timed("final_lab", lambda: _lab_stage("final_lab", net_env)))
         return done()
 
-    cls = get_problem_class(fault)
-    if cls is None or probe == "undeclared":
+    problems = row_problems(row)
+    multi_fault = len(problems) > 1
+    release = row.get("_release")
+    missing_classes = [
+        name
+        for name in problems
+        if get_problem_class(name, identity.scenario, release) is None
+    ]
+    if missing_classes or probe == "undeclared":
         stages.append(_stage("baseline_path", "unsupported", f"no symptom for {fault}"))
         return done()
 
-    prepared = prepare_failure(session, [fault], identity.inject)
+    prepared = prepare_failure(session, problems, identity.inject)
     problem, parsed = prepared.problem, prepared.params
     runtime = problem.runtime
     size = identity.topo_size or "s"
     before: Any = None
+    before_by_problem: dict[str, Any] = {}
+    fault_pairs = problem._fault_pairs() if multi_fault else [(fault, problem)]
+    sub_params = (
+        parsed.sub_params
+        if multi_fault and hasattr(parsed, "sub_params")
+        else {fault: parsed}
+    )
 
     def baseline() -> StageResult:
         nonlocal before
-        if probe == "custom":
-            return _custom_baseline_stage(fault, problem, parsed)
-        path = _resolve_path(
-            identity.scenario, parsed, topo_size=size, net_env=problem.net_env
+        if multi_fault:
+            return _multi_baseline_path_stage(
+                runtime,
+                identity.scenario,
+                size,
+                fault_pairs,
+                sub_params,
+                before_by_problem,
+            )
+        stage, snap = _member_baseline(
+            runtime, identity.scenario, size, fault, problem, parsed
         )
-        if path is None:
-            return _stage("baseline_path", "no_evidence", "no_probe_path")
-        before = run_probe_snapshot(runtime, probe, path, params=parsed)
-        return _baseline_path(probe, before)
+        before = snap
+        return stage
 
     def observe() -> tuple[bool, dict[str, Any]]:
         ok, payload = evaluate_symptom(
@@ -1276,16 +1439,49 @@ def check_open_session(
         )
         return ok, payload if isinstance(payload, dict) else {}
 
+    def observe_member(name: str, sub_fault: Any) -> tuple[bool, dict[str, Any]]:
+        ok, payload = evaluate_symptom(
+            runtime,
+            name,
+            sub_params.get(name),
+            scenario=identity.scenario,
+            topo_size=size,
+            before=before_by_problem.get(name),
+            problem=sub_fault,
+        )
+        return ok, payload if isinstance(payload, dict) else {}
+
     stages.append(_timed("baseline_path", baseline))
-    stages.append(_sham_oracle_stage(session_id, fault, identity.inject))
-    stages.append(_timed("sham_symptom", lambda: _sham_stage(observe)))
+    if multi_fault:
+        stages.append(_multi_sham_oracle_stage(session_id, nested_inject_map(row)))
+        stages.append(
+            _timed(
+                "sham_symptom",
+                lambda: _multi_sham_symptom_stage(fault_pairs, observe_member),
+            )
+        )
+    else:
+        stages.append(_sham_oracle_stage(session_id, fault, identity.inject))
+        stages.append(_timed("sham_symptom", lambda: _sham_stage(observe)))
     scan: Any = None
     scan_error = "the pre-inject snapshot did not run"
-    from scripts.release_admission.agent_view import leak_scan_for
+    from scripts.release_admission.agent_view import GENERIC_TOKENS, leak_scan_for
 
     stages.append(view("baseline_agent_view"))
     try:
-        scan = leak_scan_for(net_env, fault)
+        scan = leak_scan_for(net_env, problems[0])
+        if multi_fault:
+            from nika.audit.leaks import fault_tokens
+
+            tokens = list(
+                dict.fromkeys(
+                    [
+                        *GENERIC_TOKENS,
+                        *(token for name in problems for token in fault_tokens(name)),
+                    ]
+                )
+            )
+            scan.pattern = "|".join(tokens)
         scan.capture_before()
     except Exception as exc:  # noqa: BLE001 - recorded by the leak stage
         scan, scan_error = None, f"{type(exc).__name__}: {exc}"
@@ -1296,8 +1492,19 @@ def check_open_session(
         return scan.capture_after_and_diff()
 
     def inject() -> StageResult:
+        expected_root_causes = row.get("root_causes")
+        if (
+            "root_causes" in row
+            and expected_root_causes is not None
+            and not expected_root_causes
+        ):
+            raise ValueError("Fault task declares empty root_causes")
         verify = inject_prepared_failure(
-            session, [fault], prepared, param_overrides=identity.inject
+            session,
+            problems,
+            prepared,
+            param_overrides=identity.inject,
+            expected_root_causes=expected_root_causes,
         )
         verified = bool(isinstance(verify, dict) and verify.get("verified"))
         details = verify.get("details") if isinstance(verify, dict) else {}
@@ -1319,18 +1526,40 @@ def check_open_session(
     )
     symptom_payload: dict[str, Any] = {}
 
-    def symptom() -> StageResult:
-        nonlocal symptom_payload
-        ok, payload = observe()
-        symptom_payload = _note_sibling_control(
-            runtime, identity.scenario, parsed, size, payload, problem
+    if multi_fault:
+        stages.append(
+            _timed(
+                "symptom",
+                lambda: _composite_symptom_stage(
+                    "symptom", fault_pairs, observe_member
+                ),
+            )
         )
-        return _from_observation("symptom", symptom_payload, ok=ok)
+        stages.append(
+            _stage(
+                "control_path",
+                "unsupported",
+                "no_control_path",
+                {
+                    "fault": fault,
+                    "why": "multi-fault tasks do not declare a single-fault control path",
+                },
+            )
+        )
+    else:
 
-    stages.append(_timed("symptom", symptom))
-    stages.append(_control_stage(fault, symptom_payload))
-    stages.append(_oracle_stage(session_id, expected_faults={fault}))
-    if all(
+        def symptom() -> StageResult:
+            nonlocal symptom_payload
+            ok, payload = observe()
+            symptom_payload = _note_sibling_control(
+                runtime, identity.scenario, parsed, size, payload, problem
+            )
+            return _from_observation("symptom", symptom_payload, ok=ok)
+
+        stages.append(_timed("symptom", symptom))
+        stages.append(_control_stage(fault, symptom_payload))
+    stages.append(_oracle_stage(session_id, expected_faults=set(problems)))
+    if not multi_fault and all(
         stage.status == "pass"
         for stage in stages
         if stage.stage
@@ -1363,6 +1592,10 @@ def check_open_session(
         )
 
         def again(label: str = label) -> StageResult:
+            if multi_fault:
+                return _composite_symptom_stage(
+                    f"{label}_symptom", fault_pairs, observe_member
+                )
             ok, payload = observe()
             return _from_observation(f"{label}_symptom", payload, ok=ok)
 

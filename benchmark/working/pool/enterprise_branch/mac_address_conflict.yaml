@@ -16,3 +16,8 @@ failure:
         node: hq_guest_pc4
         name: eth0
       fault_type: mac_address_conflict
+    - resource:
+        kind: interface
+        node: hq_guest_pc3
+        name: eth0
+      fault_type: mac_address_conflict

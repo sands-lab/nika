@@ -14,6 +14,10 @@ failure:
         kind: node
         node: leaf1
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: spine
+      fault_type: bgp_ttl_security_mismatch
   - device_profile: sonic
     traffic:
       pattern: uniform
@@ -24,6 +28,10 @@ failure:
     - resource:
         kind: node
         node: leaf2
+      fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: spine
       fault_type: bgp_ttl_security_mismatch
   - device_profile: sonic
     traffic:

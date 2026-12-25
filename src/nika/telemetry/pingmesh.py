@@ -151,8 +151,14 @@ def endpoint_address(runtime, name: str, interfaces: list[str]) -> str | None:
                 ):
                     return fields[1].split("/")[0]
         return None
-    for row in rows:
-        if row.get("ifname", "").split("@", 1)[0] not in interfaces:
+    by_iface = {
+        row.get("ifname", "").split("@", 1)[0]: row
+        for row in rows
+        if isinstance(row, dict)
+    }
+    for interface in interfaces:
+        row = by_iface.get(interface)
+        if not row:
             continue
         for addr in row.get("addr_info", []):
             if addr.get("scope") == "global" and _is_service_ipv4(
@@ -243,7 +249,7 @@ def running(runtime, collector: str, exporters: dict[str, str]) -> bool:
 
 
 def _scrapes_running(runtime, collector: str) -> bool:
-    """Check completed scrapes; a rotated target can await its first sample."""
+    """Check completed probe and status scrapes before reporting telemetry ready."""
     raw = exec_or_empty(
         runtime,
         collector,
@@ -259,7 +265,18 @@ def _scrapes_running(runtime, collector: str) -> bool:
         if row.get("labels", {}).get("job") == "pingmesh"
         and row.get("health") != "unknown"
     ]
-    return bool(probes) and all(row.get("health") == "up" for row in probes)
+    status = [
+        row
+        for row in rows
+        if row.get("labels", {}).get("job") == "pingmesh_status"
+        and row.get("health") != "unknown"
+    ]
+    return (
+        bool(probes)
+        and all(row.get("health") == "up" for row in probes)
+        and bool(status)
+        and all(row.get("health") == "up" for row in status)
+    )
 
 
 def start_kubernetes_probers(runtime, controller: str, endpoints: dict) -> None:
