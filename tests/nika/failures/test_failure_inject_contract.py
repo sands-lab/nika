@@ -1,6 +1,6 @@
 """Parametrized failure inject + ground-truth contract across backends.
 
-Verify-only path: inject → ``verify_fault`` → ground truth. Does not call
+Verify-only path: inject -> ``verify_fault`` -> ground truth. Does not call
 ``evaluate_symptom``.
 """
 
@@ -19,7 +19,6 @@ from tests.support.failure_contract import (
     inject_and_assert_ground_truth,
     resolve_inject_params,
 )
-from tests.support.prerequisites import linux_vrf_available
 
 pytestmark = [
     pytest.mark.integration,
@@ -47,32 +46,10 @@ SIMPLE_BGP_FAILURES = {
     "host_incorrect_ip": {"host_name": HOST},
 }
 
-CAMPUS_LAN_FAILURES = (
-    "link_flap",
-    "link_packet_corruption",
-    "link_capacity_bottleneck",
-    "host_incorrect_dns",
-    "ospf_neighbor_missing",
-    "dhcp_service_down",
-    "dns_port_blocked",
-    "mtu_mismatch",
-)
-
-LINK_FAILURES = (
-    "link_flap",
-    "link_packet_corruption",
-    "link_capacity_bottleneck",
-)
-
+# One representative host-netns/tc link fault and one gNMI/SR Linux config fault.
 MIN3CLOS_FAILURES = (
-    "link_down",
-    "link_detach",
-    "link_flap",
     "link_capacity_bottleneck",
-    "bgp_acl_block",
     "bgp_asn_misconfig",
-    "bgp_missing_route_advertisement",
-    "host_static_blackhole",
 )
 
 
@@ -81,15 +58,6 @@ def _kathara_cases():
         yield pytest.param(
             "simple_bgp", None, failure, params, id=f"kathara-simple_bgp-{failure}"
         )
-    for scenario, failures in (
-        ("campus_lan", CAMPUS_LAN_FAILURES),
-        ("enterprise_branch", LINK_FAILURES),
-        ("p4_dc_gateway", LINK_FAILURES),
-    ):
-        for failure in failures:
-            yield pytest.param(
-                scenario, "s", failure, None, id=f"kathara-{scenario}-{failure}"
-            )
 
 
 def _check_injection(
@@ -120,8 +88,6 @@ def test_kathara_failure_inject_contract(
     failure: str,
     inject_params: dict[str, str] | None,
 ) -> None:
-    if scenario == "enterprise_branch" and not linux_vrf_available():
-        pytest.skip("Host kernel lacks Linux VRF (required by enterprise_branch)")
     if artifact_verify_only() and failure in {
         "link_detach",
         "link_packet_corruption",

@@ -12,8 +12,8 @@ import os
 
 import pytest
 
-from tests.ci.failure_cases import case_from_dict, select_failure_case
-from tests.support.failure_e2e import run_failure_case
+from tests.ci.failure_cases import cases_from_dict, select_failure_case
+from tests.support.failure_e2e import run_failure_cases
 
 pytestmark = [
     pytest.mark.e2e,
@@ -40,5 +40,5 @@ _CASE = _case_dict()
 
 @pytest.mark.parametrize("data", [_CASE], ids=[_CASE["id"]])
 def test_failure_case(data: dict) -> None:
-    stages = run_failure_case(case_from_dict(data))
+    stages = run_failure_cases(cases_from_dict(data))
     print(f"{data['id']} stage seconds: {stages}")

@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any, Protocol
 
-from agent.llm.endpoints import ENV_ANTHROPIC_BASE_URL, ENV_OPENAI_BASE_URL
+from agent.runtime.contract import ENV_ANTHROPIC_BASE_URL, ENV_OPENAI_BASE_URL
 
 __all__ = ["submit_with_agent_model"]
 

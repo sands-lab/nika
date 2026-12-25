@@ -18,11 +18,9 @@ from nika.net_env.enterprise_branch.addressing import (
     nat_public_ip,
 )
 from nika.net_env.enterprise_branch.frr_config import (
-    PROVIDER_DAEMONS,
     EdgeRuntime,
     HostRuntime,
     IspRuntime,
-    _render_edge_frr,
     write_edge_configs,
     write_isp_configs,
 )
@@ -67,12 +65,10 @@ from nika.runtime.spec import NodeRole
 
 __all__ = [
     "ARCHIVE_ITEMS",
-    "PROVIDER_DAEMONS",
     "EdgeRuntime",
     "EnterpriseBranch",
     "HostRuntime",
     "IspRuntime",
-    "_render_edge_frr",
 ]
 
 # Item count for the baseline archive/ directory listing on server hosts.

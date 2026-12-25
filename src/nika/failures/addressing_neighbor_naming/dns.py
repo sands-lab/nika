@@ -25,6 +25,7 @@ from nika.failures.support.oracle import (
 )
 from nika.failures.support.recovery import FileSnapshot, checked_exec
 from nika.utils.logger import system_logger
+from nika.utils.polling import wait_until
 
 logger = system_logger
 
@@ -250,16 +251,21 @@ class DNSRecordError(HostFailure):
             params.host_name,
             "rndc reload 2>/dev/null || service named restart",
         )
-        answer = checked_exec(
-            self.runtime,
-            params.host_name,
-            f"dig +short +time=2 +tries=1 @127.0.0.1 {params.target_website}.{params.target_domain} A",
-        )
+        expected = sorted(self._original_dns_answer.splitlines())
+
+        def resolves() -> bool:
+            answer = checked_exec(
+                self.runtime,
+                params.host_name,
+                f"dig +short +time=2 +tries=1 @127.0.0.1 {params.target_website}.{params.target_domain} A",
+            )
+            return sorted(answer.splitlines()) == expected
+
+        # A restarted named answers only after it has loaded its zones.
+        served = wait_until(resolves, 30, interval_s=2)
         return build_verify_result(
             self,
-            snapshot.matches(self.runtime, params.host_name)
-            and sorted(answer.splitlines())
-            == sorted(self._original_dns_answer.splitlines()),
+            snapshot.matches(self.runtime, params.host_name) and served,
             {"host": params.host_name},
         )
 

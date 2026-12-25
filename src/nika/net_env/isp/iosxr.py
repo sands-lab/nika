@@ -8,11 +8,11 @@ from nika.net_env.routing.bgp.plan import BgpNodePlan, BgpPlan
 from nika.net_env.routing.bgp.policy import business_prefixes
 from nika.net_env.routing.igp.frr import ISIS_PROCESS, isis_net_from_router_id
 from nika.net_env.routing.igp.plan import PlannedNode, RoutingPlan
-from nika.net_env.utils.iosxr.common import iosxr_interface
 from nika.net_env.utils.iosxr.isis import (
     ISIS_ADJACENCY_COMMAND,
     parse_iosxr_isis_adjacencies,
 )
+from nika.platforms.iosxr.common import iosxr_interface
 
 
 def render_iosxr_isp(

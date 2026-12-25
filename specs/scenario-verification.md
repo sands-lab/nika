@@ -1,3 +1,16 @@
+---
+scope:
+  - src/nika/workflows/validation/**
+  - src/nika/net_env/routing_checks.py
+  - src/nika/net_env/srl_validation.py
+  - src/nika/net_env/isp/validation/**
+tests:
+  - tests/nika/validation/test_benchmark_routing.py
+  - tests/nika/validation/test_srl_isp_design.py
+  - tests/nika/net_env/test_rendered_configs.py
+status: implemented
+---
+
 # Specification-driven environment verification
 
 NIKA verifies that a constructed network environment satisfies its original behavior specification across routing synthesis, device configuration rendering, static analysis, and native execution. Expected behavior always comes from the original design specification, never from an earlier tool's generated output.
@@ -100,7 +113,7 @@ Batfish static modeling rules, accepted parse warnings, FRR normalization, and S
 | ISP RouterOS | OSPF with no BGP; static analysis reads FRR projection (netlab has no RouterOS IS-IS module) |
 | ISP and `min3clos` on SONiC | Static acceptance only (`routing_model=sonic`); native verification uses `nika env run` |
 | Clos, campus, enterprise, `min3clos`, direct BGP | Declared routing, communication, policy, and isolation; installed ECMP and overlay behavior verified natively |
-| Ethernet environments with `device_profile: iosxr` | Size `s` mixed-vendor deployments (XRd spines in `dc_clos`, core in `campus_lan`, providers in `enterprise_branch`; remaining roles on FRR/Linux). Batfish analyzes XR and FRR together; XR faults restore saved running config ([native IOS XR routers](../docs/operations/network-scenarios.md#native-ios-xr-routers)) |
+| Ethernet environments with `device_profile: iosxr` | Size `s` mixed-vendor deployments (XRd spines in `dc_clos`, core in `campus_lan`, providers in `enterprise_branch`; remaining roles on FRR/Linux). Batfish analyzes XR and FRR together; XR faults restore saved running config ([native IOS XR routers](../docs/operations/scenarios/isp-wan-vendor.md#native-ios-xr-routers)) |
 | Ethernet environments with `device_profile: routeros` | Size `s` RouterOS roles (all Clos routers; core/distribution/server-gateway in `campus_lan`; Site Edges in `enterprise_branch`). Static analysis reads FRR projections; Clos omits FRR ECMP predicates (RouterOS installs one best BGP path); RouterOS fault recovery restores changed `/export terse` menu groups and restarts OSPF after area renumbering |
 | SDN and P4 | Restricted NetKAT forwarding checks plus native counterexamples, outages, and recovery (sizes `s`, `m`, `l`) |
 | Kubernetes and `llmd_lab` | Readiness and runtime verification in [Scenario validation](scenario-validation.md); outside formal routing synthesis |

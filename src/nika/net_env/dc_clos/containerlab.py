@@ -24,14 +24,6 @@ from nika.net_env.utils.containerlab.mgmt_subnet import (
     mgmt_ipv4_addresses,
     mgmt_ipv4_network,
 )
-from nika.net_env.utils.nokia_srlinux.common import SRL_IMAGE, SRL_PASSWORD, SRL_TYPE
-from nika.net_env.utils.sonic.common import (
-    KIND as SONIC_KIND,
-)
-from nika.net_env.utils.sonic.common import (
-    PORT_MTU,
-    sonic_port,
-)
 from nika.net_env.utils.sonic.deploy import SonicDeployMixin
 from nika.net_env.utils.sonic.render import (
     clab_kind,
@@ -39,6 +31,9 @@ from nika.net_env.utils.sonic.render import (
     write_node_files,
 )
 from nika.net_env.verify import FRR_BGP_PEERS, BgpPeerQuery, srl_bgp_established_peers
+from nika.platforms.sonic.common import KIND as SONIC_KIND
+from nika.platforms.sonic.common import PORT_MTU, sonic_port
+from nika.platforms.srlinux.common import SRL_IMAGE, SRL_PASSWORD, SRL_TYPE
 from nika.runtime.containerlab.parse import parse_clab_topology
 from nika.runtime.spec import NodeIdentity, NodeRole
 from nika.utils.parallel import bounded_parallel_map

@@ -8,8 +8,8 @@ from nika.failures.support import oracle
 from nika.failures.support.ospf_config import normalize_ospf_network_type
 from nika.failures.support.ospf_topology import ospf_link_peer
 from nika.platforms.fault_ops import native_router_profile
+from nika.platforms.srlinux.common import srl_instance, srl_json, srl_subif
 from nika.runtime.base import RuntimeCapabilityError
-from nika.service.containerlab.srl_api import srl_instance, srl_json, srl_subif
 
 
 def interface_step(net_env, host, intf):
@@ -21,12 +21,12 @@ def interface_step(net_env, host, intf):
             f"info from state network-instance default protocols ospf instance * area * interface {srl_subif(intf)} | as json",
             purpose,
         )
-    from nika.net_env.utils.iosxr.common import iosxr_interface
-    from nika.net_env.utils.routeros.common import routeros_port
+    from nika.platforms.iosxr.common import iosxr_interface
+    from nika.platforms.routeros.common import routeros_port
 
     frr_interface = intf
     if profile == "sonic":
-        from nika.net_env.utils.sonic.common import sonic_port
+        from nika.platforms.sonic.common import sonic_port
 
         frr_interface = sonic_port(intf) if intf.startswith("eth") else intf
     return oracle.router_cli(
@@ -265,7 +265,7 @@ def area_playbook(net_env, host: str, links) -> oracle.OraclePlaybook:
         intf, _, peer_intf = selected_link(outputs)
         area = (local.get(intf) or {}).get("area")
         if xr_peer:
-            from nika.net_env.utils.iosxr.common import container_interface
+            from nika.platforms.iosxr.common import container_interface
 
             interfaces = _ospf_ifaces(output)
             peer = next(
@@ -400,15 +400,15 @@ def neighbor_playbook(net_env, host: str, links) -> oracle.OraclePlaybook:
 
 
 def _native_neighbor(net_env, host, links):
-    from nika.net_env.utils.iosxr.common import iosxr_interface
-    from nika.net_env.utils.routeros.common import routeros_port
+    from nika.platforms.iosxr.common import iosxr_interface
+    from nika.platforms.routeros.common import routeros_port
     from nika.platforms.routeros.parse import routeros_terse_rows
 
     profile = native_router_profile(net_env, host)
 
     def port(node, intf):
         if profile == "sonic":
-            from nika.net_env.utils.sonic.common import sonic_port
+            from nika.platforms.sonic.common import sonic_port
 
             return sonic_port(intf) if intf.startswith("eth") else intf
         return (

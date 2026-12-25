@@ -10,12 +10,10 @@ from nika.failures.base import (
     FailureDomain,
     build_verify_result,
 )
-from nika.failures.forwarding_encapsulation_policy.p4_gateway import (
-    read_runtime_config_value,
-)
 from nika.failures.rca import interface_resource
 from nika.failures.support.oracle import OraclePlaybook, contains
 from nika.failures.support.p4_oracle import bmv2_ports, table_read
+from nika.failures.support.p4_runtime import read_runtime_config_value
 from nika.net_env.capabilities import CAP_P4_GATEWAY, require_p4_gateway
 
 

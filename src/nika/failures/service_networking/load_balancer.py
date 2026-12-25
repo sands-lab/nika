@@ -41,8 +41,9 @@ from nika.failures.support.oracle import (
     contains,
     shell,
 )
-from nika.probes.network import http_download_stats, ping_stats
+from nika.probes.network import http_download_stats, median_float, ping_stats
 from nika.utils.logger import system_logger
+from nika.utils.polling import wait_until
 
 _VIP_PING_HOST = "web99.local"
 
@@ -50,8 +51,17 @@ _VIP_PING_HOST = "web99.local"
 # Pinned LB under ab flood typically lands ~0.7–0.9 of quota; 0.80 was flaky.
 _NGINX_CPU_MIN_RATIO = 0.65
 # Bound LB capacity so the surge queues at the LB while the parallel web
-# path remains responsive on small hosts.
-_APPLIED_QUOTA_CAP = 0.01
+# path remains responsive on small hosts. At 0.01 CPU the healthy VIP already
+# queued one probe for a second, so the quota is not itself the fault.
+_APPLIED_QUOTA_CAP = 0.03
+# NGINX's own on-CPU time in nanoseconds (``/proc/<pid>/schedstat`` field 1).
+# The container's CPU also counts telemetry exporters that fork per scrape.
+_NGINX_CPU_NS = (
+    "for p in $(pgrep -x nginx); do read run _ < /proc/$p/schedstat && echo $run; done"
+)
+_BASELINE_CPU_SAMPLES = 3
+_BASELINE_CPU_GAP_SEC = 2.0
+_BASELINE_DRAIN_SEC = 15.0
 _BACKEND_LOCAL_URL = "http://127.0.0.1/small"
 _MAX_LOSS_PERCENT = 5.0
 # Recovery compares median latency through the VIP with the parallel web path
@@ -425,6 +435,45 @@ class LoadBalancerOverload(HostFailure):
             return None
         return (pct / 100.0) / float(quota_cpus)
 
+    def _nginx_cpu_ns(self, host: str) -> int | None:
+        try:
+            output = self.runtime.exec(host, _NGINX_CPU_NS, timeout=30)
+        except Exception:  # noqa: BLE001 - an unread sample is not a measured zero
+            return None
+        values = [int(v) for v in (output or "").split() if v.isdigit()]
+        return sum(values) if values else None
+
+    def _nginx_ratio_of_quota(
+        self, host: str, *, quota_cpus: float, sample_sec: float
+    ) -> float | None:
+        """Fraction of the quota NGINX's own processes used (1.0 = saturated)."""
+        start, t0 = self._nginx_cpu_ns(host), time.monotonic()
+        time.sleep(max(0.2, sample_sec))
+        end, t1 = self._nginx_cpu_ns(host), time.monotonic()
+        if start is None or end is None or end < start or quota_cpus <= 0:
+            return None  # A worker restart between reads is not a measurement.
+        return (end - start) / 1e9 / (t1 - t0) / quota_cpus
+
+    def _baseline_nginx_ratio(self, params: LoadBalancerOverloadParams) -> float | None:
+        """Median NGINX CPU share once the client's baseline probes have drained."""
+        wait_until(
+            lambda: self._worker_counts([params.client_host])[1] == 0,
+            _BASELINE_DRAIN_SEC,
+            interval_s=0.5,
+        )
+        samples = []
+        for index in range(_BASELINE_CPU_SAMPLES):
+            if index:
+                time.sleep(_BASELINE_CPU_GAP_SEC)
+            ratio = self._nginx_ratio_of_quota(
+                params.host_name,
+                quota_cpus=self._applied_quota(params),
+                sample_sec=params.cpu_sample_sec,
+            )
+            if ratio is not None:
+                samples.append(ratio)
+        return median_float(samples)
+
     def _nginx_running(self, host: str) -> bool:
         # Read the process list from the host; it costs no CPU in the LB.
         return any(
@@ -577,9 +626,11 @@ class LoadBalancerOverload(HostFailure):
                 "load_balancer_overload backend-local baseline probe failed: "
                 f"{backend_local.raw!r}"
             )
-        if lb_cpu is not None and lb_cpu >= _NGINX_CPU_MIN_RATIO:
+        nginx_cpu = self._baseline_nginx_ratio(params)
+        if nginx_cpu is not None and nginx_cpu >= _NGINX_CPU_MIN_RATIO:
             raise RuntimeError(
-                f"load_balancer_overload baseline LB already saturated: cpu_ratio={lb_cpu}"
+                "load_balancer_overload baseline NGINX already saturated: "
+                f"nginx_cpu_ratio={nginx_cpu}, container_cpu_ratio={lb_cpu}"
             )
 
         return {
@@ -592,6 +643,7 @@ class LoadBalancerOverload(HostFailure):
             "ping_rtt_ms": ping.rtt_avg_ms,
             "ping_loss_percent": ping.loss_percent,
             "lb_cpu_ratio": lb_cpu,
+            "nginx_cpu_ratio": nginx_cpu,
             "backend_cpu_ratio": backend_cpu,
             "nginx_running": self._nginx_running(params.host_name),
             "active_connections": self._active_connections(params.host_name),
@@ -676,9 +728,15 @@ class LoadBalancerOverload(HostFailure):
             restored_nano = read_nano_cpus(self.runtime, params.host_name)
             quota_restored = restored_nano == original
 
-        time.sleep(2.0)
-        workers, ab_procs = self._worker_counts(load_hosts)
-        load_gone = workers == 0 and ab_procs == 0
+        # pkill only signals; a throttled client reaps its workers later.
+        counts = {"workers": -1, "ab": -1}
+
+        def load_stopped() -> bool:
+            counts["workers"], counts["ab"] = self._worker_counts(load_hosts)
+            return counts["workers"] == 0 and counts["ab"] == 0
+
+        load_gone = wait_until(load_stopped, 15, interval_s=0.5)
+        workers, ab_procs = counts["workers"], counts["ab"]
 
         attempts: list[dict[str, Any]] = []
         vip: AbSummary | None = None

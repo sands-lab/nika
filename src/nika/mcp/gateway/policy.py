@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from agent.protocols import DIAGNOSIS, SUBMISSION
+from agent.runtime.contract import SUBMISSION_SERVER
 from nika.mcp.gateway.session_registry import get_session
-from nika.mcp.registry import MCP_SERVER_SPECS, SUBMISSION_SERVER
+from nika.mcp.registry import MCP_SERVER_SPECS
 
 
 def server_phase_role(server_name: str) -> str:

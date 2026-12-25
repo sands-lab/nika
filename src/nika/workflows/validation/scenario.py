@@ -752,7 +752,7 @@ class _RuntimeChecks:
             validation = native_validation(profile or "iosxr")
             command = validation.config_command(commands)
         elif model in _VENDOR:
-            from nika.service.lab.routeros_api import CLI_COMMAND
+            from nika.platforms.routeros.common import CLI_COMMAND
 
             command = CLI_COMMAND.format(command="; ".join(commands))
         else:

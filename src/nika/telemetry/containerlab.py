@@ -129,7 +129,7 @@ def _collector_node(
         "kind": "linux",
         "image": nika_image("telemetry-collector"),
         "mgmt-ipv4": collector_mgmt_ip,
-        "memory": "1G",
+        "memory": "3G",
     }
     if mgmt.get("ipv6-subnet"):
         mgmt_v6 = ipaddress.ip_network(str(mgmt["ipv6-subnet"]))
@@ -486,6 +486,7 @@ def _add_pingmesh(
             probe_endpoints,
             probe_plan.get("isolation_partitions", []),
             probe_plan.get("endpoints", {}),
+            max_target_budget=probe_plan.get("max_target_budget"),
         )
     )
     prometheus.add_scrape_jobs(files, pingmesh.scrape_job(), pingmesh.status_job())

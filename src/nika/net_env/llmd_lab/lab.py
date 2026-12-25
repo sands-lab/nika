@@ -28,6 +28,8 @@ from nika.net_env.utils.k8s_traffic_pods import (
 from nika.net_env.utils.k8s_workload_cache import (
     K3S_NODE_IMAGE,
     K3S_SYSTEM_IMAGES,
+    k3s_agent_args,
+    k3s_server_args,
     mount_workload_cache,
 )
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
@@ -80,10 +82,14 @@ HELM_CHART_SPECS = (
     ("agentgateway-crds", "oci://cr.agentgateway.dev/charts/agentgateway-crds"),
     ("agentgateway", "oci://cr.agentgateway.dev/charts/agentgateway"),
 )
+_DOWNLOAD_ATTEMPTS = 4
+_DOWNLOAD_RETRY_BASE_SEC = 1.0
 
 
 def _ensure_helm_binary() -> Path:
     """Download Helm on the host (k3s busybox wget has no HTTPS) and stage it for Kathara."""
+    import time
+
     helm_dir = cache_dir() / "helm" / HELM_VERSION
     helm_bin = helm_dir / f"helm-{_HELM_ARCHITECTURE}"
     if helm_bin.is_file() and os.access(helm_bin, os.X_OK):
@@ -97,11 +103,19 @@ def _ensure_helm_binary() -> Path:
         if helm_bin.is_file() and os.access(helm_bin, os.X_OK):
             return helm_bin
         archive = Path(tmp) / "helm.tgz"
-        with (
-            urllib.request.urlopen(_HELM_ARCHIVE_URL, timeout=60) as response,
-            archive.open("wb") as output,
-        ):
-            shutil.copyfileobj(response, output)
+        for attempt in range(_DOWNLOAD_ATTEMPTS):
+            try:
+                with (
+                    urllib.request.urlopen(_HELM_ARCHIVE_URL, timeout=60) as response,
+                    archive.open("wb") as output,
+                ):
+                    shutil.copyfileobj(response, output)
+                break
+            except OSError:
+                archive.unlink(missing_ok=True)
+                if attempt + 1 >= _DOWNLOAD_ATTEMPTS:
+                    raise
+                time.sleep(_DOWNLOAD_RETRY_BASE_SEC * (2**attempt))
         with archive.open("rb") as handle:
             if (
                 hashlib.file_digest(handle, "sha256").hexdigest()
@@ -122,46 +136,57 @@ def _ensure_helm_binary() -> Path:
 def ensure_helm_charts() -> list[Path]:
     """Download AgentGateway Helm charts on the host and return cached tgz paths."""
     import subprocess
+    import time
 
     chart_dir = cache_dir() / "helm" / "charts"
     chart_dir.mkdir(parents=True, exist_ok=True)
     helm_bin = _ensure_helm_binary()
     chart_paths: list[Path] = []
-    for chart_name, oci_url in HELM_CHART_SPECS:
-        chart_path = chart_dir / f"{chart_name}-{AGENTGATEWAY_VERSION}.tgz"
-        if not chart_path.is_file():
-            with tempfile.TemporaryDirectory(dir=chart_dir) as tmp:
-                subprocess.run(
-                    [
-                        str(helm_bin),
-                        "pull",
-                        oci_url,
-                        "--version",
-                        AGENTGATEWAY_VERSION,
-                        "-d",
-                        tmp,
-                    ],
-                    check=True,
-                    capture_output=True,
-                    timeout=120,
-                )
-                staged = Path(tmp) / chart_path.name
-                with staged.open("rb") as handle:
-                    if (
-                        hashlib.file_digest(handle, "sha256").hexdigest()
-                        != _HELM_CHART_SHA256[chart_name]
-                    ):
-                        raise RuntimeError(
-                            f"Helm chart checksum mismatch: {chart_name}"
-                        )
-                staged.replace(chart_path)
-        with chart_path.open("rb") as handle:
-            if (
-                hashlib.file_digest(handle, "sha256").hexdigest()
-                != _HELM_CHART_SHA256[chart_name]
-            ):
-                raise RuntimeError(f"Helm chart cache checksum mismatch: {chart_path}")
-        chart_paths.append(chart_path)
+    with host_file_lock(chart_dir / ".pull.lock"):
+        for chart_name, oci_url in HELM_CHART_SPECS:
+            chart_path = chart_dir / f"{chart_name}-{AGENTGATEWAY_VERSION}.tgz"
+            if not chart_path.is_file():
+                for attempt in range(_DOWNLOAD_ATTEMPTS):
+                    try:
+                        with tempfile.TemporaryDirectory(dir=chart_dir) as tmp:
+                            subprocess.run(
+                                [
+                                    str(helm_bin),
+                                    "pull",
+                                    oci_url,
+                                    "--version",
+                                    AGENTGATEWAY_VERSION,
+                                    "-d",
+                                    tmp,
+                                ],
+                                check=True,
+                                capture_output=True,
+                                timeout=120,
+                            )
+                            staged = Path(tmp) / chart_path.name
+                            with staged.open("rb") as handle:
+                                if (
+                                    hashlib.file_digest(handle, "sha256").hexdigest()
+                                    != _HELM_CHART_SHA256[chart_name]
+                                ):
+                                    raise RuntimeError(
+                                        f"Helm chart checksum mismatch: {chart_name}"
+                                    )
+                            staged.replace(chart_path)
+                        break
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                        if attempt + 1 >= _DOWNLOAD_ATTEMPTS:
+                            raise
+                        time.sleep(_DOWNLOAD_RETRY_BASE_SEC * (2**attempt))
+            with chart_path.open("rb") as handle:
+                if (
+                    hashlib.file_digest(handle, "sha256").hexdigest()
+                    != _HELM_CHART_SHA256[chart_name]
+                ):
+                    raise RuntimeError(
+                        f"Helm chart cache checksum mismatch: {chart_path}"
+                    )
+            chart_paths.append(chart_path)
     return chart_paths
 
 
@@ -195,6 +220,8 @@ class LLMDInferenceCluster(K8sLabBase):
     TRAFFIC_POD_IMAGE = _TRAFFIC_IMAGE
     VERIFY_MAX_WAIT_SEC = 1800
     VERIFY_RETRY_DELAY_SEC = 2
+    # One sample can pass while pods and services still converge.
+    VERIFY_STABLE_PASSES: ClassVar[int] = 2
     TOPO_LEVEL = "hard"
 
     @classmethod
@@ -245,13 +272,11 @@ class LLMDInferenceCluster(K8sLabBase):
 
         all_machines = {}
 
-        # Keepalive until device startup signals networking is ready, then exec
-        # k3s as PID1 (avoids bridge/default-route race and cgroupv2 issues; #38).
-        _k3s_wait = "while [ ! -f /var/run/net-ready ]; do sleep 1; done; "
+        # k3s runs as PID 1 once lab networking and cgroup v2 are ready (#38).
         # Join and advertise the same lab address during agent bootstrap.
         controller_ip = self.topology.addresses["controller"]
         _k3s_server = (
-            "server --disable servicelb --disable traefik --write-kubeconfig-mode 644 "
+            "--disable servicelb --disable traefik --write-kubeconfig-mode 644 "
             "--disable-default-registry-endpoint "
             f"--advertise-address {controller_ip} --tls-san {controller_ip}"
         )
@@ -271,10 +296,7 @@ class LLMDInferenceCluster(K8sLabBase):
             m.add_meta("shell", "/bin/sh")
             m.add_meta("entrypoint", "/bin/sh")
             if is_controller:
-                m.add_meta(
-                    "args",
-                    f'-c "{_k3s_wait}exec /bin/k3s {_k3s_server}"',
-                )
+                m.add_meta("args", k3s_server_args(_k3s_server))
                 m.add_meta("env", "K3S_TOKEN=secret")
                 m.add_meta("env", "VERIFY_CHECKSUM=false")
                 m.add_meta("env", "KUBECONFIG=/etc/rancher/k3s/k3s.yaml")
@@ -284,10 +306,7 @@ class LLMDInferenceCluster(K8sLabBase):
                 m.add_meta("port", f"{controller_kubectl_port}:6443/tcp")
                 self.metadata["k8s_controller_port"] = controller_kubectl_port
             else:
-                m.add_meta(
-                    "args",
-                    f'-c "{_k3s_wait}exec /bin/k3s agent --disable-default-registry-endpoint"',
-                )
+                m.add_meta("args", k3s_agent_args(controller_ip))
                 m.add_meta("env", f"K3S_URL=https://{controller_ip}:6443")
                 m.add_meta("env", "K3S_TOKEN=secret")
             for link in links:

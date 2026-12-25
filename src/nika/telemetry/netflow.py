@@ -259,7 +259,7 @@ def interface_map(runtime, name: str, version: str) -> dict[str, str]:
             pass
         return maps
     if routeros.is_ros(version):
-        from nika.runtime.spec import ROUTEROS_CLI_COMMAND as CLI_COMMAND
+        from nika.platforms.routeros.common import CLI_COMMAND
 
         names = exec_or_empty(
             runtime,

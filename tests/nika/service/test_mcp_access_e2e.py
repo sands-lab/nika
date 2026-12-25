@@ -8,16 +8,14 @@ import pytest
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from mcp.shared.exceptions import McpError
 
+from agent.runtime.contract import SUBMISSION_SERVER
 from nika.agents.mcp_config import (
     MCPServerConfig,
     begin_submission_mcp_phase,
     engine_gateway,
 )
 from nika.benchmark_engine.protocol import AccessPolicy, AgentAccess, GatewayRequest
-from nika.mcp.registry import (
-    DIAGNOSIS_HOST_SERVER,
-    SUBMISSION_SERVER,
-)
+from nika.mcp.registry import DIAGNOSIS_HOST_SERVER
 from nika.utils.session_store import SessionStore
 from tests.support.integration_base import IntegrationTestCase
 

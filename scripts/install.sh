@@ -41,6 +41,7 @@ USERFAULTFD_RULE=/etc/udev/rules.d/99-nika-userfaultfd.rules
 # Host steps the installer cannot do itself, printed at the end.
 MANUAL_STEPS=()
 SKIP_IMAGES=0
+SCENARIOS=()
 XRD_TARBALL="${NIKA_XRD_TARBALL:-}"
 ORIG_ARGS=("$@")
 
@@ -111,6 +112,13 @@ Options:
   --skip-images
       Defer runtime images and network plugins to the first lab deployment.
 
+  --smoke
+      Prepare Kathara network plugins, dc_clos smoke images, and stale-image
+      reconciliation without building unrelated scenario images or caches.
+
+  --scenario NAME
+      Prepare runtime images and caches only for scenario NAME (repeatable).
+
   -h, --help        Show this help
 
 Examples:
@@ -141,6 +149,16 @@ while [[ $# -gt 0 ]]; do
     --with-agentenv) WITH_AGENTENV=1; shift ;;
     --with-firecracker) WITH_FIRECRACKER=1; shift ;;
     --skip-images) SKIP_IMAGES=1; shift ;;
+    --smoke) SCENARIOS+=("dc_clos"); shift ;;
+    --scenario)
+      [[ $# -ge 2 ]] || { echo "error: --scenario requires a scenario name" >&2; exit 2; }
+      SCENARIOS+=("$2")
+      shift 2
+      ;;
+    --scenario=*)
+      SCENARIOS+=("${1#*=}")
+      shift
+      ;;
     --xrd-tarball)
       [[ $# -ge 2 ]] || { echo "error: --xrd-tarball requires a path" >&2; exit 2; }
       XRD_TARBALL="$2"
@@ -1018,6 +1036,11 @@ prepare_images() {
     return
   fi
   ensure_kathara_plugins
+  if (( ${#SCENARIOS[@]} > 0 )); then
+    log "Preparing runtime images and caches for scenario(s): ${SCENARIOS[*]}"
+    uv run python -c 'import sys; from nika.workflows.setup.images import prepare_all_images; prepare_all_images(scenarios=sys.argv[1:])' "${SCENARIOS[@]}"
+    return
+  fi
   log "Preparing runtime images and caches (first run: ~20 min, ~16 GB; later runs only update what changed)"
   uv run nika images prepare
 }

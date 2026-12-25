@@ -11,18 +11,17 @@ from nika.net_env.native_types import (
     NativeRouterValidation,
 )
 from nika.net_env.utils.routeros.common import (
-    IMAGE,
     require_routeros_image,
     routeros_config_applied,
 )
 from nika.net_env.utils.routeros.frr import convert_frr_routers
 from nika.platforms.registry import require_platform
+from nika.platforms.routeros.common import CLI_COMMAND, IMAGE
 from nika.platforms.routeros.parse import (
     routeros_count,
     routeros_established_bgp_peers,
 )
 from nika.platforms.spec import DeviceProfile
-from nika.service.lab.routeros_api import CLI_COMMAND
 
 
 def _check_deployable(env) -> None:

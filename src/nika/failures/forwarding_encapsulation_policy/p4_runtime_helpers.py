@@ -288,6 +288,13 @@ def fabric_table_entry_prefix(
     dst_ip: str | None = None,
 ) -> str | None:
     """Resolve the LPM prefix for table-entry faults on supported P4 fabrics."""
+    gw = (
+        net_env.p4_gateway_capability()
+        if hasattr(net_env, "p4_gateway_capability")
+        else None
+    )
+    if gw is not None:
+        return gw.table_entry_prefix(intent, switch, dst_ip)
     fab = (
         net_env.p4_fabric_capability()
         if hasattr(net_env, "p4_fabric_capability")

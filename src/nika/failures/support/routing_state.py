@@ -83,8 +83,8 @@ def isis_neighbors(
         except ValueError:
             return None
     if profile == "routeros":
+        from nika.platforms.routeros.common import CLI_COMMAND
         from nika.platforms.routeros.parse import routeros_terse_rows
-        from nika.service.lab.routeros_api import CLI_COMMAND
 
         out = exec_or_empty(
             runtime,
@@ -132,8 +132,8 @@ def isis_routes(failure: Any, router: str) -> set[str] | None:
         }
         return {prefix for prefix in found if prefix}
     if profile == "routeros":
+        from nika.platforms.routeros.common import CLI_COMMAND
         from nika.platforms.routeros.parse import routeros_terse_rows
-        from nika.service.lab.routeros_api import CLI_COMMAND
 
         out = route_query(
             runtime,

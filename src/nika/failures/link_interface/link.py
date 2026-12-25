@@ -195,10 +195,7 @@ class LinkFailure(_CableFault):
         ]
 
     def _set_iosxr_state(self, host: str, intf: str, state: str) -> None:
-        from nika.net_env.utils.iosxr.common import (
-            build_xr_config_command,
-            iosxr_interface,
-        )
+        from nika.platforms.iosxr.common import build_xr_config_command, iosxr_interface
 
         action = "shutdown" if state == "down" else "no shutdown"
         command = build_xr_config_command(
@@ -277,7 +274,7 @@ class LinkFailure(_CableFault):
         def down(node, port, *, evidence):
             purpose = f"Check operational state on {node}:{port}."
             if native_router_profile(self.net_env, node) == "iosxr":
-                from nika.net_env.utils.iosxr.common import iosxr_interface
+                from nika.platforms.iosxr.common import iosxr_interface
 
                 return iosxr(
                     node,
@@ -317,18 +314,21 @@ class LinkFailure(_CableFault):
         iosxr_endpoints = self._iosxr_endpoints(host, intf, shared=shared)
         for endpoint_host, endpoint_intf in iosxr_endpoints:
             self._set_iosxr_state(endpoint_host, endpoint_intf, "up")
-        if self.lab_backend == "kathara":
-            # Recheck the attachment identity and both live carrier states
-            # together after the change, never reuse pre-recovery states.
+        resolve = controller.attachment_dev if shared else controller.peer_name
+
+        def carrier_up() -> bool:
+            # Reread the attachment identity and both carriers on each poll.
+            if self.lab_backend != "kathara":
+                return self.runtime.get_interface_operstate(host, intf) == "up"
             states: dict = {}
-            resolve = controller.attachment_dev if shared else controller.peer_name
-            restored = (
+            return (
                 resolve(host, intf, states=states) == dev
                 and len(states) == (1 if shared else 2)
                 and all(state == "up" for state in states.values())
             )
-        else:
-            restored = self.runtime.get_interface_operstate(host, intf) == "up"
+
+        # The first read raises on an unreadable device; later polls only wait.
+        restored = carrier_up() or wait_until(carrier_up, 30)
         if restored and iosxr_endpoints:
             restored = wait_until(
                 lambda: all(

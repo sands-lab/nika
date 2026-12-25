@@ -37,6 +37,16 @@ def _loads_exec_json(output: str, *, command: str, node: str):
 # lab, so it never stands for the node.
 VM_MGMT_IFACES = frozenset({"br-mgmt"})
 
+SYSTEMCTL_TIMEOUT_SEC = 90
+# dhcpd serves once its process holds the UDP port 67 socket (0043 in
+# /proc/net/udp). Prints DHCPD_READY and exits 0, or exits 1 after 60 s.
+DHCPD_READY = (
+    "for _ in $(seq 120); do pgrep -x dhcpd >/dev/null && "
+    "awk '$2 ~ /:0043$/ {f = 1} END {exit !f}' /proc/net/udp "
+    "&& echo DHCPD_READY && exit 0; sleep 0.5; done; exit 1"
+)
+DHCPD_READY_TIMEOUT_SEC = 75
+
 
 def _host_ip(
     api: CommandExecutor,
@@ -178,7 +188,11 @@ class SemanticOpsMixin(CommandExecutor):
         service: str,
         operation: Literal["start", "stop", "restart"],
     ) -> str:
-        return self.exec_cmd(node, f"systemctl {operation} {service}")
+        # The image's systemctl replacement can take tens of seconds under a
+        # small CPU quota, so allow it to finish before the next command.
+        return self.exec_cmd(
+            node, f"systemctl {operation} {service}", timeout=SYSTEMCTL_TIMEOUT_SEC
+        )
 
     def kill_process(self, node: str, process_name: str) -> str:
         return self.exec_cmd(node, f"pkill -9 {process_name} 2>/dev/null; true")
@@ -200,6 +214,15 @@ class SemanticOpsMixin(CommandExecutor):
         # Clients are independent; renewing serially scales with client count.
         bounded_parallel_map(renew, nodes)
 
+    def _restart_dhcpd(self, dhcp_server: str) -> None:
+        """Restart isc-dhcp-server and wait until dhcpd serves again."""
+        self.systemctl(dhcp_server, "isc-dhcp-server", "restart")
+        out = self.exec_cmd(dhcp_server, DHCPD_READY, timeout=DHCPD_READY_TIMEOUT_SEC)
+        if "DHCPD_READY" not in (out or ""):
+            raise RuntimeError(
+                f"dhcpd on {dhcp_server} is not serving after a restart."
+            )
+
     @staticmethod
     def _subnet_escaped(subnet: str) -> str:
         return subnet.replace(".", "\\.")
@@ -213,7 +236,7 @@ class SemanticOpsMixin(CommandExecutor):
             f"s/option routers .*/option routers {gateway};/' /etc/dhcp/dhcpd.conf"
         )
         self.exec_cmd(dhcp_server, cmd)
-        self.systemctl(dhcp_server, "isc-dhcp-server", "restart")
+        self._restart_dhcpd(dhcp_server)
 
     def dhcp_set_option_dns(self, dhcp_server: str, subnet: str, dns: str) -> None:
         sub = self._subnet_escaped(subnet)
@@ -222,7 +245,7 @@ class SemanticOpsMixin(CommandExecutor):
             f"s/option domain-name-servers .*/option domain-name-servers {dns};/' /etc/dhcp/dhcpd.conf"
         )
         self.exec_cmd(dhcp_server, cmd)
-        self.systemctl(dhcp_server, "isc-dhcp-server", "restart")
+        self._restart_dhcpd(dhcp_server)
 
     def dhcp_delete_subnet(self, dhcp_server: str, subnet: str) -> None:
         # Edit host-side and write the result back: no helper script or
@@ -249,13 +272,8 @@ class SemanticOpsMixin(CommandExecutor):
                 continue
             out.append(line)
         self.write_file(dhcp_server, path, "".join(out))
-        self.systemctl(dhcp_server, "isc-dhcp-server", "restart")
+        self._restart_dhcpd(dhcp_server)
         self.exec_cmd(dhcp_server, "rm -f /var/lib/dhcp/dhcpd.leases~")
-        self.exec_cmd(
-            dhcp_server,
-            "for i in 1 2 3 4 5; do "
-            "systemctl is-active --quiet isc-dhcp-server && break; sleep 1; done",
-        )
 
     def _process_state(self, node: str, process_name: str) -> bool | None:
         """Whether the process runs, or ``None`` when the answer is unreadable."""

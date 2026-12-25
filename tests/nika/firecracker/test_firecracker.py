@@ -757,7 +757,7 @@ def test_hugepage_need_reserves_the_whole_vm() -> None:
         schedule.hugepage_need_mib(
             {**row, "telemetry": ["pingmesh", "prometheus", "netflow", "syslog"]}
         )
-        == 5120
+        == 7168
     )
     assert schedule.hugepage_need_mib({"scenario": "k8s_lab"}) == 8192
 

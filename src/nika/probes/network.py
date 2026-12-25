@@ -320,30 +320,36 @@ def http_download_stats(
 # selector hashes every flow to the same member on every read.
 HTTP_FLOW_PORTS = tuple(10007 + 211 * index for index in range(32))
 _HTTP_FLOWS = r"""
-import socket, struct, sys, threading
+import socket, struct, sys, time
+from concurrent.futures import ThreadPoolExecutor
 host, port, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-answered = []
+ports = [int(p) for p in sys.argv[4].split(",") if p]
 def fetch(local):
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     # Reset on close, so the next read can reuse the same port at once.
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    sock.settimeout(4)
+    sock.settimeout(6)
     try:
         sock.bind(("0.0.0.0", local))
         sock.connect((host, port))
         sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
         if sock.recv(64).split(b" ")[1:2] == [b"200"]:
-            answered.append(local)
+            return local
     except OSError:
         pass
     finally:
         sock.close()
-workers = [threading.Thread(target=fetch, args=(int(p),)) for p in sys.argv[4].split(",")]
-for worker in workers:
-    worker.start()
-for worker in workers:
-    worker.join()
+    return None
+# A few flows at a time keep the burst within a software switch's queue. A
+# missing entry fails every attempt of its 5-tuple, so one retry of the
+# unanswered ports separates a dropped packet from a broken path.
+with ThreadPoolExecutor(max_workers=8) as pool:
+    answered = {p for p in pool.map(fetch, ports) if p is not None}
+    missing = [p for p in ports if p not in answered]
+    if missing:
+        time.sleep(0.25)
+        answered.update(p for p in pool.map(fetch, missing) if p is not None)
 print("answered", *sorted(answered))
 """
 
@@ -365,7 +371,7 @@ def http_flows(
         f"python3 -c {shlex.quote(_HTTP_FLOWS)} {shlex.quote(parsed.hostname or '')} "
         f"{parsed.port or 80} {shlex.quote(parsed.path or '/')} "
         f"{','.join(map(str, ports))}",
-        timeout=30,
+        timeout=60,
     )
     line = next(
         (row for row in output.splitlines() if row.startswith("answered")), None

@@ -433,7 +433,7 @@ class IspTrafficCompatDockerTest(IntegrationTestCase):
         n_flows: int = 3,
     ) -> list:
 
-        from nika.traffic.matrix import resolve_traffic_series, series_to_od_dicts
+        from nika.traffic.matrix import resolve_traffic_series
         from nika.traffic.od_flows import ODFLowGenerator
 
         env = get_net_env_instance(
@@ -455,7 +455,7 @@ class IspTrafficCompatDockerTest(IntegrationTestCase):
         )
 
         runtime = runtime_for_session(row)
-        od_list = series_to_od_dicts(series, scale=scale, inventory=env.inventory)
+        od_list = series.to_od_dicts(scale=scale, inventory=env.inventory)
         results: list[dict] = []
         odg = ODFLowGenerator(runtime)
 
@@ -737,7 +737,10 @@ class IspClabReprSmokeTest(CliIntegrationTestCase):
                     return (
                         broken["verified"] is False
                         and broken["checks"]["fib_all_pairs_reachable"] is False
-                        and not fib.get("collection_errors")
+                        # Other routers may still be re-reading their FIB;
+                        # only the router under test must have been read.
+                        and source.device_name
+                        not in (fib.get("collection_errors") or {})
                         and any(
                             failure["source"] == source.device_name
                             and failure["target"] == target.device_name
@@ -746,7 +749,8 @@ class IspClabReprSmokeTest(CliIntegrationTestCase):
                         )
                     )
 
-                assert wait_until(blackhole_observed, 60, interval_s=5), broken[
+                # One SR Linux verify_lab takes 1 to 2 minutes on 4 vCPUs.
+                assert wait_until(blackhole_observed, 600, interval_s=5), broken[
                     "details"
                 ]["fib"]
             finally:

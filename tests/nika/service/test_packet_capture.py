@@ -20,8 +20,8 @@ from nika.mcp.registry import (
     MCP_SERVER_SPECS,
     select_diagnosis_servers,
 )
+from nika.platforms.srlinux.common import srl_linux_intf
 from nika.runtime.factory import runtime_for_session
-from nika.service.containerlab.srl_api import srl_linux_intf
 from nika.service.packet_capture import inspect
 from nika.service.packet_capture import manager as capture_manager
 from nika.service.packet_capture.artifact import read_meta, remote_meta_path

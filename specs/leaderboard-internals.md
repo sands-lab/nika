@@ -1,3 +1,14 @@
+---
+scope:
+  - src/nika/workflows/leaderboard/**
+  - src/nika/audit/**
+  - src/nika/inspect/**
+tests:
+  - tests/leaderboard/test_pack_validate.py
+  - tests/nika/inspect/test_inspect_viewer.py
+status: implemented
+---
+
 # Leaderboard submission internals
 
 This contract specifies `nika leaderboard` packaging, validation, release-drift checks, deterministic `audit.json` ranking, and the Inspect session viewer. For submission commands and metadata fields, see [Leaderboard submission](../docs/benchmarks/leaderboard-submission.md). For reviewer response caching and submission-audit CI jobs, see [Review runners](review-runners.md).
@@ -60,7 +71,7 @@ Validation compares expected trials and release settings against the official `b
 
 ## Coverage and scoring
 
-Pinned release engines, scoring IDs, aggregation modes (`trial` vs `task`), and `score_status` derivation are defined in [Benchmark release contracts](benchmark-contracts.md#release-scoring) and [Counted agent failures](benchmark-contracts.md#counted-agent-failures); vendor-twin eligibility and split rules live in [Benchmark construction](benchmark-construction.md#dev-and-test-splits).
+Pinned release engines, scoring IDs, aggregation modes (`trial` vs `task`), and `score_status` derivation are defined in [Release scoring](contracts/scoring.md) and [Counted agent failures](contracts/lifecycle-protocol.md#counted-agent-failures); vendor-twin eligibility and split rules live in [Benchmark construction](benchmark-construction.md#dev-and-test-splits).
 
 Leaderboard validation enforces these submission rules on top of those contracts:
 

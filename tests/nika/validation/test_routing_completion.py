@@ -224,8 +224,8 @@ def test_xr_routers_follow_the_same_construction_and_failures(
     specimen, config_generator, tmp_path, netcomplete_image, batfish_verifier
 ):
     """Eligible routers on XRd pass the FRR specimen's sequence (run serially)."""
-    from nika.net_env.utils.iosxr.common import IMAGE
     from nika.net_env.utils.kathara.docker_files.docker_images import image_exists
+    from nika.platforms.iosxr.common import IMAGE
 
     if not image_exists(IMAGE):
         pytest.skip("Install the licensed XRd image first")

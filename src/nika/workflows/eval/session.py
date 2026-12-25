@@ -26,7 +26,6 @@ from nika.evaluator.score_status import is_infra_error_evidence
 from nika.evaluator.scoring import SCORING_ID, GradingError
 from nika.evaluator.validity import detect_trial_validity
 from nika.execution.grading import (
-    generic_eval,
     grade_session,
     grade_trial,
     ground_truth_readable,
@@ -53,7 +52,6 @@ __all__ = [
     "build_eval_metrics_payload",
     "eval_metrics_payload",
     "frontend_infra_evidence",
-    "generic_eval",
     "grade_trial",
     "run_eval_metrics",
     "run_llm_judge",

@@ -143,6 +143,10 @@ class P4GatewayCapability(Protocol):
 
     def incast_target(self, receiver: str) -> dict[str, str]: ...
 
+    def table_entry_prefix(
+        self, intent: dict[str, Any], switch: str, dst_ip: str | None = None
+    ) -> str | None: ...
+
     def symptom_probes(self) -> Any: ...
 
 

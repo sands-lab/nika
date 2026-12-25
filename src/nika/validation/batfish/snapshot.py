@@ -193,11 +193,14 @@ def normalize_frr_for_batfish(config: str) -> str:
         targets = set(re.findall(r"^ +set ip next-hop ([0-9.]+)$", config, re.M))
         discards = set(re.findall(r"^ip route ([0-9.]+)/32 Null0$", config, re.M))
         command = f"\n{RTBH_NEXT_HOP_RESOLUTION}\n"
-        if targets & discards and command not in config:
+        marker = "\n! nika: recursive-ebgp-discard\n"
+        if targets & discards and command not in config and marker not in config:
             raise ValueError("A discard next hop requires recursive eBGP resolution")
-        if command in config and (not targets or not targets <= discards):
+        if (command in config or marker in config) and (
+            not targets or not targets <= discards
+        ):
             raise ValueError("Recursive eBGP next hops require explicit discard routes")
-        config = config.replace(command, "\n")
+        config = config.replace(command, marker)
     # FRR numbers saved community-list entries, but the pinned Batfish FRR
     # grammar accepts only unnumbered entries and evaluates them in file
     # order. Drop the numbers only where file order is the evaluation order.
@@ -335,7 +338,7 @@ def build_plan_render_snapshot(env, contract, root, *, configs, device, shutdown
     """
     from collections import defaultdict
 
-    from nika.net_env.utils.iosxr.common import iosxr_interface
+    from nika.platforms.iosxr.common import iosxr_interface
 
     plan, traffic = env.plan, env.traffic
     if set(configs) != {node.device_name for node in plan.nodes}:

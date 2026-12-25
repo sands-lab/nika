@@ -7,8 +7,9 @@ from typing import Any
 import yaml
 
 from nika.net_env.routing.igp.frr import isis_net_from_router_id
-from nika.net_env.routing.igp.ifaces import srl_ethernet_name, srl_subinterface
+from nika.net_env.routing.igp.ifaces import srl_ethernet_name
 from nika.net_env.routing.igp.models import PlannedInterface, PlannedNode
+from nika.platforms.srlinux.common import srl_subif
 
 
 def render_srl_node_config(
@@ -29,7 +30,7 @@ def render_srl_node_config(
     ni_ifaces: list[dict[str, str]] = [{"name": "system0.0"}]
     for iface in ifaces:
         eth = srl_ethernet_name(iface.name)
-        sub = srl_subinterface(iface.name)
+        sub = srl_subif(iface.name)
         subinterface: dict[str, Any] = {
             "index": 0,
             "ipv4": {
@@ -119,7 +120,7 @@ def _isis_block(node: PlannedNode, interfaces: tuple[PlannedInterface, ...]) -> 
     ]
     for iface in interfaces:
         row: dict[str, Any] = {
-            "interface-name": srl_subinterface(iface.name),
+            "interface-name": srl_subif(iface.name),
             "circuit-type": "point-to-point",
             "level": [{"level-number": 2, "metric": iface.metric}],
         }
@@ -146,7 +147,7 @@ def _ospf_block(node: PlannedNode, interfaces: tuple[PlannedInterface, ...]) -> 
     ]
     for iface in interfaces:
         row: dict[str, Any] = {
-            "interface-name": srl_subinterface(iface.name),
+            "interface-name": srl_subif(iface.name),
             "interface-type": "point-to-point",
             "metric": iface.metric,
         }

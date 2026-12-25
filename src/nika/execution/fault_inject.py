@@ -42,8 +42,12 @@ def _extract_injection_params(failure: Any) -> dict[str, Any]:
     return params
 
 
-def _verify_with_retry(inject_failure: Any, fault_params: Any | None) -> dict[str, Any]:
-    """Retry ``verify_fault`` while container state settles."""
+def verify_with_retry(inject_failure: Any, fault_params: Any | None) -> dict[str, Any]:
+    """Retry ``verify_fault`` while container state settles.
+
+    Test harnesses call this too, so they verify an injection the same way
+    ``nika failure inject`` does.
+    """
     max_attempts, retry_delay = _failure_verify_settings()
     last_result: dict[str, Any] = {"verified": False}
     for attempt in range(1, max_attempts + 1):
@@ -118,7 +122,7 @@ class PreparedFailure:
             self.failure.inject_fault(params=self.params)
 
     def verify(self) -> dict[str, Any]:
-        return _verify_with_retry(self.failure, self.params)
+        return verify_with_retry(self.failure, self.params)
 
     def recover(self) -> dict[str, Any]:
         self.failure.check_runtime_compatible(operation="recover_fault")

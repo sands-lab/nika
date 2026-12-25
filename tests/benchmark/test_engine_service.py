@@ -671,3 +671,42 @@ def test_engine_server_returns_500_and_logs_traceback_for_unresolved_root_cause(
         "engine operation score failed" in rec.message and rec.exc_info is not None
         for rec in caplog.records
     )
+
+
+@pytest.mark.unit
+def test_commit_date_prefers_newest_available_parent_for_backdated_merge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    from nika.benchmark_engine import container
+
+    table = {
+        "merge": (0, "1797350400 2026-12-15T16:00:00+00:00\n"),
+        "base": (128, ""),
+        "pr_head": (0, "1798232745 2026-12-25T21:05:45+00:00\n"),
+    }
+    fetched: list[str] = []
+
+    def fake_run(args: list[str], **_kwargs):
+        if args[:3] == ["git", "cat-file", "-p"]:
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                stdout="tree deadbeef\nparent base\nparent pr_head\n\nmsg\n",
+                stderr="",
+            )
+        if args[:3] == ["git", "cat-file", "-e"]:
+            target = args[3].removesuffix("^{commit}")
+            return subprocess.CompletedProcess(
+                args, 0 if target == "pr_head" else 1, stdout="", stderr=""
+            )
+        if args[:2] == ["git", "fetch"]:
+            fetched.append(args[-1])
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        code, out = table[args[-1]]
+        return subprocess.CompletedProcess(args, code, stdout=out, stderr="")
+
+    monkeypatch.setattr(container, "_run", fake_run)
+    assert container._commit_date("merge") == "2026-12-25T21:05:45+00:00"
+    assert fetched == ["base"]

@@ -23,6 +23,8 @@ _CAMPUS = Path(__file__).parent
 _OSPF = pkg_path("net_env/utils/kathara/ospf")
 _WEB = pkg_path("net_env/utils/kathara/web")
 _BRIDGE = ("brctl addbr br0", "ip link set br0 up")
+# CPU budget of the campus load balancer in every trial.
+LOAD_BALANCER_CPUS = 0.08
 
 FRR_BASE_TEMPLATE = """
 !
@@ -242,7 +244,9 @@ def build_campus(
     env.lab.machines[lb].create_file_from_path(
         str(_CAMPUS / "nginx.conf"), "/etc/nginx/nginx.conf"
     )
-    fabric.startup(lb, "nice -n 19 /usr/sbin/nginx")
+    # Every campus LB serves from the same small CPU budget at normal priority.
+    env.lab.machines[lb].add_meta("cpus", LOAD_BALANCER_CPUS)
+    fabric.startup(lb, "/usr/sbin/nginx")
 
     web_urls = [f"http://{record}.local" for record in records]
     return fabric.design, web_urls, [addresses[dns]]

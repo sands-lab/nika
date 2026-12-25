@@ -17,7 +17,6 @@ from ipaddress import IPv4Interface
 
 from nika.net_env.native_types import NativeConversion
 from nika.net_env.utils.frr_sketch import parse_frr, parse_startup
-from nika.net_env.utils.routeros.common import bridged_interface
 from nika.net_env.utils.routeros.render import (
     render_base,
     render_bridge,
@@ -26,6 +25,7 @@ from nika.net_env.utils.routeros.render import (
     render_ospf,
     render_script,
 )
+from nika.platforms.routeros.common import bridged_interface
 
 
 @dataclass(frozen=True)

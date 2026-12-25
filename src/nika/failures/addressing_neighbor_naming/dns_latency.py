@@ -24,6 +24,7 @@ from nika.failures.support.oracle import (
     shell,
 )
 from nika.failures.support.recovery import checked_exec
+from nika.utils.polling import wait_until
 
 _VIEW_CONFIG = "/etc/bind/named-views.conf"
 _UNIT_DIR = "/etc/systemd/system/named.service.d"
@@ -180,7 +181,15 @@ class DNSLookupLatency(HostFailure):
             f"rm -f {_UNIT_OVERRIDE} {_VIEW_CONFIG} && "
             "systemctl daemon-reload && systemctl restart named",
         )
-        return self._measure(params, slow=False)
+        last: dict = {}
+
+        def fast_again() -> bool:
+            last["result"] = self._measure(params, slow=False)
+            return bool(last["result"].get("verified"))
+
+        # A restarted named answers slowly until it has loaded its zones.
+        wait_until(fast_again, 30, interval_s=2)
+        return last.get("result") or self._measure(params, slow=False)
 
     def _query_name(self, dns: str) -> str:
         for name in getattr(self.net_env, "dns_records", {}):

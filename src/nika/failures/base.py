@@ -104,6 +104,8 @@ class Failure:
     failure_domain: ClassVar[FailureDomain | str | None] = None
     logger = system_logger
     root_cause_name: ClassVar[str] = ""
+    # Historical failure IDs accepted as aliases for this failure in release revisions.
+    legacy_names: ClassVar[tuple[str, ...]] = ()
     # Submission owner kind ("interface" / "link" / "node_or_k8s") when it
     # differs from the failure-domain default; must match root_cause_resources().
     root_cause_owner: ClassVar[str | None] = None
@@ -141,6 +143,8 @@ class Failure:
     # implementation. ``None``: Kathara, plus backends whose routers have a
     # fault-operations provider (SONiC on Containerlab).
     supported_backends: ClassVar[tuple[str, ...] | list[str] | None] = None
+    # Extra host Docker images an injector or probe launches outside scenario nodes.
+    REQUIRED_HOST_IMAGES: ClassVar[tuple[str, ...]] = ()
     minimum_path_bdp_bytes: ClassVar[int] = 0
     # Kbit/s the path must forward for the symptom to show, such as when the
     # fault slows a flow only where the endpoint, not the path, limits it.

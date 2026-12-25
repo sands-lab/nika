@@ -636,7 +636,7 @@ def _verify_pingmesh(
             return False
         if baselines is None:
             baselines = capture_latency_baseline(api, meta["session_dir"], intent)
-        mesh = recorded_mesh(api, intent=intent, baselines=baselines)
+        mesh = recorded_mesh(api, intent=intent, baselines=baselines, after=fresh_after)
         observed.update(mesh)
         return (
             not observed["anomalies"]

@@ -10,7 +10,9 @@ from typing import Any
 
 import pytest
 
-from nika.failures.forwarding_encapsulation_policy.p4_runtime import _BLACKHOLE_P4
+from nika.failures.forwarding_encapsulation_policy.p4_runtime_helpers import (
+    _BLACKHOLE_P4,
+)
 from nika.mcp.registry import select_diagnosis_servers
 from nika.net_env.net_env_pool import list_all_net_envs
 from nika.net_env.p4_dc_fabric.fabric_manager.intent import (
@@ -157,6 +159,20 @@ def test_compile_pipeline_cmd_copies_relative_source() -> None:
     cmd = compile_pipeline_cmd("fabric.p4", "fabric.p4info.txt", "fabric.json")
     assert "cp fabric.p4 /tmp/fabric.p4" in cmd
     assert _COMPILE_OK in cmd
+
+
+@pytest.mark.unit
+def test_configure_switch_queues_widens_every_bmv2_switch() -> None:
+    model = build_clos_fabric_model("s")
+    calls: list[tuple[str, str]] = []
+    runtime: Any = SimpleNamespace(
+        exec=lambda host, cmd, **_kwargs: calls.append((host, cmd)) or ""
+    )
+    p4_fabric.configure_switch_queues(runtime, model)
+    assert sorted(host for host, _ in calls) == sorted(model.fabric_switches())
+    assert all(
+        f"set_queue_depth {p4_fabric.BMV2_QUEUE_DEPTH}" in cmd for _, cmd in calls
+    )
 
 
 @pytest.mark.integration

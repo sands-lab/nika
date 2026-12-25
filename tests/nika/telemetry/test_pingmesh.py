@@ -143,7 +143,27 @@ def test_dns_responsiveness_accepts_authoritative_refusal_and_dual_service():
     assert "SERVFAIL" not in dns["valid_rcodes"]
 
 
+_SUPPORTED = '{"data":{"result":[{"metric":{},"value":[0,"2"]}]}}'
+
+
+def _target(job: str, health: str = "up") -> dict:
+    return {"labels": {"job": job}, "health": health}
+
+
+def _prometheus(targets: list[dict], supported: str = _SUPPORTED):
+    import json
+    from types import SimpleNamespace
+
+    def execute(_node, command, timeout=None):
+        if "/api/v1/query" in command:
+            return supported
+        return json.dumps({"data": {"activeTargets": targets}})
+
+    return SimpleNamespace(exec=execute)
+
+
 def test_readiness_checks_exporter_http_health_on_minimal_nodes(monkeypatch):
+    import json
     from types import SimpleNamespace
 
     monkeypatch.setattr(pingmesh, "process_running", lambda *_: True)
@@ -153,7 +173,18 @@ def test_readiness_checks_exporter_http_health_on_minimal_nodes(monkeypatch):
         calls.append((node, command))
         if node == "collector":
             if "/api/v1/targets" in command:
-                return '{"data":{"activeTargets":[{"labels":{"job":"pingmesh"},"health":"up"}]}}'
+                return json.dumps(
+                    {
+                        "data": {
+                            "activeTargets": [
+                                _target("pingmesh"),
+                                _target("pingmesh_status"),
+                            ]
+                        }
+                    }
+                )
+            if "/api/v1/query" in command:
+                return _SUPPORTED
             return "probe_budget 128"
         return "200\n" if "urllib.request" in command else "pgrep: not found"
 
@@ -178,14 +209,46 @@ def test_readiness_checks_exporter_http_health_on_minimal_nodes(monkeypatch):
     ],
 )
 def test_readiness_distinguishes_rotated_targets_from_failed_scrapes(health, ready):
-    import json
+    targets = [_target("pingmesh", state) for state in health]
+    runtime = _prometheus([*targets, _target("pingmesh_status")])
+    assert pingmesh._scrapes_running(runtime, "collector") is ready
+
+
+@pytest.mark.parametrize(
+    "targets,supported",
+    [
+        ([_target("pingmesh")], _SUPPORTED),
+        ([_target("pingmesh"), _target("pingmesh_status", "unknown")], _SUPPORTED),
+        ([_target("pingmesh"), _target("pingmesh_status")], '{"data":{"result":[]}}'),
+        ([_target("pingmesh"), _target("pingmesh_status")], "not json"),
+    ],
+)
+def test_readiness_waits_for_status_scrape_and_a_supported_endpoint(targets, supported):
+    """Latency calibration reads pingmesh_endpoint_supported right after start."""
+    runtime = _prometheus(targets, supported)
+    assert not pingmesh._scrapes_running(runtime, "collector")
+
+
+def test_kubernetes_probers_clear_only_their_own_startup_warnings() -> None:
     from types import SimpleNamespace
 
-    targets = [{"labels": {"job": "pingmesh"}, "health": state} for state in health]
+    calls = []
     runtime = SimpleNamespace(
-        exec=lambda *_args, **_kwargs: json.dumps({"data": {"activeTargets": targets}})
+        exec=lambda node, command, timeout: calls.append((node, command))
     )
-    assert pingmesh._scrapes_running(runtime, "collector") is ready
+    pingmesh.start_kubernetes_probers(
+        runtime,
+        "control",
+        {
+            "worker": {"address": "10.0.0.1", "pod_image": "cached:workload"},
+            "router": {"address": "10.0.0.2"},
+        },
+    )
+    clear = calls[-1][1]
+    assert "delete events" in clear and "type=Warning" in clear
+    assert "involvedObject.name" in clear
+    assert "endpoint-probe-worker" in clear and "router" not in clear
+    assert " -A" not in clear
 
 
 def test_min3clos_probes_a_served_portal_object():
@@ -219,3 +282,70 @@ def test_minimal_node_uses_only_declared_data_interface():
     runtime = SimpleNamespace(exec=execute)
     assert pingmesh.endpoint_address(runtime, "worker", ["eth0"]) == "201.1.1.2"
     assert pingmesh.endpoint_address(runtime, "worker", ["eth1"]) is None
+
+
+def test_endpoint_address_follows_declared_interface_order_over_ifindex():
+    import json
+    from types import SimpleNamespace
+
+    # Kernel ifindex order lists eth1 (private backend) before eth0 (public).
+    payload = json.dumps(
+        [
+            {
+                "ifname": "eth1",
+                "addr_info": [{"scope": "global", "local": "20.200.0.1"}],
+            },
+            {
+                "ifname": "eth0",
+                "addr_info": [{"scope": "global", "local": "10.200.0.7"}],
+            },
+        ]
+    )
+    runtime = SimpleNamespace(exec=lambda *_args, **_kwargs: payload)
+    assert (
+        pingmesh.endpoint_address(runtime, "load_balancer", ["eth0", "eth1"])
+        == "10.200.0.7"
+    )
+
+
+def test_effective_target_budget_bounds_large_mesh_rotation_pages() -> None:
+    from nika.telemetry.pingmesh_targets import (
+        MAX_ROTATION_PAGES,
+        MAX_TARGET_BUDGET,
+        effective_target_budget,
+    )
+
+    assert effective_target_budget(0) == TARGET_BUDGET
+    assert effective_target_budget(352) == TARGET_BUDGET
+    large_budget = effective_target_budget(9135)
+    assert large_budget == math.ceil(9135 / MAX_ROTATION_PAGES)
+    assert math.ceil(9135 / large_budget) == MAX_ROTATION_PAGES
+    assert effective_target_budget(36984) == MAX_TARGET_BUDGET
+    assert effective_target_budget(9072, max_budget=TARGET_BUDGET) == TARGET_BUDGET
+
+
+def test_campus_pingmesh_uses_fast_health_endpoint() -> None:
+    from nika.net_env.net_env_pool import get_net_env_instance
+
+    plan = pingmesh.topology_plan(get_net_env_instance("campus_lan", topo_size="s"))
+    for node in (
+        "load_balancer",
+        "web_server_0",
+        "web_server_1",
+        "web_server_2",
+        "web_server_3",
+    ):
+        assert plan["endpoints"][node]["http_path"] == "/small"
+
+
+def test_primary_ipv4_skips_telemetry_management_subnet() -> None:
+    from types import SimpleNamespace
+
+    from nika.probes.exec import primary_ipv4
+
+    runtime = SimpleNamespace(
+        exec=lambda _host, _cmd, timeout=10: "172.28.0.2/16\n10.1.10.2/24\n"
+    )
+    assert primary_ipv4(runtime, "br1_corp_pc2") == "10.1.10.2"
+    mgmt_only = SimpleNamespace(exec=lambda _host, _cmd, timeout=10: "172.28.0.2/16\n")
+    assert primary_ipv4(mgmt_only, "br1_corp_pc2") is None

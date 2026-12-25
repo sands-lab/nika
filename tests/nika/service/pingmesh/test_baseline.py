@@ -159,3 +159,10 @@ def test_sampling_keeps_every_path_in_a_large_inventory(tmp_path, monkeypatch):
     assert len(captured) == 130 * 129
     assert all(value is None for value in captured.values())
     assert limits == [None, None]
+
+
+def test_latency_window_starts_at_the_telemetry_fence(tmp_path):
+    assert baseline.latency_window_start(tmp_path) is None
+    assert baseline.latency_window_start(None) is None
+    baseline.initialize_latency_baseline(str(tmp_path), started_at=1234.5)
+    assert baseline.latency_window_start(tmp_path) == 1234.5

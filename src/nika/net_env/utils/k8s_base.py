@@ -6,6 +6,7 @@ from typing import ClassVar
 
 from nika.config import runtime_dir
 from nika.net_env.utils.k8s_traffic_pods import K8sTrafficPods
+from nika.runtime.spec import NodeRole
 
 
 class K8sLabBase(K8sTrafficPods):
@@ -31,6 +32,31 @@ class K8sLabBase(K8sTrafficPods):
 
             cache_scenario(self.LAB_NAME)
         super().deploy()
+
+    def seal_baseline(self) -> None:
+        """Seal the baseline and clear the Warning events left by bootstrap.
+
+        Image pulls, rollouts, and readiness probes during start-up log
+        transient warnings that a long-running cluster would have aged out.
+        Events recorded after this point, including the fault's, stay visible.
+        """
+        super().seal_baseline()
+        runtime = self.get_runtime()
+        for node in self.k3s_controllers():
+            runtime.exec(
+                node,
+                "kubectl --request-timeout=30s delete events -A "
+                "--field-selector type=Warning >/dev/null 2>&1 || true",
+                timeout=45,
+            )
+
+    def k3s_controllers(self) -> list[str]:
+        """Nodes declared as the k3s control plane."""
+        return sorted(
+            name
+            for name, identity in self.machine_identities.items()
+            if identity.role == NodeRole.CONTROLLER and "k3s" in identity.capabilities
+        )
 
     def preload_workload_images(self) -> None:
         """Import cached in-cluster images into k3s nodes when a cache is present."""

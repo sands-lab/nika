@@ -10,12 +10,15 @@ echo "$subject" | grep -Eq "^($types)(\([a-z0-9][a-z0-9_./-]*\))?!?: [^[:space:]
 echo "$subject" | grep -Eq "^Merge (branch|branches|remote-tracking branch|tag|commit) '" && exit 0
 echo "$subject" | grep -Eq '^(fixup|squash|amend)! ' && exit 0
 
-cat >&2 <<EOF
-commit-msg: subject is not a Conventional Commit:
-  $subject
-
-Use: type(scope): imperative summary
-  type is one of: $(echo "$types" | sed 's/|/, /g')
-  scope is optional, lowercase, e.g. fix(benchmark): resolve serial batching race
-EOF
+cat >&2 <<MSG
+commit-msg: The commit subject is not a Conventional Commit.
+  Subject: $subject
+  Expected: type(scope): imperative summary
+  Types: $(echo "$types" | sed 's/|/, /g')
+  Scope: optional, lowercase letters, digits, and _ . / - characters.
+  Example: fix(benchmark): resolve serial batching race
+Fix: git commit -m "type(scope): imperative summary"
+  If you ran git commit --amend, run git commit --amend -m "type(scope): imperative summary".
+Rule: AGENTS.md (Commit and pull request messages).
+MSG
 exit 1

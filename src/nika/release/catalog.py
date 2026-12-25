@@ -42,6 +42,7 @@ from nika.net_env.net_env_pool import (
 )
 from nika.net_env.utils.kathara.docker_files.docker_images import (
     ensure_nika_docker_images,
+    nika_image,
 )
 from nika.release.errors import ReleaseError as ReleaseError
 from nika.release.load_config import (
@@ -240,8 +241,13 @@ def collect_images_for_scenarios(scenario_names: set[str]) -> list[str]:
 
 def collect_images_for_cases(cases: list[dict[str, Any]]) -> list[str]:
     """Collect images from each selected deployment, including vendor profiles."""
+    from nika.failures.registry import get_failure_class
+    from nika.incident import is_healthy_case, row_failures
     from nika.net_env.deploy_options import DEPLOY_KEYS
+    from nika.net_env.net_env_pool import list_all_net_envs
+    from nika.net_env.utils.k8s_workload_cache import SKOPEO_IMAGE
 
+    all_envs = list_all_net_envs()
     images: set[str] = set()
     seen = set()
     for row in cases:
@@ -252,10 +258,23 @@ def collect_images_for_cases(cases: list[dict[str, Any]]) -> list[str]:
                 row.get("topo_size") or scenario_default_topo_size(name) or "s"
             )
         key = (name, json.dumps(kwargs, sort_keys=True))
-        if key in seen:
-            continue
-        seen.add(key)
-        images.update(get_net_env_instance(name, **kwargs)._collect_lab_images())
+        if key not in seen:
+            seen.add(key)
+            images.update(get_net_env_instance(name, **kwargs)._collect_lab_images())
+            if all_envs[name].k8s_image_cache:
+                images.add(SKOPEO_IMAGE)
+        if any(
+            key_name in row
+            for key_name in ("failure", "failures", "problem", "problems")
+        ):
+            for member in row_failures(row):
+                if is_healthy_case(member):
+                    continue
+                cls = get_failure_class(member)
+                if cls is not None:
+                    images.update(getattr(cls, "REQUIRED_HOST_IMAGES", ()))
+    if any(row.get("telemetry") for row in cases):
+        images.add(nika_image("telemetry-collector"))
     return sorted(images)
 
 

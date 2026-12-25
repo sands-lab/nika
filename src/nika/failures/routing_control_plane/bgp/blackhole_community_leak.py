@@ -170,7 +170,7 @@ class BGPBlackholeCommunityLeak(Failure):
         if provider:
             wait_until(
                 lambda: self._community_present(provider, target_prefix, community),
-                20,
+                60,
             )
         self.logger.info(
             f"Injected BGP blackhole community leak on {leaker} toward "
@@ -402,21 +402,27 @@ class BGPBlackholeCommunityLeak(Failure):
             f"no route-map {route_map} permit 5",
             f"no ip prefix-list {RTBH_PREFIX_LIST} seq 5",
         )
-        wait_until(
-            lambda: (
-                not self._community_present(provider, target_prefix, community)
-                and not self._rtbh_forwarding_active(
-                    provider, target_prefix, discard_nh
-                )
-            ),
-            20,
-        )
+        state = {"community_gone": False, "rtbh_cleared": False, "dataplane_ok": False}
 
-        community_gone = not self._community_present(provider, target_prefix, community)
-        rtbh_cleared = not self._rtbh_forwarding_active(
-            provider, target_prefix, discard_nh
-        )
-        dataplane_ok = self.runtime.ping_ok(observer, ping_addr, count=3)
+        def withdrawn() -> bool:
+            # Read every condition on each poll and keep the last reading.
+            state["community_gone"] = not self._community_present(
+                provider, target_prefix, community
+            )
+            state["rtbh_cleared"] = not self._rtbh_forwarding_active(
+                provider, target_prefix, discard_nh
+            )
+            state["dataplane_ok"] = bool(
+                state["community_gone"]
+                and state["rtbh_cleared"]
+                and self.runtime.ping_ok(observer, ping_addr, count=3)
+            )
+            return state["dataplane_ok"]
+
+        wait_until(withdrawn, 60, interval_s=3)
+        community_gone = state["community_gone"]
+        rtbh_cleared = state["rtbh_cleared"]
+        dataplane_ok = state["dataplane_ok"]
         sessions_ok = self._bgp_sessions_established([leaker, provider])
 
         ok = community_gone and rtbh_cleared and dataplane_ok and sessions_ok

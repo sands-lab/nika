@@ -59,15 +59,18 @@ def host_has_ipv4(
 
 
 def primary_ipv4(runtime: LabRuntime | VerifyCollection, host: str) -> str | None:
-    line = exec_or_empty(
+    from nika.telemetry import is_service_ipv4
+
+    output = exec_or_empty(
         runtime,
         host,
-        "ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | head -1",
+        "ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}'",
         timeout=10,
-    ).strip()
-    if not line:
-        return None
-    return line.split("/")[0]
+    )
+    for token in output.split():
+        if is_service_ipv4(token):
+            return token.split("/")[0]
+    return None
 
 
 def default_route_via(

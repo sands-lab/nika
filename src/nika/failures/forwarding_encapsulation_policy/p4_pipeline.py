@@ -3,19 +3,17 @@ import ipaddress
 from pydantic import BaseModel, Field
 
 from nika.failures.base import Failure, FailureDomain, HostFailure, build_verify_result
-from nika.failures.forwarding_encapsulation_policy.p4_runtime import (
+from nika.failures.forwarding_encapsulation_policy.p4_runtime_helpers import (
     attached_endpoints,
     declared_intent,
     endpoint_in,
+    fabric_misconfig_group_id,
+    fabric_table_entry_prefix,
     intent_drift,
     mismatch,
     route_group_is,
     scope_ping,
     switch_state,
-)
-from nika.failures.forwarding_encapsulation_policy.p4_runtime_helpers import (
-    fabric_misconfig_group_id,
-    fabric_table_entry_prefix,
 )
 from nika.failures.support.benchmark_targets import choice
 from nika.failures.support.oracle import OraclePlaybook
@@ -77,20 +75,27 @@ def _gateway_table_entry_probe(failure, parsed):
     client = next((e for e in covered if e in model.clients), None)
     if client is not None:
         # The VIP can select a different leaf. Request a service directly.
-        service = next((e for e in near if e in model.services), model.services[0])
+        # Any service shows a missing client route; avoid the VIP pool, which
+        # also carries the status fan-in, so unrelated load stays out.
+        pool = set(getattr(model, "backend_pool", None) or ())
+        service = next(
+            (e for e in near if e in model.services),
+            next(
+                (e for e in reversed(model.services) if e not in pool),
+                model.services[-1],
+            ),
+        )
     else:
-        service = next((e for e in covered if e in model.services), None)
+        service = next((e for e in reversed(covered) if e in model.services), None)
         if service is None:
             return parsed
         client = next((e for e in near if e in model.clients), model.clients[0])
-    # Clients are isolated from one another. A service on another leaf can
+    # For a gateway target, another gateway's client can reach this service
+    # independently. For leaf/spine targets, a service on another leaf can
     # reach this client independently.
+    peer_pool = model.clients if switch == client.attached_switch else model.services
     peer = parsed.peer_host or next(
-        (
-            e.name
-            for e in model.services
-            if e.attached_switch != switch and e not in covered
-        ),
+        (e.name for e in peer_pool if e.attached_switch != switch and e not in covered),
         None,
     )
     return parsed.model_copy(

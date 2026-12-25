@@ -21,7 +21,7 @@ from agent.cli.worker_common import (
     parse_stdout_event,
     run_cli,
 )
-from agent.llm.endpoints import ENV_OPENAI_BASE_URL
+from agent.runtime.contract import ENV_OPENAI_BASE_URL
 from agent.utils.skills import prepare_codex_workspace
 
 MCP_CLIENT_PLUGIN = "@deepseek-ai/dsh-mcp-client"

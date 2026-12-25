@@ -21,7 +21,7 @@ from nika.net_env.routing.igp.ifaces import srl_ethernet_name
 from nika.net_env.routing.igp.plan import PlannedNode, RoutingPlan
 from nika.net_env.synthesis.netlab import run_netlab
 from nika.net_env.synthesis.netlab_security import has_security_policy
-from nika.net_env.utils.nokia_srlinux.common import SRL_IMAGE, SRL_TYPE
+from nika.platforms.srlinux.common import SRL_IMAGE, SRL_TYPE
 from nika.utils.yaml_io import load_yaml
 
 
@@ -182,7 +182,7 @@ def _igp_node(node: PlannedNode, igp: str, render: str) -> dict:
     if render == "nokia_srlinux":
         data.update({"box": SRL_IMAGE, "clab.type": SRL_TYPE})
     elif render == "routeros":
-        from nika.net_env.utils.routeros.common import IMAGE
+        from nika.platforms.routeros.common import IMAGE
 
         data.update({"box": IMAGE, "clab.type": "vr-ros"})
     if igp == "ospf":
@@ -238,8 +238,8 @@ def _topology_links(
     bgp_nodes: dict[str, BgpNodePlan],
     render: str,
 ) -> list[dict]:
-    from nika.net_env.utils.iosxr.common import iosxr_interface
-    from nika.net_env.utils.routeros.common import routeros_interface
+    from nika.platforms.iosxr.common import iosxr_interface
+    from nika.platforms.routeros.common import routeros_interface
 
     native = {
         "iosxr": iosxr_interface,

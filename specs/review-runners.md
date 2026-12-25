@@ -1,3 +1,15 @@
+---
+scope:
+  - src/nika/audit/ci.py
+  - .github/workflows/submission-audit.yml
+  - config/systemd/nika-github-runner@.service
+  - .github/workflows/letta-docs-review.yml
+  - scripts/review_docs.py
+tests:
+  - tests/skills/test_submission_audit.py
+status: implemented
+---
+
 # Review runners and audit jobs
 
 This contract covers self-hosted GitHub Actions review runners, PR documentation review, submission-audit CI (`nika.audit.ci`), and reviewer response caching. For offline CI test partitioning and static gates, see [Test contracts](testing.md#offline-ci-partitioning).

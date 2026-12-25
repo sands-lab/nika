@@ -13,8 +13,9 @@ from agent.cli.opencode.opencode_worker import OpenCodeWorker
 from agent.protocols import DIAGNOSIS, SUBMISSION
 from nika.evaluation.trace_parser import AgentTraceParser
 from nika.inspect.adapters import load_agent_events, model_reply_count
-from nika.inspect.catalog import list_raw_artifacts, session_content_hits
+from nika.inspect.catalog import list_raw_artifacts
 from nika.inspect.server import create_inspect_app
+from nika.inspect.store import session_content_hits
 from nika.inspect.timeline import build_session_timeline
 from tests.nika.inspect.artifacts import write_json, write_jsonl
 

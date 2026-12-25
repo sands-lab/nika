@@ -120,6 +120,18 @@ def _restore_rest_policy(runtime, sdn: SdnFabricCapability, saved) -> bool:
     )
 
 
+def _controller_lost_probes() -> CustomProbes:
+    """The SDN controller serves the fabric before injection and is lost after it."""
+    return CustomProbes(
+        baseline=lambda f, p: (
+            require_sdn_fabric(f.net_env).symptom_probes().controller_serving(f, p)
+        ),
+        symptom=lambda f, p: (
+            require_sdn_fabric(f.net_env).symptom_probes().controller_lost(f, p)
+        ),
+    )
+
+
 class SDNControllerCrashParams(BaseModel):
     """Parameters for injecting an SDN controller crash fault."""
 
@@ -131,16 +143,7 @@ class SDNControllerCrash(HostFailure):
     symptom_probe = "custom"
     symptom_class = "control_plane"
 
-    @staticmethod
-    def custom_probes() -> CustomProbes:
-        return CustomProbes(
-            baseline=lambda f, p: (
-                require_sdn_fabric(f.net_env).symptom_probes().controller_serving(f, p)
-            ),
-            symptom=lambda f, p: (
-                require_sdn_fabric(f.net_env).symptom_probes().controller_lost(f, p)
-            ),
-        )
+    custom_probes = staticmethod(_controller_lost_probes)
 
     root_cause_name = "sdn_controller_crash"
     description = "SDN controller is down."
@@ -389,16 +392,7 @@ class SouthboundPortBlock(HostFailure):
     symptom_probe = "custom"
     symptom_class = "control_plane"
 
-    @staticmethod
-    def custom_probes() -> CustomProbes:
-        return CustomProbes(
-            baseline=lambda f, p: (
-                require_sdn_fabric(f.net_env).symptom_probes().controller_serving(f, p)
-            ),
-            symptom=lambda f, p: (
-                require_sdn_fabric(f.net_env).symptom_probes().controller_lost(f, p)
-            ),
-        )
+    custom_probes = staticmethod(_controller_lost_probes)
 
     root_cause_name = "southbound_port_block"
     description = "Controller southbound channel port is blocked."
@@ -537,16 +531,7 @@ class SouthboundPortMismatch(HostFailure):
     symptom_probe = "custom"
     symptom_class = "control_plane"
 
-    @staticmethod
-    def custom_probes() -> CustomProbes:
-        return CustomProbes(
-            baseline=lambda f, p: (
-                require_sdn_fabric(f.net_env).symptom_probes().controller_serving(f, p)
-            ),
-            symptom=lambda f, p: (
-                require_sdn_fabric(f.net_env).symptom_probes().controller_lost(f, p)
-            ),
-        )
+    custom_probes = staticmethod(_controller_lost_probes)
 
     root_cause_name = "southbound_port_mismatch"
     description = "Controller southbound listen port mismatches switch config."

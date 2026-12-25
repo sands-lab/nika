@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import re
 
-from nika.service.containerlab.srl_api import srl_e1_name as srl_e1_name
-
 _ETH_RE = re.compile(r"^eth(\d+)$")
 
 
@@ -25,11 +23,6 @@ def plan_iface_name(endpoint: str) -> str:
 def srl_ethernet_name(iface_name: str) -> str:
     """Map plan ``ethN`` → SRL ``ethernet-1/{N+1}``."""
     return f"ethernet-1/{eth_index(iface_name) + 1}"
-
-
-def srl_subinterface(iface_name: str) -> str:
-    """Map plan ``ethN`` → SRL ``ethernet-1/{N+1}.0``."""
-    return f"{srl_ethernet_name(iface_name)}.0"
 
 
 def clab_eth_name(iface_name: str) -> str:

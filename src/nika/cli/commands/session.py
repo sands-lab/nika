@@ -138,7 +138,7 @@ def session_inspect(
     to also list running Kathara devices in the session lab.
     """
     from nika.execution.containers import list_session_containers
-    from nika.workflows.session.inspect import inspect_session
+    from nika.execution.sessions import inspect_session
 
     try:
         data, injections = inspect_session(session_id)

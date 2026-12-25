@@ -34,8 +34,8 @@ from nika.failures.registry import (
     failure_names,
     get_failure_class,
 )
+from nika.release.materialize import materialize_case
 from nika.runtime.base import RuntimeCapabilityError
-from nika.workflows.benchmark.migrate import materialize_case
 
 
 class _Env:

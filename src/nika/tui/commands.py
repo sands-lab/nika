@@ -402,7 +402,7 @@ def cmd_shell(
     host = tui._pick_host(sid, None)
     if not isinstance(host, str):
         return
-    from nika.workflows.exec.command import exec_command_in_host
+    from nika.execution.containers import exec_command_in_host
 
     tui.console.print(
         f"[grey50]Commands run via [bold]nika exec --session_id {escape(sid)} {escape(host)} <cmd>[/bold]. "

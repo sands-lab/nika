@@ -7,12 +7,12 @@ import pytest
 from nika.failures.rca.inventory import link_containing_endpoint, load_offline_net_env
 from nika.failures.registry import get_failure_class
 from nika.release.load_config import load_benchmark_yaml
+from nika.release.materialize import materialize_case
 from nika.task import task_definition
 from nika.workflows.benchmark.inject_resolve import (
     resolve_multi_inject_params,
     validate_benchmark_case,
 )
-from nika.workflows.benchmark.migrate import materialize_case
 
 KEY = "wireguard_peer_key_misconfiguration"
 FAILURES = [KEY, "link_down"]

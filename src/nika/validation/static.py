@@ -6,12 +6,10 @@ from typing import Any
 from nika.net_env.contract import ValidationContract, ValidationReport
 from nika.validation.batfish.service import ensure_batfish_service
 from nika.validation.batfish.verifier import BatfishVerifier
-from nika.validation.dispatcher import VerifierDispatcher
 
 STATIC_VALIDATION_FILENAME = "{verifier}-validation.json"
 _BATFISH_HOST = "127.0.0.1"
 _BATFISH_PORT = 9996
-_STATIC_VERIFIERS = ("batfish",)
 
 
 def run_static_validation(
@@ -36,9 +34,7 @@ def run_static_validation(
         if service_error is not None
         else BatfishVerifier(host=_BATFISH_HOST, port=_BATFISH_PORT)
     )
-    reports = VerifierDispatcher([verifier]).run(
-        contract, {"batfish": snapshot}, names=_STATIC_VERIFIERS
-    )
+    reports = {"batfish": verifier.verify(contract, snapshot)}
     for name, report in reports.items():
         report.write(artifact_root / STATIC_VALIDATION_FILENAME.format(verifier=name))
     return reports

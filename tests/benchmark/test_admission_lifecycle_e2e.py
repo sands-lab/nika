@@ -20,7 +20,7 @@ from nika.net_env.verify import verify_lab_with_retry
 from nika.utils.session import Session
 from nika.utils.session_id import resolve_session_tag
 from nika.utils.session_store import SessionStore
-from scripts.release_admission.agent_view import leak_scan_for
+from scripts.release_admission.leak_scan import leak_scan_for
 from scripts.release_admission.live import _oracle_stage, check_open_session
 
 pytestmark = [

@@ -14,6 +14,7 @@ from nika.net_env.utils.kathara.p4_fabric import (
     JSON_PATH,
     P4INFO_PATH,
     compile_pipeline,
+    configure_switch_queues,
     copy_into_switch,
     run_manager,
     switch_exec,
@@ -54,6 +55,7 @@ def reconcile_fabric(
     result = run_manager(runtime, "apply", timeout=180)
     if not result.get("ok"):
         raise RuntimeError(f"P4Runtime apply failed: {result}")
+    configure_switch_queues(runtime, model)
 
     observed = run_manager(runtime, "read", timeout=120)
     logger.info(

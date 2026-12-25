@@ -8,8 +8,8 @@ from nika.net_env.contract import NetworkEntity, TrafficSelector, ValidationInte
 from nika.net_env.vendor_validation import (
     _parse_routeros_bgp_sessions,
     _supported_request,
-    parse_iosxr_bgp_summary,
 )
+from nika.platforms.iosxr.common import parse_iosxr_bgp_summary
 
 pytestmark = pytest.mark.unit
 

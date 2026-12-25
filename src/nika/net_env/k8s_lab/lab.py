@@ -24,6 +24,8 @@ from nika.net_env.utils.k8s_traffic_pods import (
 from nika.net_env.utils.k8s_workload_cache import (
     K3S_NODE_IMAGE,
     K3S_SYSTEM_IMAGES,
+    k3s_agent_args,
+    k3s_server_args,
     mount_workload_cache,
 )
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
@@ -69,6 +71,8 @@ class K8sFatTreeBGP(K8sLabBase):
     TRAFFIC_POD_IMAGE = _WORD_IMAGE
     VERIFY_MAX_WAIT_SEC = 1800
     VERIFY_RETRY_DELAY_SEC = 15
+    # One sample can pass while pods and BGP sessions still converge.
+    VERIFY_STABLE_PASSES: ClassVar[int] = 2
     TOPO_LEVEL = "hard"
 
     def __init__(self, topo_size: str = "m", **kwargs):
@@ -205,12 +209,10 @@ class K8sFatTreeBGP(K8sLabBase):
             all_machines[name] = m
 
         # Create k3s node machines.
-        # Keepalive until device startup signals networking is ready, then exec
-        # k3s as PID1 (avoids bridge/default-route race and cgroupv2 issues; #38).
-        _k3s_wait = "while [ ! -f /var/run/net-ready ]; do sleep 1; done; "
+        # k3s runs as PID 1 once lab networking and cgroup v2 are ready (#38).
         controller_ip = self.topology.addresses["controller"]
         _k3s_server = (
-            "server --disable servicelb --disable traefik --write-kubeconfig-mode 644 "
+            "--disable servicelb --disable traefik --write-kubeconfig-mode 644 "
             f"--disable-default-registry-endpoint --node-ip {controller_ip} "
             f"--advertise-address {controller_ip} --tls-san {controller_ip}"
         )
@@ -229,10 +231,7 @@ class K8sFatTreeBGP(K8sLabBase):
             m.add_meta("shell", "/bin/sh")
             m.add_meta("entrypoint", "/bin/sh")
             if name == "controller":
-                m.add_meta(
-                    "args",
-                    f'-c "{_k3s_wait}exec /bin/k3s {_k3s_server}"',
-                )
+                m.add_meta("args", k3s_server_args(_k3s_server))
                 m.add_meta("env", "K3S_TOKEN=secret")
                 # Expose kubectl (6443) on a host port unique to this lab instance,
                 # so concurrent sessions don't collide on a fixed port mapping.
@@ -240,10 +239,7 @@ class K8sFatTreeBGP(K8sLabBase):
                 m.add_meta("port", f"{controller_kubectl_port}:6443/tcp")
                 self.metadata["k8s_controller_port"] = controller_kubectl_port
             else:
-                m.add_meta(
-                    "args",
-                    f'-c "{_k3s_wait}exec /bin/k3s agent --disable-default-registry-endpoint"',
-                )
+                m.add_meta("args", k3s_agent_args(controller_ip))
                 # Match the server's advertised endpoint so agent load-balancer
                 # discovery does not close in-flight bootstrap connections.
                 m.add_meta("env", f"K3S_URL=https://{controller_ip}:6443")

@@ -6,5 +6,28 @@ RUN apt-get update && \
     apt-get clean && rm -rf /var/lib/apt/lists/* && \
     mkdir -p /opt/p4rt /tmp/p4_fabric
 
-RUN pip3 install --break-system-packages --no-cache-dir p4runtime-shell==0.0.6 \
-    || pip3 install --no-cache-dir p4runtime-shell==0.0.6
+# Pin transitive constraints of p4runtime-shell==0.0.6 so pip resolves without
+# backtracking across incompatible protobuf>=4 googleapis-common-protos releases.
+RUN printf '%s\n' \
+        'backcall==0.2.0' \
+        'decorator==5.3.2' \
+        'googleapis-common-protos==1.73.0' \
+        'grpcio==1.86.1' \
+        'ipython==7.31.1' \
+        'jedi==0.17.2' \
+        'matplotlib-inline==0.2.2' \
+        'p4runtime==1.4.1' \
+        'parso==0.7.1' \
+        'pexpect==4.9.0' \
+        'pickleshare==0.7.5' \
+        'prompt-toolkit==3.0.53' \
+        'protobuf==3.20.3' \
+        'ptyprocess==0.7.0' \
+        'pygments==2.21.1' \
+        'traitlets==5.16.1' \
+        'typing-extensions==4.16.0' \
+        'wcwidth==0.9.6' \
+        > /tmp/constraints.txt && \
+    (pip3 install --break-system-packages --no-cache-dir -c /tmp/constraints.txt p4runtime-shell==0.0.6 \
+        || pip3 install --no-cache-dir -c /tmp/constraints.txt p4runtime-shell==0.0.6) && \
+    rm -f /tmp/constraints.txt

@@ -78,17 +78,15 @@ def _init_git_repo(repo: Path) -> None:
         )
 
 
-def test_docs_run_nothing() -> None:
-    out = _jobs(
-        "docs/README.md",
-        "specs/README.md",
-        "README.md",
-        ".github/workflows/claude-issue-triage.yml",
-    )
-    assert out["unit"] == "false"
-    assert out["has_images"] == "false"
-    assert out["has_engine"] == "false"
-    assert out["pipeline_kathara"] == "false"
+def test_docs_run_only_unit_job() -> None:
+    # The unit job checks doc links, spec sync, and commit message rules.
+    for path in ("docs/README.md", "README.md", "scripts/git-hooks/commit-msg"):
+        out = _jobs(path)
+        assert out["unit"] == "true", path
+        assert out["has_images"] == "false", path
+        assert out["has_engine"] == "false", path
+        assert out["pipeline_kathara"] == "false", path
+    assert _jobs(".github/workflows/claude-issue-triage.yml")["unit"] == "false"
 
 
 def test_offline_contract_inputs_select_only_unit_job() -> None:
@@ -116,6 +114,28 @@ def test_offline_contract_inputs_select_only_unit_job() -> None:
         out = _jobs(path)
         assert out["unit"] == "true", path
         assert all(out[flag] == "false" for flag in _JOB_FLAGS), path
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "specs/README.md",
+        "specs/contracts/failure-taxonomy.yaml",
+        "specs/generated/failures/link_down.md",
+        "specs/proposals/new-failure.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "src/nika/failures/AGENTS.md",
+        "tests/CLAUDE.md",
+        ".agents/skills/nika-docs/SKILL.md",
+        ".claude/settings.json",
+        ".github/CODEOWNERS",
+    ),
+)
+def test_contracts_and_agent_instructions_run_static_checks(path: str) -> None:
+    out = _jobs(path)
+    assert out["unit"] == "true", path
+    assert all(out[flag] == "false" for flag in _JOB_FLAGS), path
 
 
 def test_push_runs_everything_on_both_arches() -> None:
@@ -338,7 +358,7 @@ def test_engine_matrix_preserves_each_runtime_and_one_topology_run_per_arch(
         for row in release.cases
     }
     assert release.case_count == len(by_id) == len(runtimes) + 1
-    assert by_id[tasks["sdn_rest"]] == ("sdn_l3_clos", "healthy", "m")
+    assert by_id[tasks["sdn_rest"]] == ("sdn_l3_clos", "healthy", "s")
     nightly = tmp_path / "nightly"
     nightly.mkdir()
     assert freeze_engine_tasks(nightly, "0123456789ab", every_failure=True) == tasks
@@ -572,6 +592,8 @@ def test_working_rows_expand_task_file_references(tmp_path: Path, monkeypatch) -
 
 
 def test_changed_task_keeps_its_inject_parameters(tmp_path: Path) -> None:
+    from tests.ci.failure_cases import cases_from_dict
+
     cases = tmp_path / "benchmark/working/cases.yaml"
     cases.parent.mkdir(parents=True)
     cases.write_text("cases: []\n")
@@ -584,10 +606,14 @@ def test_changed_task_keeps_its_inject_parameters(tmp_path: Path) -> None:
     )
     plan = classify(["benchmark/working/cases.yaml", "src/nika/failures/support/x.py"])
     resolve(plan, base="HEAD", repo=tmp_path)
-    injects = [
-        c.get("inject_params") for c in plan.failures if c["id"] == "link_down@dc_clos"
+    matched = [c for c in plan.failures if c["id"] == "link_down@dc_clos"]
+    assert len(matched) == 1
+    (entry,) = matched
+    assert entry["inject_variants"] == [
+        {"host_name": "spine_router_0_0"},
+        {"host_name": "spine_router_0_1"},
     ]
-    assert injects == [
+    assert [c.inject_params for c in cases_from_dict(entry)] == [
         {"host_name": "spine_router_0_0"},
         {"host_name": "spine_router_0_1"},
     ]
@@ -607,3 +633,259 @@ def test_explicit_default_device_profile_keeps_inject_parameters() -> None:
 def test_isp_support_files_request_the_isp_check() -> None:
     plan = classify(["src/nika/net_env/isp/vtysh.conf"])
     assert {"failure": "link_flap", "scenario": "isp_abilene"} in plan.failures
+
+
+def test_classify_decouples_resolve_and_scopes_installer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _jobs("pyproject.toml")["install_full"] == "false"
+    assert _jobs("src/nika/workflows/case.py")["install_full"] == "false"
+    assert _jobs(".env.example")["install_full"] == "false"
+    assert _jobs("scripts/install.sh")["install_full"] == "true"
+    assert _jobs("src/nika/workflows/setup/images.py")["install_full"] == "true"
+    assert outputs(classify([], event="push"))["install_full"] == "true"
+
+    changed = tmp_path / "changed.txt"
+    changed.write_text("src/nika/failures/link_interface/link.py\n")
+    state = tmp_path / "plan.json"
+    out_file = tmp_path / "classify.out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
+    main(["classify", "--files", str(changed), "--state", str(state)])
+    kv = dict(line.split("=", 1) for line in out_file.read_text().splitlines())
+    assert kv["needs_resolve"] == "true"
+    assert kv["has_failures"] == "false"
+    assert kv["unit"] == "true"
+
+    resolve_out = tmp_path / "resolve.out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(resolve_out))
+    main(["resolve", "--state", str(state)])
+    resolved_kv = dict(
+        line.split("=", 1) for line in resolve_out.read_text().splitlines()
+    )
+    assert resolved_kv["has_failures"] == "true"
+    assert json.loads(resolved_kv["failures"])["include"]
+
+
+def test_round_robin_failure_cap_covers_diverse_domains() -> None:
+    from tests.ci.failure_cases import failure_domain
+    from tests.ci.plan import MAX_FAILURE_CASES
+
+    paths = [
+        "src/nika/failures/routing_control_plane/bgp/asn_misconfig.py",
+        "src/nika/failures/routing_control_plane/ospf.py",
+        "src/nika/failures/link_interface/link.py",
+        "src/nika/failures/addressing_neighbor_naming/dhcp.py",
+        "src/nika/failures/endpoint_application/tls.py",
+        "src/nika/failures/forwarding_encapsulation_policy/wireguard.py",
+        "src/nika/failures/forwarding_encapsulation_policy/p4_runtime.py",
+        "src/nika/failures/management_orchestration_plane/kubernetes.py",
+        "src/nika/failures/management_orchestration_plane/sdn.py",
+    ]
+    existing = [p for p in paths if (Path(__file__).parents[2] / p).is_file()]
+    assert len(existing) == len(paths)
+    plan = classify(existing)
+    resolve(plan, base=None, repo=Path(__file__).parents[2])
+    assert len(plan.failures) <= MAX_FAILURE_CASES
+    domains = {failure_domain(entry["failure"]) for entry in plan.failures}
+    assert len(domains) >= 5
+
+
+def test_run_failure_cases_reuses_one_session_for_grouped_variants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.support import failure_e2e
+    from tests.support.failure_catalog import FailureE2ECase
+
+    lifecycle: list[str] = []
+
+    class FakeHarness:
+        def _start_env(self, scenario: str, args: list[str]) -> str:
+            lifecycle.append(f"setup:{scenario}")
+            return "grouped-session"
+
+        def _assert_session_ready(self, session_id: str, scenario: str) -> None:
+            lifecycle.append(f"ready:{session_id}")
+
+        def _scenario_kwargs(self, session_id: str) -> dict[str, str]:
+            return {"session_id": session_id}
+
+        def _close_session(self, session_id: str) -> None:
+            lifecycle.append(f"close:{session_id}")
+
+    def fake_run(case: FailureE2ECase, *, scenario_kwargs=None, **_kwargs):
+        assert scenario_kwargs == {"session_id": "grouped-session"}
+        assert case.inject_params is not None
+        lifecycle.append(f"inject:{case.inject_params['host_name']}")
+        return {}
+
+    monkeypatch.setattr(
+        failure_e2e, "require_failure_prerequisites", lambda _case: None
+    )
+    monkeypatch.setattr(failure_e2e, "IntegrationTestCase", FakeHarness)
+    monkeypatch.setattr(failure_e2e, "run_failure_e2e", fake_run)
+    variants = [
+        FailureE2ECase(
+            failure="link_down",
+            scenario="dc_clos",
+            topo_size="s",
+            inject_params={"host_name": "spine_router_0_0"},
+        ),
+        FailureE2ECase(
+            failure="link_down",
+            scenario="dc_clos",
+            topo_size="s",
+            inject_params={"host_name": "spine_router_0_1"},
+        ),
+    ]
+    failure_e2e.run_failure_cases(variants)
+    assert lifecycle == [
+        "setup:dc_clos",
+        "ready:grouped-session",
+        "inject:spine_router_0_0",
+        "inject:spine_router_0_1",
+        "close:grouped-session",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("error", "redeployed"),
+    (
+        (RuntimeError("k3s node 'controller' exited during startup: code 1"), True),
+        (TimeoutError("lab verification timed out"), False),
+        (AssertionError("pod not ready"), False),
+    ),
+)
+def test_run_failure_cases_redeploys_only_a_node_that_exited(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, redeployed: bool
+) -> None:
+    from tests.support import failure_e2e
+    from tests.support.failure_catalog import FailureE2ECase
+
+    starts: list[str] = []
+
+    class FakeHarness:
+        def _start_env(self, scenario: str, args: list[str]) -> str:
+            starts.append(scenario)
+            if len(starts) == 1:
+                raise error
+            return "second"
+
+        def _assert_session_ready(self, session_id: str, scenario: str) -> None:
+            pass
+
+        def _scenario_kwargs(self, session_id: str) -> dict[str, str]:
+            return {"session_id": session_id}
+
+        def _close_session(self, session_id: str) -> None:
+            pass
+
+    monkeypatch.setattr(
+        failure_e2e, "require_failure_prerequisites", lambda _case: None
+    )
+    monkeypatch.setattr(failure_e2e, "IntegrationTestCase", FakeHarness)
+    monkeypatch.setattr(failure_e2e, "run_failure_e2e", lambda *_a, **_k: None)
+    attempts: list[str] = []
+    case = FailureE2ECase(failure="link_flap", scenario="dc_clos")
+    if not redeployed:
+        with pytest.raises(type(error)):
+            failure_e2e.run_failure_case(case, startup_attempts=attempts)
+        assert starts == ["dc_clos"] and attempts == []
+        return
+    with pytest.warns(UserWarning, match="startup redeployed"):
+        failure_e2e.run_failure_case(case, startup_attempts=attempts)
+    assert starts == ["dc_clos", "dc_clos"]
+    assert attempts == [f"RuntimeError: {error}"]
+
+
+def test_prepare_all_images_scopes_to_requested_scenarios(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nika.agents.sandbox import backend as sandbox_backend
+    from nika.net_env.utils import k8s_workload_cache
+    from nika.net_env.utils.sonic import common as sonic_common
+    from nika.workflows.setup import images as setup_images
+
+    ensured: list[list[str]] = []
+    pruned: list[set[str]] = []
+
+    monkeypatch.setattr(setup_images, "prune_stale_caches", lambda: [])
+    monkeypatch.setattr(
+        setup_images,
+        "ensure_nika_docker_images",
+        lambda refs, force_rebuild=False: ensured.append(list(refs)),
+    )
+    monkeypatch.setattr(
+        sonic_common, "ensure_sonic_image", lambda **kw: pytest.fail("ran sonic")
+    )
+    monkeypatch.setattr(
+        k8s_workload_cache,
+        "cache_scenario",
+        lambda *a, **kw: pytest.fail("ran k8s"),
+    )
+    monkeypatch.setattr(
+        sandbox_backend, "prepare_configured_sandbox_templates", lambda: []
+    )
+    monkeypatch.setattr(
+        setup_images,
+        "_prune_stale_images",
+        lambda keep: pruned.append(set(keep)) or [],
+    )
+
+    setup_images.prepare_all_images(scenarios=["dc_clos"])
+    assert ensured[0] and all(
+        "srlinux" not in ref and "k3s" not in ref for ref in ensured[0]
+    )
+    assert len(pruned) == 1
+    assert any("telemetry-collector" in ref or "frr" in ref for ref in pruned[0])
+
+
+def test_engine_shard_image_selection_and_resume_helpers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from nika.engine_protocol import TaskInfo
+    from tests.benchmark import test_engine_container_e2e as engine_e2e
+
+    fake_task = TaskInfo(
+        task_id="dc_clos_link_down_001",
+        scenario="dc_clos",
+        faults=["link_down"],
+        resource_class="light",
+        label="dc_clos link_down",
+    )
+    monkeypatch.setattr(
+        engine_e2e,
+        "_engine_cases",
+        lambda: [pytest.param("dev", fake_task, id="dev-dc_clos_link_down_001")],
+    )
+    monkeypatch.setattr(engine_e2e, "_fixed_checks", lambda: ["sdn_rest"])
+    sel = engine_e2e._shard_image_selection("/tmp/ci-working")
+    assert sel["assigned_by_split"] == {"dev": ["dc_clos_link_down_001"]}
+    assert sel["needs_sdn"] is True
+    assert "sdn_l3_clos" in sel["scenarios"]
+
+    work_dir = tmp_path / "case"
+    mode_dir = work_dir / "run"
+    native_dir = work_dir / "in_process"
+
+    def resumable(path, mode, image="sha256:eng1", commit="c1"):
+        return engine_e2e._can_resume_mode(work_dir, path, mode, image, commit)
+
+    assert not resumable(mode_dir, "engine")
+    mode_dir.mkdir(parents=True)
+    native_dir.mkdir()
+    (work_dir / "comparison.json").write_text(
+        json.dumps({"engine": {"accepted": True}, "in_process": {"accepted": True}})
+    )
+    (mode_dir / "run.json").write_text(
+        json.dumps({"provenance": {"engine": {"image": "sha256:eng1"}}})
+    )
+    (native_dir / "run.json").write_text(
+        json.dumps({"provenance": {"engine": {"commit": "c1"}}})
+    )
+    monkeypatch.delenv("NIKA_CI_ENGINE_RESUME", raising=False)
+    assert not resumable(mode_dir, "engine")
+    monkeypatch.setenv("NIKA_CI_ENGINE_RESUME", "1")
+    assert resumable(mode_dir, "engine")
+    assert not resumable(mode_dir, "engine", image="sha256:other")
+    assert resumable(native_dir, "in_process")
+    assert not resumable(native_dir, "in_process", commit="c2")

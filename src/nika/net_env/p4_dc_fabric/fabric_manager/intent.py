@@ -200,14 +200,3 @@ def build_forwarding_intent(model: ClosFabricModel) -> dict[str, Any]:
         "endpoints": endpoints,
         "web_urls": list(model.web_urls),
     }
-
-
-def remote_rack_prefix(intent: dict[str, Any], switch: str) -> str | None:
-    """Return a remote (or any) IPv4 LPM prefix programmed on ``switch``."""
-    entries = intent.get("switches", {}).get(switch, {}).get("ipv4_lpm") or []
-    for entry in entries:
-        if entry.get("kind") in {"remote_rack", "rack"}:
-            return str(entry["prefix"])
-    if entries:
-        return str(entries[0]["prefix"])
-    return None

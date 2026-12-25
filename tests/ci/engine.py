@@ -66,7 +66,7 @@ def _rows_per_failure() -> list[dict]:
 def freeze_engine_tasks(
     directory: Path, commit: str, *, every_failure: bool = False
 ) -> dict[str, str]:
-    checks = {**ENGINE_TASKS, "sdn_rest": ("sdn_l3_clos", "healthy", "m")}
+    checks = {**ENGINE_TASKS, "sdn_rest": ("sdn_l3_clos", "healthy", "s")}
     tasks = {}
     rows = {}
     for runtime, task in checks.items():

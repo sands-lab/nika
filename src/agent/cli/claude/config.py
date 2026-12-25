@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from agent.llm.endpoints import (
+from agent.runtime.contract import (
     ENV_ANTHROPIC_API_KEY,
     ENV_ANTHROPIC_AUTH_TOKEN,
     ENV_CLAUDE_CODE_OAUTH_TOKEN,

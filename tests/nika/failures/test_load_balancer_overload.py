@@ -149,7 +149,7 @@ def test_lb_injection_and_recovery_only_change_quota_and_load(monkeypatch):
     params = problem.Params(host_name="lb", client_host="client")
 
     problem.inject_fault(params)
-    assert events == [("nano", 10_000_000), ("load", [params.load_client_hosts])]
+    assert events == [("nano", 30_000_000), ("load", [params.load_client_hosts])]
 
     events.clear()
     monkeypatch.setattr(problem, "_stop_background_load", lambda hosts: None)

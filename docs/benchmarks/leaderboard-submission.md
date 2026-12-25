@@ -182,7 +182,7 @@ The download selects the merged trajectories or their open Hub PR, pins its comm
 
 The leaderboard ranks submissions by the original RCA F1. The audit also shows RCA F1 with each trial listed in `flagged_trials` scored as zero. Warnings and model review findings leave both scores unchanged.
 
-Open the validation check on your pull request to download the evidence. `audit.json` points to the trials and steps behind each finding. Review each finding. A maintainer must merge submissions with blocking hits. To appeal, cite the rule, trial and steps.
+Open the validation check on your pull request to download the evidence. `audit.json` points to the trials and steps behind each finding. Review each finding. Submissions with blocking hits require a maintainer review before they can merge. To appeal, cite the rule, trial and steps.
 
 CI checks the trial set, release identity, metadata, [scores](root-cause-evaluation.md#score-a-submission) and paired trajectories. If a submission fails, [retry infrastructure errors](benchmark-configuration.md#release-runs-and-retries) or [correct grading inputs](root-cause-evaluation.md#trial-score_status) before submitting again.
 

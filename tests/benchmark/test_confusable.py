@@ -256,7 +256,10 @@ def test_bgp_withdrawal_neighbor_requires_an_originated_network():
 
 
 def test_host_only_neighbor_keeps_its_own_role_on_a_router_task():
-    from scripts.release_admission.live import load_neighbor_environment, neighbor_rows
+    from scripts.release_admission.oracle_checks import (
+        load_neighbor_environment,
+        neighbor_rows,
+    )
 
     row = dict(
         scenario="enterprise_branch",

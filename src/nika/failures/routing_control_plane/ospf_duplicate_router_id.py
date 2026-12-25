@@ -22,8 +22,8 @@ from nika.platforms.fault_ops import (
     profile_routes_with_frr,
 )
 from nika.platforms.registry import node_platform
+from nika.platforms.srlinux.common import srl_instance
 from nika.runtime.base import RuntimeCapabilityError
-from nika.service.containerlab.srl_api import srl_instance
 from nika.utils.polling import wait_until
 
 _ROUTER_ID_LINE_RE = r"^[[:space:]]*(ospf )?router-id "

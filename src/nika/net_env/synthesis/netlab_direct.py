@@ -67,8 +67,8 @@ def _direct_exports(
 def _direct_node(
     router: _Router, render: str, business: list[str], export: BgpExport | None
 ) -> dict:
-    from nika.net_env.utils.iosxr.common import IMAGE as IOSXR_IMAGE
-    from nika.net_env.utils.routeros.common import IMAGE as ROUTEROS_IMAGE
+    from nika.platforms.iosxr.common import IMAGE as IOSXR_IMAGE
+    from nika.platforms.routeros.common import IMAGE as ROUTEROS_IMAGE
 
     node: dict = {
         "loopback": False,

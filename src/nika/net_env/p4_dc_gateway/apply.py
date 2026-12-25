@@ -13,6 +13,7 @@ from nika.net_env.utils.kathara.p4_fabric import (
     JSON_PATH,
     P4INFO_PATH,
     compile_pipeline,
+    configure_switch_queues,
     copy_into_switch,
     run_manager,
     switch_exec,
@@ -39,5 +40,6 @@ def reconcile_gateway(runtime: LabRuntime, model: GatewayFabricModel) -> dict:
     applied = run_manager(runtime, "apply", timeout=240)
     if not applied.get("ok"):
         raise RuntimeError(f"P4Runtime gateway apply failed: {applied}")
+    configure_switch_queues(runtime, model)
     observed = run_manager(runtime, "read", timeout=180)
     return {"intent": intent, "apply": applied, "observed": observed}

@@ -146,23 +146,35 @@ def incast_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     return ok, sample
 
 
+# Fan-in bursts arrive every 2 to 4 s while one sample spans about 6 s, so a
+# single window can miss the burst phase. Sample up to three windows and stop
+# at the first one that shows the queueing signature.
+_INCAST_MAX_ATTEMPTS = 3
+
+
 def incast_queueing(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Synchronized fan-in overflows the shallow egress queue: the port tail-drops
     while its average send rate stays well below the port rate, and a control
     flow that avoids the port stays healthy."""
-    sample = _sample(failure, params)
-    utilization = sample["mean_utilization"]
-    tail_drops = bool(sample["drops_delta"])
-    below_rate = utilization is not None and utilization < _MAX_MEAN_UTILIZATION
-    control_ok = _control_ok(sample)
-    verified = tail_drops and below_rate and control_ok
-    return verified, build_verify_result(
-        failure,
-        verified,
-        {
-            **sample,
-            "tail_drops": tail_drops,
-            "below_port_rate": below_rate,
-            "control_ok": control_ok,
-        },
-    )
+    result: dict[str, Any] = {}
+    for attempt in range(1, _INCAST_MAX_ATTEMPTS + 1):
+        sample = _sample(failure, params)
+        utilization = sample["mean_utilization"]
+        tail_drops = bool(sample["drops_delta"])
+        below_rate = utilization is not None and utilization < _MAX_MEAN_UTILIZATION
+        control_ok = _control_ok(sample)
+        verified = tail_drops and below_rate and control_ok
+        result = build_verify_result(
+            failure,
+            verified,
+            {
+                **sample,
+                "attempt": attempt,
+                "tail_drops": tail_drops,
+                "below_port_rate": below_rate,
+                "control_ok": control_ok,
+            },
+        )
+        if verified:
+            return True, result
+    return False, result

@@ -19,6 +19,8 @@ NETFLOW = "netflow"
 PROMETHEUS = "prometheus"
 SYSLOG = "syslog"
 PINGMESH = "pingmesh"
+# Node that runs Prometheus and the other collectors.
+TELEMETRY_COLLECTOR = "telemetry_collector"
 TELEMETRY_KINDS: tuple[str, ...] = (NETFLOW, PROMETHEUS, SYSLOG, PINGMESH)
 # Out-of-band management LAN on Kathara, and the extra sFlow LAN on Containerlab.
 TELEMETRY_SUBNET = "172.28.0.0/16"

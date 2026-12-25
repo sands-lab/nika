@@ -271,9 +271,12 @@ def paused_workload(
     For test-path probes that read whole-port counters. The workload's
     programs, and any case background traffic on ``hosts``
     (:mod:`nika.traffic.profiles`), stop (SIGSTOP); transfers already handed
-    to the kernel get ``settle_sec`` to drain. They resume (SIGCONT)
-    afterwards, also on error.
+    to the kernel get ``settle_sec`` to drain. Prometheus on the telemetry
+    collector stops too, since each of its scrapes makes the exporters send
+    probe packets across the lab. Everything resumes (SIGCONT) afterwards,
+    also on error.
     """
+    from nika.telemetry import TELEMETRY_COLLECTOR
     from nika.traffic.profiles import BACKGROUND_COMMANDS, POD_PROGRAMS
 
     paths: dict[str, set[str]] = defaultdict(set)
@@ -282,12 +285,28 @@ def paused_workload(
     for host in hosts:
         paths[host].update(f"{INSTALL_DIR}/{c}" for c in BACKGROUND_COMMANDS)
         paths[host].update(POD_PROGRAMS)
-    if not paths:
+    collector = TELEMETRY_COLLECTOR if _has_node(runtime, TELEMETRY_COLLECTOR) else None
+    if not paths and collector is None:
         yield
         return
-    _signal_processes(runtime, paths, "STOP")
+
+    def signal_all(signal: str) -> None:
+        if paths:
+            _signal_processes(runtime, paths, signal)
+        if collector is not None:
+            runtime.exec(collector, f"pkill -{signal} -x prometheus || true")
+
     try:
+        # A partial STOP still resumes every process in ``finally``.
+        signal_all("STOP")
         time.sleep(settle_sec)
         yield
     finally:
-        _signal_processes(runtime, paths, "CONT")
+        signal_all("CONT")
+
+
+def _has_node(runtime: LabRuntime, node: str) -> bool:
+    try:
+        return node in runtime.list_nodes()
+    except Exception:  # noqa: BLE001 - an unlisted lab has no collector to pause
+        return False

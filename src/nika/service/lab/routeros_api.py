@@ -2,26 +2,12 @@
 
 from __future__ import annotations
 
+from nika.platforms.routeros.common import CLI_COMMAND
 from nika.runtime.shared.shell import router_cli_argument
-from nika.runtime.spec import (
-    ROUTEROS_CLI_COMMAND as CLI_COMMAND,
-)
-from nika.runtime.spec import (
-    ROUTEROS_MGMT_ADDR as MGMT_ADDR,
-)
-from nika.runtime.spec import (
-    ROUTEROS_MGMT_PASSWORD as MGMT_PASSWORD,
-)
-from nika.runtime.spec import (
-    ROUTEROS_MGMT_USER as MGMT_USER,
-)
 from nika.service.lab.protocols import CommandExecutor
 
 __all__ = [
     "CLI_COMMAND",
-    "MGMT_ADDR",
-    "MGMT_PASSWORD",
-    "MGMT_USER",
     "RouterOSAPIMixin",
 ]
 

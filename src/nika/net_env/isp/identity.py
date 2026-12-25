@@ -58,7 +58,3 @@ def isp_topo_from_scenario(scenario: str) -> str:
     if scenario in _BASE_TOPOLOGIES:
         return _BASE_TOPOLOGIES[scenario]
     raise ValueError(f"Not an ISP scenario: {scenario!r}")
-
-
-def list_isp_base_scenarios() -> tuple[str, ...]:
-    return tuple(_BASE_TOPOLOGIES)

@@ -53,7 +53,7 @@ def test_netlab_synthesis_execution_and_recovery(
     from docker.errors import ImageNotFound
 
     from nika.net_env.net_env_pool import get_net_env_instance
-    from nika.net_env.utils.iosxr.common import IMAGE
+    from nika.platforms.iosxr.common import IMAGE
     from nika.workflows.validation.scenario import validate_scenario_design
     from nika.workflows.validation.scenario_build import load_scenario_build
 

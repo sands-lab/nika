@@ -8,9 +8,7 @@ from typing import Literal
 
 from agent.runtime.contract import SUBMISSION_SERVER as SUBMISSION_SERVER
 from nika.platforms import (
-    Backend as Backend,
-)
-from nika.platforms import (
+    Backend,
     containerlab_router_servers,
     default_device_profile,
     get_platform,

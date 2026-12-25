@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import re
 import time
 from collections import defaultdict
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
 from ipaddress import IPv4Address
 from typing import TYPE_CHECKING, Any, Literal
@@ -159,15 +162,23 @@ class BatfishClient:
             ) from exc
         self._session = Session(host=host, port_v2=port)
         self._empty_flows = set()
+        self._network: str | None = None
         self._snapshot_name: str | None = None
         self._snapshot_metadata: dict[str, Any] = {}
         self._question_cache: dict[str, list[dict[str, Any]]] = {}
 
     def initialize(self, snapshot: ValidationSnapshot) -> dict[str, Any]:
         identity = snapshot.snapshot_id.replace(".", "_")
-        network = f"nika_{identity}"
+        # A shared analyzer serves concurrent validations of the same snapshot
+        # ID; scope the network by process and snapshot path so none of them
+        # overwrites another's snapshot.
+        scope = hashlib.sha256(
+            f"{os.getpid()}:{snapshot.path.resolve()}".encode()
+        ).hexdigest()[:12]
+        network = f"nika_{identity}_{scope}"
         snapshot_name = f"snapshot_{identity}"
         self._session.set_network(network)
+        self._network = network
         self._snapshot_metadata = snapshot.metadata
         self._question_cache.clear()
         self._empty_flows.clear()
@@ -182,6 +193,13 @@ class BatfishClient:
             "snapshot": self._snapshot_name,
             "components": dict(self._session.get_component_versions()),
         }
+
+    def close(self) -> None:
+        """Delete this validation's network so the shared analyzer does not keep it."""
+        network, self._network = self._network, None
+        if network is not None:
+            with suppress(Exception):
+                self._session.delete_network(network)
 
     def prefetch_flow_queries(self, questions):
         """Prove empty counterexample sets for unions of destination addresses.

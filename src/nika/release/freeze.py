@@ -7,7 +7,7 @@ import hashlib
 import os
 import tempfile
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -186,6 +186,7 @@ def freeze_split_release(
     out_dir: Path | None = None,
     engine: dict[str, Any] | None = None,
     admission_path: Path | None = None,
+    image_ids: Mapping[str, str] | None = None,
 ) -> BenchmarkRelease:
     """Freeze validated Dev/Test candidate files as an immutable release."""
     _validate_version(version)
@@ -216,12 +217,27 @@ def freeze_split_release(
             receipt = AdmissionReceipt.model_validate_json(raw_receipt)
             rows = dev + test
             required_images = collect_images_for_cases(rows)
-            with closing(docker.from_env()) as client:
-                image_ids = {
-                    ref: client.images.get(ref).id
+            if image_ids is None:
+                with closing(docker.from_env()) as client:
+                    resolved_image_ids = {
+                        ref: client.images.get(ref).id
+                        for ref in map(docker_image_ref, required_images)
+                    }
+            else:
+                missing_refs = [
+                    ref
+                    for ref in map(docker_image_ref, required_images)
+                    if ref not in image_ids
+                ]
+                if missing_refs:
+                    raise ValueError(
+                        f"Missing required image digest(s): {missing_refs}"
+                    )
+                resolved_image_ids = {
+                    ref: str(image_ids[ref])
                     for ref in map(docker_image_ref, required_images)
                 }
-            validate_receipt(receipt, rows, git_state, image_ids)
+            validate_receipt(receipt, rows, git_state, resolved_image_ids)
         except (OSError, ValueError, DockerException) as exc:
             raise ReleaseError(f"Invalid admission receipt: {exc}") from exc
         (staging / "admission.json").write_bytes(raw_receipt)

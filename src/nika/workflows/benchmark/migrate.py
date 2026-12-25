@@ -17,12 +17,7 @@ from nika.release.materialize import (
 from nika.task import resolve_incident
 from nika.utils.yaml_io import check_output_file, write_yaml_atomic
 
-__all__ = [
-    "materialize_case",
-    "materialize_cases",
-    "migrate_benchmark_yaml",
-    "write_cases_yaml",
-]
+__all__ = ["materialize_cases", "migrate_benchmark_yaml"]
 
 
 def migrate_benchmark_yaml(

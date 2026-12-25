@@ -18,6 +18,7 @@ from nika.failures.endpoint_application.transport_helpers import (
     _CPU_HTTP_SERVER,
     _RECEIVER_CPU_QUOTA,
     _RECOVER_THROUGHPUT_MIN_RATIO,
+    _SENDER_MAX_ARCHIVE_WORKERS,
     _TIME_MIN_RATIO,
     _archive_driver_running,
     _archive_job_running,
@@ -55,6 +56,7 @@ from nika.probes.network import (
 )
 from nika.traffic.workload import BULK_DOWNLOAD
 from nika.utils.logger import system_logger
+from nika.utils.polling import wait_until
 
 __all__ = [
     "ReceiverResourceContention",
@@ -254,30 +256,45 @@ class SenderResourceContention(HostFailure):
         return median_float(throughputs), median_float(times), max_time_sec
 
     def inject_fault(self, params: SenderResourceContentionParams):
-        self._ensure_http_objects(params)
+        if self._baseline_throughput_bps is None or self._baseline_time_s is None:
+            self._ensure_http_objects(params)
 
-        ping = ping_stats(
-            self.runtime,
-            params.client_host,
-            params.dst_ip,
-            count=10,
-            interval_sec=0.2,
-        )
-        self._baseline_rtt_ms = ping.rtt_avg_ms
-        self._baseline_loss_percent = ping.loss_percent
-
-        bps, time_s = self._median_large_stats(params, max_time_sec=300)
-        if bps is None or time_s is None:
-            raise RuntimeError(
-                "sender_resource_contention baseline large HTTP measurement failed "
-                f"on {params.client_host} -> {params.large_url}"
+            ping = ping_stats(
+                self.runtime,
+                params.client_host,
+                params.dst_ip,
+                count=10,
+                interval_sec=0.2,
             )
-        self._baseline_throughput_bps = bps
-        self._baseline_time_s = time_s
+            self._baseline_rtt_ms = ping.rtt_avg_ms
+            self._baseline_loss_percent = ping.loss_percent
 
-        # Stage the batch while the node still has CPU to spare.
+            bps, time_s = self._median_large_stats(params, max_time_sec=300)
+            if bps is None or time_s is None:
+                raise RuntimeError(
+                    "sender_resource_contention baseline large HTTP measurement failed "
+                    f"on {params.client_host} -> {params.large_url}"
+                )
+            self._baseline_throughput_bps = bps
+            self._baseline_time_s = time_s
+        else:
+            bps = self._baseline_throughput_bps
+            time_s = self._baseline_time_s
+
+        # Stage the batch and verify the HTTP server while the node still has
+        # CPU to spare; Docker updates the cgroup CPU quota in-place.
+        if not any(
+            cmd.startswith("python3") and _CPU_HTTP_SERVER in cmd
+            for cmd in container_commands(self.runtime, params.host_name)
+        ):
+            self._ensure_http_objects(params)
+        sender_workers = (
+            min(_SENDER_MAX_ARCHIVE_WORKERS, params.stress_cpus)
+            if float(params.cpu_quota) <= 0.10
+            else params.stress_cpus
+        )
         self._archive = _stage_archive_job(
-            self.runtime, params.host_name, params.stress_cpus
+            self.runtime, params.host_name, sender_workers
         )
         original = read_nano_cpus(self.runtime, params.host_name)
         self._original_nano_cpus = original
@@ -286,9 +303,6 @@ class SenderResourceContention(HostFailure):
         injected = cpu_quota_to_nano_cpus(applied_quota)
         set_nano_cpus(self.runtime, params.host_name, injected)
         self._injected_nano_cpus = injected
-
-        # Restart the CPU-bound server under the new quota.
-        self._ensure_http_objects(params)
 
         _launch_archive_job(self.runtime, params.host_name)
         # Let CFS + the archive workers saturate before verify/symptom samples.
@@ -306,10 +320,10 @@ class SenderResourceContention(HostFailure):
             params.cpu_quota,
             applied_quota,
             injected,
-            params.stress_cpus,
+            sender_workers,
             bps,
             time_s,
-            ping.rtt_avg_ms or -1.0,
+            self._baseline_rtt_ms or -1.0,
         )
 
     def verify_fault(self, params: SenderResourceContentionParams) -> dict:
@@ -396,19 +410,29 @@ class SenderResourceContention(HostFailure):
         restored_nano = read_nano_cpus(self.runtime, params.host_name)
         quota_restored = restored_nano == original
 
-        restored_bps = median_throughput_bps(
-            self.runtime,
-            params.client_host,
-            params.large_url,
-            trials=params.baseline_trials,
-            max_time_sec=300,
-        )
+        restored_bps = None
         baseline_bps = self._baseline_throughput_bps
         restore_ratio = None
         perf_restored = True
-        if baseline_bps and restored_bps is not None:
+        # Background sync traffic (such as llmd_lab dataset-sync or Clos
+        # downloaders) stalled during starvation drains once CPU is restored,
+        # so retry briefly before failing recovery on a transient low reading.
+        for attempt in range(6):
+            if attempt:
+                time.sleep(5.0)
+            restored_bps = median_throughput_bps(
+                self.runtime,
+                params.client_host,
+                params.large_url,
+                trials=params.baseline_trials,
+                max_time_sec=300,
+            )
+            if not baseline_bps or restored_bps is None:
+                break
             restore_ratio = restored_bps / baseline_bps
             perf_restored = restore_ratio >= _RECOVER_THROUGHPUT_MIN_RATIO
+            if perf_restored:
+                break
 
         stress_gone = stress_gone and not _archive_driver_running(
             container_commands(self.runtime, params.host_name)
@@ -469,6 +493,13 @@ class ReceiverResourceContentionParams(BaseModel):
         default="",
         description="Large-object URL downloaded by the contended receiver.",
     )
+
+
+# Recovery polls the receiver for the archive workers to exit, and retries the
+# post-recovery throughput reading while the receiver drains its backlog.
+_RECOVERY_WAIT_SEC = 10.0
+_RECOVERY_RATIO_ATTEMPTS = 3
+_RECOVERY_MIN_RATIO = 0.70
 
 
 class ReceiverResourceContention(HostFailure):
@@ -534,11 +565,8 @@ class ReceiverResourceContention(HostFailure):
         return json.loads(output)
 
     def _control_host(self, params: ReceiverResourceContentionParams) -> str:
-        return next(
-            host
-            for host in self.net_env.hosts
-            if host.startswith("pc_") and host != params.host_name
-        )
+        candidates = self.net_env.target_roles().get("hosts") or self.net_env.hosts
+        return next(host for host in candidates if host != params.host_name)
 
     def _device_in_lab(self, name: str) -> bool:
         if not name:
@@ -714,8 +742,14 @@ class ReceiverResourceContention(HostFailure):
                 cpu_quota_to_nano_cpus(_RECEIVER_CPU_QUOTA),
             )
             self._receiver_quota_applied = True
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             self._receiver_quota_applied = False
+            system_logger.warning(
+                "receiver_resource_contention could not cap %s (%s); archive "
+                "workers run without a CPU quota",
+                params.host_name,
+                exc,
+            )
         _launch_archive_job(self.runtime, params.host_name)
         deadline = time.time() + 30.0
         while time.time() < deadline:
@@ -789,16 +823,24 @@ class ReceiverResourceContention(HostFailure):
                 "/etc/archive-job.json",
                 self._archive_config or '{"workers": 1}\n',
             )
-            bps, time_s = self._median_large_stats(
-                params, self._resolve_large_url(params), max_time_sec=120
-            )
-            ratio = (
-                bps / self._baseline_throughput_bps
-                if (bps and self._baseline_throughput_bps)
-                else None
-            )
+            # The receiver drains its backlog after the workers stop, so a
+            # single slow reading right after recovery is retried.
+            bps = time_s = ratio = None
+            for _ in range(_RECOVERY_RATIO_ATTEMPTS):
+                bps, time_s = self._median_large_stats(
+                    params, self._resolve_large_url(params), max_time_sec=120
+                )
+                ratio = (
+                    bps / self._baseline_throughput_bps
+                    if (bps and self._baseline_throughput_bps)
+                    else None
+                )
+                if ratio is not None and ratio >= _RECOVERY_MIN_RATIO:
+                    break
             return {
-                "verified": bool(stopped and ratio is not None and ratio >= 0.70),
+                "verified": bool(
+                    stopped and ratio is not None and ratio >= _RECOVERY_MIN_RATIO
+                ),
                 "details": {
                     "archive_stopped": stopped,
                     "throughput_bps": bps,
@@ -823,9 +865,14 @@ class ReceiverResourceContention(HostFailure):
                 quota_restored = False
                 quota_error = str(exc)
         _remove_archive_job(self.runtime, params.host_name, self._archive or {})
-        time.sleep(1.0)
-        gone = not _archive_driver_running(
-            container_commands(self.runtime, params.host_name)
+        gone = wait_until(
+            lambda: (
+                not _archive_driver_running(
+                    container_commands(self.runtime, params.host_name)
+                )
+            ),
+            _RECOVERY_WAIT_SEC,
+            interval_s=0.5,
         )
         return {
             "verified": gone and quota_restored,

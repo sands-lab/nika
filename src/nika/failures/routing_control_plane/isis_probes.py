@@ -197,7 +197,7 @@ def _isis_live_interfaces(failure: Any, host: str) -> dict[str, str]:
         failure.runtime.backend == "containerlab"
         and _native_profile(failure, host) is None
     ):
-        from nika.service.containerlab.srl_api import srl_linux_intf
+        from nika.platforms.srlinux.common import srl_linux_intf
 
         instance = failure.runtime.lab_api.srl_protocol_instance(host, "isis")
         return {
@@ -223,7 +223,7 @@ def _isis_live_interfaces(failure: Any, host: str) -> dict[str, str]:
     )
     states = dict(re.findall(r"Interface: (\S+), State: (\S+), Active", raw))
     if _native_profile(failure, host) == "sonic":
-        from nika.net_env.utils.sonic.common import container_iface
+        from nika.platforms.sonic.common import container_iface
 
         return {container_iface(port): state for port, state in states.items()}
     return states

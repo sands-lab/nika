@@ -17,19 +17,7 @@ from nika.inspect.models import (
     SessionSummary,
 )
 from nika.inspect.store import (
-    _LLM_STATS_CACHE,
-    _PARENT_JOB_CACHE,
-    _SUMMARY_CACHE,
-    ANNOTATIONS_FILENAME,
     ARTIFACT_FILES,
-    _rca_match,
-    detail_session_dir,
-    is_session_running,
-    llm_request_stats,
-    load_annotations,
-    load_scores,
-    save_annotations,
-    session_content_hits,
     summarize_session_dir,
 )
 from nika.utils.session_artifacts import (
@@ -39,9 +27,6 @@ from nika.utils.session_artifacts import (
     normalize_session_status,
 )
 from nika.utils.session_resolve import (
-    AmbiguousSessionError as AmbiguousSessionError,
-)
-from nika.utils.session_resolve import (
     find_session_dir as _find_session_dir,
 )
 from nika.utils.session_resolve import (
@@ -49,36 +34,21 @@ from nika.utils.session_resolve import (
 )
 
 __all__ = [
-    "ANNOTATIONS_FILENAME",
-    "ARTIFACT_FILES",
-    "AmbiguousSessionError",
     "RAW_EXTENSIONS",
     "RAW_MAX_BYTES",
-    "_LLM_STATS_CACHE",
-    "_PARENT_JOB_CACHE",
-    "_SUMMARY_CACHE",
-    "_rca_match",
     "aggregate_benchmark_runs",
     "build_session_facets",
     "delete_session_result",
-    "detail_session_dir",
     "discover_sessions",
     "filter_sessions",
     "find_session_dir",
     "find_session_dirs",
-    "is_session_running",
     "list_browse_entries",
     "list_raw_artifacts",
     "list_selectable_roots",
     "list_sessions",
-    "llm_request_stats",
-    "load_annotations",
-    "load_scores",
     "read_raw_artifact",
     "resolve_results_selection",
-    "save_annotations",
-    "session_content_hits",
-    "summarize_session_dir",
 ]
 
 # Raw tab: text artifacts at the top of a session dir, listed from disk.

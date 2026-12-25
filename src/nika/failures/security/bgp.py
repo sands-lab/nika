@@ -2,6 +2,7 @@ import ipaddress
 import json
 import re
 import shlex
+import time
 
 from pydantic import BaseModel, Field
 
@@ -40,13 +41,12 @@ from nika.net_env.utils.kathara.frr_origin import (
     ENSURE_BGP_ORIGIN_IFACE_CMD,
 )
 from nika.platforms.fault_ops import native_fault_ops, native_router_profile
+from nika.platforms.srlinux.common import srl_bgp_prefix_paths, srl_json
 from nika.runtime.base import RuntimeCapabilityError
-from nika.service.containerlab.srl_api import srl_bgp_prefix_paths, srl_json
 from nika.utils.polling import wait_until
 
-# ==================================================================
-# Failure: BGP hijacking failure.
-# ==================================================================
+# FRR bgpd selects and sends an originated path shortly after the config applies.
+_ORIGIN_CONVERGENCE_SEC = 8.0
 
 
 class BGPHijackingParams(BaseModel):
@@ -762,6 +762,12 @@ class BGPHijacking(HostFailure):
                     f"ip route replace local {target_network} "
                     f"dev {BGP_ORIGIN_IFACE} table local",
                 )
+                # Wait for bgpd to select the originated route, as the native path does.
+                wait_until(
+                    lambda: self.verify_fault(params)["details"]["originated_best"],
+                    60,
+                    interval_s=3,
+                )
                 self.logger.info(
                     f"Injected BGP hijacking on {params.host_name}: {target_network}."
                 )
@@ -953,36 +959,39 @@ class BGPHijacking(HostFailure):
             case "kathara":
                 # The hijacker's BGP table must source the prefix as its best
                 # path and send it to a peer; whether peers accept it is the symptom.
-                table = self.runtime.exec(
-                    params.host_name,
-                    f"vtysh -c 'show bgp ipv4 unicast {target_network} json' 2>/dev/null",
+                details = {"host": params.host_name, "target_network": target_network}
+
+                def settled() -> bool:
+                    table = self.runtime.exec(
+                        params.host_name,
+                        f"vtysh -c 'show bgp ipv4 unicast {target_network} json' 2>/dev/null",
+                    )
+                    try:
+                        entry = json.loads(table) or {}
+                    except ValueError:
+                        entry = {}
+                    origin = self.runtime.exec(
+                        params.host_name, f"ip addr show {BGP_ORIGIN_IFACE} 2>/dev/null"
+                    )
+                    details["originated_best"] = any(
+                        path.get("sourced")
+                        and (path.get("bestpath") or {}).get("overall")
+                        for path in entry.get("paths") or []
+                    )
+                    details["advertised_to"] = sorted(entry.get("advertisedTo") or {})
+                    details["has_origin_ip"] = target_network.split("/")[0] in origin
+                    converged = details["originated_best"] and details["advertised_to"]
+                    return bool(converged) or not details["has_origin_ip"]
+
+                deadline = time.monotonic() + _ORIGIN_CONVERGENCE_SEC
+                while not settled() and time.monotonic() < deadline:
+                    time.sleep(0.5)
+                verified = bool(
+                    details["originated_best"]
+                    and details["advertised_to"]
+                    and details["has_origin_ip"]
                 )
-                try:
-                    entry = json.loads(table) or {}
-                except ValueError:
-                    entry = {}
-                originated = any(
-                    path.get("sourced") and (path.get("bestpath") or {}).get("overall")
-                    for path in entry.get("paths") or []
-                )
-                network_prefix = target_network.split("/")[0]
-                origin_output = self.runtime.exec(
-                    params.host_name, f"ip addr show {BGP_ORIGIN_IFACE} 2>/dev/null"
-                ).strip()
-                has_origin_ip = network_prefix in origin_output
-                advertised_to = sorted(entry.get("advertisedTo") or {})
-                verified = originated and has_origin_ip and bool(advertised_to)
-                return build_verify_result(
-                    self,
-                    verified,
-                    {
-                        "host": params.host_name,
-                        "target_network": target_network,
-                        "originated_best": originated,
-                        "advertised_to": advertised_to,
-                        "has_origin_ip": has_origin_ip,
-                    },
-                )
+                return build_verify_result(self, verified, details)
             case backend:
                 raise RuntimeCapabilityError(
                     f"{type(self).__name__} cannot verify_fault: unsupported backend {backend!r}."

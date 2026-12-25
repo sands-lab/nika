@@ -81,8 +81,7 @@ def _direct_peer_probe(failure: Any, params: Any) -> tuple[str, str] | None:
     host = params.host_name
     intf = resolve_default_intf(params.intf_name, env, host)
     if peer := routeros_flap_peer(env, host, intf):
-        from nika.net_env.utils.routeros.common import routeros_port
-        from nika.service.lab.routeros_api import CLI_COMMAND
+        from nika.platforms.routeros.common import CLI_COMMAND, routeros_port
 
         # RouterOS holds the IP in the VM. Traffic between remote hosts can
         # follow a different ECMP path and never encounter this port.
@@ -110,7 +109,7 @@ def _echo_train(
     """Answered (``!``) and lost (``.``) echoes in send order, and their runs."""
     deadline = round(count * TRAIN_INTERVAL_SEC) + 2
     if routeros and interface:
-        from nika.service.lab.routeros_api import CLI_COMMAND
+        from nika.platforms.routeros.common import CLI_COMMAND
 
         command = (
             f"/ping {dst} interface={interface} count={count} "

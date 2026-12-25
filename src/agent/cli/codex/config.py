@@ -8,7 +8,8 @@ import re
 import subprocess
 from pathlib import Path
 
-from agent.llm.endpoints import ENV_OPENAI_API_KEY, ENV_OPENAI_BASE_URL, openai_base_url
+from agent.llm.endpoints import openai_base_url
+from agent.runtime.contract import ENV_OPENAI_API_KEY, ENV_OPENAI_BASE_URL
 from agent.utils.mcp_client import mcp_read_timeout_seconds
 from agent.utils.skills import prepare_codex_workspace
 

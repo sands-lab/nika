@@ -12,7 +12,6 @@ from nika.net_env.experiment_spec import ScenarioExperiment, ScenarioIncident
 from nika.net_env.frr_validation import verify_frr_contract
 from nika.net_env.utils.endpoint_network import restore_endpoint_network
 from nika.utils.polling import wait_until
-from nika.validation.dispatcher import VerifierDispatcher
 from nika.validation.netkat.adapters import endpoints_from_model
 from nika.validation.netkat.frontend import ForwardingFrontend
 from nika.validation.netkat.p4 import compile_forwarding_slice
@@ -270,7 +269,7 @@ def validate_forwarding_design(spec: ScenarioExperiment, output, *, runtime=Fals
         network.metadata["compiled_forwarding_slice"] = compiled
     endpoints = network.endpoints
     _check_incidents(spec, endpoints)
-    dispatcher = VerifierDispatcher([NetKatVerifier(timeout=spec.solver_timeout_sec)])
+    verifier = NetKatVerifier(timeout=spec.solver_timeout_sec)
     summary = {
         "scenario": spec.scenario,
         "configuration": {
@@ -286,9 +285,7 @@ def validate_forwarding_design(spec: ScenarioExperiment, output, *, runtime=Fals
 
     def analyze(name, contract, model, *, require=True):
         snapshot = write_snapshot(model, output / name)
-        report = dispatcher.run(contract, {"netkat": snapshot}, names=["netkat"])[
-            "netkat"
-        ]
+        report = verifier.verify(contract, snapshot)
         report.write(output / f"static-{name}.json")
         if require and not _accepted(report):
             raise RuntimeError(f"Original predicates failed static analysis: {name}")

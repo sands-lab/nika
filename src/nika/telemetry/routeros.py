@@ -12,8 +12,8 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
+from nika.platforms.routeros.common import CLI_COMMAND
 from nika.probes.exec import exec_for_discovery, exec_or_empty
-from nika.runtime.spec import ROUTEROS_CLI_COMMAND as CLI_COMMAND
 from nika.telemetry import CONFIG_DIR, IPFIX_PORT, SYSLOG_PORT
 from nika.telemetry.exporter import COLLECTOR_SERVER
 

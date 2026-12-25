@@ -7,22 +7,9 @@ import json
 import re
 
 from nika.platforms.srlinux.common import (
-    srl_bgp_prefix_paths as srl_bgp_prefix_paths,
-)
-from nika.platforms.srlinux.common import (
-    srl_e1_name as srl_e1_name,
-)
-from nika.platforms.srlinux.common import (
-    srl_instance as srl_instance,
-)
-from nika.platforms.srlinux.common import (
-    srl_json as srl_json,
-)
-from nika.platforms.srlinux.common import (
-    srl_linux_intf as srl_linux_intf,
-)
-from nika.platforms.srlinux.common import (
-    srl_subif as srl_subif,
+    srl_instance,
+    srl_json,
+    srl_linux_intf,
 )
 from nika.runtime.shared.shell import router_cli_argument
 from nika.service.lab.protocols import CommandExecutor

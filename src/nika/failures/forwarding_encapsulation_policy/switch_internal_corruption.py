@@ -3,6 +3,7 @@
 import re
 from collections import defaultdict, deque
 from collections.abc import Iterator
+from typing import ClassVar
 
 from pydantic import BaseModel, Field
 
@@ -13,6 +14,7 @@ from nika.failures.base import (
     build_verify_result,
 )
 from nika.failures.forwarding_encapsulation_policy.switch_internal_corruption_bpf import (
+    TC_BPF_IMAGE,
     SwitchEgressClassifier,
     SwitchNamespaceBitflip,
 )
@@ -249,6 +251,7 @@ class DeviceForwardingPacketCorruption(Failure):
     )
     TAGS = ["forwarding_device"]
     supported_backends = ("kathara", "containerlab")
+    REQUIRED_HOST_IMAGES: ClassVar[tuple[str, ...]] = (TC_BPF_IMAGE,)
     Params = SwitchInternalPacketCorruptionParams
     # Egress classifier that carries the fault.
     INJECTOR = SwitchNamespaceBitflip

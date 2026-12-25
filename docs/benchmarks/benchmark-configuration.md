@@ -19,7 +19,7 @@ Replace `TASK_ID` with a listed ID. This runs all repetitions of one task. Appen
 uv run nika benchmark run --release 0.2.0 --split test --task-id TASK_ID --result_dir results/try-one
 ```
 
-For the full Test split, omit `--task-id`. Use a separate results directory for each agent and configuration. Check the trial count and model cost before confirming.
+To run every mandatory Test task, omit `--task-id`. [Optional vendor-twin tasks](#optional-vendor-twin-tasks) run only when you select them. Use a separate results directory for each agent and configuration. Check the trial count and model cost before confirming.
 
 ```shell
 uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-run

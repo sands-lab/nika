@@ -20,15 +20,13 @@ from autogen_ext.tools.mcp import create_mcp_server_session, mcp_server_tools
 
 from agent.base import max_steps_report
 from agent.byo.autogen.config import to_mcp_params
-from agent.llm.endpoints import (
+from agent.llm.endpoints import openai_api_key, openai_base_url, require_provider
+from agent.runtime.contract import (
     ENV_ANTHROPIC_API_KEY,
     ENV_ANTHROPIC_BASE_URL,
     UNAUTHENTICATED_API_KEY,
-    openai_api_key,
-    openai_base_url,
-    require_provider,
+    normalize_usage,
 )
-from agent.runtime.contract import normalize_usage
 from agent.runtime.task import current_task
 from agent.utils.loggers import (
     MessageLogger,

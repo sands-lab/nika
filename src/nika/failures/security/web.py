@@ -28,6 +28,7 @@ from nika.failures.support.oracle import (
     shell,
 )
 from nika.probes.network import http_download_stats, median_float
+from nika.utils.polling import wait_until
 
 # ==================================================================
 # Failure: Web service under DoS attack
@@ -76,6 +77,8 @@ while True:
 #: Connections one client must hold on the victim to count as a flood source;
 #: the attack opens hundreds, a browsing client a handful.
 _FLOOD_CONNECTIONS = 100
+# Seconds recovery waits for the attacker to reap its load generators.
+_STOP_WAIT_SEC = 15.0
 
 
 def _count_at_least(label: str, minimum: int, description: str) -> Check:
@@ -423,14 +426,20 @@ class WebDoS(Failure):
             f"pkill -f '{_SLOW_HTTP_PATTERN}' 2>/dev/null || true",
             timeout=10,
         )
-        time.sleep(0.3)
-        workers, ab_processes, _ = self._worker_state(params)
-        slow_clients = self._slow_client_count(params)
+        state: dict[str, int] = {}
+
+        def stopped() -> bool:
+            workers, ab_processes, _ = self._worker_state(params)
+            state.update(
+                workers=workers,
+                ab_processes=ab_processes,
+                slow_clients=self._slow_client_count(params),
+            )
+            return not any(state.values())
+
+        # pkill only signals; a throttled node reaps the workers later.
+        wait_until(stopped, _STOP_WAIT_SEC, interval_s=0.5)
         return {
-            "verified": workers == 0 and ab_processes == 0 and slow_clients == 0,
-            "details": {
-                "workers": workers,
-                "ab_processes": ab_processes,
-                "slow_clients": slow_clients,
-            },
+            "verified": bool(state) and not any(state.values()),
+            "details": state,
         }

@@ -87,7 +87,7 @@ class IspVendor(KatharaIspValidation, IspEnvironment):
         )
         if self.device_profile == "iosxr":
             from nika.net_env.isp.iosxr import render_iosxr_isp
-            from nika.net_env.utils.iosxr.common import (
+            from nika.platforms.iosxr.common import (
                 CONFIG_FILE_PATH,
                 IMAGE,
                 iosxr_interface,
@@ -97,11 +97,8 @@ class IspVendor(KatharaIspValidation, IspEnvironment):
             self.deployment_configs = render_iosxr_isp(self.plan, self.bgp_plan)
         else:
             from nika.net_env.isp.routeros import render_routeros_isp
-            from nika.net_env.utils.routeros.common import (
-                CONFIG_FILE_PATH,
-                IMAGE,
-                routeros_interface,
-            )
+            from nika.net_env.utils.routeros.common import CONFIG_FILE_PATH
+            from nika.platforms.routeros.common import IMAGE, routeros_interface
 
             native_interface = routeros_interface
             self.deployment_configs = render_routeros_isp(self.plan, self.bgp_plan)

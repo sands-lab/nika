@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import shlex
+import time
 import uuid
 from contextlib import ExitStack
 from pathlib import Path
@@ -23,6 +24,31 @@ def run_manager(
     from nika.net_env.utils.kathara.p4_fabric import run_manager as shared_run_manager
 
     return shared_run_manager(runtime, *args, timeout=timeout, **kwargs)
+
+
+def read_switch(runtime: LabRuntime, switch: str) -> dict | None:
+    """P4Runtime view of one switch from the controller, or ``None``."""
+    try:
+        payload = run_manager(runtime, "read", "--switch", switch, timeout=60)
+        return payload["switches"][switch]
+    except (RuntimeError, KeyError, TypeError):
+        return None
+
+
+def read_runtime_config_value(
+    runtime: LabRuntime, switch: str, table: str, port: int
+) -> int | None:
+    """Read the live action parameter of ``table``'s entry for ``port`` via P4Runtime."""
+    observed = read_switch(runtime, switch)
+    if observed is None:
+        return None
+    for row in (observed.get("runtime_config") or {}).get(table) or []:
+        if row.get("is_default") or int(row.get("key", -1)) != int(port):
+            continue
+        values = [v for k, v in row.items() if k.startswith("param_")]
+        if values:
+            return int(values[0])
+    return None
 
 
 def load_intent(runtime: LabRuntime) -> dict[str, Any]:
@@ -255,7 +281,11 @@ def restore_switch(failure, switch, original):
     """Rebuild captured forwarding state with the installed pipeline and intent."""
     import copy
 
-    from nika.net_env.utils.kathara.p4_fabric import INTENT_PATH, copy_into_switch
+    from nika.net_env.utils.kathara.p4_fabric import (
+        BMV2_QUEUE_DEPTH,
+        INTENT_PATH,
+        copy_into_switch,
+    )
     from nika.net_env.utils.kathara.p4runtime_writes import p4runtime_write, require_ok
 
     if original is None:
@@ -284,6 +314,12 @@ def restore_switch(failure, switch, original):
         require_ok(
             run_manager(failure.runtime, "apply", "--switch", switch, timeout=180),
             "P4 switch replay",
+        )
+        failure.runtime.exec(
+            switch,
+            f"printf 'set_queue_depth {BMV2_QUEUE_DEPTH}\\n' "
+            "| simple_switch_CLI >/dev/null 2>&1 || true",
+            timeout=15,
         )
     finally:
         copy_into_switch(
@@ -345,19 +381,40 @@ def restore_switch(failure, switch, original):
 TABLE_PROBE_PREFIX = "203.0.113.77/32"
 TABLE_FULL_MESSAGE = "Error when adding match entry to target"
 TABLE_CAPACITY_PROBE = r"""
-import json, sys
+import ipaddress, json, sys
 sys.path.insert(0, sys.argv[5])
 import p4rt_manager as m
 name, prefix, intent_path, p4info_path = sys.argv[1:5]
 switch = m.load_json(intent_path)["switches"][name]
 index = m.P4InfoIndex(m.load_p4info(p4info_path))
 entry = {"prefix": prefix, "group_id": int(switch["ipv4_lpm"][0]["group_id"])}
-client = m.connect(switch)
+client = None
 out = {"prefix": prefix, "inserted": False, "codes": [], "messages": []}
+
+def read_lpm_prefixes():
+    prefixes = []
+    for row in m.table_rows(client, index, m.TABLE_IPV4):
+        dst = (row.get("match") or {}).get("dstAddr")
+        if isinstance(dst, str):
+            prefixes.append(dst)
+        elif isinstance(dst, list) and len(dst) == 2:
+            val = ipaddress.IPv4Address(dst[0])
+            mask = ipaddress.IPv4Address(dst[1])
+            try:
+                prefixes.append(
+                    str(ipaddress.IPv4Network(f"{val}/{mask}", strict=False))
+                )
+            except ValueError:
+                prefixes.append(f"{val}&&&{mask}")
+        else:
+            prefixes.append(None)
+    return prefixes
+
 try:
-    before = m.observed_switch(client, index)["ipv4_lpm"]
+    client = m.connect(switch)
+    before = read_lpm_prefixes()
     out["occupancy"] = len(before)
-    if any(row["prefix"] == prefix for row in before):
+    if prefix in before:
         raise RuntimeError("Diagnostic prefix already exists")
     try:
         statuses = m.write_updates(client, [m.lpm_entity(index, entry)])
@@ -365,19 +422,47 @@ try:
         out["messages"] = [status["message"] for status in statuses]
         out["inserted"] = out["codes"] == ["OK"]
     finally:
-        live = m.observed_switch(client, index)["ipv4_lpm"]
-        if any(row["prefix"] == prefix for row in live):
-            cleanup = m.write_updates(client, [m.lpm_entity(index, entry, kind="DELETE")])
+        live = read_lpm_prefixes()
+        if prefix in live:
+            cleanup = m.write_updates(
+                client, [m.lpm_entity(index, entry, kind="DELETE")]
+            )
             if any(status["code"] != "OK" for status in cleanup):
                 raise RuntimeError("Diagnostic route cleanup failed")
-        after = m.observed_switch(client, index)["ipv4_lpm"]
-        out["present_after"] = any(row["prefix"] == prefix for row in after)
+            after = read_lpm_prefixes()
+            out["present_after"] = prefix in after
+        else:
+            out["present_after"] = False
 except Exception as exc:
     out["error"] = str(exc)
 finally:
-    client.close()
+    if client is not None:
+        client.close()
 print(json.dumps(out))
 """
+
+_TRANSIENT_GRPC_CODES = {"DEADLINE_EXCEEDED", "UNAVAILABLE"}
+_TRANSIENT_ERROR_TOKENS = (
+    "deadline_exceeded",
+    "deadline exceeded",
+    "unavailable",
+    "resource_exhausted",
+    "aborted",
+    "connection reset",
+    "broken pipe",
+    "timeout",
+    "timed out",
+)
+
+
+def _is_transient_capacity_error(result: dict[str, Any]) -> bool:
+    if set(result.get("codes") or []) & _TRANSIENT_GRPC_CODES:
+        return True
+    err = result.get("error")
+    if isinstance(err, str):
+        lower = err.lower()
+        return any(token in lower for token in _TRANSIENT_ERROR_TOKENS)
+    return False
 
 
 def table_capacity_command(switch: str) -> str:
@@ -396,11 +481,19 @@ def table_capacity_command(switch: str) -> str:
 
 def probe_table_capacity(runtime: LabRuntime, switch: str) -> dict[str, Any]:
     """Try an unused route; report device status and verify diagnostic cleanup."""
-    try:
-        output = runtime.exec("fabric_mgr", table_capacity_command(switch), timeout=60)
-        return json.loads(output.strip().splitlines()[-1])
-    except (RuntimeError, ValueError, IndexError) as exc:
-        return {"error": str(exc)}
+    cmd = table_capacity_command(switch)
+    result: dict[str, Any] = {}
+    for attempt in range(2):
+        try:
+            output = runtime.exec("fabric_mgr", cmd, timeout=60)
+            result = json.loads(output.strip().splitlines()[-1])
+        except (RuntimeError, ValueError, IndexError) as exc:
+            result = {"error": str(exc)}
+        if attempt == 0 and _is_transient_capacity_error(result):
+            time.sleep(1.0)
+            continue
+        return result
+    return result
 
 
 def table_capacity_rejected(result: dict[str, Any]) -> bool:

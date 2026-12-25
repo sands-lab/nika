@@ -21,6 +21,8 @@ SWITCH_IMAGE = nika_image("p4")
 ENDPOINT_PORT_RATE = "20mbit"
 ENDPOINT_PORT_BURST = "2kb"
 ENDPOINT_QUEUE_LIMIT = "256kb"
+# Widen BMv2's 64-packet default queue so endpoint TBF qdiscs own buffering.
+BMV2_QUEUE_DEPTH = 512
 
 FABRIC_DIR = "/tmp/p4_fabric"
 MANAGER_DIR = "/opt/p4rt"
@@ -113,7 +115,14 @@ def run_manager(
         copy_into_switch(
             runtime, "fabric_mgr", request, ("\n".join(argv) + "\n").encode()
         )
-        cmd = f"exec 3<{request}; rm -f {request}; python3 {MANAGER} @/dev/fd/3"
+        # The exec timeout only abandons the caller's thread. Bound the manager
+        # in the container too, so a stale run cannot keep the P4Runtime
+        # primary election while the next attempt starts.
+        limit = max(5, int(timeout) - 5)
+        cmd = (
+            f"exec 3<{request}; rm -f {request}; "
+            f"timeout -k 3 {limit} python3 {MANAGER} @/dev/fd/3"
+        )
         raw = switch_exec(runtime, "fabric_mgr", cmd, timeout=timeout)
         payload = parse_json_output(raw)
         if payload is not None:
@@ -204,6 +213,18 @@ def wait_for_switch_grpc(
             time.sleep(2)
     if pending:
         raise RuntimeError(f"simple_switch_grpc not ready on {pending}")
+
+
+def configure_switch_queues(runtime: LabRuntime, model: _Fabric) -> None:
+    """Widen BMv2's internal egress queues so endpoint TBF qdiscs own buffering."""
+    cmd = (
+        f"printf 'set_queue_depth {BMV2_QUEUE_DEPTH}\\n' "
+        "| simple_switch_CLI >/dev/null 2>&1 || true"
+    )
+    bounded_parallel_map(
+        lambda name: switch_exec(runtime, name, cmd, timeout=15),
+        list(model.fabric_switches()),
+    )
 
 
 def switch_startup(

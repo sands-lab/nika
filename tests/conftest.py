@@ -22,6 +22,14 @@ register_test_scenarios()
 _SANDBOX_E2E_LOCK = Path("/tmp/nika-sandbox-e2e.lock")
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "spec(rule_id): the test checks the spec rule with this ID, such as "
+        "B-PRESENCE-2 (additional marker)",
+    )
+
+
 def pytest_addoption(parser):
     parser.addoption(
         "--require-docker",
@@ -187,4 +195,7 @@ def pytest_collection_modifyitems(config, items):
         raise pytest.UsageError(
             "Tests need exactly one execution tier (unit, contract, integration, e2e):\n"
             + "\n".join(invalid)
+            + "\nFix: set one tier, for example pytestmark = pytest.mark.unit at module "
+            "level or @pytest.mark.contract on the test. Do not combine tiers."
+            "\nRule: specs/testing.md#collection-and-ownership."
         )

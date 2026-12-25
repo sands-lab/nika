@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -216,12 +217,21 @@ def test_pingmesh_sampling_starts_after_workloads(
     env.business_workload.return_value = BusinessWorkload((service, browser))
     background = Workload((WorkloadProcess("pc1", "object_sync", "backup-agent"),))
     env.start_traffic_programs.side_effect = lambda plan: actions.append(plan.processes)
+    env.seal_baseline.side_effect = lambda: actions.append("seal")
 
-    def start_window(*_):
-        expected = [(service,) if defer_business else (service, browser), "cleanup"]
+    def start_window(*_, started_at):
+        # Telemetry config is saved with the baseline; the PingMesh window
+        # opens after the traffic starts.
+        expected = [
+            "telemetry",
+            "seal",
+            (service,) if defer_business else (service, browser),
+            "cleanup",
+        ]
         if not defer_background:
             expected.append(background.processes)
         assert actions == expected
+        assert started_at >= fence_floor
         actions.append("latency_window")
 
     session = MagicMock()
@@ -229,12 +239,16 @@ def test_pingmesh_sampling_starts_after_workloads(
     session_dir.mkdir()
     session.session_dir = str(session_dir)
     profile = normalize_traffic({"pattern": "uniform", "load_mbps": 1.0})
+    fence_floor = time.time()
 
     with (
         patch("nika.remote.config.is_remote_enabled", return_value=False),
         patch("nika.execution.env_start.get_net_env_instance", return_value=env),
         patch("nika.execution.env_start.apply_telemetry", return_value={}),
-        patch("nika.execution.env_start._configure_telemetry"),
+        patch(
+            "nika.execution.env_start._configure_telemetry",
+            side_effect=lambda *_, **__: actions.append("telemetry"),
+        ),
         patch(
             "nika.execution.env_start._initialize_pingmesh_latency",
             side_effect=start_window,
@@ -480,3 +494,61 @@ def test_resource_monitoring_missing_dependency_is_best_effort(
     log_err.assert_called_once()
     assert log_err.call_args.args[0] == "observability_failed"
     session.update_session.assert_not_called()
+
+
+def test_start_net_env_retries_once_on_clean_container_startup_exit(
+    tmp_path: Path,
+) -> None:
+    envs = []
+
+    def build_env(_canonical: str, **kwargs):
+        env = MagicMock()
+        env.name = kwargs["lab_name"]
+        env.lab_exists.return_value = False
+        env.metadata = {}
+        env.get_validation_contract.return_value = None
+        env.business_workload.return_value = None
+        envs.append(env)
+        return env
+
+    sessions = []
+
+    def build_session():
+        idx = len(sessions)
+        session = MagicMock()
+        session.session_dir = str(tmp_path / f"session-{idx}")
+        session.agent_session_id = f"agent-{idx}"
+        session.store.get_session.return_value = dict(
+            session_id=f"sid-{idx}",
+            session_dir=session.session_dir,
+            agent_session_id=session.agent_session_id,
+        )
+        sessions.append(session)
+        return session
+
+    with (
+        patch("nika.remote.config.is_remote_enabled", return_value=False),
+        patch("nika.execution.env_start.get_net_env_instance", side_effect=build_env),
+        patch(
+            "nika.execution.env_start.verify_lab_with_retry",
+            side_effect=[
+                RuntimeError("k3s node 'worker1' exited during startup: ExitCode 1"),
+                None,
+            ],
+        ) as verify_mock,
+        patch("nika.execution.env_start.Session", side_effect=build_session),
+        patch("nika.execution.env_start.bind_session_dir"),
+        patch("nika.execution.env_start.log_event"),
+        patch("nika.execution.env_start.log_error_event"),
+        patch("nika.execution.env_start.log_warning_event") as warn_mock,
+        patch("nika.execution.session_close.close_session") as close_mock,
+    ):
+        sid = start_net_env("simple_bgp", None)
+
+    assert sid
+    assert len(envs) == 2
+    assert envs[0].name != envs[1].name
+    assert verify_mock.call_count == 2
+    close_mock.assert_called_once()
+    warn_mock.assert_called_once()
+    assert warn_mock.call_args.args[0] == "env_start_retry"

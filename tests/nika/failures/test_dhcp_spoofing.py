@@ -3,7 +3,7 @@
 import pytest
 
 from nika.failures.security import dhcp
-from nika.service.lab.semantic_mixin import SemanticOpsMixin
+from nika.service.lab.semantic_mixin import DHCPD_READY, SemanticOpsMixin
 from tests.support.net_env import target_topology
 
 pytestmark = pytest.mark.unit
@@ -19,9 +19,9 @@ pytestmark = pytest.mark.unit
 )
 def test_spoofed_option_cleans_restart_backup(monkeypatch, problem, params):
     class Runtime(SemanticOpsMixin):
-        def exec_cmd(self, node, command):
+        def exec_cmd(self, node, command, timeout=10):
             calls.append((node, command))
-            return ""
+            return "DHCPD_READY" if command == DHCPD_READY else ""
 
         exec = exec_cmd
 
@@ -39,8 +39,9 @@ def test_spoofed_option_cleans_restart_backup(monkeypatch, problem, params):
     fault.inject_fault(params(host_name="server", host_name_2="client", **options))
     restart = ("server", "systemctl restart isc-dhcp-server")
     cleanup = ("server", "rm -f /var/lib/dhcp/dhcpd.leases~")
+    ready = ("server", DHCPD_READY)
     assert calls.count(restart) == 1
-    assert calls.index(restart) < calls.index(cleanup)
+    assert calls.index(restart) < calls.index(ready) < calls.index(cleanup)
 
 
 @pytest.mark.parametrize(

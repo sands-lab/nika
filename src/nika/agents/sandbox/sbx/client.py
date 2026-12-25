@@ -8,18 +8,11 @@ import time
 from collections.abc import Sequence
 
 from nika.agents.sandbox.sbx.proxy import (
-    SBX_BIN as SBX_BIN,
-)
-from nika.agents.sandbox.sbx.proxy import (
-    sbx_available as sbx_available,
-)
-from nika.agents.sandbox.sbx.proxy import (
+    SBX_BIN,
     sbx_daemon_running,
     sbx_process_env,
 )
-from nika.agents.sandbox.sbx.proxy import (
-    sbx_host_lock as sbx_host_lock,
-)
+from nika.agents.sandbox.sbx.proxy import sbx_available as sbx_available
 
 logger = logging.getLogger(__name__)
 

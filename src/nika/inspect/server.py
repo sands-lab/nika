@@ -20,11 +20,9 @@ from starlette.staticfiles import StaticFiles
 
 from nika.inspect.adapters import load_agent_events, load_nika_events
 from nika.inspect.catalog import (
-    AmbiguousSessionError,
     aggregate_benchmark_runs,
     build_session_facets,
     delete_session_result,
-    detail_session_dir,
     discover_sessions,
     filter_sessions,
     find_session_dir,
@@ -32,13 +30,8 @@ from nika.inspect.catalog import (
     list_browse_entries,
     list_raw_artifacts,
     list_selectable_roots,
-    llm_request_stats,
-    load_annotations,
-    load_scores,
     read_raw_artifact,
     resolve_results_selection,
-    save_annotations,
-    session_content_hits,
 )
 from nika.inspect.live_progress import list_benchmark_progress
 from nika.inspect.models import (
@@ -52,7 +45,16 @@ from nika.inspect.models import (
     SessionListResponse,
     TimelineResponse,
 )
+from nika.inspect.store import (
+    detail_session_dir,
+    llm_request_stats,
+    load_annotations,
+    load_scores,
+    save_annotations,
+    session_content_hits,
+)
 from nika.inspect.timeline import build_session_timeline
+from nika.utils.session_resolve import AmbiguousSessionError
 
 _WWW_DIST = Path(__file__).resolve().parent / "www" / "dist"
 

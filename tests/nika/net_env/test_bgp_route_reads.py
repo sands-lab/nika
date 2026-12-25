@@ -5,12 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from nika.net_env.vendor_validation import (
+from nika.platforms.iosxr.common import (
     iosxr_bgp_prefix_paths,
     iosxr_bgp_table_prefixes,
     parse_iosxr_bgp_summary,
-    routeros_bgp_table,
 )
+from nika.platforms.routeros.parse import routeros_bgp_table
 
 pytestmark = pytest.mark.unit
 FIXTURES = Path(__file__).with_name("fixtures") / "bgp_routes"
@@ -177,7 +177,7 @@ def test_srl_empty_ribs_are_readable_in_both_consumers(rib):
     import json
 
     from nika.net_env.srl_validation import selected_as_paths
-    from nika.service.containerlab.srl_api import srl_bgp_prefix_paths
+    from nika.platforms.srlinux.common import srl_bgp_prefix_paths
 
     data = {"network-instance": [{"name": "default", "bgp-rib": rib}]}
     assert srl_bgp_prefix_paths(json.dumps(data), "192.0.2.0/24") == []
@@ -188,7 +188,7 @@ def test_srl_empty_ribs_are_readable_in_both_consumers(rib):
     "output", ["", "[TIMEOUT]", "{}", '{"network-instance": [{"name": "default"}]}']
 )
 def test_srl_unreadable_rib_is_not_an_empty_rib(output):
-    from nika.service.containerlab.srl_api import srl_bgp_prefix_paths
+    from nika.platforms.srlinux.common import srl_bgp_prefix_paths
 
     with pytest.raises((ValueError, KeyError)):
         srl_bgp_prefix_paths(output, "192.0.2.0/24")

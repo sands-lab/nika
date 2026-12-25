@@ -10,6 +10,7 @@ from typing import ClassVar, Literal
 from nika.net_env.base import LinkTargets, ProbePath
 from nika.net_env.native_env import NativeRouterEnv
 from nika.net_env.synthesis.design import RoutingDesign
+from nika.runtime.shared.cpu_pin import pin_single_cpu
 
 _ADDRESS = re.compile(r"ip addr add (\S+) dev (\S+)")
 
@@ -25,10 +26,21 @@ class CampusLan(NativeRouterEnv):
         "pc_1_1_1_1": "pc_2_1_1_1",
         "pc_2_1_1_1": "pc_1_1_1_1",
     }
+    # ``/`` streams 256 KiB over 800 ms on a single-threaded backend; ``/small``
+    # checks HTTP reachability without queueing behind rotated mesh batches.
+    PINGMESH_HTTP_PATHS: ClassVar[dict[str, str]] = {
+        "load_balancer": "/small",
+        "web_server_0": "/small",
+        "web_server_1": "/small",
+        "web_server_2": "/small",
+        "web_server_3": "/small",
+    }
     RECEIVER_PROBE = "download"
     # Deploys the netlab configurations stored under rendered/.
     STORES_RENDERED_CONFIGS = True
     TOPO_LEVEL = "medium"
+    # The web servers build their catalog under 0.5 CPU before NGINX starts.
+    VERIFY_MAX_WAIT_SEC = 300
     # Distribution and server gateways bridge access ports and relay DHCP;
     # XRd Control Plane cannot route a bridged interface, so they stay FRR.
     # RouterOS routes bridged interfaces and relays DHCP, so it also runs them.
@@ -78,14 +90,10 @@ class CampusLan(NativeRouterEnv):
 
     def deploy(self) -> None:
         super().deploy()
-        # Keep NGINX and diagnostic commands on the same CPU in every trial.
-        # Kathara sets the quota at creation but does not expose CPU affinity.
-        runtime = self.get_runtime()
-        status = runtime.exec("load_balancer", "cat /proc/1/status")
-        allowed = re.search(r"^Cpus_allowed_list:\s*(\d+)", status, re.M)
-        if not allowed:
-            raise RuntimeError("Cannot determine the load balancer's allowed CPUs")
-        runtime.get_container("load_balancer").update(cpuset_cpus=allowed.group(1))
+        # Run NGINX and diagnostic commands on one CPU, chosen from the lab
+        # name so that concurrent labs spread over the cores. Kathara sets the
+        # quota at creation but does not expose CPU affinity.
+        pin_single_cpu(self.get_runtime(), "load_balancer", seed=self.name or "")
 
     def post_deploy(self) -> None:
         from nika.net_env.utils.archive_jobs import prepare_archive_jobs

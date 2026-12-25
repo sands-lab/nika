@@ -1,13 +1,18 @@
 """Validate the candidate's stored configurations and declared static requirements."""
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
+import multiprocessing
 from collections import defaultdict
-from contextlib import redirect_stderr
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing, redirect_stderr, suppress
 from functools import cache, partial
 from io import StringIO
 from pathlib import Path
+from typing import Any
 
 import typer
 
@@ -23,6 +28,20 @@ from nika.workflows.validation.impact import assess_fault_impact
 from nika.workflows.validation.scenario import validate_scenario_design
 from scripts.release_admission.environment import deployment_options
 from scripts.release_admission.provenance import evidence_digest
+
+
+def stop_batfish_container() -> None:
+    """Stop the persistent Batfish container if one was started on this host."""
+    try:
+        import docker
+        from docker.errors import DockerException, NotFound
+
+        from nika.validation.batfish.service import BATFISH_CONTAINER_NAME
+    except ImportError:
+        return
+    with suppress(DockerException), closing(docker.from_env()) as client:
+        with suppress(NotFound, DockerException):
+            client.containers.get(BATFISH_CONTAINER_NAME).remove(force=True)
 
 
 def design_spec(env, row):
@@ -170,6 +189,7 @@ def committed_checks(env, row, directory):
         reports = {"batfish": report}
     reasons = {}
     for report in reports.values():
+        assert contract is not None
         impact, exclusions = modeled_impact(
             report, [i.id for i in contract.intents], []
         )
@@ -286,7 +306,94 @@ def _check_stored_configs(scenario):
             typer.echo(output, err=True, nl=False)
 
 
-def run_static(rows, directory):
+def owned_config_scenarios(
+    all_rows: list[dict[str, Any]], shard_count: int, shard_index: int
+) -> set[str] | None:
+    """Assign each stored-config scenario to one shard containing it."""
+    if shard_count <= 1:
+        return None
+    shards = shard_rows(all_rows, shard_count)
+    loads = [0] * shard_count
+    owners: dict[str, int] = {}
+    scenarios = sorted(
+        {row["scenario"] for row in all_rows if stores_configs(row["scenario"])}
+    )
+    for scenario in scenarios:
+        eligible = [
+            idx
+            for idx, shard in enumerate(shards)
+            if any(row["scenario"] == scenario for row in shard)
+        ]
+        if not eligible:
+            continue
+        chosen = min(eligible, key=lambda idx: (loads[idx], idx))
+        owners[scenario] = chosen
+        loads[chosen] += 1
+    return {scenario for scenario, owner in owners.items() if owner == shard_index}
+
+
+def _evaluate_stored_configs(
+    rows: list[dict[str, Any]], owned_scenarios: set[str] | None = None
+) -> tuple[dict[str, bool], dict[str, str]]:
+    """Render each owned stored-config scenario once across workers."""
+    configs: dict[str, bool] = {}
+    errors: dict[str, str] = {}
+    for scenario in sorted({row["scenario"] for row in rows}):
+        stored = stores_configs(scenario)
+        if not stored:
+            configs[scenario] = False
+            continue
+        if owned_scenarios is not None and scenario not in owned_scenarios:
+            configs[scenario] = True
+            continue
+        try:
+            _check_stored_configs(scenario)
+            configs[scenario] = True
+        except Exception as exc:  # noqa: BLE001 - recorded on every case of scenario
+            errors[scenario] = str(exc)[:320] or type(exc).__name__
+    return configs, errors
+
+
+def _run_static_shard(
+    shard: list[dict[str, Any]],
+    directory: Path,
+    prechecked: tuple[dict[str, bool], dict[str, str]],
+) -> Path:
+    run_static(shard, directory, jobs=1, _prechecked=prechecked)
+    return directory / "static.json"
+
+
+def run_static(
+    rows,
+    directory,
+    *,
+    jobs: int = 1,
+    owned_scenarios: set[str] | None = None,
+    _prechecked: tuple[dict[str, bool], dict[str, str]] | None = None,
+):
+    prechecked = (
+        _prechecked
+        if _prechecked is not None
+        else _evaluate_stored_configs(rows, owned_scenarios)
+    )
+    if jobs > 1:
+        shards = [shard for shard in shard_rows(rows, jobs) if shard]
+        if len(shards) > 1:
+            directory.mkdir(parents=True, exist_ok=True)
+            context = multiprocessing.get_context("spawn")
+            with ProcessPoolExecutor(
+                max_workers=len(shards), mp_context=context
+            ) as pool:
+                paths = list(
+                    pool.map(
+                        _run_static_shard,
+                        shards,
+                        [directory / f"shard-{i}" for i in range(len(shards))],
+                        [prechecked] * len(shards),
+                    )
+                )
+            return merge_records(paths, rows, directory)
+
     @cache
     def batfish():
         from nika.validation.batfish.service import ensure_batfish_service
@@ -297,9 +404,9 @@ def run_static(rows, directory):
 
     commit, dirty = read_git_commit()
     directory.mkdir(parents=True, exist_ok=True)
-    configs = {}
-    config_errors = {}
-    baseline, designs = {}, {}
+    configs, config_errors = prechecked
+    baseline: dict[str, Any] = {}
+    designs: dict[str, Any] = {}
     cases = {}
     for row in rows:
         key = case_id(row)
@@ -308,27 +415,23 @@ def run_static(rows, directory):
         evidence.mkdir(exist_ok=True)
         reasons = {}
         stages = dict.fromkeys(("config", "static_healthy", "static_fault"), "pass")
-        try:
-            if scenario in config_errors:
-                raise config_errors[scenario]
-            if scenario not in configs:
-                if stores_configs(scenario):
-                    _check_stored_configs(scenario)
-                configs[scenario] = stores_configs(scenario)
-            if not configs[scenario]:
-                reasons["config"] = "Deployment has no stored router configurations"
-                stages["config"] = "not_applicable"
-            reasons.update(verify_case(row, evidence, baseline, designs, batfish))
-            for stage in stages.keys() & reasons.keys():
-                stages[stage] = "not_applicable"
-        except Exception as exc:  # noqa: BLE001 - record failure without stopping gate
-            stage = "config" if scenario not in configs else "static_healthy"
-            if stage == "config":
-                config_errors[scenario] = exc
-                stages["static_healthy"] = "not_run"
-            stages[stage] = "fail"
+        if scenario in config_errors:
+            stages["config"] = "fail"
+            stages["static_healthy"] = "not_run"
             stages["static_fault"] = "no_evidence"
-            reasons[stage] = str(exc)[:320] or type(exc).__name__
+            reasons["config"] = config_errors[scenario]
+        else:
+            try:
+                if not configs[scenario]:
+                    reasons["config"] = "Deployment has no stored router configurations"
+                    stages["config"] = "not_applicable"
+                reasons.update(verify_case(row, evidence, baseline, designs, batfish))
+                for stage in stages.keys() & reasons.keys():
+                    stages[stage] = "not_applicable"
+            except Exception as exc:  # noqa: BLE001 - record failure without stopping gate
+                stages["static_healthy"] = "fail"
+                stages["static_fault"] = "no_evidence"
+                reasons["static_healthy"] = str(exc)[:320] or type(exc).__name__
         files = json_digests(evidence)
         typer.echo(
             f"{scenario} {key[:12]} {stages}"
@@ -359,7 +462,7 @@ def shard_rows(rows, count):
 
 
 def merge_records(paths, rows, directory):
-    cases = {}
+    cases: dict[str, dict[str, Any]] = {}
     commit, dirty = read_git_commit()
     for path in paths:
         record = json.loads(path.read_text())
@@ -369,9 +472,40 @@ def merge_records(paths, rows, directory):
             raise ValueError(f"Overlapping static shard: {path}")
         cases.update(record["cases"])
         dirty |= record["git_dirty"]
-    if set(cases) != {case_id(row) for row in rows}:
+    by_id = {case_id(row): row for row in rows}
+    if set(cases) != set(by_id):
         raise ValueError("Static shards do not cover the selected cases")
+    # Propagate any scenario-level stored-config failure from the owner shard
+    # to every case of that scenario across non-owner shards.
+    failed_configs: dict[str, str] = {}
+    for key, item in cases.items():
+        if item.get("stages", {}).get("config") == "fail":
+            scenario = by_id[key]["scenario"]
+            failed_configs.setdefault(
+                scenario,
+                str(
+                    (item.get("reasons") or {}).get("config")
+                    or "Configuration check failed"
+                ),
+            )
+    if failed_configs:
+        for key, row in by_id.items():
+            reason = failed_configs.get(row["scenario"])
+            if reason and cases[key].get("stages", {}).get("config") != "fail":
+                stages = dict(cases[key].get("stages") or {})
+                reasons = dict(cases[key].get("reasons") or {})
+                stages["config"] = "fail"
+                reasons["config"] = reason
+                cases[key] = {
+                    **cases[key],
+                    "stages": stages,
+                    "reasons": reasons,
+                    "evidence_sha256": evidence_digest(
+                        [row, stages, reasons, cases[key].get("evidence_sha256")]
+                    ),
+                }
     result = dict(git_commit=commit, git_dirty=dirty, cases=dict(sorted(cases.items())))
+    directory.mkdir(parents=True, exist_ok=True)
     write_json_atomic(directory / "static.json", result)
     return result
 
@@ -384,18 +518,29 @@ if __name__ == "__main__":
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--shard-count", type=int, default=1)
+    parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--merge", type=Path, nargs="+", metavar="STATIC_JSON")
     args = parser.parse_args()
     if not 0 <= args.shard_index < args.shard_count:
         parser.error("require 0 <= shard-index < shard-count")
+    if args.jobs < 1:
+        parser.error("require --jobs >= 1")
     rows = admission_plan(args.release, args.cases_file)
-    result = (
-        merge_records(args.merge, rows, args.output)
-        if args.merge
-        else run_static(
-            shard_rows(rows, args.shard_count)[args.shard_index], args.output
+    try:
+        result = (
+            merge_records(args.merge, rows, args.output)
+            if args.merge
+            else run_static(
+                shard_rows(rows, args.shard_count)[args.shard_index],
+                args.output,
+                jobs=args.jobs,
+                owned_scenarios=owned_config_scenarios(
+                    rows, args.shard_count, args.shard_index
+                ),
+            )
         )
-    )
+    finally:
+        stop_batfish_container()
     cases_map = result["cases"]
     assert isinstance(cases_map, dict)
     raise SystemExit(

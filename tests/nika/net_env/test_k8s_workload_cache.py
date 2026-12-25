@@ -527,3 +527,111 @@ def test_helm_concurrent_install(
     assert len(set(paths)) == 1
     assert paths[0].read_bytes() == b"helm"
     assert paths[0].stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.unit
+def test_k3s_node_args_run_k3s_after_the_node_setup() -> None:
+    import shlex
+    import subprocess
+
+    server = cache.k3s_server_args("--disable servicelb")
+    agent = cache.k3s_agent_args("10.0.0.1")
+    for args in (server, agent):
+        flag, script = shlex.split(args)
+        assert flag == "-c"
+        assert script.startswith(cache.K3S_ENTRYPOINT_PREFIX)
+        assert "mount --make-rshared /" in script
+        assert "mountpoint -q /var/lib/kubelet" in script
+        assert "mount --make-rshared /var/lib/kubelet" in script
+        assert "/var/lib/kubelet/pod-resources" in script
+        assert "/var/lib/kubelet/device-plugins" in script
+        subprocess.run(["sh", "-n", "-c", script], check=True)
+    assert server.endswith('exec /bin/k3s server --disable servicelb"')
+    assert "https://10.0.0.1:6443/cacerts" in agent
+    assert agent.endswith('exec /bin/k3s agent --disable-default-registry-endpoint"')
+
+
+@pytest.mark.unit
+def test_llmd_helm_downloads_retry_transient_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import subprocess
+    import urllib.error
+    from unittest.mock import Mock
+
+    from nika.net_env.llmd_lab import lab
+
+    data = io.BytesIO()
+    arch = lab._HELM_ARCHITECTURE
+    with tarfile.open(fileobj=data, mode="w:gz") as archive:
+        entry = tarfile.TarInfo(f"linux-{arch}/helm")
+        entry.size = 4
+        archive.addfile(entry, io.BytesIO(b"helm"))
+    payload = data.getvalue()
+    monkeypatch.setattr(lab, "cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(lab, "_DOWNLOAD_RETRY_BASE_SEC", 0.0)
+    monkeypatch.setitem(
+        lab._HELM_ARCHIVE_SHA256, arch, hashlib.sha256(payload).hexdigest()
+    )
+    calls = {"n": 0}
+
+    def flaky_open(*_a, **_kw):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise urllib.error.URLError("Network is unreachable")
+        return io.BytesIO(payload)
+
+    monkeypatch.setattr(lab.urllib.request, "urlopen", flaky_open)
+    helm_path = lab._ensure_helm_binary()
+    assert calls["n"] == 3
+    assert helm_path.read_bytes() == b"helm"
+
+    chart_bytes = b"chart-archive"
+    chart_digest = hashlib.sha256(chart_bytes).hexdigest()
+    for name, _ in lab.HELM_CHART_SPECS:
+        monkeypatch.setitem(lab._HELM_CHART_SHA256, name, chart_digest)
+    pull_calls = {"n": 0}
+
+    def flaky_pull(cmd, **_kw):
+        pull_calls["n"] += 1
+        if pull_calls["n"] == 1:
+            raise subprocess.CalledProcessError(1, cmd)
+        out_dir = Path(cmd[-1])
+        chart_name = cmd[2].rsplit("/", 1)[-1]
+        (out_dir / f"{chart_name}-{lab.AGENTGATEWAY_VERSION}.tgz").write_bytes(
+            chart_bytes
+        )
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", flaky_pull)
+    charts = lab.ensure_helm_charts()
+    assert len(charts) == len(lab.HELM_CHART_SPECS)
+    assert pull_calls["n"] == len(lab.HELM_CHART_SPECS) + 1
+
+
+@pytest.mark.unit
+def test_uptime_agent_manifests_write_timestamps_atomically() -> None:
+    import yaml
+
+    from nika.config import pkg_path
+    from nika.failures.endpoint_application.transport_helpers import (
+        _CPU_HTTP_SERVER_SRC,
+    )
+
+    compile(_CPU_HTTP_SERVER_SRC, "static-httpd.py", "exec")
+    assert "MSG_PEEK" in _CPU_HTTP_SERVER_SRC
+
+    for rel in (
+        "net_env/k8s_lab/shared/uptime-agent.yaml",
+        "net_env/llmd_lab/controller/k8s/uptime-agent.yaml",
+    ):
+        docs = list(yaml.safe_load_all(pkg_path(rel).read_text()))
+        container = docs[1]["spec"]["template"]["spec"]["containers"][0]
+        script = container["args"][0]
+        assert "/tmp/last-ok.new && mv /tmp/last-ok.new /tmp/last-ok" in script
+        assert "> /tmp/last-ok\n" not in script
+        probe = container["readinessProbe"]
+        assert probe["timeoutSeconds"] >= 10
+        assert probe["initialDelaySeconds"] >= 30
+        assert "read -r last < /tmp/last-ok" in probe["exec"]["command"][2]

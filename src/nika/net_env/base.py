@@ -95,6 +95,8 @@ class NetworkEnvBase:
     BASELINE_TRAFFIC: ClassVar[dict] = {"pattern": "uniform", "load_mbps": 1.0}
     # Remove deploy-time file copies and align saved configs (see seal_baseline).
     SEAL_BASELINE: ClassVar[bool] = True
+    # Consecutive passing readiness samples required before the lab is ready.
+    VERIFY_STABLE_PASSES: ClassVar[int] = 1
     """
     Base class for network environments."""
 

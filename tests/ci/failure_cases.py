@@ -9,8 +9,8 @@ import inspect
 import json
 import posixpath
 import subprocess
-from dataclasses import asdict
-from functools import lru_cache
+from dataclasses import asdict, replace
+from functools import cache, lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -236,35 +236,80 @@ def _column_cases(failure: str) -> list[FailureE2ECase]:
     return options
 
 
+def failure_domain(failure: str) -> str:
+    """Return the declared ``FailureDomain`` value of ``failure``, or ``unknown``."""
+    from nika.failures.registry import get_failure_class
+
+    cls = get_failure_class(failure)
+    if cls is None:
+        return "unknown"
+    domain = getattr(cls, "failure_domain", None)
+    if domain is None and getattr(cls, "META", None) is not None:
+        domain = getattr(cls.META, "failure_domain", None)
+    return str(getattr(domain, "value", domain) or "unknown")
+
+
+@lru_cache(maxsize=64)
+def _cached_offline_env(scenario: str, topo_size: str, deploy_options_json: str):
+    from nika.failures.rca.inventory import load_offline_net_env
+
+    options = json.loads(deploy_options_json) if deploy_options_json else {}
+    return load_offline_net_env(scenario, topo_size=topo_size, **options)
+
+
+@cache
+def _is_legal_cached(
+    failure: str,
+    scenario: str,
+    topo_size: str,
+    inject_seed: int,
+    deploy_options_json: str,
+) -> bool:
+    from nika.workflows.benchmark.inject_resolve import (
+        resolve_inject_params,
+        validate_benchmark_case,
+    )
+
+    deploy_options = json.loads(deploy_options_json) if deploy_options_json else None
+    try:
+        net_env = _cached_offline_env(scenario, topo_size, deploy_options_json)
+        inject = resolve_inject_params(
+            failure,
+            scenario,
+            topo_size,
+            seed=inject_seed,
+            deploy_options=deploy_options,
+            net_env=net_env,
+        )
+        validate_benchmark_case(
+            scenario,
+            failure,
+            inject,
+            topo_size,
+            deploy_options=deploy_options,
+            net_env=net_env,
+        )
+    except ValueError:
+        return False
+    return True
+
+
 def _is_legal(case) -> bool:
     """Whether the benchmark generator accepts the parameters ``case`` injects.
 
     Compatible columns come from tags, which do not describe the topology: a
     failure that needs a point-to-point link has no target on a shared LAN.
     """
-    from nika.workflows.benchmark.inject_resolve import (
-        resolve_inject_params,
-        validate_benchmark_case,
+    opts_json = (
+        json.dumps(case.deploy_options, sort_keys=True) if case.deploy_options else ""
     )
-
-    try:
-        inject = resolve_inject_params(
-            case.failure,
-            case.scenario,
-            case.topo_size,
-            seed=case.inject_seed,
-            deploy_options=case.deploy_options,
-        )
-        validate_benchmark_case(
-            case.scenario,
-            case.failure,
-            inject,
-            case.topo_size,
-            deploy_options=case.deploy_options,
-        )
-    except ValueError:
-        return False
-    return True
+    return _is_legal_cached(
+        case.failure,
+        case.scenario,
+        case.topo_size,
+        case.inject_seed,
+        opts_json,
+    )
 
 
 def select_failure_case(
@@ -330,12 +375,22 @@ def _as_dict(case: FailureE2ECase) -> dict:
 
 def case_from_dict(data: dict) -> FailureE2ECase:
     """Rebuild the ``FailureE2ECase`` a planner dict describes."""
-
     fields = {
-        k: v for k, v in data.items() if k not in {"id", "needs_clab", "needs_disk"}
+        k: v
+        for k, v in data.items()
+        if k not in {"id", "needs_clab", "needs_disk", "inject_variants"}
     }
     fields["env_run_args"] = tuple(fields.get("env_run_args") or ())
     fields["checks"] = frozenset(
         fields.get("checks") or ("verify", "symptom", "recover")
     )
     return FailureE2ECase(**fields)
+
+
+def cases_from_dict(data: dict) -> list[FailureE2ECase]:
+    """Expand a planner dict (including grouped ``inject_variants``) into cases."""
+    base = case_from_dict(data)
+    variants = data.get("inject_variants")
+    if isinstance(variants, list) and variants:
+        return [replace(base, inject_params=dict(variant)) for variant in variants]
+    return [base]

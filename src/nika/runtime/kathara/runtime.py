@@ -78,6 +78,16 @@ def _prepare_from_host(jobs: list[tuple[Container, str]]) -> bool:
     return True
 
 
+# Hosts such as Ubuntu 24.04 default to rp_filter=2, and a new network namespace
+# inherits that IPv4 setting. Strict reverse-path filtering drops valid
+# asymmetric ECMP, VRF, and VIP traffic, so lab nodes turn it off in their own
+# namespace. The host's settings stay unchanged.
+_CONTAINER_RP_FILTER = (
+    "for f in /proc/sys/net/ipv4/conf/*/rp_filter; do "
+    'echo 0 2>/dev/null > "$f" || true; done'
+)
+
+
 class KatharaRuntime(LabRuntime):
     """Wrap existing Kathara deploy/exec behavior without changing semantics."""
 
@@ -164,7 +174,7 @@ class KatharaRuntime(LabRuntime):
         )
 
     def _prepare_interfaces(self, containers: list[Container]) -> None:
-        """Complete checksums before packets reach the bridge."""
+        """Turn off reverse-path filtering and complete checksums in each node."""
         lab = self._net_env.lab
         if lab is None:
             raise RuntimeError("Kathara lab is not initialized")
@@ -174,15 +184,15 @@ class KatharaRuntime(LabRuntime):
             machine = lab.machines[container.labels["name"]]
             # A veth can defer the TCP checksum until after an injected bit
             # flip. Complete it at the sender, before any host-side classifier.
-            script = "\n".join(
+            lines = [_CONTAINER_RP_FILTER]
+            lines.extend(
                 f"ethtool -K eth{int(number)} tx off"
                 for number, interface in machine.interfaces.items()
                 if interface is not None
                 and interface.link.name != BRIDGE_LINK_NAME
                 and interface.link.is_bridge()
             )
-            if script:
-                jobs.append((container, script))
+            jobs.append((container, "\n".join(lines)))
         if not jobs or _prepare_from_host(jobs):
             return
 

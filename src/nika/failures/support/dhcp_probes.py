@@ -165,14 +165,30 @@ def _observe(failure: Any, params: Any) -> tuple[dict | None, dict]:
     return base, {"client": client, "baseline_state": base["state"], "state": state}
 
 
+def _unleased(state: dict[str, Any] | None) -> bool:
+    return state is not None and (state["address"] is None or state["gateway"] is None)
+
+
 def dhcp_spoofed_gateway(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """The client routes via the leased gateway and loses off-subnet hosts."""
-    base, details = _observe(failure, params)
-    if base is None:
-        return False, details
-    runtime, client = failure.runtime, details["client"]
+    runtime = failure.runtime
+    # A 30 s lease renews every ~15 s and drops the address while dhclient
+    # rebinds. A lost control ping during that window is the renewal, not the
+    # fault, so read the lease again before judging.
+    attempt = 0
+    while True:
+        attempt += 1
+        base, details = _observe(failure, params)
+        if base is None:
+            return False, details
+        client = details["client"]
+        control = _ping(runtime, client, base["state"]["gateway"])
+        if control != 0 or attempt > _RENEWAL_REREADS:
+            break
+        if not _unleased(_client_state(runtime, client)):
+            break
+        time.sleep(_RENEWAL_REREAD_SEC)
     remote = _ping(runtime, client, base["state"]["dns"][0])
-    control = _ping(runtime, client, base["state"]["gateway"])
     if remote is None or control is None:
         return False, {**details, "error": "ping_unparsed"}
     gateway = details["state"]["gateway"]
@@ -183,6 +199,7 @@ def dhcp_spoofed_gateway(failure: Any, params: Any) -> tuple[bool, dict[str, Any
         changed and remote == 0 and control_ok,
         {
             **details,
+            "attempt": attempt,
             "gateway_changed": changed,
             "remote_replies": remote,
             "baseline_gateway_replies": control,

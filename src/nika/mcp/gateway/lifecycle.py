@@ -149,13 +149,6 @@ def start_gateway(
     return manager
 
 
-def stop_gateway() -> None:
-    """Stop the active MCP gateway if running."""
-    with _manager_lock:
-        manager = _active_manager
-    _shutdown_manager(manager, clear_registry=True)
-
-
 def _shutdown_manager(
     manager: McpGatewayManager | None,
     *,
@@ -364,7 +357,7 @@ def session_mcp_servers(
     include_submission: bool = True,
 ) -> list[str]:
     """Return the concrete MCP server list advertised for a session."""
-    from nika.mcp.registry import SUBMISSION_SERVER
+    from agent.runtime.contract import SUBMISSION_SERVER
 
     scenario = (
         str(row.get("scenario_name") or "") if scenario_name is None else scenario_name

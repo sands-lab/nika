@@ -26,7 +26,7 @@ from nika.net_env.routing.igp import (
     RoutingPlan,
 )
 from nika.net_env.routing.igp.config import IgpProtocol, MetricStrategy
-from nika.net_env.routing.igp.ifaces import clab_eth_name, srl_e1_name
+from nika.net_env.routing.igp.ifaces import clab_eth_name
 from nika.net_env.routing.igp.models import PlannedHost
 from nika.net_env.routing.igp.srl import render_srl_node_config
 from nika.net_env.utils.containerlab.base import (
@@ -39,19 +39,7 @@ from nika.net_env.utils.containerlab.mgmt_subnet import (
     mgmt_ipv4_network,
 )
 from nika.net_env.utils.kathara.frr_origin import BGP_ORIGIN_IFACE
-from nika.net_env.utils.nokia_srlinux.common import (
-    SRL_IMAGE,
-    SRL_PASSWORD,
-    SRL_TYPE,
-    gnmi_ready,
-    wait_for_gnmi,
-)
-from nika.net_env.utils.sonic.common import (
-    KIND as SONIC_KIND,
-)
-from nika.net_env.utils.sonic.common import (
-    sonic_port,
-)
+from nika.net_env.utils.nokia_srlinux.common import gnmi_ready, wait_for_gnmi
 from nika.net_env.utils.sonic.deploy import SonicDeployMixin
 from nika.net_env.utils.sonic.render import (
     SonicRouter,
@@ -68,6 +56,9 @@ from nika.platforms.registry import (
     normalize_device_profile,
     validate_backend_profile,
 )
+from nika.platforms.sonic.common import KIND as SONIC_KIND
+from nika.platforms.sonic.common import sonic_port
+from nika.platforms.srlinux.common import SRL_IMAGE, SRL_PASSWORD, SRL_TYPE, srl_e1_name
 from nika.runtime.containerlab.parse import parse_clab_topology
 from nika.runtime.spec import LabSpec, NodeRole
 from nika.utils.yaml_io import load_yaml
@@ -87,6 +78,8 @@ class Isp(SonicDeployMixin, IspEnvironment, ContainerlabNetworkEnv):
 
     DESC = "ISP from SNDlib on Containerlab (Nokia SR Linux or SONiC)."
     GNMI_WAIT_TIMEOUT_SEC: ClassVar[int] = 600
+    # One sample can pass while IGP and BGP still converge.
+    VERIFY_STABLE_PASSES: ClassVar[int] = 2
 
     def __init__(
         self,

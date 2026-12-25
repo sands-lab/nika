@@ -7,29 +7,13 @@ from collections.abc import Sequence
 
 from nika.net_env.utils.kathara.docker_files.docker_images import image_exists
 from nika.platforms.iosxr.common import (
-    CONFIG_FILE_PATH as CONFIG_FILE_PATH,
+    CONFIG_FILE_PATH,
+    XR_ENTRYPOINT,
+    XR_ZTP_DISABLE_ENV,
+    XRD_MEMORY,
+    iosxr_interface,
 )
-from nika.platforms.iosxr.common import (
-    IMAGE as IMAGE,
-)
-from nika.platforms.iosxr.common import (
-    XR_ENTRYPOINT as XR_ENTRYPOINT,
-)
-from nika.platforms.iosxr.common import (
-    XR_ZTP_DISABLE_ENV as XR_ZTP_DISABLE_ENV,
-)
-from nika.platforms.iosxr.common import (
-    XRD_MEMORY as XRD_MEMORY,
-)
-from nika.platforms.iosxr.common import (
-    build_xr_config_command as build_xr_config_command,
-)
-from nika.platforms.iosxr.common import (
-    container_interface as container_interface,
-)
-from nika.platforms.iosxr.common import (
-    iosxr_interface as iosxr_interface,
-)
+from nika.platforms.iosxr.common import IMAGE as IMAGE
 
 # Startup scripts run inside the container shell; double-quoted xr_cli args are fine.
 _CLI_COMMAND = '/pkg/bin/xr_cli "{command}"'

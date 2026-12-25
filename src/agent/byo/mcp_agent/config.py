@@ -19,15 +19,13 @@ with warnings.catch_warnings():
         Settings,
     )
 
-from agent.llm.endpoints import (
+from agent.llm.endpoints import openai_api_key, openai_base_url, require_provider
+from agent.runtime.contract import (
     ENV_ANTHROPIC_API_KEY,
     ENV_ANTHROPIC_BASE_URL,
     ENV_OPENAI_API_KEY,
     ENV_OPENAI_BASE_URL,
     UNAUTHENTICATED_API_KEY,
-    openai_api_key,
-    openai_base_url,
-    require_provider,
 )
 from agent.utils.mcp_client import mcp_read_timeout_seconds, session_mcp_config
 from agent.utils.reasoning_effort import anthropic_output_config

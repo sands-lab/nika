@@ -38,38 +38,12 @@ from nika.failures.support.p4_oracle import (
     bmv2_ports,
     table_read,
 )
+from nika.failures.support.p4_runtime import read_runtime_config_value
+from nika.failures.support.p4_runtime import read_switch as _read_switch
 from nika.net_env.capabilities import require_p4_gateway
 from nika.net_env.utils.kathara.p4runtime_writes import p4runtime_write, require_ok
 from nika.platforms.fault_ops import native_fault_ops, native_router_profile
 from nika.runtime.base import LabRuntime
-
-
-def _read_switch(runtime: LabRuntime, switch: str) -> dict | None:
-    """P4Runtime view of one switch from the controller, or ``None``."""
-    from nika.net_env.utils.kathara.p4_fabric import run_manager
-
-    try:
-        payload = run_manager(runtime, "read", "--switch", switch, timeout=60)
-        return payload["switches"][switch]
-    except (RuntimeError, KeyError, TypeError):
-        return None
-
-
-def read_runtime_config_value(
-    runtime: LabRuntime, switch: str, table: str, port: int
-) -> int | None:
-    """Read the live action parameter of ``table``'s entry for ``port`` via P4Runtime."""
-    observed = _read_switch(runtime, switch)
-    if observed is None:
-        return None
-    for row in (observed.get("runtime_config") or {}).get(table) or []:
-        if row.get("is_default") or int(row.get("key", -1)) != int(port):
-            continue
-        values = [v for k, v in row.items() if k.startswith("param_")]
-        if values:
-            return int(values[0])
-    return None
-
 
 # nftables match for ICMP Destination Unreachable / Fragmentation Needed.
 # Written the way ``nft list`` prints it (nft adds and hides the implied
@@ -592,7 +566,7 @@ class P4TcamEntryCorruption(HostFailure):
                 )
             )
 
-        from nika.failures.forwarding_encapsulation_policy.p4_runtime import (
+        from nika.failures.forwarding_encapsulation_policy.p4_runtime_helpers import (
             declared_intent,
         )
 

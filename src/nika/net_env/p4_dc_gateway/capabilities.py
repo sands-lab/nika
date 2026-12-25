@@ -111,5 +111,48 @@ class P4GatewayAdapter:
             "observer_device": model.clients[0].name,
         }
 
+    def table_entry_prefix(
+        self, intent: dict[str, Any], switch: str, dst_ip: str | None = None
+    ) -> str | None:
+        import ipaddress
+
+        entries = intent["switches"][switch].get("ipv4_lpm") or []
+        if dst_ip:
+            addr = ipaddress.ip_address(dst_ip)
+            best: str | None = None
+            best_len = -1
+            for entry in entries:
+                net = ipaddress.ip_network(str(entry["prefix"]), strict=False)
+                if addr in net and int(net.prefixlen) > best_len:
+                    best, best_len = str(entry["prefix"]), int(net.prefixlen)
+            if best is not None:
+                return best
+        groups = {
+            int(group["group_id"]): group
+            for group in intent["switches"][switch].get("groups") or []
+        }
+        pool_ips = [
+            ipaddress.ip_address(ep.ip)
+            for ep in getattr(self.model, "backend_pool", ()) or ()
+        ]
+        multi = [
+            str(entry["prefix"])
+            for entry in entries
+            if len((groups.get(int(entry["group_id"])) or {}).get("member_ids") or [])
+            > 1
+        ]
+        non_pool = [
+            prefix
+            for prefix in multi
+            if not any(
+                ip in ipaddress.ip_network(prefix, strict=False) for ip in pool_ips
+            )
+        ]
+        if non_pool and len(non_pool) < len(multi):
+            return non_pool[-1]
+        if multi:
+            return multi[0]
+        return str(entries[0]["prefix"]) if entries else None
+
     def symptom_probes(self) -> Any:
         return _symptom_probes

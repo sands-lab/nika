@@ -8,6 +8,11 @@ import shlex
 from typing import TYPE_CHECKING
 
 from nika.failures.support.oracle import Check, OracleStep, shell
+from nika.service.lab.semantic_mixin import (
+    DHCPD_READY,
+    DHCPD_READY_TIMEOUT_SEC,
+    SYSTEMCTL_TIMEOUT_SEC,
+)
 
 if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
@@ -16,8 +21,16 @@ DHCPD_CONF = "/etc/dhcp/dhcpd.conf"
 
 
 def restart_dhcp_server(exec_cmd, server: str, *, service="isc-dhcp-server") -> None:
-    """Restart DHCP and remove the previous lease database left by dhcpd."""
-    exec_cmd(server, f"systemctl restart {shlex.quote(service)}")
+    """Restart DHCP, wait until dhcpd serves, and remove the previous lease
+    database left by dhcpd."""
+    exec_cmd(
+        server,
+        f"systemctl restart {shlex.quote(service)}",
+        timeout=SYSTEMCTL_TIMEOUT_SEC,
+    )
+    out = exec_cmd(server, DHCPD_READY, timeout=DHCPD_READY_TIMEOUT_SEC)
+    if "DHCPD_READY" not in (out or ""):
+        raise RuntimeError(f"dhcpd on {server} is not serving after a restart.")
     remove_lease_backup(exec_cmd, server)
 
 

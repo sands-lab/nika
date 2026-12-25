@@ -1,3 +1,16 @@
+---
+scope:
+  - tests/**
+  - pyproject.toml
+  - pyrightconfig.json
+  - .github/workflows/ci.yml
+tests:
+  - tests/conftest.py
+  - tests/ci/test_plan.py
+  - tests/ci/test_authoring_boundaries.py
+status: implemented
+---
+
 # Test contracts
 
 A regression test must distinguish a valid implementation from a specific user-visible failure. Choose the narrowest tier that can observe the guarantee. [Run the checks](../docs/development/testing.md) from the repository root.
@@ -23,7 +36,7 @@ All static, packaging, offline, and commit checks live in [`.github/workflows/ci
 
 | Gate | Workflow / config | Scope and required behavior |
 | --- | --- | --- |
-| Ruff format and lint | [`ci.yml`](../.github/workflows/ci.yml) (`unit-contract`) and [`pyproject.toml`](../pyproject.toml) | Runs `ruff format --check` and `ruff check` over `src`, `tests`, `scripts`, and `sdk` with rule sets `E4`, `E7`, `E9`, `F`, `I`, `UP`, `B`, `BLE`, `RUF100` (`B027` ignored; test files ignore `BLE001`, `B017`, `B011`). |
+| Ruff format and lint | [`ci.yml`](../.github/workflows/ci.yml) (`unit-contract`) and [`pyproject.toml`](../pyproject.toml) | Runs `ruff format --check` and `ruff check` over `src`, `tests`, `scripts`, and `sdk`. The `[tool.ruff]` tables in `pyproject.toml` define the selected and ignored rules. |
 | Pyright `standard` type check | [`ci.yml`](../.github/workflows/ci.yml) (`unit-contract`) and [`pyrightconfig.json`](../pyrightconfig.json) | Generates P4 message stubs via [`scripts/generate_p4_stubs.py`](../scripts/generate_p4_stubs.py) and runs Pyright in `standard` mode (Python 3.12) across `src/nika`, `sdk/python`, `scripts`, and the bundled `src/agent/` packages (`src/agent/*.py`, `byo`, `cli`, `community`, `llm`, `runtime`, `sdk`, `skills`, `utils`). |
 | Workflow lint | [`ci.yml`](../.github/workflows/ci.yml) (`changes`) and [`.github/actionlint.yaml`](../.github/actionlint.yaml) | Runs a pinned `actionlint` over every workflow (`-shellcheck= -pyflakes=`, without ShellCheck or pyflakes). |
 | Standalone Python SDK wheel and smoke | [`ci.yml`](../.github/workflows/ci.yml) (`unit-contract`) and [`sdk/python/hatch_build.py`](../sdk/python/hatch_build.py) | Builds the `sdk/python` wheel, installs it offline into a fresh virtualenv without `nika`, runs `python -m agent.runtime diagnosis` on `sdk/python/example`, and asserts `report.json` and `messages.jsonl` (`["agent_start", "agent_done"]`). |

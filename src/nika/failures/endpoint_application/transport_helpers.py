@@ -21,6 +21,10 @@ _ARCHIVE_CONFIG = "/etc/archive-job.json"
 _ARCHIVE_DATA = "/dev/shm/archive-job"
 _ARCHIVE_LOG = "/var/log/archive-job.log"
 _ARCHIVE_MAX_WORKERS = 16
+# Under a 0.05-CPU sender quota, four CPU-bound gzip workers keep the cgroup
+# saturated while leaving responsive scheduler slots for small-object, oracle,
+# and inspection probes.
+_SENDER_MAX_ARCHIVE_WORKERS = 4
 
 # CPU share of the contended receiver. The archive workers and the download
 # split it, which roughly halves the download rate, while a command run on the
@@ -30,6 +34,9 @@ _RECEIVER_CPU_QUOTA = 0.05
 _DOCROOT = "/var/www"
 _SMALL_OBJECT = f"{_DOCROOT}/small.bin"
 _LARGE_OBJECT = f"{_DOCROOT}/large.bin"
+# 1 MiB clears TCP slow start even over 80 ms WAN links while keeping baseline
+# and recovery downloads under ~10 s and CPU-bound below the 4 Mbps WAN share.
+_LARGE_OBJECT_MB = 1
 # Neutral operator-style names: agents can list processes and files on the node.
 _CPU_HTTP_SERVER = "/usr/local/bin/static-httpd.py"
 _CPU_HTTP_LOG = "/var/log/static-httpd.log"
@@ -49,13 +56,15 @@ from __future__ import annotations
 
 import hashlib
 import os
+import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DOCROOT = "{_DOCROOT}"
-ROUNDS_PER_64K_SMALL = 2
-ROUNDS_PER_64K_LARGE = 160
+ROUNDS_PER_16K_SMALL = 2
+ROUNDS_PER_16K_LARGE = 1600
 LARGE_THRESHOLD = 1024 * 1024
+CHUNK_SIZE = 16 * 1024
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -76,36 +85,55 @@ class Handler(BaseHTTPRequestHandler):
         if not path.startswith(DOCROOT) or not os.path.isfile(path):
             self.send_error(404)
             return
-        with open(path, "rb") as fh:
-            data = fh.read()
+        size = os.path.getsize(path)
         rounds = (
-            ROUNDS_PER_64K_LARGE
-            if len(data) >= LARGE_THRESHOLD
-            else ROUNDS_PER_64K_SMALL
+            ROUNDS_PER_16K_LARGE
+            if size >= LARGE_THRESHOLD
+            else ROUNDS_PER_16K_SMALL
         )
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(size))
         self.end_headers()
-        view = memoryview(data)
-        step = 64 * 1024
-        for i in range(0, len(data), step):
-            block = bytes(view[i : i + step])
-            digest = b""
-            for _ in range(rounds):
-                digest = hashlib.sha256(block + digest).digest()
-            try:
-                self.wfile.write(block)
-            except (BrokenPipeError, ConnectionResetError):
-                return
+        with open(path, "rb") as fh:
+            while True:
+                if rounds == ROUNDS_PER_16K_LARGE:
+                    try:
+                        if (
+                            self.connection.recv(
+                                1, socket.MSG_PEEK | socket.MSG_DONTWAIT
+                            )
+                            == b""
+                        ):
+                            return
+                    except BlockingIOError:
+                        pass
+                    except OSError:
+                        return
+                block = fh.read(CHUNK_SIZE)
+                if not block:
+                    return
+                digest = b""
+                for _ in range(rounds):
+                    digest = hashlib.sha512(block + digest).digest()
+                try:
+                    self.wfile.write(block)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
 
     def log_message(self, fmt: str, *args) -> None:
         return
 
 
+class _Server(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 64
+
+
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 80
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    _Server(("0.0.0.0", port), Handler).serve_forever()
 '''
 
 
@@ -247,34 +275,41 @@ def _download_probe(client: str, url: str, purpose: str) -> OracleStep:
 def stage_http_objects(runtime: LabRuntime, host: str, port: int) -> None:
     """Start the sender HTTP server and wait for the small probe object."""
     # Always (re)write probe objects so a pre-existing tiny large.bin cannot
-    # skip hashing (ROUNDS_PER_64K_LARGE only applies above 1 MiB).
+    # skip hashing (ROUNDS_PER_16K_LARGE only applies above 1 MiB).
     runtime.exec(
         host,
         (
             f"mkdir -p {_DOCROOT} && "
             f"dd if=/dev/zero of={_SMALL_OBJECT} bs=1024 count=16 "
             f"status=none 2>/dev/null || true; "
-            f"dd if=/dev/zero of={_LARGE_OBJECT} bs=1M count=16 "
+            f"dd if=/dev/zero of={_LARGE_OBJECT} bs=1M count={_LARGE_OBJECT_MB} "
             f"status=none 2>/dev/null || true"
         ),
         timeout=120,
     )
     runtime.write_file(host, _CPU_HTTP_SERVER, _CPU_HTTP_SERVER_SRC)
-    # Free :80. nika/nginx has no fuser/psmisc; stop nginx by name. Bracket
-    # pkill patterns avoid matching the Kathara/docker exec shell argv.
-    # web_server.service has Restart=always, so it must be stopped via systemd.
-    # Only call systemctl while it runs: under the injected quota it outlives
-    # this exec and its trailing pkill would kill the new server.
+    # Free the target port without stopping unrelated :80/:443 services (such as
+    # campus_lan nginx) when serving on an alternate port. Bracket pkill patterns
+    # avoid matching the Kathara/docker exec shell argv.
+    stop_cmds = [
+        f"pkill -f '[p]ython3 {_CPU_HTTP_SERVER} {port}\\b' 2>/dev/null || true"
+    ]
+    if port == 80:
+        # web_server.service has Restart=always, so it must be stopped via systemd.
+        # Only call systemctl while it runs: under a tight quota it outlives this
+        # exec and its trailing pkill would kill the new server.
+        stop_cmds = [
+            "pgrep -f '[w]eb_server.py' >/dev/null && "
+            "systemctl stop web_server 2>/dev/null",
+            "nginx -s stop 2>/dev/null || true",
+            "killall -9 nginx 2>/dev/null || true",
+            "pkill -x nginx 2>/dev/null || true",
+            f"pkill -f '[p]ython3 {_CPU_HTTP_SERVER}' 2>/dev/null || true",
+            "pkill -f '[p]ython3 -m http.server' 2>/dev/null || true",
+        ]
     runtime.exec(
         host,
-        "pgrep -f '[w]eb_server.py' >/dev/null && "
-        "systemctl stop web_server 2>/dev/null; "
-        "nginx -s stop 2>/dev/null || true; "
-        "killall -9 nginx 2>/dev/null || true; "
-        "pkill -x nginx 2>/dev/null || true; "
-        f"pkill -f '[p]ython3 {_CPU_HTTP_SERVER}' 2>/dev/null || true; "
-        "pkill -f '[p]ython3 -m http.server' 2>/dev/null || true; "
-        "sleep 0.3",
+        "; ".join(stop_cmds) + "; sleep 0.3",
         timeout=15,
     )
     start_out = runtime.exec(

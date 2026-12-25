@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Track the Nightly and CI runs on dev, and gate pull requests into main on Nightly.
 
-``reconcile`` reruns the failed jobs of a first attempt once, then keeps a single
-GitHub issue in step with the latest finished run of each workflow on dev. It
-derives everything from the run history and the state stored in the issue, so
-running it again, or from several triggers, gives the same result.
+``reconcile`` reruns the failed jobs of a first attempt once when every failure
+is an infrastructure failure, then keeps a single GitHub issue in step with the
+latest finished run of each workflow on dev. A job failed for infrastructure
+reasons when its annotations name a lost runner, a runner queue timeout, or a
+download, registry, or disk error, or when a job with a JUnit upload step
+uploaded no report because it stopped before its tests finished. A job whose JUnit report contains a
+failure or an error failed a test; such a run is reported at once and never
+rerun, so a flaky test cannot pass on a retry unnoticed. It derives everything
+from the run history, the JUnit artifacts, and the state stored in the issue,
+so running it again, or from several triggers, gives the same result.
 
 ``gate`` passes a pull request into main only when the latest finished Nightly
 on its head commit passed. Pull requests that change only ``.github/`` are exempt.
@@ -15,12 +21,15 @@ Both commands call the GitHub API through ``gh`` and need only the standard libr
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+import zipfile
+from dataclasses import dataclass, field
+from xml.etree import ElementTree
 
 WORKFLOWS = {"Nightly": "nightly.yml", "CI": "ci.yml"}
 BRANCH = "dev"
@@ -35,6 +44,28 @@ GATE_STEP = "Require a passing Nightly for pull requests into main"
 JOBS_STEP = "Require every gated job to pass or be skipped"
 FILES_LIMIT = 3000  # The pull request files API returns at most this many.
 STATE_RE = re.compile(rf"<!-- {MARKER} (\{{.*?\}}) -->")
+# Job annotations that mean the runner or the network failed, not the code.
+INFRA_RE = re.compile(
+    r"lost communication with the server"
+    r"|exceeded the maximum execution time while awaiting a runner"
+    r"|was not acquired by runner"
+    r"|runner has received a shutdown signal"
+    r"|download has timed out"
+    r"|failed to fetch"
+    r"|toomanyrequests"
+    r"|rate limit"
+    r"|503 service unavailable"
+    r"|curl: \(22\).*\b50[0-9]\b"
+    r"|no space left on device",
+    re.I,
+)
+# Lab workflows upload JUnit as "junit-a<attempt> <job name>".
+JUNIT_PREFIX = "junit-a"
+# Lab workflows name that upload step "Upload JUnit report" or "Upload JUnit reports".
+JUNIT_STEP = "Upload JUnit"
+# Nightly's run name for a deflake dispatch, which repeats chosen tests only.
+DEFLAKE_SUFFIX = " · deflake"
+SHOWN_TESTS = 5
 
 
 class GitHub:
@@ -82,10 +113,51 @@ class GitHub:
         path = f"repos/{self.repo}/actions/workflows/{WORKFLOWS[workflow]}/runs?head_sha={sha}"
         return self._pages(path, "workflow_runs", pages=2)
 
-    def jobs(self, run: dict) -> list[dict]:
-        """Jobs of the run's latest attempt; jobs carried over from earlier attempts included."""
-        path = f"repos/{self.repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs"
+    def jobs(self, run: dict, attempt: int | None = None) -> list[dict]:
+        """Jobs of one attempt, the latest by default; jobs carried over from earlier attempts included."""
+        number = attempt or run["run_attempt"]
+        path = f"repos/{self.repo}/actions/runs/{run['id']}/attempts/{number}/jobs"
         return self._pages(path, "jobs")
+
+    def annotations(self, job: dict) -> list[str]:
+        """Messages of a job's annotations; empty when they cannot be read."""
+        try:
+            rows = self._api(
+                f"repos/{self.repo}/check-runs/{job['id']}/annotations?per_page=50"
+            )
+        except RuntimeError as err:
+            print(
+                f"::warning::Could not read the annotations of job {job['id']}: {err}"
+            )
+            return []
+        return [str(row.get("message") or "") for row in rows or []]
+
+    def junit(self, run: dict, attempt: int) -> dict[str, list[str]]:
+        """Failing test ids per job name, for every JUnit report the attempt uploaded."""
+        prefix = f"{JUNIT_PREFIX}{attempt} "
+        reports: dict[str, list[str]] = {}
+        path = f"repos/{self.repo}/actions/runs/{run['id']}/artifacts"
+        for artifact in self._pages(path, "artifacts", pages=3):
+            name = artifact["name"]
+            if not name.startswith(prefix) or artifact.get("expired"):
+                continue
+            label = name[len(prefix) :]
+            try:
+                data = self._raw(
+                    f"repos/{self.repo}/actions/artifacts/{artifact['id']}/zip"
+                )
+            except RuntimeError as err:
+                # An unreadable report must not turn a test failure into a retry.
+                reports[label] = [f"unreadable JUnit artifact: {err}"]
+                continue
+            reports[label] = junit_failures(data)
+        return reports
+
+    def _raw(self, path: str) -> bytes:
+        out = subprocess.run(["gh", "api", path], capture_output=True, check=False)
+        if out.returncode != 0:
+            raise RuntimeError(f"gh api {path}: {out.stderr.decode(errors='replace')}")
+        return out.stdout
 
     def rerun_failed(self, run: dict) -> bool:
         try:
@@ -178,15 +250,105 @@ class DryRun(GitHub):
         print(f"[dry-run] comment on issue #{number}:\n{body}\n")
 
 
+def junit_failures(archive: bytes) -> list[str]:
+    """Test ids with a ``<failure>`` or ``<error>`` in the JUnit XML files of an artifact zip."""
+    failing: list[str] = []
+    with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+        for member in sorted(bundle.namelist()):
+            if not member.endswith(".xml"):
+                continue
+            try:
+                root = ElementTree.fromstring(bundle.read(member))
+            except ElementTree.ParseError as err:
+                failing.append(f"{member}: unreadable JUnit XML ({err})")
+                continue
+            for case in root.iter("testcase"):
+                if case.find("failure") is None and case.find("error") is None:
+                    continue
+                classname = case.get("classname") or ""
+                name = case.get("name") or "?"
+                failing.append(f"{classname}::{name}" if classname else name)
+    return failing
+
+
+@dataclass(frozen=True)
+class Cause:
+    """Why a job failed: ``infrastructure`` is rerun once, ``test`` never is."""
+
+    kind: str
+    detail: str
+
+
+def _job_tests(job_name: str, reports: dict[str, list[str]]) -> list[str] | None:
+    """Failing tests of a job, or None when the job uploaded no JUnit report.
+
+    A reusable workflow prefixes its job names with the caller's job name.
+    """
+    hits = [
+        tests
+        for label, tests in reports.items()
+        if job_name == label or job_name.endswith(f" / {label}")
+    ]
+    if not hits:
+        return None
+    return [test for tests in hits for test in tests]
+
+
+def classify_job(
+    job: dict, reports: dict[str, list[str]], annotations: list[str]
+) -> Cause:
+    """Classify a failed job from its JUnit report and its annotations."""
+    tests = _job_tests(job["name"], reports)
+    if tests:
+        shown = ", ".join(f"`{t}`" for t in tests[:SHOWN_TESTS])
+        more = len(tests) - SHOWN_TESTS
+        return Cause("test", shown + (f" and {more} more" if more > 0 else ""))
+    infra = next((m for m in annotations if INFRA_RE.search(m)), None)
+    if infra is not None:
+        return Cause("infrastructure", infra.strip().splitlines()[0][:200])
+    if tests is None and any(
+        str(step.get("name", "")).startswith(JUNIT_STEP)
+        for step in job.get("steps") or []
+    ):
+        return Cause(
+            "infrastructure", "no JUnit report; the job stopped before its tests ended"
+        )
+    if tests is None:
+        return Cause("test", "the job failed and reports no JUnit tests")
+    return Cause("test", "every test passed, but a check after the tests failed")
+
+
+def classify_failures(
+    api: GitHub, run: dict, jobs: list[dict], attempt: int
+) -> dict[str, Cause]:
+    """The cause of each failed job of one attempt, by job name."""
+    failed = [j for j in jobs if j["conclusion"] in JOB_FAILED]
+    if not failed:
+        return {}
+    reports = api.junit(run, attempt)
+    return {j["name"]: classify_job(j, reports, api.annotations(j)) for j in failed}
+
+
 @dataclass
 class Result:
-    """The verdict of one finished run."""
+    """The verdict of one finished run.
+
+    ``causes`` explains the failed jobs. ``retried`` holds the first-attempt
+    failures of a run that passed on a later attempt; a test among them makes
+    the run flaky, which counts as a failure.
+    """
 
     workflow: str
     run: dict
     ok: bool
     failed: list[dict]
     cancelled: int
+    causes: dict[str, Cause] = field(default_factory=dict)
+    retried: dict[str, Cause] = field(default_factory=dict)
+
+    @property
+    def flaky(self) -> bool:
+        return any(c.kind == "test" for c in self.retried.values())
 
     @property
     def key(self) -> dict:
@@ -195,6 +357,11 @@ class Result:
             "attempt": self.run["run_attempt"],
             "ok": self.ok,
         }
+
+
+def is_deflake(run: dict) -> bool:
+    """A deflake dispatch skips the regular jobs, so it gives no Nightly verdict."""
+    return str(run.get("display_title") or "").endswith(DEFLAKE_SUFFIX)
 
 
 def judge(run: dict, jobs: list[dict]) -> bool | None:
@@ -213,14 +380,30 @@ def judge(run: dict, jobs: list[dict]) -> bool | None:
     return None
 
 
-def evaluate(api: GitHub, workflow: str, run: dict) -> Result | None:
-    jobs = [] if run["conclusion"] == "success" else api.jobs(run)
+def evaluate(
+    api: GitHub,
+    workflow: str,
+    run: dict,
+    *,
+    jobs: list[dict] | None = None,
+    explain: bool = False,
+) -> Result | None:
+    """Judge a run; with ``explain``, also classify its failures and earlier attempts."""
+    if jobs is None:
+        jobs = [] if run["conclusion"] == "success" else api.jobs(run)
     ok = judge(run, jobs)
     if ok is None:
         return None
     failed = [j for j in jobs if j["conclusion"] in JOB_FAILED]
     cancelled = sum(j["conclusion"] == "cancelled" for j in jobs)
-    return Result(workflow, run, ok, failed, cancelled)
+    result = Result(workflow, run, ok, failed, cancelled)
+    if explain:
+        result.causes = classify_failures(api, run, failed, run["run_attempt"])
+        if ok and run["run_attempt"] > 1:
+            first = api.jobs(run, attempt=1)
+            result.retried = classify_failures(api, run, first, 1)
+            result.ok = not result.flaky
+    return result
 
 
 def finished(
@@ -228,15 +411,17 @@ def finished(
 ) -> tuple[Result | None, Result | None]:
     """The latest and the previous finished run of a workflow on dev.
 
-    When the newest completed run is a failed first attempt, its failed jobs are
-    rerun once and it is left out until the rerun finishes. If the rerun cannot
-    start, the run counts as finished.
+    When the newest completed run is a first attempt whose jobs all failed for
+    infrastructure reasons, its failed jobs are rerun once and it is left out
+    until the rerun finishes. A test failure is reported without a rerun. If
+    the rerun cannot start, the run counts as finished.
     """
     found: list[Result] = []
     newest = True
     for run in api.runs(workflow):
-        if run["status"] != "completed":
+        if run["status"] != "completed" or is_deflake(run):
             continue
+        jobs = None
         if (
             newest
             and retry
@@ -244,11 +429,19 @@ def finished(
             and run["conclusion"] in RETRIED
         ):
             newest = False
-            if api.rerun_failed(run):
+            jobs = api.jobs(run)
+            causes = classify_failures(api, run, jobs, 1)
+            tests = sorted(name for name, c in causes.items() if c.kind == "test")
+            if tests:
+                print(
+                    f"::warning::{workflow}: not rerunning {run['html_url']}; "
+                    f"tests failed in {', '.join(tests)}"
+                )
+            elif api.rerun_failed(run):
                 print(f"{workflow}: reran the failed jobs of {run['html_url']}")
                 continue
         newest = False
-        result = evaluate(api, workflow, run)
+        result = evaluate(api, workflow, run, jobs=jobs, explain=True)
         if result is not None:
             found.append(result)
             if len(found) == 2:
@@ -270,6 +463,13 @@ def _run_link(run: dict) -> str:
     return f"[run {run['id']}{attempt}]({run['html_url']})"
 
 
+def _cause(cause: Cause | None) -> str:
+    if cause is None:
+        return "-"
+    kind = "infrastructure" if cause.kind == "infrastructure" else "test failure"
+    return f"{kind}: {cause.detail}".replace("|", "\\|")
+
+
 def section(
     repo: str, workflow: str, current: Result | None, previous: Result | None
 ) -> str:
@@ -278,28 +478,42 @@ def section(
     if current is None:
         return "\n".join(lines + ["No finished run on `dev` yet.", ""])
     run = current.run
-    verdict = "Passed" if current.ok else f"Failed ({run['conclusion']})"
+    if current.flaky:
+        verdict = "Flaky: attempt 1 failed tests, and a rerun passed"
+    elif current.ok and current.retried:
+        verdict = "Passed after an infrastructure retry"
+    else:
+        verdict = "Passed" if current.ok else f"Failed ({run['conclusion']})"
     lines.append(
         f"{verdict} in {_run_link(run)} on `dev` at {_sha_link(repo, run['head_sha'])}, updated {run['updated_at']}."
     )
     if previous is None:
         lines.append("No earlier finished run to compare with.")
     else:
-        state = (
-            "passed" if previous.ok else f"failed with {_jobs(len(previous.failed))}"
-        )
+        if previous.ok:
+            state = "passed"
+        elif previous.flaky:
+            state = "was flaky"
+        else:
+            state = f"failed with {_jobs(len(previous.failed))}"
         lines.append(
             f"The previous finished run, {_run_link(previous.run)} at "
             f"{_sha_link(repo, previous.run['head_sha'])}, {state}."
         )
-    if current.ok:
+    if current.retried:
+        lines += ["", "| Job failed on attempt 1 | Cause |", "| --- | --- |"]
+        lines += [
+            f"| {name} | {_cause(cause)} |"
+            for name, cause in sorted(current.retried.items())
+        ]
+    if current.ok or current.flaky:
         return "\n".join(lines + [""])
     before = {j["name"] for j in previous.failed} if previous else set()
     lines.append("")
     if current.failed:
         lines += [
-            "| Job | Result | Compared with the previous run |",
-            "| --- | --- | --- |",
+            "| Job | Result | Cause | Compared with the previous run |",
+            "| --- | --- | --- | --- |",
         ]
         for job in sorted(current.failed, key=lambda j: j["name"]):
             if previous is None:
@@ -308,8 +522,9 @@ def section(
                 change = "still failing"
             else:
                 change = "new failure"
+            cause = _cause(current.causes.get(job["name"]))
             lines.append(
-                f"| [{job['name']}]({job['html_url']}) | {job['conclusion']} | {change} |"
+                f"| [{job['name']}]({job['html_url']}) | {job['conclusion']} | {cause} | {change} |"
             )
     else:
         lines.append(f"No job failed; the run finished as `{run['conclusion']}`.")
@@ -329,9 +544,11 @@ def render(repo: str, results: dict[str, tuple[Result | None, Result | None]]) -
     parts = [
         f"<!-- {MARKER} {json.dumps(state, sort_keys=True)} -->",
         "The scheduled Nightly on `main` starts Nightly and CI on `dev` each day. This issue shows "
-        "the latest finished run of each. A failed first attempt is retried once before it is "
-        f"reported. [Report dev CI failures]({workflow_url}) updates this issue after each "
-        "run and closes it when both workflows pass.",
+        "the latest finished run of each. A first attempt that failed only for infrastructure "
+        "reasons (a lost runner, a download or registry error, or no JUnit report) is retried once "
+        "before it is reported. Test failures are reported without a retry, and a run that passed "
+        f"only on a rerun after test failures counts as flaky. [Report dev CI failures]({workflow_url}) "
+        "updates this issue after each run and closes it when both workflows pass.",
         "",
     ]
     parts += [section(repo, w, cur, prev) for w, (cur, prev) in results.items()]
@@ -348,6 +565,9 @@ def summary_line(repo: str, current: Result, previous: Result | None) -> str:
     where = f"{_run_link(run)} at {_sha_link(repo, run['head_sha'])}"
     if current.ok:
         return f"{current.workflow} passed in {where}."
+    if current.flaky:
+        tests = sum(c.kind == "test" for c in current.retried.values())
+        return f"{current.workflow} is flaky in {where}: {_jobs(tests)} failed tests on attempt 1."
     before = {j["name"] for j in previous.failed} if previous else set()
     new = sum(j["name"] not in before for j in current.failed)
     detail = f"{_jobs(len(current.failed))}, {new} new since the previous run"
@@ -442,6 +662,7 @@ def gate(api: GitHub, pr: int, sha: str, ref: str, same_repo: bool) -> tuple[boo
         )
     repo = api.repo
     runs = api.runs_for_sha("Nightly", sha)
+    runs = [r for r in runs if not is_deflake(r)]
     running = [r for r in runs if r["status"] != "completed"]
     for run in runs:
         if run["status"] != "completed":

@@ -85,6 +85,16 @@ __all__ = [
 ]
 
 
+def _assigned_address_probes() -> CustomProbes:
+    """The host answers on its assigned address before injection and not after it."""
+    from nika.failures.addressing_neighbor_naming import addressing_probes as probes
+
+    return CustomProbes(
+        baseline=probes.assigned_address_baseline,
+        symptom=probes.assigned_address_unreachable,
+    )
+
+
 class _HostInterfaceIPv4Failure(Failure):
     """Shared base for interface-scoped host IPv4 configuration faults.
 
@@ -128,14 +138,7 @@ class HostMissingIPParams(BaseModel):
 class HostMissingIP(_HostInterfaceIPv4Failure):
     failure_domain = FailureDomain.ADDRESSING_NEIGHBOR_NAMING
 
-    @staticmethod
-    def custom_probes() -> CustomProbes:
-        from nika.failures.addressing_neighbor_naming import addressing_probes as probes
-
-        return CustomProbes(
-            baseline=probes.assigned_address_baseline,
-            symptom=probes.assigned_address_unreachable,
-        )
+    custom_probes = staticmethod(_assigned_address_probes)
 
     root_cause_name = "host_missing_ip"
     description = "Host interface has no IP address."
@@ -437,14 +440,7 @@ class HostIncorrectIPParams(BaseModel):
 class HostIncorrectIP(_HostInterfaceIPv4Failure):
     failure_domain = FailureDomain.ADDRESSING_NEIGHBOR_NAMING
 
-    @staticmethod
-    def custom_probes() -> CustomProbes:
-        from nika.failures.addressing_neighbor_naming import addressing_probes as probes
-
-        return CustomProbes(
-            baseline=probes.assigned_address_baseline,
-            symptom=probes.assigned_address_unreachable,
-        )
+    custom_probes = staticmethod(_assigned_address_probes)
 
     root_cause_name = "host_incorrect_ip"
     description = "Host IP address is incorrect."

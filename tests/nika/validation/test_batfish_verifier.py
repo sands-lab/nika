@@ -20,6 +20,7 @@ class _FakeClient:
     def __init__(self, answers=None, sanity=()):
         self.answers = answers or {}
         self.sanity = sanity
+        self.closed = False
 
     def initialize(self, snapshot):
         return {"snapshot": snapshot.snapshot_id, "components": {"Batfish": "test"}}
@@ -29,6 +30,9 @@ class _FakeClient:
 
     def sanity_checks(self):
         return self.sanity
+
+    def close(self):
+        self.closed = True
 
 
 class _FailedClient(_FakeClient):
@@ -171,12 +175,13 @@ def test_unsupported_intent_and_sanity_error_are_counted_separately(tmp_path) ->
 
 def test_provider_initialization_error_returns_a_complete_report(tmp_path) -> None:
     contract = _contract(_flow("reachability"), _flow("isolation"))
-    report = BatfishVerifier(client=_FailedClient()).verify(
-        contract, _snapshot(tmp_path)
-    )
+    client = _FailedClient()
+    report = BatfishVerifier(client=client).verify(contract, _snapshot(tmp_path))
     assert report.status == "error"
     assert all(result.status == "error" for result in report.results)
     assert report.sanity[0].check == "provider_initialization"
+    # The analyzer network is deleted even when initialization fails.
+    assert client.closed
 
 
 def test_rpki_flow_is_explicitly_unsupported_but_adjacency_is_modeled(
@@ -391,3 +396,40 @@ def test_flow_prefetch_only_reuses_empty_unions_with_identical_constraints():
     assert all(q["headers"]["dstIps"] == "192.0.2.1,192.0.2.2" for q in queried)
     assert len(client._empty_flows) == 2
     assert all('"actions": "failure"' in params for _, params in client._empty_flows)
+
+
+def test_batfish_client_scopes_network_per_snapshot_path(tmp_path):
+    from nika.validation.batfish.client import BatfishClient
+
+    class _FakeSession:
+        def __init__(self):
+            self.networks = []
+
+        def set_network(self, name):
+            self.networks.append(name)
+
+        def init_snapshot(self, path, *, name, overwrite):
+            return name
+
+        def get_component_versions(self):
+            return {"Batfish": "test"}
+
+    client = object.__new__(BatfishClient)
+    client._session = _FakeSession()
+    client._empty_flows = set()
+    client._question_cache = {}
+    client._snapshot_metadata = {}
+
+    first = tmp_path / "shard-0"
+    second = tmp_path / "shard-1"
+    first.mkdir()
+    second.mkdir()
+    r1 = client.initialize(
+        ValidationSnapshot(snapshot_id="config-sanity", path=first, metadata={})
+    )
+    r2 = client.initialize(
+        ValidationSnapshot(snapshot_id="config-sanity", path=second, metadata={})
+    )
+    assert r1["network"] != r2["network"]
+    assert r1["network"].startswith("nika_config-sanity_")
+    assert r2["network"].startswith("nika_config-sanity_")

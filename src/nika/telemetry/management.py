@@ -29,6 +29,7 @@ from nika.telemetry import (
     PINGMESH,
     PROMETHEUS,
     SYSLOG,
+    TELEMETRY_COLLECTOR,
     TELEMETRY_SUBNET,
     netflow,
     pingmesh,
@@ -45,7 +46,6 @@ if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
 
 KINDS = {NETFLOW: netflow, PROMETHEUS: prometheus, SYSLOG: syslog, PINGMESH: pingmesh}
-TELEMETRY_COLLECTOR = "telemetry_collector"
 TELEMETRY_SWITCH = "telemetry_switch"
 # Routing table of each device's ``MGMT_VRF``.
 MGMT_VRF_TABLE = 4242
@@ -93,8 +93,9 @@ def attach(net_env: NetworkEnvBase, kinds: tuple[str, ...]) -> dict[str, Any]:
         TELEMETRY_COLLECTOR,
         nika_image("telemetry-collector"),
         capabilities=("linux", *kinds),
-        # Prometheus holds every device's series in memory (~330 MB for 322).
-        mem="1g",
+        cpus=2.0,
+        # Large enterprise and campus meshes rotate tens of thousands of probe series.
+        mem="3g",
     )
     if PINGMESH in kinds:
         from nika.telemetry.pingmesh_targets import BUDGET_DIR
@@ -195,9 +196,10 @@ def _add_node(
     image: str,
     *,
     capabilities: tuple[str, ...],
+    cpus: float = 0.5,
     mem: str = "256m",
 ) -> None:
-    net_env.require_lab().new_machine(name, image=image, cpus=0.5, mem=mem)
+    net_env.require_lab().new_machine(name, image=image, cpus=cpus, mem=mem)
     net_env.declare_machine(
         name, role=NodeRole.INFRASTRUCTURE, capabilities=capabilities
     )
@@ -361,6 +363,7 @@ def configure(runtime: LabRuntime, plan: dict[str, Any]) -> dict[str, Any]:
                 endpoints,
                 probe_plan.get("isolation_partitions", []),
                 probe_plan.get("endpoints", {}),
+                max_target_budget=probe_plan.get("max_target_budget"),
             )
         )
         prometheus.add_scrape_jobs(files, pingmesh.scrape_job(), pingmesh.status_job())

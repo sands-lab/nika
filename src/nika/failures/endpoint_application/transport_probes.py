@@ -8,8 +8,8 @@ from nika.failures.support.perf_constants import (
     SENDER_THROUGHPUT_MAX_RATIO as SENDER_MAX_RATIO,
 )
 from nika.failures.support.perf_helpers import (
-    HEALTHY_RWND_SHARE_MAX,
     MAX_LOSS_PERCENT,
+    RECEIVER_MAX_THROUGHPUT_RATIO,
     RECEIVER_MIN_RWND_SHARE,
     STREAM_RUNS,
     median_rwnd_share,
@@ -25,8 +25,14 @@ from nika.probes.results import build_verify_result
 # Compare equal batches because the counter covers the whole network namespace.
 _HEALTHY_DELAYED_ACKS_MAX = 2 * STREAM_RUNS
 _RECEIVER_MIN_EXTRA_DELAYED_ACKS = 20 * STREAM_RUNS
-_HEALTHY_STALL_SHARE_MAX = 0.05
+# On multi-Gbps virtual links three 64 MiB streams finish in ~1.3s, so one
+# 80-90 ms host or ONOS JVM slice reaches ~0.06; starved receivers exceed 0.30.
+_HEALTHY_STALL_SHARE_MAX = 0.15
 _RECEIVER_MIN_STALL_SHARE = 0.3
+# Under load the window-limited share rises above a busy baseline by this
+# margin, capped so a near-saturated baseline can still be exceeded.
+_RWND_SHARE_MARGIN = 0.15
+_RWND_SHARE_CAP = 0.85
 
 
 def sender_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
@@ -117,7 +123,7 @@ def _receiver_streams(
     return streams, {"before": before, "after": after, "delta": delta}, stall_share
 
 
-def receiver_baseline(failure: Any, params: Any) -> tuple[bool, dict] | None:
+def receiver_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     if failure.net_env.RECEIVER_PROBE == "download":
         bps, seconds = failure._median_large_stats(
             params, failure._resolve_large_url(params), max_time_sec=120
@@ -153,12 +159,15 @@ def receiver_baseline(failure: Any, params: Any) -> tuple[bool, dict] | None:
         "ping_rtt_ms": ping.rtt_avg_ms,
     }
     failure._audit_receiver_baseline = sample
+    # The window-limited share depends on how fast the path delivers, so a
+    # healthy receiver is judged by its own read stalls instead.
     healthy = bool(
         len(rates) == len(streams)
-        and ping.loss_percent == 0.0
+        and ping.loss_percent is not None
+        and ping.loss_percent <= MAX_LOSS_PERCENT
         and sample["median_bps"]
-        and sample["rwnd_limited_share"] is not None
-        and sample["rwnd_limited_share"] <= HEALTHY_RWND_SHARE_MAX
+        and sample["receiver_stall_share"] is not None
+        and sample["receiver_stall_share"] <= _HEALTHY_STALL_SHARE_MAX
     )
     return healthy, sample
 
@@ -199,10 +208,10 @@ def _receiver_download(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]
 
 
 def receiver_contention(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
-    """The receiver stalls, delays ACKs or limits the window on a healthy path.
+    """The starved receiver slows bulk TCP delivery while the path stays clean.
 
-    Throughput against the healthy reading is reported but not judged: host
-    load and the scenario's own traffic into the receiver move it both ways.
+    Requires goodput to fall against the healthy reading and a receiver-side
+    bottleneck signal: window closure, delayed ACKs, or read stalls.
     """
     if failure.net_env.RECEIVER_PROBE == "download":
         return _receiver_download(failure, params)
@@ -229,7 +238,11 @@ def receiver_contention(failure: Any, params: Any) -> tuple[bool, dict[str, Any]
         runtime, base["sender"], base["receiver_ip"], count=40, interval_sec=0.2
     )
     control_ok = ping.loss_percent is not None and ping.loss_percent <= MAX_LOSS_PERCENT
-    window_limited = rwnd_share is not None and rwnd_share >= RECEIVER_MIN_RWND_SHARE
+    throughput_degraded = ratio is not None and ratio <= RECEIVER_MAX_THROUGHPUT_RATIO
+    base_rwnd = float(base.get("rwnd_limited_share") or 0.0)
+    window_limited = rwnd_share is not None and rwnd_share >= max(
+        RECEIVER_MIN_RWND_SHARE, min(_RWND_SHARE_CAP, base_rwnd + _RWND_SHARE_MARGIN)
+    )
     baseline_delta = base.get("delayed_acks", {}).get("delta")
     ack_increase = (
         baseline_delta is not None
@@ -246,7 +259,11 @@ def receiver_contention(failure: Any, params: Any) -> tuple[bool, dict[str, Any]
         and stalls is not None
         and stalls >= _RECEIVER_MIN_STALL_SHARE
     )
-    verified = control_ok and (window_limited or ack_increase or receiver_stalled)
+    verified = (
+        control_ok
+        and throughput_degraded
+        and (window_limited or ack_increase or receiver_stalled)
+    )
     return verified, build_verify_result(
         failure,
         verified,
@@ -258,6 +275,7 @@ def receiver_contention(failure: Any, params: Any) -> tuple[bool, dict[str, Any]
             "streams": streams,
             "median_bps": bps,
             "throughput_ratio": ratio,
+            "throughput_degraded": throughput_degraded,
             "rwnd_limited_share": rwnd_share,
             "ping_loss_percent": ping.loss_percent,
             "ping_rtt_ms": ping.rtt_avg_ms,
