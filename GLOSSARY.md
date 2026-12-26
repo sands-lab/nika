@@ -2,17 +2,19 @@
 
 Terms used across NIKA's documentation. Pick the term that matches what the reader is doing; when two terms overlap, the definitions below say how they relate.
 
-A NIKA benchmark is a set of **tasks**. Each task combines a **network environment**, a **network incident**, and a **network traffic pattern**, and asks an agent to troubleshoot the incident in the live environment.
+A NIKA benchmark is a set of **tasks**. Each task specifies how to reproduce a network incident and what the agent must diagnose.
 
 ## Benchmarks
 
 | Term | Meaning |
 | --- | --- |
-| **Task** | A combination of a network environment, a network incident, and a network traffic pattern, identified by a task ID such as `dc_clos_s_link_down`. Code, configuration files, and some commands call it a *case* (`cases:`, `nika case browse`). Prefer “task” in prose. |
+| **Task** | An incident specification and a diagnosis objective. Use the task ID from `nika case browse` to select a preset. The shorter task label (for example, `dc_clos_s_link_down`) selects defaults for `nika agent run --problem`. Code, configuration files, and some commands call it a *case* (`cases:`, `nika case browse`). Prefer “task” in prose. |
+| **Incident specification** | The network scenario, set of faults and traffic workload that reproduce an incident. A healthy control has an empty fault set. |
+| **Diagnosis objective** | What the agent must determine, such as whether a fault exists, which resources are affected or what the root causes are. |
 | **Network environment** | A network design NIKA can deploy and run, such as the data center Clos `dc_clos`, on Kathará or Containerlab. Code and CLI options call the design a *scenario* (`scenario:`, `nika env run`), and older documentation calls the running deployment a *lab*. Prefer “environment”; “scenario” is an acceptable alternative. |
-| **Device profile** | The router platform an environment deploys: `frr`, `nokia_srlinux`, `sonic`, `iosxr`, or `routeros`. Pass it as `--device-profile`; tasks store it as `device_profile`. Containerlab environments run Nokia SR Linux by default and SONiC with `--device-profile sonic`; see [SONiC routers on Containerlab](docs/operations/network-scenarios.md#sonic-routers-on-containerlab). |
+| **Device profile** | The router platform an environment deploys: `frr`, `nokia_srlinux`, `sonic`, `iosxr`, or `routeros`. Pass it as `--device-profile`; tasks store it as `device_profile`. Containerlab environments run Nokia SR Linux by default and SONiC with `--device-profile sonic`; see [SONiC routers on Containerlab](docs/operations/scenarios/isp-wan-vendor.md#sonic-routers-on-containerlab). |
 | **Vendor twin** | An optional release task that reruns a core task's incident on another router platform, such as IOS XR, RouterOS, SR Linux, or SONiC, for cross-vendor comparison. A release run skips vendor twins unless you select them with `--task-id`. |
-| **Network incident** | The problem the agent must troubleshoot, caused by one or more injected failures. A healthy task has no failure and checks that the agent does not report one. |
+| **Network incident** | The network disruption the agent investigates, caused by one or more injected failures. A healthy task has no failure and checks that the agent does not report one. |
 | **Network traffic pattern** | The traffic that flows through the environment while the incident is live, such as service requests, SNDlib demand replay on an ISP backbone, or synchronized bursts toward one receiver. Every environment runs its business traffic; a task can add a background traffic profile with `traffic:`. Some failures start traffic of their own. |
 | **Telemetry** | Optional per-task monitoring data that devices in the environment export to a collector the agent can query: flow records (NetFlow, IPFIX, or sFlow), device metrics (Prometheus), endpoint reachability probes (PingMesh), and syslog. A task enables it with `telemetry:`; see [telemetry](docs/operations/network-scenarios.md#telemetry). |
 | <a name="int-md"></a>**INT-MD** | In-band Network Telemetry in embedded-data mode. Each switch on a monitored packet’s path adds its hop metadata to the packet; the last switch removes the metadata and reports the whole path as one packet trace. |
@@ -21,14 +23,14 @@ A NIKA benchmark is a set of **tasks**. Each task combines a **network environme
 | **Benchmark release** | A published version of the benchmark tasks, such as `0.2.0`, split into Dev and Test sets. Published releases do not change; the [versioning policy](VERSIONING.md) defines how versions are numbered. |
 | **Release admission** | The [checks on candidate tasks](docs/benchmarks/release-admission.md) before a benchmark release is frozen. NIKA verifies the configurations and live behavior of the Dev and Test tasks and records the results in an admission receipt. |
 | **Admission receipt** | The `admission.json` file that records, for every Dev and Test task of a candidate release, its admission verdict and checks, with the commit and image IDs they ran on. `nika benchmark freeze` validates it before it creates the release. |
-| **Benchmark engine** | The code of one benchmark release that deploys its environments, injects its failures, serves its MCP tools through its MCP gateway, and scores answers, selected by the release manifest's Git reference (tag or commit). The current NIKA CLI drives it through the [benchmark release contracts](docs/development/benchmark-contracts.md). It runs environments on an emulation backend such as Kathará, Containerlab, or Kubernetes, and is not one itself. |
+| **Benchmark engine** | The code of one benchmark release that deploys its environments, injects its failures, serves its MCP tools through its MCP gateway, and scores answers, selected by the release manifest's Git reference (tag or commit). The current NIKA CLI drives it through the [benchmark release contracts](specs/benchmark-contracts.md). It runs environments on an emulation backend such as Kathará or Containerlab. |
 | **Benchmark revision** | The first two components of a release version, such as `1.0` in `1.0.3`. It identifies the tasks and evaluation that results were scored against, and the leaderboard shows it. |
 
 ## Runs
 
 | Term | Meaning |
 | --- | --- |
-| **Failure** (fault) | A root cause NIKA injects into an environment, such as `link_down`. Code and configuration may call the failure type a *problem* (`problem:`); the `--problem` option of `nika agent run` instead selects a task label. |
+| **Failure** (fault) | A root cause NIKA injects into a scenario, such as `link_down`. A failure definition specifies its targets, parameters and observable effects. |
 | **Failure check** | A CI test that injects one failure into one environment and verifies the fault, its symptoms, and recovery, without an agent. See [Rerun a CI failure check](docs/development/testing.md#rerun-a-ci-failure-check). |
 | **Session** | One deployed environment with its injected failures and results directory, from deployment until it is closed. |
 | **Schedule** | A task's timeline for failure injection, recovery, traffic activation, and agent startup. Each session measures offsets from its own ready time; see [Incident scheduling](docs/benchmarks/scheduling.md). |

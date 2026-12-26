@@ -100,8 +100,7 @@ def test_model_proxy_uses_a_subscription_only_without_api_key(
     for key in _KEYS:
         monkeypatch.delenv(key, raising=False)
     env_file = tmp_path / ".env"
-    monkeypatch.setattr(subscription, "CODEX_LOGIN_HOME", tmp_path / "codex")
-    monkeypatch.setattr(subscription, "_LEGACY_CODEX_LOGIN_HOME", tmp_path / "old")
+    monkeypatch.setattr(subscription, "codex_login_home", lambda: tmp_path / "codex")
 
     def start(agent_type: str, provider: str) -> dict[str, str]:
         with ExitStack() as stack:
@@ -155,7 +154,7 @@ def test_model_proxy_uses_a_subscription_only_without_api_key(
 
 def test_agents_use_the_subscription_stand_in_on_e2b(monkeypatch) -> None:
     from agent.cli.claude.config import claude_env, use_bare_claude_mode
-    from agent.cli.codex.codex_worker import _build_mcp_toml
+    from agent.cli.codex.config import build_mcp_toml
 
     for key in _KEYS:
         monkeypatch.delenv(key, raising=False)
@@ -165,12 +164,12 @@ def test_agents_use_the_subscription_stand_in_on_e2b(monkeypatch) -> None:
     # Codex reaches the proxy through its own provider block.
     monkeypatch.setenv("OPENAI_BASE_URL", proxy)
     monkeypatch.setenv("OPENAI_API_KEY", token)
-    config = _build_mcp_toml({}, provider="openai")
+    config = build_mcp_toml({}, provider="openai")
     assert 'model_provider = "openai_llm"' in config
     assert f'base_url = "{proxy}"' in config
     # Without a base URL (sbx) Codex keeps its built-in provider.
     monkeypatch.delenv("OPENAI_BASE_URL")
-    assert "model_provider" not in _build_mcp_toml({}, provider="openai")
+    assert "model_provider" not in build_mcp_toml({}, provider="openai")
 
     # Claude Code runs in subscription mode with the proxy token.
     monkeypatch.setenv("ANTHROPIC_BASE_URL", proxy)

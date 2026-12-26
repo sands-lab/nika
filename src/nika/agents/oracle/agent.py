@@ -27,11 +27,16 @@ from agent.base import DiagnosisAgent
 from agent.protocols import DIAGNOSIS, SUBMISSION
 from agent.utils.loggers import MessageLogger, tool_event_payload
 from nika.agents.mcp_config import load_session_mcp_config
-from nika.agents.oracle.plan import fault_plan, triaged_steps
-from nika.problems.support.oracle import Check, OraclePlaybook, OracleStep
+from nika.agents.oracle.plan import fault_plan, submission_causes, triaged_steps
+from nika.failures.support.oracle import Check, OraclePlaybook, OracleStep
+from nika.incident import HEALTHY_FAILURE
 from nika.runtime.factory import resolve_backend
-from nika.utils.session_artifacts import write_json_atomic
-from nika.workflows.benchmark.healthy import HEALTHY_PROBLEM
+from nika.telemetry import PINGMESH, telemetry_for_session
+from nika.utils.session_artifacts import (
+    FAILURE_NAME_KEY,
+    FAILURE_NAMES_KEY,
+    write_json_atomic,
+)
 
 ORACLE_FILENAME = "oracle.json"
 _EXCERPT_CHARS = 1200
@@ -129,7 +134,7 @@ class OracleAgent(DiagnosisAgent):
 
     @cached_property
     def _session_env(self):
-        from nika.problems.rca.inventory import load_session_offline_net_env
+        from nika.failures.rca.inventory import load_session_offline_net_env
 
         return load_session_offline_net_env(vars(self.session))
 
@@ -137,7 +142,9 @@ class OracleAgent(DiagnosisAgent):
         """Playbook and expected root causes for each injected failure."""
         from nika.utils.session_store import SessionStore
 
-        names = list(getattr(self.session, "problem_names", None) or [HEALTHY_PROBLEM])
+        names = list(
+            getattr(self.session, FAILURE_NAMES_KEY, None) or [HEALTHY_FAILURE]
+        )
         # The store returns newest first. Keep the latest successful injection
         # when a fault was injected again with different targets.
         records = {}
@@ -145,14 +152,13 @@ class OracleAgent(DiagnosisAgent):
             session_id=self.session.session_id
         ):
             if record.get("status") == "injected":
-                records.setdefault(str(record.get("problem_name")), record)
+                records.setdefault(str(record.get(FAILURE_NAME_KEY)), record)
         scenario_params = dict(getattr(self.session, "scenario_params", None) or {})
         scenario_params.setdefault("backend", resolve_backend(self.session))
-        release = getattr(self.session, "benchmark_version", None)
         faults: list[FaultVerdict] = []
         for name in names:
             record = records.get(name)
-            if record is None and name != HEALTHY_PROBLEM:
+            if record is None and name != HEALTHY_FAILURE:
                 faults.append(
                     FaultVerdict(name, "", True, [], error="no injection record")
                 )
@@ -164,10 +170,8 @@ class OracleAgent(DiagnosisAgent):
                     self.scenario_name,
                     scenario_params,
                     snapshot.get("resolved_params") or {},
-                    release=release,
                 )
             except Exception as exc:  # noqa: BLE001 - record and keep going
-                source = f" in release {release}" if release else ""
                 faults.append(
                     FaultVerdict(
                         name,
@@ -175,7 +179,7 @@ class OracleAgent(DiagnosisAgent):
                         True,
                         [],
                         error=(
-                            f"Installed oracle could not build the playbook for {name}{source}: "
+                            f"Installed oracle could not build the playbook for {name}: "
                             f"{type(exc).__name__}: {exc}"
                         ),
                     )
@@ -205,12 +209,12 @@ class OracleAgent(DiagnosisAgent):
     ) -> StepResult:
         try:
             if callable(step.args):
-                from nika.problems.support.oracle_access import native_step
+                from nika.failures.support.oracle_access import native_step
 
                 step = replace(step, args=step.args(outputs))
                 if step.tool == "exec_shell":
                     step = native_step(step, self._session_env)
-            args = dict(step.args)
+            args = dict(step.resolve_args(outputs))
         except Exception as exc:  # noqa: BLE001 - a broken step fails, not the run
             return StepResult(
                 index,
@@ -286,14 +290,17 @@ class OracleAgent(DiagnosisAgent):
             phase=DIAGNOSIS,
             for_agent=True,
         )
-        client = MultiServerMCPClient(connections=config)
+        client = MultiServerMCPClient(connections=config, handle_tool_errors=False)
         tools = {tool.name: tool for tool in await client.get_tools()}
 
         call_ids = count(1)
         outputs: dict[str, str] = {}
         index = count(1)
         self.verdicts = self._faults()
-        step_lists = triaged_steps([v.playbook for v in self.verdicts])
+        step_lists = triaged_steps(
+            [v.playbook for v in self.verdicts],
+            pingmesh=PINGMESH in telemetry_for_session(vars(self.session)),
+        )
         for verdict, steps in zip(self.verdicts, step_lists, strict=True):
             for step in steps:
                 verdict.steps.append(
@@ -359,7 +366,7 @@ class OracleAgent(DiagnosisAgent):
         for verdict in self.verdicts:
             if verdict.confirmed:
                 causes.extend(
-                    c for c in verdict.root_causes if c["resource_id"] in catalog
+                    submission_causes(verdict.fault_type, verdict.root_causes, catalog)
                 )
         if causes:
             return {"is_anomaly": True, "root_causes": causes}
@@ -384,7 +391,7 @@ class OracleAgent(DiagnosisAgent):
             phase=SUBMISSION,
             for_agent=True,
         )
-        client = MultiServerMCPClient(connections=config)
+        client = MultiServerMCPClient(connections=config, handle_tool_errors=False)
         tools = {tool.name: tool for tool in await client.get_tools()}
         submission = self._submission(context)
         if submission is None:

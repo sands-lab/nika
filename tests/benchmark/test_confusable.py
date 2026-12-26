@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from nika.problems.registry import list_avail_problem_instances
+from nika.failures.registry import failure_classes
 from scripts.release_admission.confusable import FAMILIES, confusable_graph, neighbors
 
 pytestmark = pytest.mark.contract
@@ -15,7 +15,7 @@ def test_confusable_pairs_are_symmetric_and_cover_declarations():
     for fault, others in graph.items():
         for other in others:
             assert fault in graph[other], (fault, other)
-    for name, cls in list_avail_problem_instances().items():
+    for name, cls in failure_classes().items():
         for other in cls.CONFUSABLE_WITH:
             assert other in neighbors(name)
             assert name in neighbors(other)
@@ -25,7 +25,7 @@ def test_confusable_pairs_are_symmetric_and_cover_declarations():
 def test_families_only_add_undeclared_pairs():
     declared = {
         frozenset((name, other))
-        for name, cls in list_avail_problem_instances().items()
+        for name, cls in failure_classes().items()
         for other in cls.CONFUSABLE_WITH
     }
     for group in FAMILIES:
@@ -128,7 +128,7 @@ def test_sonic_peer_query_uses_live_addresses_and_requires_independent_session()
 
 
 def test_truncated_hijacker_interfaces_keep_the_bgp_router_id():
-    from nika.problems.security.bgp import _router_addresses
+    from nika.failures.security.bgp import _router_addresses
 
     output = "<output_head>\nBGP router identifier 10.255.0.2, local AS number 65000 VRF default vrf-id 0\n10.255.0.25 4 65000"
     assert _router_addresses(output) == {"10.255.0.2"}
@@ -141,7 +141,7 @@ def test_lb_neighbor_targets_an_attached_originator():
         dict(
             scenario="k8s_lab",
             topo_size="s",
-            problem="lb_advertisement_missing",
+            failure="lb_advertisement_missing",
             inject={"control_node": "controller"},
         )
     )
@@ -149,7 +149,7 @@ def test_lb_neighbor_targets_an_attached_originator():
         next(
             row["inject"]["host_name"]
             for row in rows
-            if row["problem"] == "bgp_missing_route_advertisement"
+            if row["failure"] == "bgp_missing_route_advertisement"
         )
         == "leaf_1_1"
     )
@@ -239,12 +239,12 @@ def test_bgp_withdrawal_neighbor_requires_an_originated_network():
             dict(
                 scenario=scenario,
                 topo_size="s",
-                problem="bgp_asn_misconfig",
+                failure="bgp_asn_misconfig",
                 inject={"host_name": host},
                 **options,
             )
         )
-        return {r["problem"]: r["inject"]["host_name"] for r in rows}, skipped
+        return {r["failure"]: r["inject"]["host_name"] for r in rows}, skipped
 
     withdrawal = "bgp_missing_route_advertisement"
     rows, _ = plans("k8s_lab", "leaf_2_1")
@@ -256,19 +256,22 @@ def test_bgp_withdrawal_neighbor_requires_an_originated_network():
 
 
 def test_host_only_neighbor_keeps_its_own_role_on_a_router_task():
-    from scripts.release_admission.live import load_neighbor_environment, neighbor_rows
+    from scripts.release_admission.oracle_checks import (
+        load_neighbor_environment,
+        neighbor_rows,
+    )
 
     row = dict(
         scenario="enterprise_branch",
         topo_size="s",
-        problem="host_static_blackhole",
+        failure="host_static_blackhole",
         inject={"host_name": "br1_edge"},
     )
     rows, _ = neighbor_rows(row)
     host = next(
         r["inject"]["host_name"]
         for r in rows
-        if r["problem"] == "host_incorrect_gateway"
+        if r["failure"] == "host_incorrect_gateway"
     )
     env, _ = load_neighbor_environment(row)
     assert host in env.hosts and host not in env.routers

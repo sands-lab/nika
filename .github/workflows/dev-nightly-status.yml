@@ -1,4 +1,5 @@
-name: Dev Nightly status
+name: Report dev CI failures
+run-name: Report dev CI failures · ${{ github.event.workflow_run.name || github.event_name }}
 
 # Reports the Nightly and CI runs that main's scheduled Nightly starts on dev,
 # whose failures notify nobody because github-actions[bot] starts them. A failed
@@ -11,6 +12,7 @@ name: Dev Nightly status
 on:
   workflow_run:
     workflows: [Nightly, CI]
+    branches: [dev]
     types: [completed]
   schedule:
     - cron: "40 */2 * * *"
@@ -20,11 +22,10 @@ permissions: {}
 
 jobs:
   reconcile:
-    name: update the dev Nightly status issue
+    name: Retry failed jobs and update the tracking issue
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.head_branch == 'dev' &&
-      github.event.workflow_run.event == 'workflow_dispatch')
+      github.event.workflow_run.event == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Each run derives the state from scratch, so a dropped pending run loses nothing.
@@ -37,7 +38,7 @@ jobs:
       issues: write
       pull-requests: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false

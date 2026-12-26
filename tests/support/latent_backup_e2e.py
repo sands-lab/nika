@@ -8,21 +8,21 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from nika.problems.registry import get_problem_class
-from nika.problems.support.polling import wait_until
+from nika.execution.env_start import start_net_env
+from nika.failures.registry import get_failure_class
+from nika.failures.support.path_probes import echo
 from nika.service.kathara.prometheus_api import prometheus_query_for
 from nika.service.kathara.syslog_api import syslog_query_for
+from nika.utils.polling import wait_until
 from nika.validation.symptom.custom import (
     evaluate_custom_baseline,
     evaluate_custom_symptom,
 )
-from nika.validation.symptom.path_probes import echo
 from nika.workflows.benchmark.inject_resolve import resolve_multi_inject_params
-from nika.workflows.env.start import start_net_env
 from nika.workflows.eval.session import build_eval_metrics_payload, run_eval_metrics
 
 KEY = "wireguard_peer_key_misconfiguration"
-PROBLEMS = [KEY, "link_down"]
+FAILURES = [KEY, "link_down"]
 
 
 def _cli(args, *, timeout=900):
@@ -48,15 +48,15 @@ def run_latent_backup_e2e(test, profile):
         directory = Path(row["session_dir"])
         kwargs = test._scenario_kwargs(session_id)
         params = resolve_multi_inject_params(
-            PROBLEMS,
+            FAILURES,
             "enterprise_branch",
             "s",
             seed=42,
-            isp_options={"device_profile": profile},
+            deploy_options={"device_profile": profile},
         )
-        key = get_problem_class(KEY)("enterprise_branch", **kwargs)
+        key = get_failure_class(KEY)("enterprise_branch", **kwargs)
         kp = key.parse_params(params[KEY])
-        link = get_problem_class("link_down")("enterprise_branch", **kwargs)
+        link = get_failure_class("link_down")("enterprise_branch", **kwargs)
         lp = link.parse_params(params["link_down"])
         runtime = key.runtime
         tunnel = key._target_tunnels(kp)[0]
@@ -114,12 +114,12 @@ def run_latent_backup_e2e(test, profile):
         latent_start = time.time()
         time.sleep(20)
         primary_time = time.time()
-        args = ["failure", "inject", *PROBLEMS, "--session_id", session_id]
+        args = ["failure", "inject", *FAILURES, "--session_id", session_id]
         for name, fields in params.items():
             for field, value in fields.items():
                 args += ["--set", f"{name}.{field}={value}"]
         _cli(args)
-        test._assert_multi_failure_injected(PROBLEMS, session_id)
+        test._assert_failure_injected(FAILURES, session_id)
         path(False, primary_up=False)
 
         def all_sessions_lost():

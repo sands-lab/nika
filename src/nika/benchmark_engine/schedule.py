@@ -1,8 +1,12 @@
 """Observe a timeline while its benchmark engine owns execution and recovery."""
 
 from nika.benchmark_engine.client import EngineClient
+from nika.execution.schedule_owner import (
+    register_runner,
+    release_runner,
+    write_schedule_owner,
+)
 from nika.remote.schedule import RemoteSessionScheduler
-from nika.workflows.schedule import _RUNNERS, _RUNNERS_LOCK, write_schedule_owner
 
 
 class EngineSessionScheduler(RemoteSessionScheduler):
@@ -27,10 +31,7 @@ class EngineSessionScheduler(RemoteSessionScheduler):
         # need this observer for the frontend's agent continuation loop.
         write_schedule_owner(self.directory, self.session_id)
         if isinstance(self.client, EngineClient):
-            with _RUNNERS_LOCK:
-                if self.session_id in _RUNNERS:
-                    raise ValueError("This session already has a scheduler")
-                _RUNNERS[self.session_id] = self
+            register_runner(self.session_id, lambda: self)
         self._prepared = True
 
     def wait_agent_start(self):
@@ -45,6 +46,4 @@ class EngineSessionScheduler(RemoteSessionScheduler):
         if self._closed:
             return
         self._closed = True
-        with _RUNNERS_LOCK:
-            if _RUNNERS.get(self.session_id) is self:
-                _RUNNERS.pop(self.session_id, None)
+        release_runner(self.session_id, self)

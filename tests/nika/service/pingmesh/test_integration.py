@@ -9,12 +9,11 @@ import pytest
 from nika.service.kathara.prometheus_api import prometheus_query_for
 from nika.service.lab.host_api import create_host_api
 from tests.support.integration_base import IntegrationTestCase
-from tests.support.prerequisites import docker_available
 
 pytestmark = pytest.mark.integration
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker is not available")
+@pytest.mark.usefixtures("docker_daemon")
 class TestContinuousMesh(IntegrationTestCase):
     def test_default_mesh_records_healthy_and_flow_selective_failures(self) -> None:
         session_id = self._start_env("dc_clos", ["-s", "s", "--telemetry", "pingmesh"])

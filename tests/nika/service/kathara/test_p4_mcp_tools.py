@@ -6,9 +6,9 @@ import json
 
 import pytest
 
+from nika.mcp.servers.common import host_server
 from nika.mcp.servers.kathara import bmv2_server, telemetry_server
 from nika.service.kathara.bmv2_api import KatharaBMv2API
-from nika.mcp.servers.common import host_server
 
 pytestmark = pytest.mark.unit
 
@@ -46,19 +46,39 @@ async def test_p4_mcp_tool_schemas() -> None:
     assert schema["properties"]["view"]["enum"] == ["traces", "delivery"]
 
 
-def test_p4rt_exec_tool_calls_session_api(monkeypatch) -> None:
-    calls: list[tuple[str, str]] = []
-
-    class FakeAPI:
+def _install_fake_api(
+    monkeypatch: pytest.MonkeyPatch,
+    module,
+    attr: str,
+    method: str,
+    handler,
+    *,
+    lab_name: str = "gateway_session",
+) -> None:
+    class _FakeAPI:
         def __init__(self, lab_name: str) -> None:
             self.lab_name = lab_name
 
-        def p4rt_exec(self, args: str) -> str:
-            calls.append((self.lab_name, args))
-            return json.dumps({"switches": {"gateway_1": {"pipeline": {"ok": True}}}})
+    setattr(_FakeAPI, method, handler)
+    monkeypatch.setattr(module, "get_lab_name", lambda: lab_name)
+    monkeypatch.setattr(module, attr, _FakeAPI)
 
-    monkeypatch.setattr(bmv2_server, "get_lab_name", lambda: "p4_dc_gateway_test")
-    monkeypatch.setattr(bmv2_server, "KatharaBMv2API", FakeAPI)
+
+def test_p4rt_exec_tool_calls_session_api(monkeypatch) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def _p4rt_exec(self, args: str) -> str:
+        calls.append((self.lab_name, args))
+        return json.dumps({"switches": {"gateway_1": {"pipeline": {"ok": True}}}})
+
+    _install_fake_api(
+        monkeypatch,
+        bmv2_server,
+        "KatharaBMv2API",
+        "p4rt_exec",
+        _p4rt_exec,
+        lab_name="p4_dc_gateway_test",
+    )
 
     result = json.loads(bmv2_server.p4rt_exec("read --switch gateway_1"))
     assert calls == [("p4_dc_gateway_test", "read --switch gateway_1")]
@@ -76,16 +96,17 @@ def test_int_query_telemetry_tool_forwards_filters(monkeypatch) -> None:
         "trace_complete": True,
     }
 
-    class FakeAPI:
-        def __init__(self, lab_name: str) -> None:
-            self.lab_name = lab_name
+    def _query(self, **kwargs) -> list[dict]:
+        calls.append({"lab_name": self.lab_name, **kwargs})
+        return [row]
 
-        def int_query_telemetry(self, **kwargs) -> list[dict]:
-            calls.append({"lab_name": self.lab_name, **kwargs})
-            return [row]
-
-    monkeypatch.setattr(telemetry_server, "get_lab_name", lambda: "gateway_session")
-    monkeypatch.setattr(telemetry_server, "KatharaTelemetryAPI", FakeAPI)
+    _install_fake_api(
+        monkeypatch,
+        telemetry_server,
+        "KatharaTelemetryAPI",
+        "int_query_telemetry",
+        _query,
+    )
 
     result = telemetry_server.int_query_telemetry(
         "1750000000",
@@ -133,16 +154,17 @@ def test_int_delivery_view_totals_path_counts(monkeypatch) -> None:
         for port, with_sink in ((2, 40), (3, 5))
     ]
 
-    class FakeAPI:
-        def __init__(self, lab_name: str) -> None:
-            pass
+    def _query(self, **kwargs) -> list[dict]:
+        calls.append(kwargs)
+        return rows
 
-        def int_query_telemetry(self, **kwargs) -> list[dict]:
-            calls.append(kwargs)
-            return rows
-
-    monkeypatch.setattr(telemetry_server, "get_lab_name", lambda: "gateway_session")
-    monkeypatch.setattr(telemetry_server, "KatharaTelemetryAPI", FakeAPI)
+    _install_fake_api(
+        monkeypatch,
+        telemetry_server,
+        "KatharaTelemetryAPI",
+        "int_query_telemetry",
+        _query,
+    )
 
     result = telemetry_server.int_query_telemetry(
         "-180", view="delivery", egress_switch="gateway_1"
@@ -173,15 +195,16 @@ def test_int_delivery_view_totals_path_counts(monkeypatch) -> None:
     [{"view": "delivery"}, {"egress_port": 3, "egress_switch": "gateway_1"}],
 )
 def test_int_delivery_view_rejects_unscoped_queries(monkeypatch, kwargs) -> None:
-    class FakeAPI:
-        def __init__(self, lab_name: str) -> None:
-            pass
+    def _reject(self, **kwargs) -> list[dict]:
+        raise AssertionError("an unscoped delivery query reached the collector")
 
-        def int_query_telemetry(self, **kwargs) -> list[dict]:
-            raise AssertionError("an unscoped delivery query reached the collector")
-
-    monkeypatch.setattr(telemetry_server, "get_lab_name", lambda: "gateway_session")
-    monkeypatch.setattr(telemetry_server, "KatharaTelemetryAPI", FakeAPI)
+    _install_fake_api(
+        monkeypatch,
+        telemetry_server,
+        "KatharaTelemetryAPI",
+        "int_query_telemetry",
+        _reject,
+    )
     with pytest.raises(ValueError):
         telemetry_server.int_query_telemetry("-180", **kwargs)
 

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nika.validation.symptom import addressing_probes
+from nika.failures.addressing_neighbor_naming import addressing_probes
 
 pytestmark = pytest.mark.unit
 
@@ -33,10 +33,10 @@ def _verify(monkeypatch, losses, macs):
         "_holder_macs",
         lambda p, e: {"owner_mac": macs[0], "claimant_mac": macs[1]},
     )
-    problem = SimpleNamespace(
+    failure = SimpleNamespace(
         root_cause_name="mac_address_conflict", _audit_mac_ends=ENDS
     )
-    return addressing_probes.mac_conflict(problem, None)[0]
+    return addressing_probes.mac_conflict(failure, None)[0]
 
 
 def test_bridge_held_on_one_port_still_shows_the_conflict(monkeypatch):

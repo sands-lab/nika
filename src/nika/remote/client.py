@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import socket
 import urllib.error
 import urllib.request
 from collections.abc import Collection
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, urljoin
 
-from nika.benchmark_engine.protocol import AgentAccess
-from nika.remote.artifacts import unpack_session_dir
+from nika.engine_protocol import AgentAccess, require_supported
 from nika.remote.config import (
     REMOTE_TOKEN_HEADER,
     RemoteConfig,
     load_remote_config,
 )
 from nika.remote.protocol import (
+    SUPPORTED_REMOTE_API_VERSIONS,
     EngineStartRequest,
     EngineStartResponse,
     EnvStartRequest,
@@ -34,14 +36,66 @@ from nika.remote.protocol import (
     SessionRebindResponse,
     SessionVerifyRequest,
 )
+from nika.utils.errors import NikaRemoteError
 
 
-class RemoteError(RuntimeError):
+class RemoteError(NikaRemoteError, RuntimeError):
     """Raised when the remote daemon returns an error or is unreachable."""
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        error_type: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.error_type = error_type
+
+
+class RemoteTimeoutError(RemoteError):
+    """Raised when a request outlasts its timeout."""
+
+
+class _KeepAlive:
+    """Notice a lab host that vanished while a request waits for a long time."""
+
+    sock: socket.socket
+
+    def connect(self) -> None:
+        super().connect()  # type: ignore[misc]
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        # macOS names the idle time TCP_KEEPALIVE.
+        idle = getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None))
+        for option, value in (
+            (idle, 60),
+            (getattr(socket, "TCP_KEEPINTVL", None), 15),
+            (getattr(socket, "TCP_KEEPCNT", None), 4),
+        ):
+            if option is not None:
+                self.sock.setsockopt(socket.IPPROTO_TCP, option, value)
+
+
+class _HTTPConnection(_KeepAlive, http.client.HTTPConnection):
+    pass
+
+
+class _HTTPSConnection(_KeepAlive, http.client.HTTPSConnection):
+    pass
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_HTTPSConnection, req)
+
+
+LAB_HOST_OPENER = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
 
 
 class RemoteClient:
@@ -82,7 +136,7 @@ class RemoteClient:
             method=method,
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with LAB_HOST_OPENER.open(req, timeout=timeout) as resp:
                 raw = resp.read()
                 if not expect_json:
                     return raw
@@ -91,9 +145,12 @@ class RemoteClient:
                 return json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
+            error_type: str | None = None
             try:
                 payload = json.loads(detail)
                 message = payload.get("error") or detail
+                raw_type = payload.get("error_type")
+                error_type = str(raw_type) if raw_type else None
             except json.JSONDecodeError:
                 message = detail or str(exc)
             if exc.code == 401:
@@ -105,16 +162,24 @@ class RemoteClient:
             raise RemoteError(
                 f"Remote {method} {path} failed ({exc.code}): {message}",
                 status=exc.code,
+                error_type=error_type,
             ) from exc
-        except urllib.error.URLError as exc:
-            raise RemoteError(
-                f"Cannot reach NIKA remote at {self.config.base_url}: {exc.reason}"
+        except (OSError, http.client.HTTPException) as exc:
+            # Includes a connection lost after the request was sent.
+            reason = getattr(exc, "reason", None) or exc
+            error = RemoteTimeoutError if isinstance(exc, TimeoutError) else RemoteError
+            raise error(
+                f"Cannot reach NIKA remote at {self.config.base_url}: {reason}"
             ) from exc
 
     def health(self) -> HealthResponse:
-        return HealthResponse.model_validate(
+        response = HealthResponse.model_validate(
             self._request("GET", "/health", timeout=10.0)
         )
+        require_supported(
+            "NIKA Remote API", response.api_version, SUPPORTED_REMOTE_API_VERSIONS
+        )
+        return response
 
     def schedule_operation(
         self, session_id: str, operation: str, *, body: dict[str, Any] | None = None
@@ -182,12 +247,15 @@ class RemoteClient:
         timeout: float = 600.0,
     ) -> dict[str, Any]:
         """Check the symptom of the failure a restored case image carries."""
-        return self._request(
+        result = self._request(
             "POST",
             f"/v1/sessions/{session_id}/symptom",
             body={"baseline_session": baseline_session},
             timeout=timeout,
         )
+        if not isinstance(result, dict) or not isinstance(result.get("ok"), bool):
+            raise RemoteError("Unexpected symptom response shape")
+        return result
 
     def mcp_attach(
         self,
@@ -196,7 +264,7 @@ class RemoteClient:
         policy_mode: PolicyMode = "two_phase",
         public_host: str | None = None,
         access: AgentAccess | None = None,
-        tool_call_limits: dict[str, int] | None = None,
+        tool_call_limits: dict[Literal["diagnosis", "submission"], int] | None = None,
     ) -> McpAttachResponse:
         body = McpAttachRequest(
             tool_call_limits=tool_call_limits,
@@ -211,7 +279,7 @@ class RemoteClient:
                 body=body.model_dump(),
             )
         )
-        # Prefer a host the local agent can reach (from NIKA_REMOTE_URL).
+        # Use the configured host and port the local agent can reach.
         return resp.model_copy(
             update={"gateway_base_url": self.config.gateway_url(resp.gateway_port)}
         )
@@ -225,8 +293,11 @@ class RemoteClient:
         *,
         undeploy: bool = True,
         stop_all: bool = False,
+        agent_session_id: str | None = None,
     ) -> None:
-        body = SessionCloseRequest(undeploy=undeploy, stop_all=stop_all).model_dump()
+        body = SessionCloseRequest(
+            undeploy=undeploy, stop_all=stop_all, agent_session_id=agent_session_id
+        ).model_dump(exclude_none=True)
         if stop_all:
             self._request("POST", "/v1/sessions/wipe", body=body)
             return
@@ -290,16 +361,23 @@ class RemoteClient:
             raise RemoteError("Unexpected /v1/sessions response shape")
         return sessions
 
-    def pull_artifacts(self, session_id: str, dest_dir: str) -> None:
+    def session_artifacts(
+        self, session_id: str, *, agent_session_id: str | None = None
+    ) -> bytes:
+        query = (
+            f"?agent_session_id={quote(agent_session_id, safe='')}"
+            if agent_session_id
+            else ""
+        )
         raw = self._request(
             "GET",
-            f"/v1/sessions/{session_id}/artifacts",
+            f"/v1/sessions/{session_id}/artifacts{query}",
             expect_json=False,
             timeout=600.0,
         )
         if not isinstance(raw, (bytes, bytearray)):
             raise RemoteError("Artifact response was not binary")
-        unpack_session_dir(bytes(raw), dest_dir)
+        return bytes(raw)
 
     # Benchmark engines on the lab host (``/v1/engines``).
     def start_engine(self, request: EngineStartRequest) -> EngineStartResponse:
@@ -317,27 +395,61 @@ class RemoteClient:
         self._request("POST", f"/v1/engines/{engine_id}/stop", body={}, timeout=None)
 
     def pull_trial_files(
-        self, engine_id: str, trial_dir: str, *, skip: Collection[str] = ()
+        self,
+        engine_id: str,
+        trial_dir: str,
+        *,
+        skip: Collection[str] = (),
+        agent_session_id: str | None = None,
+        session_id: str | None = None,
     ) -> None:
         """Copy the lab host's files of *trial_dir* into the same local folder."""
+        from pathlib import Path
+
+        from nika.remote.artifacts import artifact_owner, publish_archive
+
+        owner = artifact_owner(Path(trial_dir))
+        if owner and agent_session_id and owner[1] not in (None, agent_session_id):
+            raise ValueError("Trial replaced")
+        suffix = (
+            f"&agent_session_id={quote(agent_session_id)}" if agent_session_id else ""
+        )
         raw = self._request(
             "GET",
-            f"/v1/engines/{engine_id}/files?trial_dir={quote(trial_dir)}",
+            f"/v1/engines/{engine_id}/files?trial_dir={quote(trial_dir)}{suffix}",
             expect_json=False,
             timeout=600.0,
         )
         if not isinstance(raw, (bytes, bytearray)):
             raise RemoteError("Trial files response was not binary")
-        unpack_session_dir(bytes(raw), trial_dir, skip=skip)
+        publish_archive(
+            bytes(raw),
+            Path(trial_dir),
+            owner,
+            skip,
+            session_id=session_id,
+            agent=agent_session_id,
+        )
 
     def read_trial_log(
-        self, engine_id: str, trial_dir: str, name: str, offset: int
+        self,
+        engine_id: str,
+        trial_dir: str,
+        name: str,
+        offset: int,
+        *,
+        agent_session_id: str | None = None,
     ) -> SessionLogResponse:
         return SessionLogResponse.model_validate(
             self._request(
                 "GET",
                 f"/v1/engines/{engine_id}/logs/{name}"
-                f"?trial_dir={quote(trial_dir)}&offset={int(offset)}",
+                f"?trial_dir={quote(trial_dir)}&offset={int(offset)}"
+                + (
+                    f"&agent_session_id={quote(agent_session_id)}"
+                    if agent_session_id
+                    else ""
+                ),
                 timeout=30.0,
             )
         )

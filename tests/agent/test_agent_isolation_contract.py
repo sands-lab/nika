@@ -61,8 +61,12 @@ _IN_TREE_AGENT_DIRS = ("agents/mock/", "agents/oracle/")
 
 
 def _agent_imports(path: Path) -> set[str]:
+    source = path.read_text(encoding="utf-8")
+    # Non-ASCII identifiers can normalize to ASCII during parsing.
+    if "agent" not in source and source.isascii():
+        return set()
     modules: set[str] = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             modules.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:

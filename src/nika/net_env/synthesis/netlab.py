@@ -7,14 +7,32 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
+from enum import StrEnum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 
 import yaml
 
+from nika.net_env.routing.bgp.policy import BgpPolicyTerm
 from nika.net_env.synthesis.configuration import RouterConfigs
 
 NETLAB_VERSION = "26.10"
+
+
+def export_rules(
+    prefixes: dict, terms: Iterable[BgpPolicyTerm], stem: str, *, start: int = 0
+) -> list[dict]:
+    """Bind each ordered export term to its own named IPv4 prefix set."""
+    rules = []
+    for index, term in enumerate(terms, start):
+        name = f"{stem}{index}"
+        prefixes[name] = [{"ipv4": term.prefix}]
+        rules.append(
+            {"action": "permit" if term.permit else "deny", "match": {"prefix": name}}
+        )
+    return rules
 
 
 class _SrlLoader(yaml.SafeLoader):
@@ -23,6 +41,17 @@ class _SrlLoader(yaml.SafeLoader):
         if len(keys) != len(set(keys)):
             raise ValueError("Duplicate YAML fields in netlab SR Linux fragment")
         return super().construct_mapping(node, deep=deep)
+
+
+def _plain_yaml(value: Any) -> Any:
+    """Convert StrEnum values to plain str so yaml.safe_dump can represent them."""
+    if isinstance(value, StrEnum):
+        return str(value)
+    if isinstance(value, dict):
+        return {_plain_yaml(k): _plain_yaml(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain_yaml(v) for v in value]
+    return value
 
 
 def _run(directory: Path, command: list[str], log: str) -> None:
@@ -67,7 +96,9 @@ def run_netlab(
     directory.mkdir(parents=True, exist_ok=True)
     if any(change.kind == "discard_route" for change in changes):
         topology = apply_input_changes(copy.deepcopy(topology), changes)
-    (directory / "topology.yml").write_text(yaml.safe_dump(topology, sort_keys=False))
+    (directory / "topology.yml").write_text(
+        yaml.safe_dump(_plain_yaml(topology), sort_keys=False)
+    )
     create = ["-c", "from netsim.cli import main; main()", "create", "topology.yml"]
     model_changes = [c for c in changes if c.kind != "discard_route"]
     if not model_changes:

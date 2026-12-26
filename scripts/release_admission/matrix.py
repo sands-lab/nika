@@ -17,37 +17,48 @@ import os
 import sys
 import time
 import traceback
+from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from datetime import UTC, datetime
 from itertools import zip_longest
 from pathlib import Path
 from typing import IO, Any
 
-from nika.config import BENCHMARK_VERSION, RUNTIME_DIR
+from nika.config import BENCHMARK_VERSION, runtime_dir
+from nika.incident import is_healthy_case, row_failures
 from nika.net_env.net_env_pool import (
     scenario_fixed_topo_size,
 )
-from nika.utils.session_artifacts import write_json_atomic
-from nika.workflows.benchmark.admission_receipt import (
+from nika.release.admission_receipt import (
     AdmissionReceipt,
     CaseVerdict,
     case_id,
 )
-from nika.workflows.benchmark.admit import resource_class_for_row
-from nika.workflows.benchmark.healthy import is_healthy_case
-from nika.workflows.benchmark.load_config import load_benchmark_yaml
-from nika.workflows.benchmark.multi_fault import row_problems
-from nika.workflows.benchmark.release import read_git_commit
+from nika.release.catalog import read_git_commit
+from nika.release.load_config import load_benchmark_yaml
+from nika.release.resource_class import resource_class_for_row
+from nika.utils.session_artifacts import write_json_atomic
 from scripts.release_admission import admission
+from scripts.release_admission.diagnose import (
+    _agent_view_diagnosis as _agent_view_diagnosis,
+)
+from scripts.release_admission.diagnose import (
+    _evidence_text as _evidence_text,
+)
+from scripts.release_admission.diagnose import (
+    diagnose as diagnose,
+)
 from scripts.release_admission.environment import (
     CaseResult,
     StageResult,
     identity_from_row,
 )
-from scripts.release_admission.live import (
-    check_case,
-    declared_probe,
+from scripts.release_admission.live import check_case, declared_probe
+from scripts.release_admission.oracle_checks import (
     load_neighbor_environment,
+    neighbor_rows,
     neighbor_stage,
+    run_fallback_batch,
 )
 from scripts.release_admission.provenance import (
     AdmissionProvenance,
@@ -58,7 +69,7 @@ from scripts.release_admission.provenance import (
 
 _ROW_KEYS = (
     "scenario",
-    "problem",
+    "failure",
     "topo_size",
     "inject",
     "topo",
@@ -75,12 +86,12 @@ _ROW_KEYS = (
 
 RESULTS_DIR = Path(
     os.environ.get("NIKA_ADMISSION_RESULTS_DIR")
-    or RUNTIME_DIR / "release-admission-results"
+    or runtime_dir() / "release-admission-results"
 )
 
 
 def _release_rows(release) -> list[dict[str, Any]]:
-    from nika.workflows.benchmark.release import load_release
+    from nika.release.catalog import load_release
 
     rows = []
     for split in ("dev", "test"):
@@ -102,7 +113,7 @@ def effective_class(row: dict[str, Any]) -> str:
 def _copy_row(row: dict[str, Any]) -> dict[str, Any]:
     copied = {key: row[key] for key in _ROW_KEYS if key in row and row[key] is not None}
     copied["scenario"] = str(row["scenario"])
-    copied["problem"] = str(row.get("problem") or row.get("fault") or "")
+    copied["failure"] = str(row["failure"])
     if "inject" in copied and isinstance(copied["inject"], dict):
         copied["inject"] = dict(copied["inject"])
     return copied
@@ -119,7 +130,7 @@ def admission_plan(release=None, cases_file=None) -> list[dict[str, Any]]:
     for row in source:
         concrete = _copy_row(row)
         if (
-            len(row_problems(row)) > 1
+            len(row_failures(row)) > 1
             or case_id(concrete) != case_id(row)
             or row.get("schedule")
         ):
@@ -147,7 +158,7 @@ def result_path(row: dict[str, Any], repeat: int = 0) -> Path:
 
 def agent_view_stages(row: dict[str, Any]) -> set[str]:
     """Agent-view stages this case records."""
-    if is_healthy_case(str(row["problem"])):
+    if is_healthy_case(str(row["failure"])):
         return {"agent_view"}
     return {"baseline_agent_view", "leak_scan"}
 
@@ -172,8 +183,8 @@ def result_current(
     provenance = case_result.provenance
     probe = (
         ""
-        if is_healthy_case(str(row["problem"]))
-        else declared_probe(str(row["problem"]))
+        if is_healthy_case(str(row["failure"]))
+        else declared_probe(str(row["failure"]))
     )
     if (agent_view_stages(row) | {"oracle"}) - {s.stage for s in case_result.stages}:
         return False
@@ -200,12 +211,13 @@ def _hold_class_slot(resource_class: str) -> IO[str]:
     )
 
 
-def wait_for_slot(row: dict[str, Any]) -> None:
+def wait_for_slot(row: dict[str, Any], *, jobs: int = 2) -> None:
     """Keep a per-class memory floor and a load ceiling while other NIKA workloads run."""
     admission.wait_for_admission(
         effective_class(row),
         lock_path=_ADMISSION_LOCK,
         ceiling=_LOAD_CEILING,
+        floors=admission.floors_for_row(row, jobs=jobs),
         on_wait=lambda info: print(
             f"waiting memory={info['memory_gib']}GiB floor={info['floor_gib']}GiB "
             f"load={info['load']:.0f} ceiling={_LOAD_CEILING} scenario={row['scenario']}",
@@ -214,158 +226,8 @@ def wait_for_slot(row: dict[str, Any]) -> None:
     )
 
 
-def _evidence_text(stage: StageResult | None) -> str:
-    if stage is None:
-        return ""
-    # Shrunk evidence stores a JSON snippet inside a string, so unescape once.
-    return json.dumps(stage.evidence, default=str).replace('\\"', '"')
-
-
-def diagnose(case_result: CaseResult, error: str | None = None) -> str:
-    """Say whether a bad result comes from the fault or from the check."""
-    if error:
-        text = error.lower()
-        if "not found locally" in text or "build it with" in text:
-            return "verify: the scenario image is not installed on this host"
-        if "cpu-sensitive http server failed" in text or "exceeded 20s" in text:
-            return "verify: the HTTP readiness command timed out before a status code returned"
-        if "verify_lab" in text or "evaluate_scenario" in text:
-            return "verify: the lab health check raised before inject"
-        return f"runner: {error.splitlines()[-1][:240]}"
-    by_stage = {stage.stage: stage for stage in case_result.stages}
-    baseline = by_stage.get("baseline_lab")
-    if baseline is not None and baseline.status == "fail":
-        blob = _evidence_text(baseline)
-        if '"rpki_rtr_connected": false' in blob:
-            fault_ok = all(
-                by_stage[name].status == "pass"
-                for name in ("inject_artifact", "symptom", "final_symptom")
-                if name in by_stage
-            )
-            if fault_ok and "inject_artifact" in by_stage:
-                return (
-                    "verify: verify_lab failed on rpki_rtr_connected; "
-                    "the fault artifact and symptom passed"
-                )
-            return (
-                "verify: verify_lab failed on rpki_rtr_connected; "
-                "the other lab checks passed"
-            )
-        return "verify: verify_lab failed before inject"
-    path = by_stage.get("baseline_path")
-    if path is not None and path.status == "fail":
-        evidence = path.evidence or {}
-        probe = case_result.symptom_probe or "the path probe"
-        if evidence.get("control_plane_ok") is False:
-            return f"verify: {probe} was already down before inject"
-        if evidence.get("ping_ok") is False:
-            return f"verify: {probe} was already down before inject"
-        if evidence.get("http_ok") is False:
-            return f"verify: {probe} was already down before inject"
-        return "verify: the healthy path probe failed before inject"
-    injected = by_stage.get("inject_artifact")
-    if injected is not None and injected.status == "fail":
-        return "case: verify_fault did not accept the injected artifact"
-    for name in ("persistence_artifact", "final_artifact"):
-        stage = by_stage.get(name)
-        if stage is not None and stage.status == "fail":
-            return "case: the artifact was absent before cleanup"
-    symptom_stages = [
-        by_stage[name]
-        for name in ("symptom", "persistence_symptom", "final_symptom")
-        if name in by_stage
-    ]
-    symptom_failed = [stage for stage in symptom_stages if stage.status == "fail"]
-    if symptom_failed:
-        blob = " ".join(_evidence_text(stage) for stage in symptom_failed)
-        passed = any(stage.status == "pass" for stage in symptom_stages)
-        if '"drops_delta": 0' in blob:
-            return "case: the incast probe saw no queue-drop increase on the recorded egress"
-        if '"nginx_saturated": false' in blob:
-            return "case: nginx CPU stayed under the saturation ratio after inject"
-        if "throughput_ratio" in blob:
-            return "case: the transfer comparison did not show the contention effect"
-        if (
-            case_result.identity.fault
-            in {
-                "link_packet_corruption",
-                "device_forwarding_packet_corruption",
-            }
-            and '"ping_loss_percent": 0' in blob
-            and passed
-        ):
-            return (
-                "case: the corruption artifact stayed attached; "
-                "some samples saw no ping loss"
-            )
-        if (
-            case_result.identity.fault
-            in {
-                "link_packet_corruption",
-                "device_forwarding_packet_corruption",
-            }
-            and '"ping_loss_percent": 0' in blob
-        ):
-            return "case: the corruption artifact stayed attached and the samples saw no ping loss"
-        return "case: the symptom probe did not observe the network effect"
-    view = _agent_view_diagnosis(by_stage)
-    if view:
-        return view
-    if case_result.admission() == "pass":
-        return "pass"
-    neighbor = by_stage.get("neighbor_oracle")
-    if neighbor and case_result.admission() == "no_evidence":
-        missing = {
-            check.get("reason")
-            for check in neighbor.evidence.get("checks", {}).values()
-            if check.get("status") != "pass"
-        }
-        if missing == {"pending matrix observation"}:
-            # Missing required stages also count as no evidence.
-            stages = [
-                s.model_copy(update={"status": "pass"}) if s is neighbor else s
-                for s in case_result.stages
-            ]
-            if case_result.model_copy(update={"stages": stages}).admission() == "pass":
-                return "pending: awaiting shared neighbor observations"
-    if case_result.admission() == "unsupported":
-        weak = [stage for stage in case_result.stages if stage.status != "pass"]
-        if weak and all(
-            stage.stage == "control_path" and stage.reason == "no_control_path"
-            for stage in weak
-        ):
-            return "verify: the behavioral stages passed and this fault has no separate control path"
-        return "verify: a recorded stage has no behavioral check"
-    return case_result.admission()
-
-
-def _agent_view_diagnosis(by_stage: dict[str, StageResult]) -> str | None:
-    """Name the first findings of a failed agent-view stage."""
-    leak = by_stage.get("leak_scan")
-    if leak is not None and leak.status == "fail":
-        items = [
-            f"{item.get('node')}:{item.get('path') or item.get('section')}"
-            f" ({','.join(item.get('why') or [])})"
-            for item in leak.evidence.get("flagged") or []
-        ]
-        return (
-            f"leak: inject left {len(items)} fault-revealing artifact(s): "
-            + "; ".join(items[:3])
-        )[:300]
-    for name in ("agent_view", "baseline_agent_view"):
-        stage = by_stage.get(name)
-        if stage is not None and stage.status == "fail":
-            violated = stage.evidence.get("violated") or []
-            count = stage.evidence.get("violated_count") or len(violated)
-            return (
-                f"agent-view: the healthy lab shows {count} fault-like reading(s): "
-                + "; ".join(violated[:3])
-            )[:300]
-    return None
-
-
 def _failed_result(row: dict[str, Any], message: str) -> CaseResult:
-    fault = str(row.get("problem") or "")
+    fault = str(row.get("failure") or "")
     probe = "" if is_healthy_case(fault) else declared_probe(fault)
     status = "fail"
     if "not found locally" in message or "Build it with" in message:
@@ -379,15 +241,22 @@ def _failed_result(row: dict[str, Any], message: str) -> CaseResult:
     )
 
 
-def run_admission_row(row: dict[str, Any]) -> dict[str, Any]:
-    """Deploy, check, and undeploy one case. The caller stores the record."""
+def _execute_admission_row(
+    row: dict[str, Any], *, jobs: int = 2, defer_fallbacks: bool = False
+) -> dict[str, Any]:
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
+
+    ensure_monitoring_hooks_registered()
     with _hold_class_slot(effective_class(row)):
-        wait_for_slot(row)
+        wait_for_slot(row, jobs=jobs)
         started = time.monotonic()
         error: str | None = None
         try:
             case_result = check_case(
-                row, reverse=row.get("_reverse", ()), shared=row.get("_shared", {})
+                row,
+                reverse=row.get("_reverse", ()),
+                shared=row.get("_shared", {}),
+                defer_fallbacks=defer_fallbacks,
             )
         except Exception as exc:  # noqa: BLE001 - one case must not stop the matrix
             error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=8)}"
@@ -397,10 +266,17 @@ def run_admission_row(row: dict[str, Any]) -> dict[str, Any]:
         "result": case_result.model_dump(mode="json"),
         "diagnosis": diagnose(case_result, None if error is None else error),
         "elapsed_sec": round(time.monotonic() - started, 1),
-        # Keep the traceback tail: the first line alone hides where it failed.
         "error": None if error is None else error[-4000:],
         "resource_class": effective_class(row),
     }
+
+
+def run_admission_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Deploy, check, and undeploy one case. The caller stores the record."""
+    return _execute_admission_row(row, jobs=2, defer_fallbacks=False)
+
+
+_DEFAULT_RUN_ADMISSION_ROW = run_admission_row
 
 
 def _store(row: dict[str, Any], repeat: int, record: dict[str, Any]) -> None:
@@ -425,18 +301,17 @@ def plan_digest(row):
     )
 
 
+def _deployment_binding(row: dict[str, Any], fault: str = "") -> str:
+    return identity_from_row({**row, "inject": {}, "failure": fault}).key()
+
+
 def share_neighbors(rows):
     """Route observations from selected labs with overlapping injection targets."""
-    from collections import defaultdict
-
-    from nika.problems.rca.inventory import iter_link_termination_points, parse_endpoint
+    from nika.failures.rca.inventory import iter_link_termination_points, parse_endpoint
     from scripts.release_admission.confusable import neighbors
 
     by_deployment = defaultdict(list)
     links_by_deployment = {}
-
-    def binding(row, fault=""):
-        return identity_from_row({**row, "inject": {}, "problem": fault}).key()
 
     def targets(row):
         params = row.get("inject") or {}
@@ -460,7 +335,7 @@ def share_neighbors(rows):
                     return True
         if not left or not right or not any(port for _, port in left + right):
             return False
-        deployment = binding(source)
+        deployment = _deployment_binding(source)
         if deployment not in links_by_deployment:
             env, _ = load_neighbor_environment(source)
             links = defaultdict(set)
@@ -478,17 +353,17 @@ def share_neighbors(rows):
         )
 
     for row in rows:
-        by_deployment[binding(row, row["problem"])].append(row)
+        by_deployment[_deployment_binding(row, row["failure"])].append(row)
         row.pop("_reverse", None)
     for row in rows:
         source = _copy_row(row)
         row["_shared"] = {}
-        if is_healthy_case(row["problem"]):
+        if is_healthy_case(row["failure"]):
             continue
-        for fault in neighbors(row["problem"]):
+        for fault in neighbors(row["failure"]):
             matches = [
                 other
-                for other in by_deployment[binding(source, fault)]
+                for other in by_deployment[_deployment_binding(source, fault)]
                 if overlaps(source, other)
             ]
             if matches:
@@ -517,7 +392,7 @@ def shard_rows(rows, count):
             for keys in row["_shared"].values():
                 pending.extend(keys)
         groups.append(group)
-    shards = [[] for _ in range(count)]
+    shards: list[list[dict[str, Any]]] = [[] for _ in range(count)]
     for group in sorted(groups, key=len, reverse=True):
         min(shards, key=len).extend(group)
     return shards
@@ -534,12 +409,14 @@ def resolved_result(row, repeat, selected):
         }
         for keys in row["_shared"].values():
             for key in keys:
+                if key not in selected:
+                    continue
                 target = selected[key]
                 if not result_current(target, repeat):
                     continue
                 other = read_result(target, repeat)
                 observation = other.cross_checks.get(case_result.identity.key())
-                if observation is not None:
+                if observation is not None and other.provenance is not None:
                     observation.evidence["provenance"] = other.provenance.model_dump()
                     checks[key] = observation
         case_result.stages[case_result.stages.index(stage)] = neighbor_stage(
@@ -554,12 +431,24 @@ def read_result(row, repeat):
     )
 
 
+def _parse_case_ids(raw: str | None) -> set[str] | None:
+    if not raw or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.startswith("["):
+        return {str(item) for item in json.loads(text)}
+    return {part.strip() for part in text.split(",") if part.strip()}
+
+
 def run_matrix(
     *,
     rows=None,
     shard_index=0,
     shard_count=1,
     static=None,
+    skip_static: bool = False,
+    execution_pool: str | None = None,
+    case_ids: set[str] | None = None,
     output=None,
     jobs: int = 2,
     retry_failed: bool = False,
@@ -570,11 +459,10 @@ def run_matrix(
     repeats: int = 1,
     allow_dirty: bool = False,
 ) -> bool:
-    """Check missing cases, or also rerun recorded non-passing cases.
+    """Check missing cases, or also rerun recorded non-passing cases."""
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
 
-    Each case runs ``repeats`` times on a fresh lab. A case passes only when
-    every repeat passes.
-    """
+    ensure_monitoring_hooks_registered()
     if not allow_dirty and read_git_commit()[1]:
         raise SystemExit(
             "the working tree has uncommitted changes; commit them or pass --allow-dirty"
@@ -583,36 +471,63 @@ def run_matrix(
     selected: list[dict[str, Any]] = []
     if not 0 <= shard_index < shard_count or repeats < 1:
         raise ValueError("Invalid shard bounds or repeat count")
-    for row in sorted(rows if rows is not None else admission_plan(), key=case_id):
+    source_rows = sorted(rows if rows is not None else admission_plan(), key=case_id)
+    for row in source_rows:
+        if case_ids is not None and case_id(row) not in case_ids:
+            continue
         if scenario and row["scenario"] != scenario:
             continue
-        if fault and row["problem"] != fault:
+        if fault and row["failure"] != fault:
             continue
         if resource_class and effective_class(row) != resource_class:
             continue
         selected.append(_copy_row(row))
     if not selected:
         return _refuse("no candidate case matches the selection")
-    share_neighbors(selected)
-    selected = shard_rows(selected, shard_count)[shard_index]
-    from scripts.release_admission.static_gate import run_static
+    if execution_pool:
+        from scripts.release_admission.plan import (
+            assign_execution_pools,
+            balance_shards,
+        )
 
-    static_report = (
-        json.loads(static.read_text())
-        if static
-        else run_static(selected, RESULTS_DIR / "static")
-    )
-    if any(case_id(row) not in static_report["cases"] for row in selected):
-        return _refuse("static evidence does not cover the selection")
+        pool_items = assign_execution_pools(selected).get(execution_pool, [])
+        if not pool_items:
+            return _refuse(f"no candidate case in execution pool {execution_pool!r}")
+        selected = balance_shards(pool_items, shard_count)[shard_index]
+    else:
+        share_neighbors(selected)
+        selected = shard_rows(selected, shard_count)[shard_index]
+    if not selected:
+        return _refuse("selected shard is empty")
+
+    static_cases: dict[str, Any] = {}
+    static_report: dict[str, Any] | None = None
     commit, dirty = read_git_commit()
-    if not allow_dirty:
-        reason = _evidence_mismatch(static_report, commit, dirty)
-        if reason:
-            return _refuse(reason)
+    if static is not None or not skip_static:
+        from scripts.release_admission.static_gate import (
+            run_static,
+            stop_batfish_container,
+        )
+
+        if static is not None:
+            static_report = json.loads(static.read_text())
+        else:
+            try:
+                static_report = run_static(selected, RESULTS_DIR / "static")
+            finally:
+                stop_batfish_container()
+        assert static_report is not None
+        static_cases = static_report["cases"]
+        if any(case_id(row) not in static_cases for row in selected):
+            return _refuse("static evidence does not cover the selection")
+        if not allow_dirty:
+            reason = _evidence_mismatch(static_report, commit, dirty)
+            if reason:
+                return _refuse(reason)
+
     by_key = {identity_from_row(row).key(): row for row in selected}
     for row in selected:
         if force:
-            # Repeats beyond this run's count would still feed the report.
             for stale in result_path(row, 0).parent.glob(
                 result_path(row, 0).name.replace("__r0.json", "__r*.json")
             ):
@@ -634,36 +549,45 @@ def run_matrix(
         {(case_id(row), repeat): (row, repeat) for row, repeat in pending}.values()
     )
     by_class: dict[str, list[tuple[dict[str, Any], int]]] = {}
-    for item in sorted(pending, key=lambda item: item[1]):
+    for item in sorted(
+        pending, key=lambda item: (item[1], _deployment_binding(item[0]))
+    ):
         by_class.setdefault(effective_class(item[0]), []).append(item)
-    # Interleave classes so workers waiting for a heavy slot do not idle the pool.
     groups = [by_class.get(name, []) for name in ("k8s", "clab", "large", "light")]
     queue = [
         item for batch in zip_longest(*groups) for item in batch if item is not None
     ]
     _run_group(queue, jobs=max(1, jobs))
     after, dirty = read_git_commit()
-    reason = (
-        f"HEAD moved from {commit} to {after} during live admission checks"
-        if after != commit
-        else _evidence_mismatch(static_report, commit, dirty)
-    )
-    if reason:
-        return _refuse(reason)
-    images = {}
+    if after != commit:
+        return _refuse(
+            f"HEAD moved from {commit} to {after} during live admission checks"
+        )
+    if not allow_dirty and dirty:
+        return _refuse("the working tree has uncommitted changes")
+    if static_report is not None and not allow_dirty:
+        reason = _evidence_mismatch(static_report, commit, dirty)
+        if reason:
+            return _refuse(reason)
+
+    images: dict[str, str] = {}
     cases = {}
     for row in selected:
         key = case_id(row)
-        static_case = static_report["cases"][key]
-        statuses = dict(static_case["stages"])
-        reasons = dict(static_case["reasons"])
-        digests = [static_case["evidence_sha256"]]
+        statuses: dict[str, Any] = {}
+        reasons: dict[str, str] = {}
+        digests: list[str] = []
+        if static_report is not None:
+            static_case: dict[str, Any] = static_cases[key]
+            statuses.update(static_case["stages"])
+            reasons.update(static_case["reasons"])
+            digests.append(static_case["evidence_sha256"])
         verdict = "pass"
         for repeat in range(repeats):
             case_result = resolved_result(row, repeat, by_key)
             if row.get("_shared"):
                 print(
-                    f"{row['scenario']} {row['problem']} r{repeat} resolved: {diagnose(case_result)}",
+                    f"{row['scenario']} {row['failure']} r{repeat} resolved: {diagnose(case_result)}",
                     flush=True,
                 )
             digests.append(evidence_digest(case_result.model_dump()))
@@ -690,7 +614,7 @@ def run_matrix(
                             AdmissionProvenance.model_validate(raw) if raw else None
                         )
             for provenance in provenances:
-                if not provenance_current(provenance):
+                if provenance is None or not provenance_current(provenance):
                     verdict = "fail"
                     reasons["provenance"] = "admission evidence is not from this commit"
                     continue
@@ -700,7 +624,7 @@ def run_matrix(
                     verdict = "fail"
                     reasons["provenance"] = str(exc)[:320]
                     print(
-                        f"admission: {row['scenario']} {row['problem']}: {exc}",
+                        f"admission: {row['scenario']} {row['failure']}: {exc}",
                         file=sys.stderr,
                     )
         case = CaseVerdict(
@@ -709,11 +633,11 @@ def run_matrix(
             reasons=reasons,
             evidence_sha256=evidence_digest(digests),
         )
-        if not case.passing(row):
+        if static_report is not None and not case.passing(row):
             case.verdict = "fail"
         cases[key] = case
     receipt = AdmissionReceipt(
-        version=1, git_commit=commit, git_dirty=False, images=images, cases=cases
+        version=1, git_commit=commit or "", git_dirty=False, images=images, cases=cases
     )
     write_receipt(output or RESULTS_DIR / "admission.json", receipt)
     return all(case.verdict == "pass" for case in cases.values())
@@ -748,7 +672,13 @@ def write_receipt(path, receipt):
     )
 
 
-def merge_receipts(paths, rows, output):
+def merge_receipts(
+    paths,
+    rows,
+    output,
+    *,
+    static: Path | None = None,
+):
     merged = None
     for path in paths:
         receipt = AdmissionReceipt.model_validate_json(path.read_bytes())
@@ -771,8 +701,101 @@ def merge_receipts(paths, rows, output):
         or read_git_commit() != (merged.git_commit, False)
     ):
         raise ValueError("Shard evidence does not cover the current candidate")
+
+    if static is not None:
+        static_report = json.loads(static.read_text(encoding="utf-8"))
+        mismatch = _evidence_mismatch(static_report, merged.git_commit, False)
+        if mismatch:
+            raise ValueError(mismatch)
+        static_cases = static_report.get("cases") or {}
+        missing = {case_id(row) for row in rows} - set(static_cases)
+        if missing:
+            raise ValueError("Static evidence does not cover the selected cases")
+        for row in rows:
+            key = case_id(row)
+            static_case = static_cases[key]
+            live_case = merged.cases[key]
+            stages = dict(static_case["stages"])
+            reasons = dict(static_case.get("reasons") or {})
+            for stage_name, status in live_case.stages.items():
+                if stages.get(stage_name) in (None, "pass", "not_applicable"):
+                    stages[stage_name] = status
+            reasons.update(live_case.reasons)
+            joined = CaseVerdict(
+                verdict=live_case.verdict,
+                stages=stages,
+                reasons=reasons,
+                evidence_sha256=evidence_digest(
+                    [static_case["evidence_sha256"], live_case.evidence_sha256]
+                ),
+            )
+            if not joined.passing(row):
+                joined.verdict = "fail"
+            merged.cases[key] = joined
+
     write_receipt(output, merged)
     return all(merged.cases[case_id(row)].passing(row) for row in rows)
+
+
+def _run_deployment_batch_serial(
+    batch: list[tuple[dict[str, Any], int]],
+) -> None:
+    """Run one deployment's cases serially and deduplicate its fallback labs."""
+    records: list[tuple[dict[str, Any], int, dict[str, Any], CaseResult]] = []
+    requests: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    target_meta: dict[str, tuple[list[dict[str, Any]], dict[str, str]]] = {}
+
+    for row, repeat in batch:
+        inventory = admission.docker_inventory()
+        record = _execute_admission_row(row, jobs=1, defer_fallbacks=True)
+        case_result = CaseResult.model_validate(record["result"])
+        # Cases run one after another here, so new lab resources are this case's.
+        if leaked := admission.leaked_resources(
+            inventory, admission.docker_inventory()
+        ):
+            record["resource_leaks"] = leaked
+            case_result.stages.append(
+                StageResult(
+                    stage="resource_cleanup",
+                    status="fail",
+                    reason="the closed session left lab containers or networks behind",
+                    evidence=leaked,
+                )
+            )
+        req_id = f"{case_id(row)}:{repeat}"
+        if not is_healthy_case(str(row["failure"])) and record["error"] is None:
+            targets, skipped = neighbor_rows(row, row.get("_shared", ()))
+            target_meta[req_id] = (targets, skipped)
+            for target in targets:
+                requests.append((req_id, row, target))
+        records.append((row, repeat, record, case_result))
+
+    fallback_outcomes = run_fallback_batch(requests) if requests else {}
+    for row, repeat, record, case_result in records:
+        req_id = f"{case_id(row)}:{repeat}"
+        if req_id in target_meta:
+            targets, skipped = target_meta[req_id]
+            for idx, stage in enumerate(case_result.stages):
+                if stage.stage != "neighbor_oracle":
+                    continue
+                checks = {
+                    k: StageResult.model_validate(v)
+                    for k, v in stage.evidence.get("checks", {}).items()
+                }
+                for target in targets:
+                    tkey = identity_from_row(target).key()
+                    if (req_id, tkey) in fallback_outcomes:
+                        checks[tkey] = fallback_outcomes[(req_id, tkey)]
+                case_result.stages[idx] = neighbor_stage(checks, skipped)
+                break
+        if (
+            case_result.provenance is not None
+            and case_result.provenance.completed_at is None
+        ):
+            case_result.provenance.completed_at = datetime.now(UTC).isoformat()
+        record["result"] = case_result.model_dump(mode="json")
+        record["diagnosis"] = diagnose(case_result, record["error"])
+        _store(row, repeat, record)
 
 
 def _run_group(items: list[tuple[dict[str, Any], int]], *, jobs: int) -> None:
@@ -780,8 +803,20 @@ def _run_group(items: list[tuple[dict[str, Any], int]], *, jobs: int) -> None:
         return
     workers = 1 if jobs < 2 or len(items) == 1 else jobs
     if workers == 1:
+        if run_admission_row is not _DEFAULT_RUN_ADMISSION_ROW:
+            for row, repeat in items:
+                _store(row, repeat, run_admission_row(row))
+            return
+        batches: dict[tuple[int, str], list[tuple[dict[str, Any], int]]] = {}
+        order: list[tuple[int, str]] = []
         for row, repeat in items:
-            _store(row, repeat, run_admission_row(row))
+            bkey = (repeat, _deployment_binding(row))
+            if bkey not in batches:
+                batches[bkey] = []
+                order.append(bkey)
+            batches[bkey].append((row, repeat))
+        for bkey in order:
+            _run_deployment_batch_serial(batches[bkey])
         return
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(max_workers=workers, mp_context=context) as pool:
@@ -817,6 +852,8 @@ def input_arguments(parser):
 
 
 if __name__ == "__main__":
+    from scripts.release_admission.plan import EXECUTION_POOLS
+
     parser = argparse.ArgumentParser(
         description="Run release admission checks for benchmark tasks"
     )
@@ -824,13 +861,24 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=RESULTS_DIR / "admission.json")
     if sys.argv[1:2] == ["merge"]:
         parser.add_argument("receipts", type=Path, nargs="+")
+        parser.add_argument(
+            "--static", type=Path, help="Merged static gate result to join at merge"
+        )
+        parser.add_argument(
+            "--case-ids", help="Optional JSON or comma list of admitted case IDs"
+        )
         args = parser.parse_args(sys.argv[2:])
+        rows = admission_plan(args.release, args.cases_file)
+        selected_ids = _parse_case_ids(args.case_ids)
+        if selected_ids is not None:
+            rows = [row for row in rows if case_id(row) in selected_ids]
         raise SystemExit(
             0
             if merge_receipts(
                 args.receipts,
-                admission_plan(args.release, args.cases_file),
+                rows,
                 args.output,
+                static=args.static,
             )
             else 1
         )
@@ -838,6 +886,19 @@ if __name__ == "__main__":
     parser.add_argument("--shard-count", type=int, default=1)
     parser.add_argument(
         "--static", type=Path, help="Static gate result for this commit"
+    )
+    parser.add_argument(
+        "--defer-static",
+        action="store_true",
+        help="Run live checks without static evidence; join static.json at merge",
+    )
+    parser.add_argument(
+        "--execution-pool",
+        choices=EXECUTION_POOLS,
+        help="Execution pool shard selector from scripts.release_admission.plan",
+    )
+    parser.add_argument(
+        "--case-ids", help="Optional JSON or comma list of selected case IDs"
     )
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--retry-failed", action="store_true")
@@ -861,6 +922,9 @@ if __name__ == "__main__":
         shard_index=args.shard_index,
         shard_count=args.shard_count,
         static=args.static,
+        skip_static=args.defer_static,
+        execution_pool=args.execution_pool,
+        case_ids=_parse_case_ids(args.case_ids),
         output=args.output,
         jobs=args.jobs,
         retry_failed=args.retry_failed,

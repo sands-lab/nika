@@ -8,15 +8,16 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
+from nika.firecracker import image
+from nika.remote.client import RemoteError, RemoteTimeoutError
 from nika.remote.config import (
     RemoteConfig,
     is_remote_enabled,
     load_remote_config,
     remote_override,
 )
-from nika.run_config.loader import reset_run_config, set_run_config
-from nika.run_config.schema import RunConfig, FirecrackerSettings
-from nika.firecracker import image
+from nika.run_config.loader import set_run_config
+from nika.run_config.schema import FirecrackerSettings, RunConfig
 
 pytestmark = pytest.mark.unit
 
@@ -25,6 +26,7 @@ pytestmark = pytest.mark.unit
 @pytest.mark.parametrize("verify", [False, True])
 def test_restored_images_resume_protocols_and_keep_case_fault_checks(injected, verify):
     from types import SimpleNamespace
+
     from nika.firecracker.trial import TrialLab
 
     set_run_config(
@@ -42,7 +44,7 @@ def test_restored_images_resume_protocols_and_keep_case_fault_checks(injected, v
         patch(
             "nika.remote.workflows.remote_rebind_session", return_value="trial"
         ) as rebind,
-        patch("nika.remote.workflows._client") as client,
+        patch("nika.remote.client.RemoteClient") as client,
         patch("nika.firecracker.trial._record_trial_timings"),
     ):
         client.return_value.symptom.return_value = {"ok": True}
@@ -66,6 +68,7 @@ def test_restored_images_resume_protocols_and_keep_case_fault_checks(injected, v
 
 def test_case_symptom_timeout_closes_session(monkeypatch):
     from types import SimpleNamespace
+
     from nika.firecracker import trial
 
     lab = trial.TrialLab({}, trial_key="owned", owner="test")
@@ -82,8 +85,8 @@ def test_case_symptom_timeout_closes_session(monkeypatch):
     monkeypatch.setattr(trial, "CASE_SYMPTOM_READY_SEC", 3.0)
     with (
         patch("nika.remote.workflows.remote_rebind_session", return_value="trial"),
-        patch("nika.remote.workflows._client") as client,
-        patch("nika.workflows.session.close.close_session") as close,
+        patch("nika.remote.client.RemoteClient") as client,
+        patch("nika.execution.session_close.close_session") as close,
     ):
         symptom = client.return_value.symptom
         symptom.return_value = {"ok": False, "payload": {"error": "no expired TLS"}}
@@ -91,6 +94,51 @@ def test_case_symptom_timeout_closes_session(monkeypatch):
             lab.attach(session_id="trial")
         assert [call.kwargs["timeout"] for call in symptom.call_args_list] == [3, 1]
     close.assert_called_once_with(session_id="trial", undeploy=False, status="error")
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_failed_case_build_retires_only_its_own_mirror(tmp_path, replaced):
+    from contextlib import nullcontext
+
+    from nika.firecracker import case, trial
+    from nika.utils.session_store import SessionStore
+
+    store = SessionStore()
+    lab = trial.TrialLab({}, trial_key="case-demo", owner="test")
+    lab.image = image.LabImage("healthy", tmp_path, "image")
+
+    def rebind(_old, *, new_session_id, agent_session_id, session_dir, **kwargs):
+        store.create_session(
+            {
+                "session_id": new_session_id,
+                "agent_session_id": agent_session_id,
+                "session_dir": session_dir,
+                "remote": True,
+            }
+        )
+        return new_session_id
+
+    def baseline(session_id, *, task):
+        if replaced:
+            original = store.get_session(session_id)
+            store.delete_session(session_id)
+            store.create_session({**original, "agent_session_id": "other"})
+        return {"ok": False}
+
+    with (
+        patch.object(trial, "TrialLab", return_value=nullcontext(lab)),
+        patch("nika.remote.workflows.remote_rebind_session", side_effect=rebind),
+        patch("nika.remote.client.RemoteClient") as client,
+    ):
+        client.return_value.verify_session.return_value = {"ready": True}
+        client.return_value.symptom_baseline.side_effect = baseline
+        row = {"scenario": "dc_clos", "topo_size": "s", "failure": "link_down"}
+        with pytest.raises(RuntimeError, match="Healthy symptom baseline failed"):
+            case._build_case(tmp_path, "demo", row)
+    if replaced:
+        assert store.get_session("case-demo")["agent_session_id"] == "other"
+    else:
+        assert not store.is_running("case-demo")
 
 
 def test_multi_fault_rows_use_healthy_images():
@@ -101,7 +149,7 @@ def test_multi_fault_rows_use_healthy_images():
             {"nika": {"execution": {"firecracker": {"case_images": True}}}}
         )
     )
-    assert not wants_case_image({"problem": "link_down+tls_certificate_expired"})
+    assert not wants_case_image({"failure": "link_down+tls_certificate_expired"})
 
 
 def test_scheduled_trials_restore_uninjected_workloads_at_their_planned_start():
@@ -115,7 +163,7 @@ def test_scheduled_trials_restore_uninjected_workloads_at_their_planned_start():
     row = {
         "scenario": "dc_clos",
         "topo_size": "s",
-        "problem": "link_down",
+        "failure": "link_down",
         "traffic": {"pattern": "incast"},
         "schedule": {
             "agent_start": 0,
@@ -123,7 +171,7 @@ def test_scheduled_trials_restore_uninjected_workloads_at_their_planned_start():
                 {"traffic": "business", "at": 10},
                 {"traffic": "background", "at": 20},
                 {
-                    "problem": "link_down",
+                    "failure": "link_down",
                     "inject": {"host_name": "client_0", "intf_name": "eth0"},
                     "at": 30,
                 },
@@ -144,13 +192,6 @@ def test_scheduled_trials_restore_uninjected_workloads_at_their_planned_start():
         )
         == params
     )
-
-
-@pytest.fixture(autouse=True)
-def _clean_run_config():
-    reset_run_config()
-    yield
-    reset_run_config()
 
 
 @pytest.mark.parametrize("token_fails", [False, True])
@@ -343,7 +384,8 @@ def test_telemetry_infrastructure_memory_budget_is_preserved_in_the_vm():
 @pytest.mark.parametrize("scenario", ["isp_polska", "dc_clos", "enterprise_branch"])
 def test_platform_vm_has_room_for_native_deployment_admission(scenario, profile):
     from nika.net_env.net_env_pool import get_net_env_instance
-    from nika.telemetry import TELEMETRY_KINDS, apply_telemetry
+    from nika.telemetry import TELEMETRY_KINDS
+    from nika.telemetry.lifecycle import apply_telemetry
 
     params = {"scenario": scenario, "device_profile": profile, "backend": "kathara"}
     if scenario.startswith("isp_"):
@@ -397,12 +439,18 @@ def test_disposable_lab_closes_without_undeploy() -> None:
 
     client = MagicMock()
     client.config.disposable_lab = True
-    session = MagicMock(session_id="s1", session_dir="/tmp/s1")
+    session = MagicMock(
+        session_id="s1", session_dir="/tmp/s1", remote=True, agent_session_id=None
+    )
     with (
-        patch.object(workflows, "_client", return_value=client),
+        patch.object(workflows, "RemoteClient", return_value=client),
         patch.object(workflows, "Session", return_value=session),
         patch.object(workflows, "_pull_and_fix_local"),
+        patch.object(workflows, "SessionStore") as store,
     ):
+        store.return_value.get_session.return_value = dict(
+            session_id="s1", remote=True, session_dir="/tmp/s1", agent_session_id=None
+        )
         session.load_running_session.return_value = session
         workflows.remote_close_session("s1", undeploy=True)
     client.close_session.assert_called_once_with("s1", undeploy=False, stop_all=False)
@@ -500,46 +548,61 @@ def test_engine_gateway_reuses_the_forwarded_port():
 
 
 def test_gateway_route_follows_the_sandbox_runtime() -> None:
+    from nika.agents.sandbox.backend import backend_class
     from nika.firecracker.trial import gateway_route
 
     # Host agents and E2B tunnels dial the forwarder on this host's loopback.
     assert gateway_route(None) == ("127.0.0.1", None)
-    assert gateway_route("e2b") == ("127.0.0.1", None)
+    e2b = backend_class("e2b")
+    assert gateway_route(e2b.gateway_agent_host, bind_host=e2b.gateway_bind_host) == (
+        "127.0.0.1",
+        None,
+    )
     # Docker Sandboxes reach this host through their bridge name.
-    assert gateway_route("sbx") == ("0.0.0.0", "host.docker.internal")
+    sbx = backend_class("sbx")
+    assert gateway_route(sbx.gateway_agent_host, bind_host=sbx.gateway_bind_host) == (
+        "0.0.0.0",
+        "host.docker.internal",
+    )
 
 
 def test_guest_exec_frames_stdin_and_reports_status(tmp_path) -> None:
     """The host side of nika-guest-exec: vsock handshake, sized stdin, exit status."""
     import base64
     import socket
-    import threading
+    from concurrent.futures import ThreadPoolExecutor
 
     from nika.firecracker import vmm
 
-    uds = tmp_path / "vsock.sock"
-    server = socket.socket(socket.AF_UNIX)
-    server.bind(str(uds))
-    server.listen(2)
+    deep = tmp_path / ("d" * 60) / ("e" * 60)
+    deep.mkdir(parents=True)
+    uds = deep / "vsock.sock"
+    assert len(str(uds)) > 108
 
     def fake_guest() -> None:
         for _ in range(2):
             conn, _ = server.accept()
-            stream = conn.makefile("rb")
-            assert stream.readline() == f"CONNECT {vmm.EXEC_PORT}\n".encode()
-            conn.sendall(b"OK 1\n")
-            script = base64.b64decode(stream.readline()).decode()
-            data = stream.read(int(stream.readline()))
-            status = 0 if script == "cat" else 3
-            # A background job may still print after the status line.
-            conn.sendall(data + f"\n__nika_exit={status}\nlate output\n".encode())
-            conn.shutdown(socket.SHUT_RDWR)  # the makefile() keeps the socket open
-            conn.close()
+            with conn, conn.makefile("rb") as stream:
+                conn.settimeout(10)
+                assert stream.readline() == f"CONNECT {vmm.EXEC_PORT}\n".encode()
+                conn.sendall(b"OK 1\n")
+                script = base64.b64decode(stream.readline()).decode()
+                data = stream.read(int(stream.readline()))
+                status = 0 if script == "cat" else 3
+                # A background job may still print after the status line.
+                conn.sendall(data + f"\n__nika_exit={status}\nlate output\n".encode())
 
-    threading.Thread(target=fake_guest, daemon=True).start()
-    assert vmm.guest_exec(uds, "cat", stdin=b"payload") == "payload"
-    with pytest.raises(vmm.VmmError, match="failed \\(3\\)"):
-        vmm.guest_exec(uds, "false")
+    with socket.socket(socket.AF_UNIX) as server, ThreadPoolExecutor(1) as pool:
+        with vmm.unix_path(uds) as name:
+            server.bind(name)
+        assert uds.exists()
+        server.settimeout(10)
+        server.listen(2)
+        guest = pool.submit(fake_guest)
+        assert vmm.guest_exec(uds, "cat", stdin=b"payload") == "payload"
+        with pytest.raises(vmm.VmmError, match=r"failed \(3\)"):
+            vmm.guest_exec(uds, "false")
+        guest.result()
 
 
 def test_case_read_ahead_skips_sparse_holes(tmp_path) -> None:
@@ -567,10 +630,15 @@ def test_case_read_ahead_skips_sparse_holes(tmp_path) -> None:
 
 @pytest.mark.parametrize("with_diff", [False, True])
 def test_demand_restore_copies_only_faulted_pages(tmp_path, with_diff):
-    """A single fault in a sparse block must see the overlay, even after a retry."""
+    """A fault sees the overlay after a retry; a page the guest freed reads zeros.
+
+    The copy only succeeds once the server has read the guest's remove event,
+    so a server that retries without reading events would never finish.
+    """
     import array
     import ctypes
     import errno
+    import os
     import socket
     import struct
 
@@ -588,9 +656,18 @@ def test_demand_restore_copies_only_faulted_pages(tmp_path, with_diff):
             stream.write(b"case")
         memdiff.encode(base, case, diff)
 
-    # Feed one userfaultfd event, then EOF. Only the second region faults.
-    events = tmp_path / "events"
-    events.write_bytes(struct.pack("B15xQ8x", uffd.UFFD_EVENT_PAGEFAULT, 3 * size + 17))
+    def fault(address):
+        return struct.pack("B15xQ8x", uffd.UFFD_EVENT_PAGEFAULT, address)
+
+    events = [
+        fault(3 * size + 17),
+        struct.pack("B7xQQ8x", uffd.UFFD_EVENT_REMOVE, size, 2 * size),
+        fault(size),
+        b"",  # Firecracker exited
+    ]
+    userfault = tmp_path / "userfault"
+    userfault.touch()
+    read = os.read
     layout = [
         {"base_host_virt_addr": size, "offset": 0, "size": size, "page_size": size},
         {
@@ -606,11 +683,16 @@ def test_demand_restore_copies_only_faulted_pages(tmp_path, with_diff):
         assert request == uffd.UFFDIO_COPY
         dst, src, length = struct.unpack_from("QQQ", buf)
         attempts.append((dst, length, ctypes.string_at(src, 4)))
-        if len(attempts) == 1:
-            raise BlockingIOError(errno.EAGAIN, "retry")
+        if len(events) == 3:
+            raise BlockingIOError(errno.EAGAIN, "guest memory is changing")
 
     with (
-        events.open("rb") as stream,
+        userfault.open("rb") as stream,
+        patch.object(
+            os,
+            "read",
+            lambda fd, n: events.pop(0) if fd == stream.fileno() else read(fd, n),
+        ),
         patch.object(socket, "socket") as server,
         patch.object(uffd.fcntl, "ioctl", copy_page),
     ):
@@ -624,7 +706,8 @@ def test_demand_restore_copies_only_faulted_pages(tmp_path, with_diff):
             None,
         )
         uffd.serve(str(tmp_path / "sock"), str(base), str(diff) if with_diff else None)
-    assert attempts == [(3 * size, size, b"case" if with_diff else bytes(4))] * 2
+    faulted = (3 * size, size, b"case" if with_diff else bytes(4))
+    assert attempts == [faulted, faulted, (size, size, bytes(4))]
     assert base.read_bytes()[size : size + 4] == bytes(4)
 
 
@@ -635,13 +718,13 @@ def test_scheduler_groups_trials_by_variant() -> None:
 
     set_run_config(RunConfig())
     rows = [
-        {"scenario": "dc_clos", "topo_size": "s", "problem": "a"},
-        {"scenario": "campus_lan", "topo_size": "s", "problem": "b"},
-        {"scenario": "dc_clos", "topo_size": "s", "problem": "c"},
-        {"scenario": "dc_clos", "topo_size": "m", "problem": "d"},
+        {"scenario": "dc_clos", "topo_size": "s", "failure": "a"},
+        {"scenario": "campus_lan", "topo_size": "s", "failure": "b"},
+        {"scenario": "dc_clos", "topo_size": "s", "failure": "c"},
+        {"scenario": "dc_clos", "topo_size": "m", "failure": "d"},
     ]
     ordered = group_by_variant([SimpleNamespace(row=r) for r in rows])
-    assert [t.row["problem"] for t in ordered] == ["a", "c", "b", "d"]
+    assert [t.row["failure"] for t in ordered] == ["a", "c", "b", "d"]
 
 
 def test_hugepage_need_reserves_the_whole_vm() -> None:
@@ -682,7 +765,8 @@ def test_hugepage_need_reserves_the_whole_vm() -> None:
 def test_firecracker_runs_have_no_heavy_tier() -> None:
     from types import SimpleNamespace
 
-    from nika.workflows.benchmark.admit import CLASS_LIGHT, resource_class
+    from nika.release.resource_class import CLASS_LIGHT
+    from nika.workflows.benchmark.admit import resource_class
 
     trial = SimpleNamespace(row={"scenario": "k8s_lab"}, case_key="k", task=None)
     set_run_config(RunConfig())
@@ -739,7 +823,7 @@ def test_case_images_follow_lab_image_and_case(monkeypatch: pytest.MonkeyPatch) 
     row = {
         "scenario": "dc_clos",
         "topo_size": "s",
-        "problem": "link_down",
+        "failure": "link_down",
         "inject": {"host_name": "leaf_1"},
         "root_causes": [{"resource": {"kind": "node", "node": "leaf_1"}}],
     }
@@ -749,7 +833,7 @@ def test_case_images_follow_lab_image_and_case(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(case, "image_key", lambda params: "img-2")
     assert key != case.case_key(row)  # a new lab image needs new case images
     assert case.wants_case_image(row)
-    assert not case.wants_case_image({**row, "problem": "healthy"})
+    assert not case.wants_case_image({**row, "failure": "healthy"})
     set_run_config(RunConfig())
     assert not case.wants_case_image(row)
 
@@ -778,28 +862,6 @@ def test_root_is_under_the_checkout_and_compresses_images(
     assert flags == (b"zstd", b"none")
 
 
-def test_unix_sockets_work_in_deep_vm_directories(tmp_path) -> None:
-    import socket
-
-    from nika.firecracker.vmm import unix_path
-
-    deep = tmp_path / ("d" * 60) / ("e" * 60)
-    deep.mkdir(parents=True)
-    path = deep / "vsock.sock_8700"
-    assert len(str(path)) > 108
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    with unix_path(path) as name:
-        server.bind(name)
-    server.listen(1)
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    with unix_path(path) as name:
-        client.connect(name)
-    server.accept()[0].close()
-    client.close()
-    server.close()
-    assert path.exists()
-
-
 def test_case_image_needs_the_lab_image_build_it_was_taken_from(tmp_path) -> None:
     import json
 
@@ -826,6 +888,7 @@ def test_case_image_needs_the_lab_image_build_it_was_taken_from(tmp_path) -> Non
 
 def test_guest_plugin_does_not_require_activation_in_image_only_store(monkeypatch):
     from types import SimpleNamespace
+
     from nika.firecracker import base
 
     monkeypatch.setattr(
@@ -852,6 +915,7 @@ def test_pinned_trials_share_images_by_engine_and_size_and_keep_deploy_limits(
     tmp_path, monkeypatch
 ):
     from dataclasses import replace
+
     from nika.benchmark_engine.protocol import TaskInfo
     from nika.firecracker.engine import engine_variant
     from nika.firecracker.schedule import group_by_variant, trial_variant
@@ -923,7 +987,8 @@ def test_pinned_trials_share_images_by_engine_and_size_and_keep_deploy_limits(
     ],
 )
 def test_pinned_vm_rejects_conflicting_lab_modes(tmp_path, options, reason):
-    from nika.benchmark_engine import EngineUnsupported, release_engine
+    from nika.benchmark_engine import EngineUnsupported
+    from nika.workflows.benchmark.engine_lifecycle import release_engine
 
     options.setdefault("execution", {})["mode"] = "firecracker"
     set_run_config(RunConfig.model_validate({"nika": options}))
@@ -935,21 +1000,270 @@ def test_pinned_vm_rejects_conflicting_lab_modes(tmp_path, options, reason):
 
 
 def test_discarded_engine_trial_only_cleans_the_host_sandbox(tmp_path):
-    from nika.benchmark_engine import stop_recorded_trial
+    from nika.workflows.benchmark.engine_lifecycle import stop_recorded_trial
 
     trial = tmp_path / "trials" / "owned"
     trial.mkdir(parents=True)
     (tmp_path / "run.json").write_text(
         json.dumps(
             {
+                "schema_version": 1,
                 "provenance": {
                     "engine": {"image": "sha256:" + "a" * 64, "firecracker": True}
-                }
+                },
             }
         )
     )
     (trial / "run.json").write_text(json.dumps({"engine": {}, "status": "running"}))
-    with patch("nika.workflows.session.close.cleanup_session_sandbox") as cleanup:
+    with patch("nika.execution.session_close.cleanup_session_sandbox") as cleanup:
         assert stop_recorded_trial("owned", trial, status="aborted")
         cleanup.assert_called_once()
     assert json.loads((trial / "run.json").read_text())["status"] == "aborted"
+
+
+@pytest.mark.parametrize(
+    ("error", "close_fails", "replaced"),
+    [
+        (RemoteTimeoutError("read timed out"), False, False),
+        (RemoteError("Unexpected symptom response shape"), False, False),
+        (RemoteTimeoutError("guest hung"), True, False),
+        (RemoteTimeoutError("guest hung"), True, True),
+    ],
+)
+def test_attach_case_check_failure_cleans_owned_mirror(
+    tmp_path, error, close_fails, replaced
+) -> None:
+    """Timeout or malformed response during Firecracker case check cleans the owned mirror."""
+    from types import SimpleNamespace
+
+    from nika.firecracker.trial import TrialLab
+    from nika.utils.session_store import SessionStore
+
+    store, mirror_dir, sid = SessionStore(), tmp_path / "trial-case", "fc-case-check"
+    mirror_dir.mkdir()
+
+    def _fake_rebind(*args, **kwargs):
+        store.create_session(
+            {
+                "session_id": sid,
+                "agent_session_id": "agent-original",
+                "session_dir": str(mirror_dir),
+                "remote": True,
+            }
+        )
+        return sid
+
+    lab = TrialLab({}, trial_key=sid, owner="test")
+    lab.image = SimpleNamespace(session_id="image")
+    lab.case = SimpleNamespace(
+        session_id="injected", key="case-1", has_symptom_baseline=True
+    )
+
+    def _fake_close(*, session_id, undeploy, status):
+        assert (session_id, undeploy, status) == (sid, False, "error")
+        if close_fails:
+            if replaced:
+                store.delete_session(sid, status="finished")
+                other = tmp_path / "other"
+                other.mkdir()
+                store.create_session(
+                    {
+                        "session_id": sid,
+                        "agent_session_id": "agent-replacement",
+                        "session_dir": str(other),
+                    }
+                )
+            raise RemoteError("guest unreachable")
+        store.delete_session(sid, status=status)
+
+    with (
+        patch("nika.remote.workflows.remote_rebind_session", side_effect=_fake_rebind),
+        patch("nika.remote.client.RemoteClient") as client,
+        patch(
+            "nika.execution.session_close.close_session", side_effect=_fake_close
+        ) as close_mock,
+    ):
+        client.return_value.symptom.side_effect = error
+        from nika.firecracker.vmm import VmmError
+
+        with pytest.raises(
+            VmmError if isinstance(error, RemoteTimeoutError) else RemoteError
+        ) as raised:
+            lab.attach(session_id=sid, session_dir=str(mirror_dir))
+
+    close_mock.assert_called_once_with(session_id=sid, undeploy=False, status="error")
+    if replaced:
+        assert store.get_session(sid)["agent_session_id"] == "agent-replacement"
+        assert "Could not remove restored session mirror" in "\n".join(
+            getattr(raised.value, "__notes__", ())
+        )
+        store.delete_session(sid, status="finished")
+    else:
+        assert not store.is_running(sid)
+
+
+def test_interrupted_pid_publication_terminates_and_reaps_child(
+    tmp_path, monkeypatch
+) -> None:
+    """Interrupted PID publication terminates and reaps spawned Firecracker and uffd children."""
+    import subprocess
+    import sys
+
+    from nika.firecracker import trial, vmm
+
+    spawned, real_popen = [], subprocess.Popen
+
+    def _spawn(*args, **kwargs):
+        proc = real_popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            stdin=subprocess.DEVNULL,
+            stdout=kwargs.get("stdout", subprocess.DEVNULL),
+            stderr=kwargs.get("stderr", subprocess.DEVNULL),
+            cwd=kwargs.get("cwd"),
+            start_new_session=True,
+        )
+        spawned.append(proc)
+        return proc
+
+    def _interrupt(*args, **kwargs):
+        raise KeyboardInterrupt("interrupted during PID write")
+
+    monkeypatch.setattr(vmm.subprocess, "Popen", _spawn)
+    monkeypatch.setattr(vmm, "write_pid_file", _interrupt)
+    vm = vmm.Firecracker(tmp_path / "vm", sys.executable)
+    with pytest.raises(KeyboardInterrupt):
+        vm.start()
+    assert (
+        len(spawned) == 1 and spawned[0].poll() is not None and not vm.pid_file.exists()
+    )
+
+    monkeypatch.setattr(trial.subprocess, "Popen", _spawn)
+    monkeypatch.setattr(trial, "write_pid_file", _interrupt)
+    uffd_dir = tmp_path / "uffd"
+    uffd_dir.mkdir()
+    with pytest.raises(KeyboardInterrupt):
+        trial._start_page_server(uffd_dir, uffd_dir / "uffd.sock", uffd_dir / "mem.bin")
+    assert len(spawned) == 2 and spawned[1].poll() is not None
+    assert not (uffd_dir / "uffd.pid").exists()
+
+
+def test_kill_pid_file_ignores_sibling_prefix_and_kills_owned_child(tmp_path) -> None:
+    """A stale PID pointing to a sibling directory sharing a prefix must never be killed."""
+    import subprocess
+    import sys
+
+    from nika.firecracker import vmm
+
+    vm_dir, sibling_dir = tmp_path / "vm", tmp_path / "vm-2"
+    vm_dir.mkdir()
+    sibling_dir.mkdir()
+    cmd = [
+        sys.executable,
+        "-c",
+        "import time; time.sleep(60)",
+        "nika.firecracker.uffd",
+        str(sibling_dir / "uffd.sock"),
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        cwd=sibling_dir,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        # Legacy plain-integer PID file in vm/ must not kill process in vm-2/.
+        (vm_dir / "uffd.pid").write_text(str(proc.pid), encoding="utf-8")
+        assert vmm.kill_pid_file(vm_dir / "uffd.pid") == "gone"
+        assert proc.poll() is None
+
+        # JSON PID file for vm/ must not kill process in vm-2/.
+        vmm.write_pid_file(
+            vm_dir / "firecracker.pid", proc, executable=sys.executable, run_dir=vm_dir
+        )
+        assert vmm.kill_pid_file(vm_dir / "firecracker.pid") == "uncertain"
+        assert proc.poll() is None
+
+        # Mismatched process_start must not kill even in the same directory.
+        stale = {
+            "pid": proc.pid,
+            "process_start": "0",
+            "executable": sys.executable,
+            "run_dir": str(sibling_dir),
+        }
+        (sibling_dir / "firecracker.pid").write_text(
+            json.dumps(stale), encoding="utf-8"
+        )
+        assert vmm.kill_pid_file(sibling_dir / "firecracker.pid") == "gone"
+        assert proc.poll() is None
+
+        # Matching JSON PID file for sibling_dir kills and reaps the process.
+        vmm.write_pid_file(
+            sibling_dir / "uffd.pid",
+            proc,
+            executable=sys.executable,
+            run_dir=sibling_dir,
+        )
+        vmm.kill_pid_file(sibling_dir / "uffd.pid")
+        assert proc.poll() is not None
+    finally:
+        vmm.terminate_and_reap(proc, force=True)
+
+
+def test_host_proxy_idle_shutdown_and_partial_request_handling(tmp_path) -> None:
+    """HostProxy joins its accept thread on close, bounds stalled header reads, and closes owned clients."""
+    import socket
+    import time
+
+    from nika.firecracker.vmm import VSOCK, HostProxy, unix_path
+
+    # 1. Idle shutdown wakes accept thread, joins it, and unlinks the Unix socket.
+    idle_dir = tmp_path / "idle"
+    idle_dir.mkdir()
+    idle_proxy = HostProxy(idle_dir, 3128, header_timeout=0.5)
+    assert (
+        idle_dir / f"{VSOCK}_3128"
+    ).exists() and idle_proxy._accept_thread.is_alive()
+    idle_proxy.close(timeout=2.0)
+    assert (
+        not idle_proxy._accept_thread.is_alive()
+        and not (idle_dir / f"{VSOCK}_3128").exists()
+    )
+
+    # 2. Partial/stalled HTTP request hits header timeout and closes cleanly.
+    timeout_dir = tmp_path / "timeout"
+    timeout_dir.mkdir()
+    timeout_proxy = HostProxy(timeout_dir, 3129, header_timeout=0.15)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            with unix_path(timeout_dir / f"{VSOCK}_3129") as name:
+                client.connect(name)
+            client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n")
+            client.settimeout(2.0)
+            assert client.recv(64) == b""
+    finally:
+        timeout_proxy.close(timeout=2.0)
+    assert not timeout_proxy._accept_thread.is_alive()
+
+    # 3. close() interrupts an actively stalled client and joins threads cleanly.
+    close_dir = tmp_path / "close"
+    close_dir.mkdir()
+    closing_proxy = HostProxy(close_dir, 3130, header_timeout=30.0)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        with unix_path(close_dir / f"{VSOCK}_3130") as name:
+            client.connect(name)
+        client.sendall(b"GET http://example.com/ HTTP/1.1\r\n")
+        deadline = time.monotonic() + 2.0
+        while not closing_proxy._sockets and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert closing_proxy._sockets
+        closing_proxy.close(timeout=2.0)
+        assert (
+            not closing_proxy._accept_thread.is_alive() and not closing_proxy._sockets
+        )
+        client.settimeout(1.0)
+        try:
+            assert client.recv(64) == b""
+        except OSError:
+            pass

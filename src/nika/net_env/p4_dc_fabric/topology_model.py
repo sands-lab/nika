@@ -4,36 +4,36 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Literal
+
 from nika.net_env.clos.design import (  # noqa: F401
-    SIZE_TABLE,
     POD,
+    SIZE_TABLE,
     VIRTUAL_ROUTER_MAC,
-    TopoSize,
     EndpointInfo,
-    ClosFabricModel as ClosDesign,
-    build_clos_fabric_model as build_design,
-    fabric_dimensions,
-    rack_prefix,
-    gateway_ip,
+    TopoSize,
     endpoint_ip,
+    fabric_dimensions,
+    gateway_ip,
     mac_for_endpoint,
     mac_for_switch_port,
+    rack_prefix,
+)
+from nika.net_env.clos.design import (
+    ClosFabricModel as ClosDesign,
+)
+from nika.net_env.clos.design import (
+    SwitchPort as DesignPort,
+)
+from nika.net_env.clos.design import (
+    build_clos_fabric_model as build_design,
 )
 from nika.net_env.utils.kathara.docker_files.docker_images import (
     nika_image,
 )
 
-
-SWITCH_IMAGE = nika_image("p4")
 BASE_IMAGE = nika_image("base")
 NGINX_IMAGE = nika_image("nginx")
 FABRIC_CONTROLLER_IMAGE = nika_image("fabric-controller")
-
-# Four workers can return 24 full-size datagrams each in one fan-in.
-ENDPOINT_PORT_RATE = "20mbit"
-ENDPOINT_PORT_BURST = "2kb"
-ENDPOINT_QUEUE_LIMIT = "256kb"
-
 
 OOB_NETWORK = "172.31.0.0/16"
 FABRIC_MGR_OOB_IP = "172.31.0.101"
@@ -42,9 +42,6 @@ PIPELINE_NAME = "fabric"
 
 
 IPV4_LPM_SIZE = 256
-ECMP_MEMBER_SIZE = 256
-ECMP_GROUP_SIZE = 128
-PORT_COUNTER_SIZE = 32
 
 
 def bmv2_port_for_eth(eth_index: int) -> int:
@@ -69,11 +66,7 @@ def spine_oob_ip(spine_id: int) -> str:
 
 
 @dataclass(frozen=True)
-class SwitchPort:
-    name: str  # ethN
-    peer: str
-    mac: str
-    role: Literal["host", "spine", "leaf"]
+class SwitchPort(DesignPort):
     bmv2_port: int
 
 
@@ -87,7 +80,7 @@ class SwitchInfo:
 
 
 @dataclass
-class ClosFabricModel(ClosDesign):
+class ClosFabricModel(ClosDesign[SwitchPort]):
     switch_info: dict[str, SwitchInfo] = field(default_factory=dict)
 
     def expected_device_ids(self) -> list[int]:
@@ -101,7 +94,7 @@ class ClosFabricModel(ClosDesign):
 
 
 def build_clos_fabric_model(
-    topo_size: TopoSize, *, design: ClosDesign | None = None
+    topo_size: TopoSize, *, design: ClosDesign[DesignPort] | None = None
 ) -> ClosFabricModel:
     design = design or build_design(topo_size)
     model = ClosFabricModel(**vars(design))

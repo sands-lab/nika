@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from uuid import uuid4
 
 import docker
 import pytest
 
+from nika.execution.env_start import start_net_env
+from nika.execution.session_close import close_session
 from nika.runtime.factory import runtime_for_session
 from nika.utils.session_store import SessionStore
-from nika.workflows.env.start import start_net_env
-from nika.workflows.session.close import close_session
-from tests.support.prerequisites import containerlab_prerequisites, docker_available
+from tests.support.prerequisites import commands_available
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("docker_daemon")]
 
 
 @pytest.mark.skipif(
-    not docker_available() or not containerlab_prerequisites(),
-    reason="Docker, Containerlab and gnmic required",
+    not commands_available("clab", "gnmic"),
+    reason="Containerlab and gnmic required",
 )
 def test_close_cleans_stopped_nodes_without_topology_and_preserves_sibling(tmp_path):
     client = docker.from_env()

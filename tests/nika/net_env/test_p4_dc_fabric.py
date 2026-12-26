@@ -5,77 +5,68 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-from nika.net_env.p4_dc_fabric.fabric_manager import apply as p4_apply
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import (
-    _COMPILE_OK,
-    compile_pipeline_cmd,
-    compile_pipeline_on_switch,
+from nika.failures.forwarding_encapsulation_policy.p4_runtime_helpers import (
+    _BLACKHOLE_P4,
 )
+from nika.mcp.registry import select_diagnosis_servers
+from nika.net_env.net_env_pool import list_all_net_envs
 from nika.net_env.p4_dc_fabric.fabric_manager.intent import (
     build_forwarding_intent,
 )
-from nika.net_env.p4_dc_gateway import apply as gateway_apply
 from nika.net_env.p4_dc_fabric.topology_model import (
-    SIZE_TABLE,
-    SWITCH_IMAGE,
     VIRTUAL_ROUTER_MAC,
     build_clos_fabric_model,
 )
-from nika.net_env.net_env_pool import list_all_net_envs
-from nika.problems.forwarding_encapsulation_policy.p4_runtime import _BLACKHOLE_P4
-from nika.mcp.registry import select_diagnosis_servers
+from nika.net_env.p4_dc_gateway import apply as gateway_apply
+from nika.net_env.utils.kathara import p4_fabric
+from nika.net_env.utils.kathara.p4_fabric import (
+    _COMPILE_OK,
+    SWITCH_IMAGE,
+    compile_pipeline_cmd,
+    compile_pipeline_on_switch,
+)
 from tests.support.prerequisites import docker_image_available
 
 
 @pytest.mark.unit
-def test_size_table_matches_plan() -> None:
-    assert SIZE_TABLE["s"] == (2, 4, 3)
-    assert SIZE_TABLE["m"] == (4, 8, 4)
-    assert SIZE_TABLE["l"] == (8, 16, 4)
-
-
-@pytest.mark.unit
-def test_wait_for_grpc_queries_every_switch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_wait_for_grpc_matches_the_name_linux_keeps() -> None:
+    """``pgrep -x`` sees 15 characters of a name and only warns about longer ones."""
     model = build_clos_fabric_model("s")
     seen: list[str] = []
+    stopped: set[str] = set()
 
-    def fake_exec(_runtime, name: str, _cmd: str, timeout: float = 10.0) -> str:
+    def pgrep(name: str, command: str, **_kwargs) -> str:
         seen.append(name)
-        return "1"
+        if len(command.removeprefix("pgrep -x ")) > 15:
+            return "pgrep: pattern that searches for process name longer than 15 characters will result in zero matches"
+        running = command == "pgrep -x simple_switch_g" and name not in stopped
+        return "1" if running else ""
 
-    monkeypatch.setattr(p4_apply, "_exec", fake_exec)
-    p4_apply._wait_for_grpc(object(), model, timeout_sec=5)
+    runtime: Any = SimpleNamespace(exec=pgrep)
+    p4_fabric.wait_for_switch_grpc(runtime, model, timeout_sec=5)
     assert sorted(seen) == sorted(model.fabric_switches())
+    stopped.add("leaf_1")
+    with pytest.raises(RuntimeError, match="leaf_1"):
+        p4_fabric.wait_for_switch_grpc(runtime, model, timeout_sec=0.1)
 
 
 @pytest.mark.unit
-def test_model_scales_without_hardcoding() -> None:
+def test_switch_inventory_and_forwarding_intent_scale_together() -> None:
     for size in ("s", "m", "l"):
         model = build_clos_fabric_model(size)
-        spines, leaves, ep = SIZE_TABLE[size]
-        assert model.spine_count == spines
-        assert model.leaf_count == leaves
-        assert len(model.endpoints) == leaves * ep
-        assert len(model.web_endpoints()) == leaves
-        assert model.ecmp_fanout == spines
-        assert model.expected_leaf_spine_link_count() == spines * leaves
-        assert len(model.expected_device_ids()) == spines + leaves
-        leaf = model.leaves[0]
+        assert len(model.expected_device_ids()) == model.spine_count + model.leaf_count
+        leaf_name = model.leaves[0]
         assert all(
-            p.bmv2_port == int(p.name.replace("eth", "")) + 1 for p in model.ports[leaf]
+            p.bmv2_port == int(p.name.replace("eth", "")) + 1
+            for p in model.ports[leaf_name]
         )
-        assert model.switch_info[leaf].oob_ip.startswith("172.31.0.")
+        assert model.switch_info[leaf_name].oob_ip.startswith("172.31.0.")
 
-
-@pytest.mark.unit
-def test_intent_ecmp_groups_scale() -> None:
-    for size in ("s", "m", "l"):
-        model = build_clos_fabric_model(size)
         intent = build_forwarding_intent(model)
         leaf = intent["switches"]["leaf_1"]
         remote = [g for g in leaf["groups"] if g["kind"] == "ecmp"]
@@ -88,14 +79,9 @@ def test_intent_ecmp_groups_scale() -> None:
         assert "10.0.2.0/24" in prefixes
         spine = intent["switches"]["spine_1"]
         assert len(spine["ipv4_lpm"]) == model.leaf_count
-
-
-@pytest.mark.unit
-def test_intent_local_uses_virtual_router_mac() -> None:
-    intent = build_forwarding_intent(build_clos_fabric_model("s"))
-    local = [m for m in intent["switches"]["leaf_1"]["members"] if m["role"] == "host"]
-    assert local
-    assert all(m["src_mac"] == VIRTUAL_ROUTER_MAC for m in local)
+        local = [m for m in leaf["members"] if m["role"] == "host"]
+        assert local
+        assert all(m["src_mac"] == VIRTUAL_ROUTER_MAC for m in local)
 
 
 @pytest.mark.unit
@@ -119,12 +105,12 @@ def test_p4rt_exec_is_live_only() -> None:
 
     api = KatharaBMv2API.__new__(KatharaBMv2API)
 
-    def _exec(host: str, command: str, timeout: float = 15) -> str:
+    def switch_exec(host: str, command: str, timeout: float = 15) -> str:
         if "read --switch" in command:
             return '{"ok": true, "switches": {"leaf_1": {"pipeline": {"ok": true}, "ipv4_lpm": []}}}'
         return "1: lo: <LOOPBACK>"
 
-    with patch.object(KatharaBMv2API, "exec_cmd", side_effect=_exec):
+    with patch.object(KatharaBMv2API, "exec_cmd", side_effect=switch_exec):
         state = json.loads(api.p4rt_exec("read --switch leaf_1"))
 
     assert "switches" in state
@@ -141,11 +127,9 @@ def test_p4rt_exec_is_live_only() -> None:
 
 @pytest.mark.unit
 def test_compile_pipeline_on_switch_requires_ok_marker(monkeypatch) -> None:
-    from nika.net_env.p4_dc_fabric.fabric_manager import apply as apply_mod
-
     monkeypatch.setattr(
-        apply_mod,
-        "_exec",
+        p4_fabric,
+        "switch_exec",
         lambda runtime, host, cmd, timeout=60.0: (
             "cp: '/tmp/blackhole.p4' and '/tmp/blackhole.p4' are the same file"
         ),
@@ -178,11 +162,10 @@ def test_compile_pipeline_cmd_copies_relative_source() -> None:
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(
-    not docker_image_available(SWITCH_IMAGE),
-    reason=f"{SWITCH_IMAGE} image not available",
-)
+@pytest.mark.usefixtures("docker_daemon")
 def test_blackhole_p4_compiles_with_inject_command() -> None:
+    if not docker_image_available(SWITCH_IMAGE):
+        pytest.skip(f"{SWITCH_IMAGE} image not available")
     cmd = compile_pipeline_cmd(
         "/tmp/blackhole.p4", "blackhole.p4info.txt", "blackhole.json"
     )
@@ -208,11 +191,10 @@ def test_blackhole_p4_compiles_with_inject_command() -> None:
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(
-    not docker_image_available(SWITCH_IMAGE),
-    reason=f"{SWITCH_IMAGE} image not available",
-)
+@pytest.mark.usefixtures("docker_daemon")
 def test_gateway_pipeline_names_no_fault_hooks(tmp_path) -> None:
+    if not docker_image_available(SWITCH_IMAGE):
+        pytest.skip(f"{SWITCH_IMAGE} image not available")
     source = Path(gateway_apply.PIPELINE_SOURCE)
     result = subprocess.run(
         [

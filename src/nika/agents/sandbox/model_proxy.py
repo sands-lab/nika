@@ -43,7 +43,6 @@ import httpx
 import uvicorn
 from anyio import CancelScope
 from starlette.applications import Starlette
-from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
@@ -192,7 +191,7 @@ def restore_tool_namespaces(
 def _json_object(raw: bytes) -> dict[str, Any] | None:
     try:
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -255,17 +254,121 @@ def _upstream_headers(
     return headers
 
 
+def _request_error(
+    method: str,
+    operation: str,
+    body: bytes,
+    data: dict | None,
+    *,
+    generation: bool,
+    expected_model: str | None,
+) -> str | None:
+    """Return the first policy violation before reserving a phase step."""
+    if (
+        expected_model is not None
+        and method not in {"GET", "HEAD"}
+        and not generation
+        and not (method == "POST" and operation.endswith("/messages/count_tokens"))
+    ):
+        return "The endpoint is outside the fixed-model generation and metadata APIs."
+    if method == "POST" and (
+        operation.endswith("/batches")
+        or (operation.endswith("/responses") and (data or {}).get("background") is True)
+    ):
+        return "The model proxy supports synchronous generation only."
+    if generation and body and data is None:
+        return "A generation request requires a JSON object."
+    if (
+        generation
+        and expected_model is not None
+        and (data or {}).get("model") != expected_model
+    ):
+        return "The model differs from the fixed run model."
+    return None
+
+
+def _upstream_body(
+    operation: str,
+    body: bytes,
+    data: dict | None,
+    *,
+    flatten_tools: bool,
+    request_chat_usage: bool,
+) -> tuple[bytes, dict[str, str]]:
+    """Preserve the original bytes unless a provider adaptation is needed."""
+    if data is None:
+        return body, {}
+    if operation.endswith("/messages"):
+        folded = fold_system_turns(data)
+        if folded is not data:
+            return json.dumps(folded).encode(), {}
+    elif operation.endswith("/responses") and flatten_tools:
+        namespaces = tool_namespaces(data)
+        if namespaces:
+            return json.dumps(flatten_namespace_tools(data)).encode(), namespaces
+    elif (
+        request_chat_usage
+        and operation.endswith("/chat/completions")
+        and data.get("stream") is True
+    ):
+        options = data.get("stream_options")
+        if options is None or isinstance(options, dict):
+            updated = {
+                **data,
+                "stream_options": {**(options or {}), "include_usage": True},
+            }
+            return json.dumps(updated).encode(), {}
+    return body, {}
+
+
 class _ProxyResponse(StreamingResponse):
-    """Run the exchange finalizer even when streaming raises or disconnects."""
+    """Own the upstream stream until EOF or downstream disconnect."""
+
+    def __init__(
+        self,
+        upstream: httpx.Response,
+        namespaces: Mapping[str, str],
+        record: Callable[[bytes, bool], None] | None,
+    ):
+        self._upstream = upstream
+        self._record = record
+        self._received: list[bytes] = []
+        stream = upstream.aiter_bytes()
+        if namespaces:
+            stream = _restore_stream(stream, namespaces)
+        super().__init__(
+            self._forward(stream),
+            status_code=upstream.status_code,
+            headers={
+                k: v
+                for k, v in upstream.headers.items()
+                if k.lower() not in _HOP_HEADERS
+            },
+        )
+
+    def _settle(self, *, interrupted: bool) -> None:
+        record = self._record
+        if record is not None:
+            self._record = None
+            record(b"".join(self._received), interrupted)
+
+    async def _forward(self, stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+        async for chunk in stream:
+            if self._record is not None:
+                self._received.append(chunk)
+            yield chunk
+        # Settle the reservation before sending the downstream EOF.
+        self._settle(interrupted=False)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        finish, self.background = self.background, None
         try:
             await super().__call__(scope, receive, send)
         finally:
-            if finish is not None:
-                with CancelScope(shield=True):
-                    await finish()
+            with CancelScope(shield=True):
+                try:
+                    await self._upstream.aclose()
+                finally:
+                    self._settle(interrupted=True)
 
 
 def create_model_proxy_app(
@@ -306,34 +409,19 @@ def create_model_proxy_app(
         operation = path.rstrip("/")
         generation = is_generation_request(request.method, path)
         data = _json_object(body) if request.method == "POST" else None
-        wrong_model = (
-            call_log is not None
-            and call_log.expected_model is not None
-            and generation
-            and (data or {}).get("model") != call_log.expected_model
+        error = _request_error(
+            request.method,
+            operation,
+            body,
+            data,
+            generation=generation,
+            expected_model=call_log.expected_model if call_log is not None else None,
         )
-        deferred_generation = request.method == "POST" and (
-            operation.endswith("/batches")
-            or (
-                operation.endswith("/responses")
-                and (data or {}).get("background") is True
-            )
-        )
-        forbidden_endpoint = (
-            call_log is not None
-            and call_log.expected_model is not None
-            and request.method not in {"GET", "HEAD"}
-            and not generation
-            and not (
-                request.method == "POST"
-                and operation.endswith("/messages/count_tokens")
-            )
-        )
-        rejected = wrong_model or forbidden_endpoint or deferred_generation
+        rejected = error is not None
         seq, refusal = (
             call_log.admit(phase, generation=generation, reject=rejected)
             if call_log is not None
-            else (0, 400 if deferred_generation else None)
+            else (0, 400 if rejected else None)
         )
 
         agent_body = body
@@ -365,37 +453,32 @@ def create_model_proxy_app(
                 )
 
         if refusal is not None:
+            if refusal == 409:
+                error = "The agent phase has ended."
+            elif error is None:
+                error = (
+                    "Model requests are still in flight. Retry this request."
+                    if refusal == 429
+                    else "The LLM request budget (max_steps) of this phase is used up."
+                )
             refused = {
                 "type": "error",
                 "error": {
                     "type": "rate_limit_error"
                     if refusal == 429
                     else "invalid_request_error",
-                    "message": (
-                        "The agent phase has ended."
-                        if refusal == 409
-                        else "The endpoint is outside the fixed-model generation and metadata APIs."
-                        if forbidden_endpoint
-                        else "The model proxy supports synchronous generation only."
-                        if deferred_generation
-                        else "The model differs from the fixed run model."
-                        if wrong_model
-                        else "Model requests are still in flight. Retry this request."
-                        if refusal == 429
-                        else "The LLM request budget (max_steps) of this phase is used up."
-                    ),
+                    "message": error,
                 },
             }
             response = JSONResponse(refused, status_code=refusal)
-            record(refusal, response.body)
+            record(refusal, bytes(response.body))
             return response
 
         def upstream_failure(message: str) -> JSONResponse:
             failure = JSONResponse({"error": message}, status_code=502)
-            record(502, failure.body)
+            record(502, bytes(failure.body))
             return failure
 
-        namespaces: dict[str, str] = {}
         try:
             key = api_key
             if callable(key):
@@ -406,28 +489,13 @@ def create_model_proxy_app(
                         "Model proxy credential unavailable: %s", type(exc).__name__
                     )
                     return upstream_failure("Model proxy credential unavailable.")
-            if data is not None:
-                if operation.endswith("/messages"):
-                    folded = fold_system_turns(data)
-                    if folded is not data:
-                        body = json.dumps(folded).encode()
-                elif operation.endswith("/responses") and flatten_tools:
-                    namespaces = tool_namespaces(data)
-                    if namespaces:
-                        body = json.dumps(flatten_namespace_tools(data)).encode()
-                elif (
-                    request_chat_usage
-                    and operation.endswith("/chat/completions")
-                    and data.get("stream") is True
-                    and (
-                        data.get("stream_options") is None
-                        or isinstance(data["stream_options"], dict)
-                    )
-                ):
-                    options = data.get("stream_options") or {}
-                    body = json.dumps(
-                        {**data, "stream_options": {**options, "include_usage": True}}
-                    ).encode()
+            body, namespaces = _upstream_body(
+                operation,
+                body,
+                data,
+                flatten_tools=flatten_tools,
+                request_chat_usage=request_chat_usage,
+            )
             if client is None:
                 client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=30.0))
             upstream_request = client.build_request(
@@ -444,45 +512,17 @@ def create_model_proxy_app(
             record(502, b"", interrupted=True)
             raise
 
-        stream = response.aiter_bytes()
-        if namespaces:
-            # Codex streams Responses calls as server-sent events.
-            stream = _restore_stream(stream, namespaces)
-        received: list[bytes] = []
-
-        def record_response(*, interrupted: bool) -> None:
+        def record_response(received: bytes, interrupted: bool) -> None:
             record(
                 response.status_code,
-                b"".join(received),
+                received,
                 streamed="text/event-stream"
                 in (response.headers.get("content-type") or "").lower(),
                 interrupted=interrupted,
             )
 
-        async def tee() -> AsyncIterator[bytes]:
-            async for chunk in stream:
-                if call_log is not None:
-                    received.append(chunk)
-                yield chunk
-            # Settle the reservation before sending the downstream EOF.
-            record_response(interrupted=False)
-
-        async def finish() -> None:
-            try:
-                await response.aclose()
-            finally:
-                if call_log is not None and not recorded:
-                    record_response(interrupted=True)
-
         return _ProxyResponse(
-            tee(),
-            status_code=response.status_code,
-            headers={
-                k: v
-                for k, v in response.headers.items()
-                if k.lower() not in _HOP_HEADERS
-            },
-            background=BackgroundTask(finish),
+            response, namespaces, record_response if call_log is not None else None
         )
 
     @asynccontextmanager
@@ -540,10 +580,12 @@ def model_proxy(
         try:
             with socket.create_connection((probe_host, port), timeout=0.2):
                 break
-        except OSError:
+        except OSError as exc:
             if time.monotonic() > deadline or not thread.is_alive():
                 server.should_exit = True
-                raise RuntimeError(f"Model proxy did not start on {bind_host}:{port}")
+                raise RuntimeError(
+                    f"Model proxy did not start on {bind_host}:{port}"
+                ) from exc
             time.sleep(0.05)
     try:
         yield port
@@ -583,41 +625,15 @@ def require_anthropic_messages_route(base_url: str, *, api_key: str = "") -> Non
 def require_agent_credentials(
     agent_type: str, provider: str, *, env_file: Path | None = None
 ) -> None:
-    """Fail when *agent_type* can reach *provider* with neither a key nor a login.
+    """Use the proxy's credential selection during preflight as well."""
+    from nika.agents.sandbox.config import project_credentials_env_file
 
-    Without an API key, only agents whose spec allows ``subscription`` fall
-    back to the host's Claude or ChatGPT login.
-    """
-    from nika.agents.provider_env import has_provider_credentials
-    from nika.agents.registry import get_agent_spec
-    from nika.agents.sandbox.config import (
-        load_credential_sources,
-        project_credentials_env_file,
-    )
-
-    if provider not in ("anthropic", "openai"):
-        return
-    env_file = env_file or project_credentials_env_file()
-    sources = load_credential_sources(
-        env_file, provider=provider, agent_type=agent_type
-    )
-    if has_provider_credentials(provider, sources):
-        return
-    spec = get_agent_spec(agent_type)
-    if not spec.subscription:
-        raise ValueError(
-            f"{agent_type} needs an API key for provider {provider!r} in "
-            f"{env_file}; subscription logins work only with Codex and Claude "
-            "agents."
-        )
-    try:
-        _subscription_upstream(
-            anthropic=spec.client_family(provider) == "anthropic",
+    if provider in ("anthropic", "openai", "custom"):
+        resolve_model_upstream(
+            agent_type=agent_type,
             provider=provider,
-            env_file=env_file,
+            env_file=env_file or project_credentials_env_file(),
         )
-    except RuntimeError as exc:
-        raise ValueError(str(exc)) from exc
 
 
 @dataclass(frozen=True)
@@ -633,42 +649,49 @@ def resolve_model_upstream(
     *, env_file: Path, agent_type: str, provider: str
 ) -> ModelUpstream:
     """Resolve the same upstream and authentication for agent calls and recovery probes."""
-    from nika.agents.registry import get_agent_spec
-    from nika.agents.sandbox.config import load_credential_sources
     from nika.agents.provider_env import (
         CUSTOM_UNAUTHENTICATED_API_KEY,
         ENV_ANTHROPIC_API_KEY,
-        ENV_ANTHROPIC_AUTH_TOKEN,
         ENV_ANTHROPIC_BASE_URL,
         ENV_OPENAI_API_KEY,
         ENV_OPENAI_BASE_URL,
         openai_compat_to_anthropic_base_url,
+        resolve_custom_base_url,
     )
+    from nika.agents.registry import get_agent_spec
+    from nika.agents.sandbox.config import load_credential_sources
 
-    require_agent_credentials(agent_type, provider, env_file=env_file)
     sources = load_credential_sources(
         env_file, provider=provider, agent_type=agent_type
     )
-    anthropic = get_agent_spec(agent_type).client_family(provider) == "anthropic"
+    if provider == "custom" and not resolve_custom_base_url(sources):
+        raise ValueError("Set agent.base_url for provider custom.")
+    spec = get_agent_spec(agent_type)
+    anthropic = spec.client_family(provider) == "anthropic"
     if anthropic:
         upstream = openai_compat_to_anthropic_base_url(
             sources.get(ENV_ANTHROPIC_BASE_URL) or _ANTHROPIC_API_URL
         )
-        api_key = sources.get(ENV_ANTHROPIC_API_KEY) or sources.get(
-            ENV_ANTHROPIC_AUTH_TOKEN, ""
-        )
+        api_key = sources.get(ENV_ANTHROPIC_API_KEY, "")
     else:
         upstream = sources.get(ENV_OPENAI_BASE_URL) or _OPENAI_API_URL
         api_key = sources.get(ENV_OPENAI_API_KEY, "")
-    if api_key == CUSTOM_UNAUTHENTICATED_API_KEY:
+    if provider == "custom" and api_key == CUSTOM_UNAUTHENTICATED_API_KEY:
         api_key = ""
     credential: str | Callable[[], str] = api_key
     extra_headers: dict[str, str] = {}
     subscription = not api_key and provider in ("anthropic", "openai")
     if subscription:
-        upstream, credential, extra_headers = _subscription_upstream(
-            anthropic=anthropic, provider=provider, env_file=env_file
-        )
+        if not spec.subscription:
+            raise ValueError(
+                f"{agent_type} needs an API key for provider {provider!r} in {env_file}."
+            )
+        try:
+            upstream, credential, extra_headers = _subscription_upstream(
+                anthropic=anthropic, provider=provider, env_file=env_file
+            )
+        except RuntimeError as exc:
+            raise ValueError(str(exc)) from exc
     elif not api_key and provider != "custom":
         raise RuntimeError(f"No API key found for provider {provider!r} in {env_file}.")
     return ModelUpstream(upstream, credential, extra_headers, anthropic, subscription)
@@ -691,7 +714,6 @@ def start_model_proxy(
     API key for ``anthropic`` or ``openai``, the host's subscription login is
     used (see :func:`_subscription_upstream`).
     """
-    from nika.agents.sandbox.subscription import ENV_CLAUDE_CODE_OAUTH_TOKEN
     from nika.agents.provider_env import (
         ENV_ANTHROPIC_API_KEY,
         ENV_ANTHROPIC_AUTH_TOKEN,
@@ -699,6 +721,7 @@ def start_model_proxy(
         ENV_OPENAI_API_KEY,
         ENV_OPENAI_BASE_URL,
     )
+    from nika.agents.sandbox.subscription import ENV_CLAUDE_CODE_OAUTH_TOKEN
 
     resolved = resolve_model_upstream(
         env_file=env_file, agent_type=agent_type, provider=provider
@@ -754,11 +777,11 @@ def _subscription_upstream(
     from nika.agents.sandbox.config import load_sandbox_env_values
     from nika.agents.sandbox.subscription import (
         CHATGPT_CODEX_URL,
-        CODEX_LOGIN_HOME,
         ENV_CLAUDE_CODE_OAUTH_TOKEN,
         SUBSCRIPTION_DOCS,
         CodexLogin,
         claude_oauth_token,
+        codex_login_home,
     )
 
     if anthropic:
@@ -775,7 +798,7 @@ def _subscription_upstream(
             # Codex's ChatGPT backend also needs the login's account.
             headers = {"chatgpt-account-id": codex.account_id}
             return CHATGPT_CODEX_URL, codex.access_token, headers
-        login = f"run `CODEX_HOME={CODEX_LOGIN_HOME} codex login`"
+        login = f"run `CODEX_HOME={codex_login_home()} codex login`"
     raise RuntimeError(
         f"No API key or subscription login for provider {provider!r}. Set the "
         f"provider's API key in {env_file}, or {login} "

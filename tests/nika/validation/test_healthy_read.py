@@ -1,6 +1,6 @@
 import pytest
 
-from nika.validation.symptom import addressing_probes as ap
+from nika.failures.support import addressing as ap
 
 pytestmark = pytest.mark.unit
 

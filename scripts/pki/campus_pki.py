@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from nika.config import pkg_path
-from nika.problems.endpoint_application.tls_pki import reissue_certificate
+from nika.failures.endpoint_application.tls_pki import reissue_certificate
 
 
 def _time(text: str) -> dt.datetime:
@@ -42,8 +42,11 @@ def _write_cert(cert: x509.Certificate, path: Path) -> None:
     path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
 
 
-def _load_key(path: Path):
-    return serialization.load_pem_private_key(path.read_bytes(), None)
+def _load_key(path: Path) -> rsa.RSAPrivateKey:
+    key = serialization.load_pem_private_key(path.read_bytes(), None)
+    if not isinstance(key, rsa.RSAPrivateKey):
+        raise TypeError(f"Expected RSA private key in {path}, got {type(key).__name__}")
+    return key
 
 
 def _load_cert(path: Path) -> x509.Certificate:

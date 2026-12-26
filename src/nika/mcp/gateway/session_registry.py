@@ -5,14 +5,15 @@ from __future__ import annotations
 import secrets
 from dataclasses import dataclass, field
 from threading import Lock
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from agent.protocols import DIAGNOSIS, SUBMISSION
+from nika.utils.agent_session_id import resolve_agent_session_id
 
 Phase = Literal["diagnosis", "submission"]
 
 _lock = Lock()
-_sessions: dict[str, "GatewaySession"] = {}
+_sessions: dict[str, GatewaySession] = {}
 # MCP transport session id (``mcp-session-id``) -> canonical NIKA session id.
 # FastMCP runs a transport session's tools in the context of its initialize
 # request, so later requests must keep the NIKA session they initialized with.
@@ -23,9 +24,8 @@ _transport_owners: dict[str, str] = {}
 class GatewaySession:
     """Gateway binding for one lab session.
 
-    ``agent_session_id`` is what agents send in ``X-Session-Id`` (opaque when
-    set). ``canonical_session_id`` keys SessionStore / trial dirs. Both map to
-    the same entry when they differ (dual-key register).
+    Agents send the opaque ``agent_session_id`` in ``X-Session-Id``. The host
+    uses ``canonical_session_id`` to find the same entry by its SessionStore key.
     """
 
     agent_session_id: str
@@ -33,10 +33,12 @@ class GatewaySession:
     scenario_name: str
     phase: Phase = DIAGNOSIS
     session_dir: str = ""
+    gateway_url: str | None = None
     access_policy: dict[str, Any] = field(default_factory=dict)
     tool_call_limits: dict[str, int] = field(default_factory=dict)
     tool_call_counts: dict[str, int] = field(default_factory=dict)
     node_roles: dict[str, str] = field(default_factory=dict)
+    node_capabilities: dict[str, tuple[str, ...]] = field(default_factory=dict)
     collector_nodes: frozenset[str] = frozenset()
     # Native router -> the CLI tool that inspects it instead of exec_shell.
     native_cli_nodes: dict[str, str] = field(default_factory=dict)
@@ -47,41 +49,38 @@ class GatewaySession:
     # alone is guessable, and the gateway may be reachable from other hosts.
     access_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
 
-    @property
-    def session_id(self) -> str:
-        """Backward-compatible alias: agent-facing handle."""
-        return self.agent_session_id
-
 
 def register_session(
     session_id: str,
     *,
-    agent_session_id: str | None = None,
+    agent_session_id: str,
     scenario_name: str = "",
     session_dir: str = "",
+    gateway_url: str | None = None,
     access_policy: dict[str, Any] | None = None,
     node_roles: dict[str, str] | None = None,
+    node_capabilities: dict[str, tuple[str, ...]] | None = None,
     collector_nodes: frozenset[str] = frozenset(),
     native_cli_nodes: dict[str, str] | None = None,
     diagnosis_servers: list[str] | None = None,
     tool_call_limits: dict[str, int] | None = None,
 ) -> None:
-    """Register under canonical ``session_id`` and optional opaque agent id.
-
-    Lookup works with either key so in-flight agents that still send the
-    readable trial id keep working.
-    """
+    """Bind the opaque transport handle and host key to one gateway session."""
     canonical = session_id
-    agent_id = (agent_session_id or "").strip() or canonical
+    agent_id = resolve_agent_session_id(
+        session_id=canonical, agent_session_id=agent_session_id
+    )
     entry = GatewaySession(
         agent_session_id=agent_id,
         canonical_session_id=canonical,
         scenario_name=scenario_name,
         phase=DIAGNOSIS,
         session_dir=session_dir,
+        gateway_url=gateway_url,
         access_policy=dict(access_policy or {}),
         tool_call_limits=dict(tool_call_limits or {}),
         node_roles=dict(node_roles or {}),
+        node_capabilities=dict(node_capabilities or {}),
         collector_nodes=collector_nodes,
         native_cli_nodes=dict(native_cli_nodes or {}),
         diagnosis_servers=(
@@ -90,8 +89,7 @@ def register_session(
     )
     with _lock:
         _sessions[agent_id] = entry
-        if agent_id != canonical:
-            _sessions[canonical] = entry
+        _sessions[canonical] = entry
 
 
 def unregister_session(session_id: str) -> None:
@@ -151,22 +149,10 @@ def resolve_canonical_session_id(session_id: str) -> str:
     entry = get_session(session_id)
     if entry is not None:
         return entry.canonical_session_id
-    # Registry miss (wrong process, race, or host-side tool path): fall back to
-    # SessionStore so parallel sessions are not looked up under the opaque id.
-    try:
-        from nika.utils.session_store import SessionStore
+    from nika.utils.session_store import SessionStore
 
-        store = SessionStore()
-        try:
-            store.get_session(session_id)
-            return session_id
-        except FileNotFoundError:
-            meta = store.find_by_agent_session_id(session_id)
-            if meta and meta.get("session_id"):
-                return str(meta["session_id"])
-    except Exception:  # noqa: BLE001 — best-effort isolation fallback
-        pass
-    return session_id
+    meta = SessionStore().find_by_agent_session_id(session_id)
+    return str(meta["session_id"]) if meta else session_id
 
 
 def advance_phase(session_id: str, phase: Phase) -> None:
@@ -181,13 +167,38 @@ def advance_phase(session_id: str, phase: Phase) -> None:
         entry.phase = phase
 
 
-def reserve_tool_call(session_id: str) -> tuple[bool, int]:
+class ToolCallReservation(NamedTuple):
+    allowed: bool
+    used: int
+    reason: str = ""
+
+
+def reserve_tool_call(
+    session_id: str, *, expected_phase: Phase | None = None
+) -> ToolCallReservation:
     """Atomically count a primitive call across connections and server mounts."""
     with _lock:
-        entry = _sessions[session_id]
+        entry = _sessions.get(session_id)
+        if entry is None:
+            return ToolCallReservation(False, 0, "session_not_registered")
+        if expected_phase is not None and entry.phase != expected_phase:
+            return ToolCallReservation(False, 0, "phase_changed")
         used = entry.tool_call_counts.get(entry.phase, 0)
         limit = entry.tool_call_limits.get(entry.phase)
         if limit is not None and used >= limit:
-            return False, used
+            return ToolCallReservation(False, used, "primitive_tool_budget_exhausted")
         entry.tool_call_counts[entry.phase] = used + 1
-        return True, used + 1
+        return ToolCallReservation(True, used + 1, "")
+
+
+def _resolve_canonical_session_id_hook(session_id: str) -> str:
+    return resolve_canonical_session_id(session_id)
+
+
+def _register_scheduler_resolver() -> None:
+    from nika.execution.schedule_owner import register_session_id_resolver
+
+    register_session_id_resolver(_resolve_canonical_session_id_hook)
+
+
+_register_scheduler_resolver()

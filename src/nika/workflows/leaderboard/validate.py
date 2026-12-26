@@ -2,51 +2,42 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Any
 
-import yaml
-from pydantic import ValidationError
-
-from nika.benchmark_engine.protocol import UnsupportedContractVersion
 from nika.evaluator.validity import (
     EMPTY_TRACE,
     FAULT_ABSENT_AT_CLEANUP,
     validity_findings,
 )
-from nika.workflows.benchmark.provenance import check_schema_version
-from nika.workflows.benchmark.official_release import ReleaseSource
-from nika.workflows.benchmark.release import BenchmarkRelease
+from nika.release.catalog import BenchmarkRelease
+from nika.release.official import ReleaseSource
+from nika.workflows.benchmark.trials import Trial
 from nika.workflows.leaderboard.aggregate import (
-    aggregate_trial_results,
     build_rca_confusion,
     metrics_nearly_equal,
 )
+from nika.workflows.leaderboard.contact import contact_error
 from nika.workflows.leaderboard.issues import (
     IssueCollector,
     LeaderboardValidateError,
-    ValidationIssue,
     ValidationReport,
 )
-from nika.workflows.leaderboard.contact import CONTACT_REQUIRED_SINCE, contact_problem
-from nika.workflows.leaderboard.meta_input import MetaInputError, parse_public_metadata
+from nika.workflows.leaderboard.package_reader import (
+    failed,
+    load_json,
+    read_package_identity,
+)
 from nika.workflows.leaderboard.release_check import (
+    aggregate_release_trials,
     coverage_issues,
     load_reference,
     result_identity_mismatches,
-    submission_trials,
-    aggregation_rows,
     run_commit_changes,
+    submission_trials,
 )
 from nika.workflows.leaderboard.schema import (
-    resolve_repo_path,
-    IDENTITY_FILENAME,
-    METADATA_FILENAME,
     METRICS_FILENAME,
-    PRIMARY_METRIC,
     RCA_CONFUSION_FILENAME,
-    README_FILENAME,
     RESULTS_DIRNAME,
     TRIAL_RESULT_FILENAME,
     TRIALS_DIRNAME,
@@ -54,8 +45,9 @@ from nika.workflows.leaderboard.schema import (
     PackageIdentity,
     RcaConfusion,
     TrialResult,
+    resolve_repo_path,
 )
-from nika.workflows.leaderboard.secrets import reject_package_symlinks, scan_package_dir
+from nika.workflows.leaderboard.secrets import scan_package_dir
 
 __all__ = [
     "LeaderboardValidateError",
@@ -64,23 +56,10 @@ __all__ = [
 ]
 
 
-def _load_yaml(path: Path) -> Any:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
-
-
-def _load_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _failed(code: str, item: str) -> ValidationReport:
-    return ValidationReport(issues=[ValidationIssue(code, items=[item])])
-
-
 def benchmark_identity_mismatches(
     identity: PackageIdentity, release: BenchmarkRelease
 ) -> list[str]:
     """Describe benchmark identity fields that differ from the release."""
-    scoring = release.scoring if isinstance(release.scoring, dict) else {}
     checks = [
         ("id", identity.benchmark.id, release.id),
         ("version", identity.benchmark.version, release.version),
@@ -90,9 +69,9 @@ def benchmark_identity_mismatches(
         (
             "leaderboard_primary",
             identity.benchmark.leaderboard_primary,
-            str(scoring.get("leaderboard_primary") or PRIMARY_METRIC),
+            release.primary_metric,
         ),
-        ("scoring_id", identity.benchmark.scoring_id, str(scoring.get("id") or "")),
+        ("scoring_id", identity.benchmark.scoring_id, release.scoring["id"]),
     ]
     return [
         f"benchmark.{label} mismatch: submission has {left!r}, release has {right!r}"
@@ -101,105 +80,20 @@ def benchmark_identity_mismatches(
     ]
 
 
-def validate_leaderboard_submission(
-    submission_dir: str | Path,
-    *,
-    max_harness_rate: float | None = None,
-    release_source: ReleaseSource = "official",
-    trajectories_dir: str | Path | None = None,
-    audit_repo: Path | None = None,
-) -> ValidationReport:
-    """Validate a leaderboard submission package. Returns a report (does not raise).
-
-    Expected trials come from the official tag or legacy release commit.
-    ``release_source="local"`` reads this checkout for offline development.
-    Empty traces and absent faults reject submission at any rate. Harness
-    flags reject submission above ``max_harness_rate``, which defaults to the
-    release's ``evaluation.validity.max_harness_rate``; other flags warn.
-    """
-    issues = IssueCollector()
-    root = resolve_repo_path(submission_dir)
-
-    if not root.is_dir():
-        return _failed("ERROR_PACKAGE_INCOMPLETE", f"submission dir not found: {root}")
+def _summary_file[T: (AggregatedMetrics, RcaConfusion)](
+    results: Path, name: str, schema: type[T], issues: IssueCollector
+) -> T | None:
     try:
-        reject_package_symlinks(root)
-    except ValueError as exc:
-        return _failed("ERROR_PACKAGE_INCOMPLETE", str(exc))
+        return schema.model_validate(load_json(results / name))
+    except (OSError, ValueError, RecursionError) as exc:
+        issues.add("ERROR_RESULTS_INVALID", f"invalid {RESULTS_DIRNAME}/{name}: {exc}")
+        return None
 
-    metadata_path = root / METADATA_FILENAME
-    readme_path = root / README_FILENAME
-    results_root = root / RESULTS_DIRNAME
-    identity_path = results_root / IDENTITY_FILENAME
-    metrics_path = results_root / METRICS_FILENAME
-    confusion_path = results_root / RCA_CONFUSION_FILENAME
-    trials_root = results_root / TRIALS_DIRNAME
 
-    for required in (
-        metadata_path,
-        readme_path,
-        identity_path,
-        metrics_path,
-        confusion_path,
-    ):
-        if not required.is_file():
-            rel = required.relative_to(root).as_posix()
-            issues.add("ERROR_PACKAGE_INCOMPLETE", f"missing file: {rel}")
-    if not trials_root.is_dir():
-        issues.add(
-            "ERROR_PACKAGE_INCOMPLETE",
-            f"missing directory: {RESULTS_DIRNAME}/{TRIALS_DIRNAME}/",
-        )
-    if issues.has_errors:
-        return ValidationReport(issues=issues.issues)
-
-    try:
-        raw_meta = _load_yaml(metadata_path)
-        if not isinstance(raw_meta, dict):
-            raise MetaInputError(f"{METADATA_FILENAME} must be a YAML object")
-        parse_public_metadata(raw_meta)
-    except (MetaInputError, ValidationError, yaml.YAMLError) as exc:
-        return _failed("ERROR_METADATA_INVALID", f"invalid {METADATA_FILENAME}: {exc}")
-
-    try:
-        identity = PackageIdentity.model_validate(_load_yaml(identity_path))
-    except ValidationError as exc:
-        return _failed(
-            "ERROR_IDENTITY_INVALID",
-            f"invalid {RESULTS_DIRNAME}/{IDENTITY_FILENAME}: {exc}",
-        )
-
-    if identity.created_at >= CONTACT_REQUIRED_SINCE and (
-        problem := contact_problem(root)
-    ):
-        return _failed("ERROR_METADATA_INVALID", problem)
-
-    try:
-        check_schema_version(identity.run.schema_version)
-    except UnsupportedContractVersion as exc:
-        return _failed(
-            "ERROR_IDENTITY_INVALID", f"{RESULTS_DIRNAME}/{IDENTITY_FILENAME}: {exc}"
-        )
-
-    try:
-        metrics = AggregatedMetrics.model_validate(_load_json(metrics_path))
-    except ValidationError as exc:
-        issues.add(
-            "ERROR_RESULTS_INVALID",
-            f"invalid {RESULTS_DIRNAME}/{METRICS_FILENAME}: {exc}",
-        )
-        metrics = None
-
-    try:
-        confusion = RcaConfusion.model_validate(_load_json(confusion_path))
-    except ValidationError as exc:
-        issues.add(
-            "ERROR_RESULTS_INVALID",
-            f"invalid {RESULTS_DIRNAME}/{RCA_CONFUSION_FILENAME}: {exc}",
-        )
-        confusion = None
-
-    recomputed = None
+def _read_results(
+    root: Path, issues: IssueCollector
+) -> tuple[list[TrialResult], set[str]]:
+    trials_root = root / RESULTS_DIRNAME / TRIALS_DIRNAME
     trial_results: list[TrialResult] = []
     seen_ids: set[str] = set()
     for trial_dir_path in sorted(p for p in trials_root.iterdir() if p.is_dir()):
@@ -211,8 +105,8 @@ def validate_leaderboard_submission(
             )
             continue
         try:
-            trial = TrialResult.model_validate(_load_json(result_path))
-        except ValidationError as exc:
+            trial = TrialResult.model_validate(load_json(result_path), by_name=False)
+        except (OSError, ValueError, RecursionError) as exc:
             issues.add(
                 "ERROR_RESULTS_INVALID",
                 f"invalid trial result {trial_dir_path.name}: {exc}",
@@ -229,6 +123,117 @@ def validate_leaderboard_submission(
         seen_ids.add(trial.trial_id)
         trial_results.append(trial)
 
+    return trial_results, seen_ids
+
+
+def _validate_scores(
+    issues: IssueCollector,
+    trial_results: list[TrialResult],
+    metrics: AggregatedMetrics,
+    recomputed: AggregatedMetrics,
+    max_harness_rate: float,
+) -> None:
+    issues.extend("ERROR_SCORE_MISMATCH", metrics_nearly_equal(recomputed, metrics))
+    status_counts = recomputed.status_counts or {}
+    n_grading = int(status_counts.get("grading_error") or 0)
+    n_infra = int(status_counts.get("infra_error") or 0)
+    if n_grading:
+        issues.add(
+            "ERROR_GRADING_ERROR",
+            f"grading_error trials forbidden in submission (found {n_grading})",
+        )
+    issues.extend(
+        "ERROR_EMPTY_TRACE",
+        [t.trial_id for t in trial_results if EMPTY_TRACE in t.validity_flags],
+    )
+    issues.extend(
+        "WARNING_FAULT_ABSENT",
+        [
+            f"{t.trial_id}: {FAULT_ABSENT_AT_CLEANUP}"
+            for t in trial_results
+            if FAULT_ABSENT_AT_CLEANUP in t.validity_flags
+        ],
+    )
+    v_errors, v_warnings = validity_findings(
+        {
+            flag: count
+            for flag, count in recomputed.validity_counts.items()
+            if flag not in (EMPTY_TRACE, FAULT_ABSENT_AT_CLEANUP)
+        },
+        len(trial_results),
+        max_harness_rate=max_harness_rate,
+    )
+    issues.extend("ERROR_RUN_VALIDITY", v_errors)
+    issues.extend("WARNING_RUN_VALIDITY", v_warnings)
+    if n_infra:
+        issues.add(
+            "ERROR_INFRA_ERROR",
+            f"residual infra_error trials forbidden in submission "
+            f"(found {n_infra}; re-run until none remain)",
+        )
+
+
+def _audit_scores(
+    audit: dict,
+    recomputed: AggregatedMetrics,
+    release: BenchmarkRelease,
+    expected: list[Trial],
+    trial_results: list[TrialResult],
+) -> None:
+    # Preserve release-specific task weights, objectives and slice exclusions.
+    primary = recomputed.primary_metric
+    flagged = audit["flagged_trials"]
+    audited = recomputed
+    if flagged:
+        audited = aggregate_release_trials(
+            release,
+            expected,
+            [
+                t.model_copy(update={"metrics": {**t.metrics, primary: 0.0}})
+                if t.trial_id in flagged
+                else t
+                for t in trial_results
+            ],
+        )
+    for name, result in (("submitted", recomputed), ("audited", audited)):
+        audit["scores"][f"{primary}_{name}"] = (
+            result.main_score if result.main_score is not None else result.mean_rca_f1
+        )
+
+
+def validate_leaderboard_submission(
+    submission_dir: str | Path,
+    *,
+    max_harness_rate: float | None = None,
+    release_source: ReleaseSource = "official",
+    trajectories_dir: str | Path | None = None,
+    audit_repo: Path | None = None,
+) -> ValidationReport:
+    """Validate a leaderboard submission package. Returns a report (does not raise).
+
+    Expected trials come from the official tag or published release commit.
+    ``release_source="local"`` reads this checkout for offline development.
+    Empty traces and absent faults reject submission at any rate. Harness
+    flags reject submission above ``max_harness_rate``, which defaults to the
+    release's ``evaluation.validity.max_harness_rate``; other flags warn.
+    """
+    issues = IssueCollector()
+    root = resolve_repo_path(submission_dir)
+
+    identity = read_package_identity(root, "submission")
+    if isinstance(identity, ValidationReport):
+        return identity
+
+    results_root = root / RESULTS_DIRNAME
+    if failure := contact_error(root):
+        return failed("ERROR_METADATA_INVALID", failure)
+
+    metrics = _summary_file(results_root, METRICS_FILENAME, AggregatedMetrics, issues)
+    confusion = _summary_file(
+        results_root, RCA_CONFUSION_FILENAME, RcaConfusion, issues
+    )
+    recomputed = None
+    trial_results, seen_ids = _read_results(root, issues)
     release, reference, expected_trials = load_reference(
         identity.benchmark.version,
         identity.benchmark.split,
@@ -241,20 +246,18 @@ def validate_leaderboard_submission(
             "ERROR_BENCHMARK_MISMATCH", benchmark_identity_mismatches(identity, release)
         )
 
-        expected_trials = submission_trials(release, expected_trials, seen_ids)
+        expected_trials = submission_trials(expected_trials, seen_ids)
         coverage = coverage_issues(
             release,
             reference,
             expected_trials,
-            {t.trial_id for t in trial_results},
+            seen_ids,
             issues,
             changed_tasks=run_commit_changes(
-                release, reference, identity.run.nika_git_commit, issues
+                release, reference, identity.run.model_dump(), issues
             ),
         )
-        identity_mismatches = result_identity_mismatches(
-            release, expected_trials, trial_results
-        )
+        identity_mismatches = result_identity_mismatches(expected_trials, trial_results)
         issues.extend("ERROR_RESULTS_INVALID", identity_mismatches)
         complete = not (
             coverage.drifted_tasks
@@ -264,54 +267,21 @@ def validate_leaderboard_submission(
         )
 
         if metrics is not None and complete:
-            recomputed = aggregate_trial_results(
-                trial_results,
-                n_trials_expected=len(expected_trials),
-                task_rows=aggregation_rows(release, expected_trials),
-                trials_per_task=release.n_trials,
-            )
-            issues.extend(
-                "ERROR_SCORE_MISMATCH", metrics_nearly_equal(recomputed, metrics)
-            )
-            status_counts = recomputed.status_counts or {}
-            n_grading = int(status_counts.get("grading_error") or 0)
-            n_infra = int(status_counts.get("infra_error") or 0)
-            if n_grading:
-                issues.add(
-                    "ERROR_GRADING_ERROR",
-                    f"grading_error trials forbidden in submission (found {n_grading})",
+            try:
+                recomputed = aggregate_release_trials(
+                    release, expected_trials, trial_results
                 )
-            issues.extend(
-                "ERROR_EMPTY_TRACE",
-                [t.trial_id for t in trial_results if EMPTY_TRACE in t.validity_flags],
-            )
-            issues.extend(
-                "WARNING_FAULT_ABSENT",
-                [
-                    f"{t.trial_id}: {FAULT_ABSENT_AT_CLEANUP}"
-                    for t in trial_results
-                    if FAULT_ABSENT_AT_CLEANUP in t.validity_flags
-                ],
-            )
-            v_errors, v_warnings = validity_findings(
-                {
-                    flag: count
-                    for flag, count in recomputed.validity_counts.items()
-                    if flag not in (EMPTY_TRACE, FAULT_ABSENT_AT_CLEANUP)
-                },
-                len(trial_results),
-                max_harness_rate=release.max_harness_rate
+            except ValueError as exc:
+                return failed("ERROR_RESULTS_INVALID", str(exc))
+            _validate_scores(
+                issues,
+                trial_results,
+                metrics,
+                recomputed,
+                release.max_harness_rate
                 if max_harness_rate is None
                 else max_harness_rate,
             )
-            issues.extend("ERROR_RUN_VALIDITY", v_errors)
-            issues.extend("WARNING_RUN_VALIDITY", v_warnings)
-            if n_infra:
-                issues.add(
-                    "ERROR_INFRA_ERROR",
-                    f"residual infra_error trials forbidden in submission "
-                    f"(found {n_infra}; re-run until none remain)",
-                )
 
         if confusion is not None and complete:
             recomputed_confusion = build_rca_confusion(trial_results)
@@ -328,12 +298,6 @@ def validate_leaderboard_submission(
         issues.add(
             "ERROR_UNOFFICIAL_RUN",
             "run.official must be true for leaderboard submissions",
-        )
-
-    if identity.benchmark.leaderboard_primary != PRIMARY_METRIC:
-        issues.add(
-            "WARNING_NON_DEFAULT_PRIMARY",
-            f"non-default leaderboard_primary {identity.benchmark.leaderboard_primary!r}",
         )
 
     issues.extend("ERROR_SECRET_FOUND", scan_package_dir(root))
@@ -359,24 +323,13 @@ def validate_leaderboard_submission(
         for issue in paired.issues:
             issues.append(issue)
         audit = paired.audit
-        if audit is not None and recomputed is not None and not issues.has_errors:
-            # Preserve release-specific task weights, objectives and slice exclusions.
-            flagged = audit["flagged_trials"]
-            audited = recomputed
-            if flagged:
-                audited = aggregate_trial_results(
-                    [
-                        t.model_copy(update={"metrics": {**t.metrics, "rca_f1": 0.0}})
-                        if t.trial_id in flagged
-                        else t
-                        for t in trial_results
-                    ],
-                    n_trials_expected=len(expected_trials),
-                    task_rows=aggregation_rows(release, expected_trials),
-                    trials_per_task=release.n_trials,
-                )
-            audit["scores"]["rca_f1_submitted"] = recomputed.mean_rca_f1
-            audit["scores"]["rca_f1_audited"] = audited.mean_rca_f1
+        if (
+            audit is not None
+            and recomputed is not None
+            and release is not None
+            and not issues.has_errors
+        ):
+            _audit_scores(audit, recomputed, release, expected_trials, trial_results)
     else:
         issues.add(
             "WARNING_TRAJECTORY_AUDIT_NOT_RUN",

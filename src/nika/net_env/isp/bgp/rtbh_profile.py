@@ -7,19 +7,20 @@ through ``compile_bgp_plan(..., rtbh=True)``.
 
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import replace
 from ipaddress import IPv4Network
 from typing import Any
 
-from nika.net_env.isp.bgp.config import EBGP_BASE_ASN
-from nika.net_env.isp.bgp.errors import BgpConfigError
-from nika.net_env.isp.bgp.plan import (
-    as_reachable,
+from nika.net_env.routing.bgp.config import EBGP_BASE_ASN
+from nika.net_env.routing.bgp.errors import BgpConfigError
+from nika.net_env.routing.bgp.plan import (
     BgpNodePlan,
     BgpOriginatedPrefix,
     BgpPlan,
     BgpSession,
+    as_reachable,
+    build_plan,
+    ebgp_topology,
 )
 
 PROFILE_NAME = "isp_rtbh"
@@ -56,19 +57,7 @@ def apply_rtbh_profile(plan: BgpPlan) -> BgpPlan:
                 topology=plan.topology_name,
             )
 
-    members: dict[int, list[str]] = defaultdict(list)
-    for device, asn in asn_of.items():
-        members[asn].append(device)
-    for asn in members:
-        members[asn].sort()
-
-    ebgp_by_local: dict[str, list[BgpSession]] = defaultdict(list)
-    as_adj: dict[int, set[int]] = defaultdict(set)
-    for sess in plan.sessions:
-        if sess.session_type != "ebgp":
-            continue
-        ebgp_by_local[sess.local_device].append(sess)
-        as_adj[sess.local_asn].add(sess.remote_asn)
+    members, ebgp_by_local, as_adj = ebgp_topology(plan, asn_of)
 
     origin_rows = sorted(
         (
@@ -132,37 +121,21 @@ def apply_rtbh_profile(plan: BgpPlan) -> BgpPlan:
             )
         )
 
-    sessions_t = tuple(plan.sessions)
-    from nika.net_env.isp.bgp.plan import _inventory
-
-    refreshed = _inventory(
+    return build_plan(
         mode="ebgp",
         topology_name=plan.topology_name,
         nodes=nodes,
-        sessions=sessions_t,
+        sessions=plan.sessions,
         originated=plan.originated,
         expect_reachable=plan.expect_reachable,
         deny_prefixes=plan.deny_prefixes,
-    )
-    refreshed.update(
-        _profile_inventory(
+        profile=_profile_inventory(
             target=target,
             leaker_device=leaker_device,
             rtbh_provider=rtbh_provider,
             legitimate_origin_device=legitimate_origin_device,
             leaker_to_rtbh_neighbor_ip=leaker_to_rtbh_neighbor_ip,
-        )
-    )
-
-    return BgpPlan(
-        mode="ebgp",
-        topology_name=plan.topology_name,
-        nodes=tuple(nodes),
-        sessions=sessions_t,
-        originated=plan.originated,
-        expect_reachable=plan.expect_reachable,
-        deny_prefixes=plan.deny_prefixes,
-        inventory=refreshed,
+        ),
     )
 
 

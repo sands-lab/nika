@@ -16,7 +16,6 @@ Prometheus container.
 
 from __future__ import annotations
 
-import fcntl
 import functools
 import hashlib
 import logging
@@ -34,7 +33,9 @@ from string import Template
 
 import yaml
 
-from nika.config import REPO_ROOT, RUNTIME_DIR, SESSIONS_DIR
+from nika.config import REPO_ROOT, runtime_dir, sessions_dir
+from nika.metrics import GRAFANA_URL
+from nika.utils.locks import host_file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,6 @@ STACK_DIR = Path(__file__).resolve().parent / "stack"
 COMPOSE_FILE = STACK_DIR / "docker-compose.yml"
 COMPOSE_PROJECT = "nika-metrics"
 PROMETHEUS_URL = "http://127.0.0.1:9090"
-GRAFANA_URL = "http://127.0.0.1:3000"
 STACK_SERVICES = ("cadvisor", "node-exporter", "prometheus", "grafana")
 
 REMOTE_WRITE_TOKEN_ENV = "NIKA_METRICS_REMOTE_WRITE_TOKEN"
@@ -53,7 +53,6 @@ _PUSHED_SERIES = "nika:.*|nika_.*"
 
 # Per-checkout exporter state.
 CHECKOUT_KEY = hashlib.sha1(str(REPO_ROOT).encode()).hexdigest()[:12]
-EXPORTER_LOG = RUNTIME_DIR / "metrics" / "exporter.log"
 EXPORTER_MODULE = "nika.metrics.exporter"
 
 _EXPORTER_START_TIMEOUT_SEC = 15.0
@@ -96,7 +95,7 @@ def metrics_home() -> Path:
         home = _stack_home(container.attrs.get("Mounts") or [])
         if home is not None:
             return home
-    return RUNTIME_DIR / "metrics"
+    return runtime_dir() / "metrics"
 
 
 def targets_dir() -> Path:
@@ -124,12 +123,8 @@ def pid_file(key: str = CHECKOUT_KEY) -> Path:
 def locked() -> Iterator[None]:
     """Serialize stack and exporter changes across processes and checkouts."""
     targets_dir().mkdir(parents=True, exist_ok=True)
-    with open(metrics_home() / ".lock", "w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+    with host_file_lock(metrics_home() / ".lock"):
+        yield
 
 
 def _scrape_interval() -> str:
@@ -260,7 +255,7 @@ def service_states() -> dict[str, str]:
     """Docker state of each stack service (``missing`` when not created)."""
     from nika.runtime.shared.containers import docker_client
 
-    states = dict.fromkeys(STACK_SERVICES, "missing")
+    states: dict[str, str] = dict.fromkeys(STACK_SERVICES, "missing")
     try:
         containers = docker_client().containers.list(
             all=True,
@@ -282,9 +277,9 @@ def is_observability_on() -> bool:
 
 def checkout_idle() -> bool:
     """True when this checkout has no session and no live benchmark run."""
-    from nika.workflows.benchmark.run_progress import is_run_live, list_progress_docs
+    from nika.metrics.run_progress import is_run_live, list_progress_docs
 
-    if any(SESSIONS_DIR.glob("*.json")):
+    if any(sessions_dir().glob("*.json")):
         return False
     return not any(is_run_live(doc) for doc in list_progress_docs())
 
@@ -433,8 +428,9 @@ def ensure_exporter() -> None:
         if _exporter_pid() is not None:
             return
         target_file().unlink(missing_ok=True)
-        EXPORTER_LOG.parent.mkdir(parents=True, exist_ok=True)
-        with open(EXPORTER_LOG, "a") as log:
+        exporter_log = runtime_dir() / "metrics" / "exporter.log"
+        exporter_log.parent.mkdir(parents=True, exist_ok=True)
+        with open(exporter_log, "a") as log:
             proc = subprocess.Popen(
                 [sys.executable, "-m", EXPORTER_MODULE],
                 stdin=subprocess.DEVNULL,
@@ -447,7 +443,7 @@ def ensure_exporter() -> None:
         deadline = time.monotonic() + _EXPORTER_START_TIMEOUT_SEC
         while not target_file().exists():
             if proc.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError(f"NIKA metrics exporter failed; see {EXPORTER_LOG}")
+                raise RuntimeError(f"NIKA metrics exporter failed; see {exporter_log}")
             time.sleep(0.1)
 
 
@@ -498,3 +494,13 @@ def status() -> dict[str, object]:
         "exporter_running": CHECKOUT_KEY in exporters,
         "exporters": len(exporters),
     }
+
+
+def ensure_monitoring_hooks_registered() -> None:
+    """Register resource-monitoring callbacks with :mod:`nika.execution`."""
+    from nika.execution.monitoring_hooks import register_monitoring_hooks
+
+    register_monitoring_hooks(start_monitoring=start_monitoring)
+
+
+ensure_monitoring_hooks_registered()

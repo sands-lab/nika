@@ -115,7 +115,7 @@ def test_ensure_cached_skips_network_when_valid_archive_exists(tmp_path: Path) -
 
 @pytest.mark.unit
 @pytest.mark.parametrize("replacement_valid", [False, True])
-def test_cache_upgrade_preserves_legacy_until_replacement_validates(
+def test_cache_only_manages_its_content_addressed_target(
     tmp_path: Path, replacement_valid: bool
 ) -> None:
     image, saved = _image_tar(tmp_path)
@@ -137,7 +137,7 @@ def test_cache_upgrade_preserves_legacy_until_replacement_validates(
         else:
             with pytest.raises(RuntimeError, match="denied"):
                 cache.ensure_workload_cache("k8s_lab")
-    assert legacy.exists() is not replacement_valid
+    assert legacy.read_bytes() == b"legacy archive"
     assert unrelated.read_bytes() == b"unrelated archive"
 
 
@@ -248,7 +248,7 @@ def test_preload_raises_without_cached_tars() -> None:
     net_env.name = "llmd_lab__test"
     net_env.kubernetes_nodes = ["controller", "worker1"]
     runtime = MagicMock()
-    net_env._build_runtime.return_value = runtime
+    net_env.get_runtime.return_value = runtime
 
     with (
         patch.object(cache, "cache_scenario"),
@@ -351,7 +351,7 @@ def test_skopeo_mounts_docker_daemon_mirrors_when_configured(
     client.containers.create.return_value = container
 
     with (
-        patch.object(cache, "_get_client", return_value=client),
+        patch.object(cache, "docker_client", return_value=client),
         patch.object(cache, "_registry_auth", return_value={}),
     ):
         out = cache._skopeo(
@@ -379,7 +379,7 @@ def test_preload_reports_each_finished_node_before_the_signal() -> None:
     net_env = MagicMock()
     net_env.LAB_NAME = "k8s_lab"
     net_env.kubernetes_nodes = ["controller", "worker1", "worker2"]
-    runtime = net_env._build_runtime.return_value
+    runtime = net_env.get_runtime.return_value
     runtime.exec.return_value = ""
     runtime.get_container.return_value.status = "running"
     tars = [cache.cache_tar_path(cache.workload_images_for_scenario("k8s_lab")[0])]
@@ -412,7 +412,7 @@ def test_preload_records_stopped_node_before_failure_cleanup() -> None:
     net_env.LAB_NAME = "k8s_lab"
     net_env.name = "k8s_lab__test"
     net_env.kubernetes_nodes = ["controller", "worker3"]
-    runtime = net_env._build_runtime.return_value
+    runtime = net_env.get_runtime.return_value
     container = runtime.get_container.return_value
     container.id = "worker3-container-id"
     container.attrs = {
@@ -496,3 +496,49 @@ def test_ensure_cached_retries_transient_quay_tls_internal_error(
         path = cache.ensure_cached(image)
     assert attempts == 2
     assert cache._tar_is_complete(path, image)
+
+
+@pytest.mark.unit
+def test_helm_concurrent_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import Mock
+
+    from nika.net_env.llmd_lab import lab
+
+    data = io.BytesIO()
+    arch = lab._HELM_ARCHITECTURE
+    with tarfile.open(fileobj=data, mode="w:gz") as archive:
+        entry = tarfile.TarInfo(f"linux-{arch}/helm")
+        entry.size = 4
+        archive.addfile(entry, io.BytesIO(b"helm"))
+    payload = data.getvalue()
+    monkeypatch.setattr(lab, "cache_dir", lambda: tmp_path)
+    monkeypatch.setitem(
+        lab._HELM_ARCHIVE_SHA256, arch, hashlib.sha256(payload).hexdigest()
+    )
+    download = Mock(side_effect=lambda *a, **kw: io.BytesIO(payload))
+    monkeypatch.setattr(lab.urllib.request, "urlopen", download)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        paths = list(pool.map(lambda _: lab._ensure_helm_binary(), range(4)))
+    download.assert_called_once()
+    assert len(set(paths)) == 1
+    assert paths[0].read_bytes() == b"helm"
+    assert paths[0].stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.unit
+def test_k3s_node_args_run_k3s_after_the_node_setup() -> None:
+    import shlex
+
+    server = cache.k3s_server_args("--disable servicelb")
+    agent = cache.k3s_agent_args("10.0.0.1")
+    for args in (server, agent):
+        flag, script = shlex.split(args)
+        assert flag == "-c"
+        assert script.startswith(cache.K3S_ENTRYPOINT_PREFIX)
+    assert server.endswith('exec /bin/k3s server --disable servicelb"')
+    assert "https://10.0.0.1:6443/cacerts" in agent
+    assert agent.endswith('exec /bin/k3s agent --disable-default-registry-endpoint"')

@@ -7,11 +7,11 @@ offline reasoning.  The runtime helpers drive the gateway-local agent
 
 from __future__ import annotations
 
-from collections import OrderedDict
-from dataclasses import dataclass, field
 import hashlib
 import json
 import shlex
+from collections import OrderedDict
+from dataclasses import dataclass, field
 
 from nika.runtime.base import LabRuntime
 
@@ -24,7 +24,6 @@ from .topology_model import (
     VIP_IP,
     VIP_PORT,
 )
-
 
 FiveTuple = tuple[str, str, int, int, int]
 
@@ -58,9 +57,6 @@ class L4GatewayState:
     def begin_update(self) -> None:
         for flow in self.pending:
             self.pending[flow] = self.pool_version
-
-    def unsafe_update(self) -> None:
-        self.pool_version += 1
 
     def safe_update(self) -> None:
         self.begin_update()

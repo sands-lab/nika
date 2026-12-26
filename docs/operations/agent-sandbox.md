@@ -1,10 +1,10 @@
 # Run agents in sandboxes
 
-Every agent runs in its own isolated sandbox while NIKA deploys the network environment and scores the diagnosis. The agent reaches the environment through the session's MCP tools. Model credentials stay on the NIKA host. This guide covers setup, credentials, and evaluation. To pick an agent, see [Choose and run an agent](../agents/agent-implementations.md).
+To run a diagnosis agent, choose a sandbox runtime, [set it up](#set-up-the-runtime) and [authenticate your model](#authentication). Then [try a task](#quick-start). NIKA keeps model credentials on the host and gives the agent access to the network through the session's MCP tools.
 
 ## Choose a sandbox runtime
 
-NIKA runs every agent in a sandbox, so you need one sandbox runtime. Each one runs the same agents and scores them the same way; they differ in what the NIKA host needs.
+Choose the runtime your host supports. Each runs the same [agents](../agents/agent-implementations.md) with the same scoring rules.
 
 | | [AgentENV](https://github.com/kvcache-ai/AgentENV) in Docker (default) | [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`) | [E2B](https://e2b.dev/) cloud |
 |---|---|---|---|
@@ -14,25 +14,6 @@ NIKA runs every agent in a sandbox, so you need one sandbox runtime. Each one ru
 | Selected by | The installer configures AgentENV. Omitting both sandbox settings also selects the default local address. | `nika.sandbox.backend: sbx` | `nika.sandbox.backend: e2b` with a null URL and no `E2B_DOMAIN` |
 
 AgentENV needs no account and keeps everything on your host. Docker Sandboxes also stays on the host but requires signing in to Docker. Without KVM, such as on a VM without nested virtualization, use E2B cloud. Every runtime also works when the network environment runs on a [remote lab host](remote.md).
-
-## Supported agents
-
-| NIKA agent | Sandbox template | Python packages in the sandbox |
-|------------|------------------|--------------------------------|
-| `byo.langgraph` | `shell` | `langgraph` |
-| `byo.mcp_agent` | `shell` | `mcp_agent` |
-| `byo.autogen` | `shell` | `autogen` |
-| `cli.codex` | `codex` | `runtime` |
-| `cli.claude` | `claude` | `runtime` |
-| `cli.opencode` | `shell` | `runtime`, plus the pinned OpenCode CLI |
-| `cli.dsh` | `shell` | `runtime`, plus the pinned DeepSeek Harness CLI |
-| `sdk.codex_sdk` | `shell` | `codex_sdk` |
-| `sdk.claude_sdk` | `shell` | `claude_sdk` |
-| `community.sade` | `shell` | `claude_sdk` |
-| [Custom agents](../agents/custom-agents.md) (`custom.<name>`) | `shell` | `langgraph`, plus the class's `dependencies` |
-| [Added agents](../agents/agent-reference.md#custom-agent-registration) | `shell`, or the manifest's `sandbox.base` | `langgraph`, plus the agent's own dependencies |
-
-The templates are Docker's `docker/sandbox-templates` images. sbx runs them directly; E2B runs templates that NIKA builds from them (see [E2B templates](#e2b-templates)). Each package set is pinned in [`src/nika/agents/sandbox/requirements/`](../../src/nika/agents/sandbox/requirements/), so agents need nothing installed in NIKA's environment. Only the `mock` and `oracle` agents run in the NIKA process, because they read the ground truth.
 
 ## Set up the runtime
 
@@ -178,6 +159,29 @@ uv run nika eval metrics --session_id <session_id>
 
 If the proxy stops diagnosis at the step limit, see [Troubleshooting proxy step-limit responses](../agents/agent-reference.md#troubleshooting-proxy-step-limit-responses).
 
+---
+
+Use the reference below to check agent dependencies, adjust sandbox settings or troubleshoot a run.
+
+## Supported agents
+
+| NIKA agent | Sandbox template | Python packages in the sandbox |
+|------------|------------------|--------------------------------|
+| `byo.langgraph` | `shell` | `langgraph` |
+| `byo.mcp_agent` | `shell` | `mcp_agent` |
+| `byo.autogen` | `shell` | `autogen` |
+| `cli.codex` | `codex` | `runtime` |
+| `cli.claude` | `claude` | `runtime` |
+| `cli.opencode` | `shell` | `runtime`, plus the pinned OpenCode CLI |
+| `cli.dsh` | `shell` | `runtime`, plus the pinned DeepSeek Harness CLI |
+| `sdk.codex_sdk` | `shell` | `codex_sdk` |
+| `sdk.claude_sdk` | `shell` | `claude_sdk` |
+| `community.sade` | `shell` | `claude_sdk` |
+| [Custom agents](../agents/custom-agents.md) (`custom.<name>`) | `shell` | `langgraph`, plus the class's `dependencies` |
+| [Added agents](../agents/agent-reference.md#custom-agent-registration) | `shell`, or the manifest's `sandbox.base` | `langgraph`, plus the agent's own dependencies |
+
+The templates are Docker's `docker/sandbox-templates` images. sbx runs them directly; E2B runs templates that NIKA builds from them (see [E2B templates](#e2b-templates)). Each package set is pinned in [`src/nika/agents/sandbox/requirements/`](../../src/nika/agents/sandbox/requirements/), so agents need nothing installed in NIKA's environment. Only the `mock` and `oracle` agents run in the NIKA process, because they read the ground truth.
+
 ## Configuration
 
 | Flag / config | Runtime | Description |
@@ -243,7 +247,7 @@ The proxy adapts Claude-family agents to the custom server:
 
 | Adaptation | What NIKA does | Why |
 |------------|----------------|-----|
-| Context window | Reads `max_model_len` for `agent.model` from `{agent.base_url}/models`. Sets `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to that value and `CLAUDE_CODE_MAX_OUTPUT_TOKENS` to `min(32000, max_model_len / 8)`. | Claude Code assumes a 200k-token window for models it does not know. Without the real limit, it does not auto-compact before the server rejects a long request. |
+| Context window | Reads `max_model_len` for `agent.model` from `{agent.base_url}/models`. Sets `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to that value. `CLAUDE_CODE_MAX_OUTPUT_TOKENS` comes from `agent.max_tokens`, or `min(32000, max_model_len / 8)` for agents that do not set it. | Claude Code assumes a 200k-token window for models it does not know. Without the real limit, it does not auto-compact before the server rejects a long request. |
 | Message roles | Merges mid-conversation `role: "system"` turns into the adjacent user turn as `<system-reminder>` text and forwards all other traffic unchanged, including streamed responses. | Claude Code sends `role: "system"` entries inside `messages` from the first request on, for example the `Today's date is …` reminder. vLLM `/v1/messages` rejects them with HTTP 400 (`Input should be 'user' or 'assistant'`). |
 
 If the server does not report `max_model_len`, Claude Code keeps its defaults. NIKA sends `NIKA_CUSTOM_API_KEY` with the `/models` request when you set it. The proxy reaches the endpoint from the NIKA host, so an endpoint on the host's `localhost` works. The proxy lives in [`src/nika/agents/sandbox/model_proxy.py`](../../src/nika/agents/sandbox/model_proxy.py).
@@ -261,15 +265,11 @@ Host (NIKA orchestration)                 Sandbox (agent only)
 └── sbx CLI or E2B API
 ```
 
-Each task uses an ephemeral workspace, `$TMPDIR/agent-workspaces-<uid>/{agent_session_id}/`. sbx mounts it into the microVM at the same path; E2B copies it into the sandbox at the same path. It holds:
+Each task has its own workspace at `$TMPDIR/agent-workspaces-<uid>/{agent_session_id}/`. sbx mounts the directory and E2B copies it. It contains the agent code, `task.json`, runtime settings and credentials for this session. Keep the directory private.
 
-- `task.json`: the run settings and the session's MCP endpoints, read by [`agent.runtime`](../../src/agent/runtime/contract.py);
-- `agent/`: the agent package, with no NIKA code, plus `project/` for an added agent;
-- `.runtime_env.json`: `AGENT_WORKSPACE`, `PYTHONPATH`, and the standard model client variables (`OPENAI_*` or `ANTHROPIC_*`) pointing at the model proxy, with its per-session token.
+The agent sees an opaque session ID. The host keeps trial names, injected faults and ground truth outside the workspace. Use `nika inspect` to follow the transcript. After the run, `sandbox_manifest.json` records the original task with its MCP token redacted. Only the host’s `submit()` tool can record the scored answer.
 
-The opaque `agent_session_id` is minted at env start and is what agents see in `task.json`, the MCP `X-Session-Id` header, sandbox names, and the workspace path. The human-readable host `session_id` / trial dirname (`trials/{case_key}__tNN/`) stays on the host, so benchmark case keys cannot leak as shortcuts. `ground_truth.json` and host `run.json` fields such as `problem_names` never enter the sandbox.
-
-The agent writes its transcript in the workspace. The host copies new lines into its own `messages.jsonl` in the trial dir about once per second, so `nika inspect` and the benchmark dashboard can tail the run. The host drops any `diagnosis_frozen` event from the workspace copy and any event tagged with a phase other than the one running. After the run, NIKA copies `task.json` as `sandbox_manifest.json`, with its MCP access token redacted, and discards the workspace. NIKA never copies `submission.json` or `messages.jsonl` out of the workspace; the host MCP `submit()` tool writes the scored `submission.json` after validation.
+If a workspace already exists, check `uv run nika session ps` and `uv run nika session inspect --session_id HOST_ID`. After a forced stop, NIKA leaves the workspace in place if it cannot verify ownership. Use a new session if you cannot identify the owner. To discard your own debug sandbox and its lab, run `uv run nika session close --session_id HOST_ID`.
 
 ### Phase boundary
 
@@ -370,4 +370,4 @@ NIKA also sets `HTTPS_PROXY` on host `sbx` subprocesses from that URL when `HTTP
 - `Could not build e2b template` means the service rejected the template build. The service must implement E2B's template build API. The next run removes the failed template and builds it again.
 - `No API key or subscription login for provider` means the provider has neither an API key in `.env` nor a [subscription login](#subscriptions). This applies to every runtime.
 
-The [agent test matrix](../development/testing.md#agent-tests-testsagent) lists sandbox unit, security, isolation, and end-to-end commands with their prerequisites.
+The [agent test matrix](../development/testing.md#agent-tests) shows how to run isolation checks and live agent tests.

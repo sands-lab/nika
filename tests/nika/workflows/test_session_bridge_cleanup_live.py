@@ -7,17 +7,15 @@ from uuid import uuid4
 
 import pytest
 
+from nika.execution.env_start import start_net_env
+from nika.execution.session_close import close_session
 from nika.net_env.net_env_pool import get_net_env_instance
 from nika.runtime.shared.host_tc import HostTcController
 from nika.utils.session_store import SessionStore
-from nika.workflows.env.start import start_net_env
-from nika.workflows.session.close import close_session
-from tests.support.prerequisites import docker_available
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("docker_daemon")]
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker required for Kathara")
 def test_close_stops_flap_and_preserves_sibling_session(tmp_path) -> None:
     sessions = []
     token = uuid4().hex[:8]
@@ -32,9 +30,9 @@ def test_close_stops_flap_and_preserves_sibling_session(tmp_path) -> None:
             sessions.append(sid)
         target, sibling = [SessionStore().get_session(sid) for sid in sessions]
         env = get_net_env_instance("simple_bgp", lab_name=target["lab_name"])
-        runtime = env._build_runtime()
+        runtime = env.get_runtime()
         peer_env = get_net_env_instance("simple_bgp", lab_name=sibling["lab_name"])
-        peer_runtime = peer_env._build_runtime()
+        peer_runtime = peer_env.get_runtime()
         target_tc = HostTcController(runtime)
         sibling_tc = HostTcController(peer_runtime)
         # The sibling uses the Docker-only control path and owns its helper.

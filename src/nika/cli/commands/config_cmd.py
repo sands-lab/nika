@@ -31,15 +31,14 @@ def _check_config_key(path: str) -> None:
                 f"Unknown key {path!r} (no field {part!r}). See `nika config show`."
             )
         annotation = field.annotation
-        is_model = isinstance(annotation, type) and issubclass(annotation, BaseModel)
-        if index < len(parts) - 1:
-            if not is_model:
-                raise typer.BadParameter(f"Unknown key {path!r}.")
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            if index == len(parts) - 1:
+                raise typer.BadParameter(
+                    f"Key {path!r} is a section; set one of its fields instead."
+                )
             model = annotation
-        elif is_model:
-            raise typer.BadParameter(
-                f"Key {path!r} is a section; set one of its fields instead."
-            )
+        elif index < len(parts) - 1:
+            raise typer.BadParameter(f"Unknown key {path!r}.")
 
 
 def _set_yaml_line(text: str, path: str, raw_value: str) -> str:
@@ -61,7 +60,7 @@ def _set_yaml_line(text: str, path: str, raw_value: str) -> str:
             stack.pop()
         match = _KEY_LINE_RE.match(line)
         keys = [key for _, key in stack] + ([match.group("key")] if match else [])
-        if keys == parts:
+        if match and keys == parts:
             lines[lineno] = f"{match.group('indent')}{keys[-1]}: {raw_value}"
             return "\n".join(lines) + "\n"
         for depth in range(1, min(len(keys), len(parts) - 1) + 1):
@@ -81,16 +80,13 @@ def config_show(
     run_config: str | None = typer.Option(
         None,
         "--run-config",
-        envvar=ENV_RUN_CONFIG,
-        help="Path to config/nika.yaml.",
+        help="Path to config/nika.yaml (default: $NIKA_RUN_CONFIG or config/nika.yaml).",
     ),
 ) -> None:
     """Print the effective run configuration (no secrets)."""
     cfg = load_run_config(run_config)
     typer.echo(
-        yaml.safe_dump(
-            cfg.model_dump(mode="python"), sort_keys=False, allow_unicode=True
-        )
+        yaml.safe_dump(cfg.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
     )
 
 

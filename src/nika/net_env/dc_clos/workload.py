@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 from nika.net_env.utils.rack_workload import seed_for
 from nika.traffic.workload import (
     BULK_DOWNLOAD,

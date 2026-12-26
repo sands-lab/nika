@@ -4,8 +4,8 @@ import sys
 
 import typer
 
-import nika.config  # noqa: F401 — load .env before Typer reads envvar defaults
 from nika.cli.lazy_group import LAZY_COMMANDS, LazyCommandSpec, LazyTyperGroup
+from nika.config import bootstrap_environment
 
 LAZY_COMMANDS.update(
     {
@@ -102,13 +102,16 @@ app = typer.Typer(
 @app.callback()
 def _root() -> None:
     """NIKA network troubleshooting pipeline CLI."""
+    bootstrap_environment()
 
 
 def main() -> None:
     """Console entrypoint for setuptools `[project.scripts]`."""
+    # Load .env and venv PATH before Typer reads envvar defaults or lazy commands load.
+    bootstrap_environment()
     # Before lazy command imports pull MCP FastMCP / pydantic_settings.
     # Do not quiet third-party loggers here — only ``nika benchmark run`` does.
-    from nika.cli.warning_capture import (
+    from nika.utils.warning_capture import (
         install_warning_capture,
         print_deferred_warnings,
     )

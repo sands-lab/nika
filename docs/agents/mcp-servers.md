@@ -1,8 +1,8 @@
 # MCP servers
 
-Use this reference to find the tools available during an agent diagnosis session. The MCP gateway exposes session-scoped HTTP endpoints. Agents load their URLs with `DiagnosisAgent.diagnosis_mcp_config()`; see [Python MCP client](agent-reference.md#python-mcp-client) for a client example.
+Use this reference to choose tools for the current network and stay within the [configured tool call limits](agent-reference.md#run-settings).
 
-The [server registry](../../src/nika/mcp/registry.py) selects diagnosis servers from the scenario name, tags, backend, and router platform. Every diagnosis session receives `kathara_base_mcp_server`, and every session except those of release `0.1.0` also receives `packet_capture_mcp_server`. PingMesh comes in two forms: tasks of releases `0.1.0` and `0.2.0` receive `pingmesh_mcp_server` with its on-demand snapshot, and other sessions that start with [`pingmesh` telemetry](../operations/network-scenarios.md#telemetry) record continuous measurements that the agent reads with [`prometheus_query`](#prometheus-kathara_prometheus_mcp_server). The base server works with Kathara and Containerlab despite its name. The gateway exposes `task_mcp_server` only after the agent advances to submission.
+To inspect a router during diagnosis, load the session's MCP connections with `self.diagnosis_mcp_config()` and list their tools. Use the [Python MCP client](agent-reference.md#python-mcp-client) to call `exec_shell` on `kathara_base_mcp_server`. Choose a node name from the current environment.
 
 ## Run commands on environment nodes
 
@@ -17,34 +17,38 @@ Use `exec_shell(host_name, command, timeout=10)` for ordinary commands. Set `tim
 | Inspect Kubernetes nodes | `controller` | `kubectl get nodes --no-headers` |
 | Inspect Kubernetes Pods | `controller` | `kubectl get pods -A --no-headers` |
 
-`exec_shell` is the main tool for targeted checks. The base server also exposes `curl_web_test` for repeated HTTP timing measurements (a normal client: it sends `Accept-Encoding`, and each line ends with `http_code` and `size_download`), `iperf_test` for a two-node throughput test, and `active_tcp_probe` for deterministic TCP traffic over a selected five-tuple.
+`exec_shell` is the main tool for targeted checks. On IOS XR and RouterOS routers, use `iosxr_exec` or `routeros_exec` instead: the host tools `exec_shell`, `curl_web_test`, `iperf_test` and `active_tcp_probe` are refused there, and the router tools run router commands only. The base server also exposes `curl_web_test` for repeated HTTP timing measurements (a normal client: it sends `Accept-Encoding`, and each line ends with `http_code` and `size_download`), `iperf_test` for a two-node throughput test, and `active_tcp_probe` for deterministic TCP traffic over a selected five-tuple. These tools pass the URL and the `iperf_test` arguments to the program as arguments, so shell operators in them do not start other commands.
 
-`active_tcp_probe` takes node names for `source` and `destination` and runs the listener on `destination`. By default the source node connects to the destination node's data-plane address; set `destination_address` to another IPv4 or IPv6 address the destination node owns, such as its loopback. Both nodes need `python3`. Missing dependencies return `status: unsupported`; connection failures return `status: failed` with an error, and a probe with missing acks returns `status: failed`. Each probe result reports the `destination_address` it targeted; successful probes also return `acked` and `elapsed_ms` in `result`.
+`active_tcp_probe` takes node names for `source` and `destination` and runs the listener on `destination`. `source_port`, `destination_port` and `payload_seed` are required and fix the five-tuple and payload; change the nodes or ports to exercise a different ECMP path. By default the source node connects to the destination node's data-plane address; set `destination_address` to another IPv4 or IPv6 address the destination node owns, such as its loopback. Both nodes need `python3`. Missing dependencies return `status: unsupported`; connection failures return `status: failed` with an error, and a probe with missing acks returns `status: failed`. Each probe result reports the `destination_address` it targeted; successful probes also return `acked` and `elapsed_ms` in `result`.
 
 ## Use dedicated diagnosis tools
+
+Read the gateway’s advertised tools at the start of diagnosis. For a benchmark release, its engine supplies the catalog. Releases `0.1.0` and `0.2.0` expose on-demand PingMesh snapshots. The [current engine](../../src/nika/mcp/registry.py) selects servers from the environment, backend, device profile and telemetry settings. With [PingMesh telemetry](../operations/network-scenarios.md#telemetry), use [`prometheus_query`](#prometheus-kathara_prometheus_mcp_server) to read continuous measurements.
+
+Every diagnosis includes `kathara_base_mcp_server` on both Kathará and Containerlab. All engines except `0.1.0` also provide `packet_capture_mcp_server`. The gateway exposes `task_mcp_server` only after NIKA freezes the diagnosis report.
 
 | Server | When selected | Tools and purpose |
 | --- | --- | --- |
 | `pingmesh_mcp_server` | Published releases `0.1.0` and `0.2.0` | `run_pingmesh_snapshot` probes endpoint pairs and returns the summary and anomalies first. Pairs are sampled evenly across sources, and the summary reports `candidate_pairs` and whether the probe was capped, by `max_pairs` or, at a high `count`, by the snapshot's time budget. Pairs a scenario isolates by design are probed separately and are anomalies (`policy_violation`) only when reachable. The latency threshold never drops below the scenario's design RTT. Healthy per-pair rows appear only with `include_healthy=true`. A pair that times out or fails is reported as that pair's `unknown` anomaly; the rest of the snapshot still returns. |
 | `packet_capture_mcp_server` | Every diagnosis except release `0.1.0` | `packet_capture_start`, `packet_capture_stop`, and `packet_capture_inspect` collect bounded packet evidence on a node. |
 | `kathara_frr_mcp_server` | Kathara scenarios tagged `rpki` | `frr_get_rpki_status` gathers RTR cache state and optional prefix validation evidence. |
-| `kathara_iosxr_mcp_server` | Kathara IOS-XR scenarios | `iosxr_exec` runs commands through the XR CLI path. |
+| `kathara_iosxr_mcp_server` | Kathara IOS XR scenarios | `iosxr_exec` runs commands through the XR CLI path. |
 | `kathara_routeros_mcp_server` | Kathara RouterOS scenarios | `routeros_exec` reaches RouterOS through its internal management hop. |
 | `containerlab_srl_mcp_server` | Containerlab routing scenarios on SR Linux | `srl_exec_cli` runs commands through SR Linux CLI. |
 | `containerlab_sonic_mcp_server` | Containerlab routing scenarios on SONiC (`device_profile: sonic`) | `sonic_exec_cli` runs one SONiC CLI command: `show`, `config`, `vtysh`, `redis-cli`, or `sonic-db-cli`. It rejects shell operators such as pipes; use `exec_shell` for those. |
 | `kathara_bmv2_mcp_server` | Kathara P4 scenarios | `p4rt_exec` runs read-only P4Runtime queries through the fabric controller `fabric_mgr`. |
 | `kathara_sdn_mcp_server` | Kathara SDN scenarios | `sdn_onos_rest` queries ONOS REST through `fabric_mgr`. |
-| `kathara_telemetry_mcp_server` | [`p4_dc_gateway`](../operations/network-scenarios.md#p4_dc_gateway) | [`int_query_telemetry`](#telemetry-kathara_telemetry_mcp_server) queries [INT-MD](../../GLOSSARY.md#int-md) packet traces, with per-port summaries and path counts, in sessions that run the installed NIKA code. Release `0.2.0` runs [INT-MX](../../GLOSSARY.md#int-mx) and returns raw traces only; see [Release `0.2.0` queries](#release-020-queries). |
+| `kathara_telemetry_mcp_server` | [`p4_dc_gateway`](../operations/scenarios/programmable-sdn-p4.md#p4_dc_gateway) | [`int_query_telemetry`](#telemetry-kathara_telemetry_mcp_server) queries [INT-MD](../../GLOSSARY.md#int-md) packet traces, with per-port summaries and path counts, in sessions that run the installed NIKA code. Release `0.2.0` runs [INT-MX](../../GLOSSARY.md#int-mx) and returns raw traces only; see [Release `0.2.0` queries](#release-020-queries). |
 | `kathara_netflow_mcp_server` | Sessions started with `telemetry: [netflow]` | On the current engine, [flow tools](#netflow-kathara_netflow_mcp_server) such as `flow_records` and `flow_top_talkers` read and aggregate flow records stored by `telemetry_collector` (IPFIX, NetFlow, or sFlow). Published releases `0.1.0` and `0.2.0` contain no NetFlow tasks. |
 | `kathara_prometheus_mcp_server` | Sessions started with `telemetry: [prometheus]`; on the current engine, also `netflow` or `pingmesh` | `prometheus_query` runs PromQL against the metrics Prometheus stores on `telemetry_collector`. |
 | `kathara_syslog_mcp_server` | Sessions started with `telemetry: [syslog]` | `syslog_query` reads device syslog stored by `telemetry_collector`. |
 | `k8s_mcp_server` | Kubernetes scenarios when `nika.k8s.access` permits MCP | `k8s_list_events` queries session-scoped Kubernetes events. |
 
-PingMesh bounds concurrent probes to leave CPU capacity for business traffic and protocol processing. It increases concurrency within its snapshot budget while preserving selected pairs, packet counts, and anomaly thresholds.
+Both release engines cap concurrent PingMesh probes. Check `candidate_pairs` and the reported cap before drawing conclusions about pairs outside the sample.
 
 ### SDN (`kathara_sdn_mcp_server`)
 
-Call `sdn_onos_rest` with paths such as `/onos/v1/devices`, `/onos/v1/flows`, or `/onos/v1/statistics/ports`. Use `exec_shell` on a switch for `ovs-ofctl` or `ovs-vsctl`, and on `onos` to inspect controller logs. Enable [NetFlow and Prometheus telemetry](../operations/network-scenarios.md#telemetry) when the agent should query stored flow records and OpenFlow port time series.
+Call `sdn_onos_rest` with paths such as `/onos/v1/devices`, `/onos/v1/flows`, or `/onos/v1/statistics/ports`, and pass `device` (such as `of:0000000000000001`) to keep only that device's items. Use `exec_shell` on a switch for `ovs-ofctl` or `ovs-vsctl`, and on `onos` to inspect controller logs. Enable [NetFlow and Prometheus telemetry](../operations/network-scenarios.md#telemetry) when the agent should query stored flow records and OpenFlow port time series.
 
 ### P4 / BMv2 (`kathara_bmv2_mcp_server`)
 
@@ -52,7 +56,7 @@ Call `p4rt_exec` with `read`, `read --switch leaf_1`, `read-table --switch leaf_
 
 ### Telemetry (`kathara_telemetry_mcp_server`)
 
-Use `int_query_telemetry` on [`p4_dc_gateway`](../operations/network-scenarios.md#p4_dc_gateway) to inspect packet traces and compare congestion by port. With [In-band Network Telemetry in embedded-data mode (INT-MD)](../../GLOSSARY.md#int-md), each switch on a packet's path adds its hop metadata to the packet, and the leaf switch removes the metadata and reports what the packet collected as one packet trace; a switch can [leave out its hop](#int-eligibility). With `prometheus` telemetry, the collector also exports per-port and per-leaf [INT metrics](#int-metrics) to Prometheus.
+Use `int_query_telemetry` on [`p4_dc_gateway`](../operations/scenarios/programmable-sdn-p4.md#p4_dc_gateway) to inspect packet traces and compare congestion by port. With [In-band Network Telemetry in embedded-data mode (INT-MD)](../../GLOSSARY.md#int-md), each switch on a packet's path adds its hop metadata to the packet, and the leaf switch removes the metadata and reports what the packet collected as one packet trace; a switch can [leave out its hop](#int-eligibility). With `prometheus` telemetry, the collector also exports per-port and per-leaf [INT metrics](#int-metrics) to Prometheus.
 
 The examples and reference below apply to sessions that run the installed NIKA code, such as ad hoc tasks; there `-N` means N seconds ago. Release `0.2.0` runs on its pinned [benchmark engine](../benchmarks/benchmark-configuration.md) even from a newer checkout, and that engine supports only raw traces and needs an absolute `start_time`; see [Release `0.2.0` queries](#release-020-queries).
 
@@ -65,13 +69,11 @@ Traces exist only for packets whose destination address is in `10.0.0.0/8`, the 
 
 These previews use relative bounds that move with each request. To read every page of raw traces or summaries, restart at `offset=0` with fixed UTC bounds and follow the [pagination steps](#telemetry-query-reference); raw pages still rescan the live log, so log eviction can make pages skip or repeat traces.
 
----
-
 #### Telemetry query reference
 
 Use this reference to page through results and to interpret trace and port measurements across incident windows.
 
-Raw and summary queries return pages. `limit` defaults to 20 rows per page. The server clamps it to 1–1000 rows and returns fewer rows on a page when needed so that the page's JSON fits in 7,000 characters; the rows it leaves out start the next page. This page limit is separate from, and smaller than, the gateway's [output limit](#tool-output-limit).
+Raw and summary queries return pages. `limit` defaults to 20 rows per page. The server clamps it to 1 to 1000 rows and returns fewer rows on a page when needed so that the page's JSON fits in 7,000 characters; the rows it leaves out start the next page. This page limit is separate from, and smaller than, the gateway's [output limit](#tool-output-limit).
 
 1. Choose fixed absolute UTC bounds for `start_time` and `end_time` from your session, for example `{"start_time":"2026-01-01T12:00:00Z","end_time":"2026-01-01T12:00:59Z","summary":true}`.
 2. Keep the bounds, the query mode, the filters, and any `egress_switch` or `path_switch_id` fixed across pages.
@@ -137,7 +139,7 @@ The engine pinned by release `0.2.0` returns raw traces only and needs an absolu
 {"start_time":"2026-01-01T12:00:00Z","end_time":"2026-01-01T12:01:00Z"}
 ```
 
-The result is a flat list of up to `limit` traces (default 100, clamped to 1–1000) with no `offset`. When it reaches that effective limit or the gateway [truncates](#tool-output-limit) it, narrow the time window or add flow and packet filters and query again. In a multi-trace result the gateway can omit a trace larger than its limit entirely. Querying that trace alone by `flow_id` and `packet_id` can return a head-and-tail text preview, which may not be valid JSON, and no narrower query returns the complete trace.
+The result is a flat list of up to `limit` traces (default 100, clamped to 1 to 1000) with no `offset`. When it reaches that effective limit or the gateway [truncates](#tool-output-limit) it, narrow the time window or add flow and packet filters and query again. In a multi-trace result the gateway can omit a trace larger than its limit entirely. Querying that trace alone by `flow_id` and `packet_id` can return a head-and-tail text preview, which may not be valid JSON, and no narrower query returns the complete trace.
 
 This engine differs from the reference above:
 
@@ -227,11 +229,11 @@ Read the recorded samples of one pair with a range selector, for example `promet
 
 ### Syslog (`kathara_syslog_mcp_server`)
 
-Call `syslog_query` with a time window, for example `start_time="-600"` for the last ten minutes. Pass `host` for one device, `program` for a syslog tag such as `bgpd`, and `contains` for a message substring. Rows are `{time, host, program, message}`. Linux and OVS devices forward `/dev/log` over the management VRF after FRR `log syslog`. SR Linux sends syslog over UDP 514 from the mgmt network-instance on the lab management network. SONiC's rsyslogd forwards over the lab management network. XRd uses that Linux forwarder because extra Kathara NICs stay on Linux. RouterOS uses a remote logging action. The server is selected when a session enables `syslog` [telemetry](../operations/network-scenarios.md#telemetry).
+Call `syslog_query` with a time window, for example `start_time="-600"` for the last ten minutes. Pass `host` for one device, `program` for a syslog tag such as `bgpd`, and `contains` for a message substring. Rows are `{time, host, program, message}`. Linux and OVS devices forward `/dev/log` over the management VRF after FRR `log syslog`. SR Linux sends syslog over UDP 514 from the mgmt network-instance on the environment's management network. SONiC's rsyslogd forwards over the same management network. XRd uses that Linux forwarder because extra Kathara NICs stay on Linux. RouterOS uses a remote logging action. The server is selected when a session enables `syslog` [telemetry](../operations/network-scenarios.md#telemetry).
 
 ### Kubernetes (`k8s_mcp_server`)
 
-Call `k8s_list_events(namespace=..., limit=...)` for event evidence. It returns one JSON object per event. Use `exec_shell` on `controller` for other Kubernetes operations, such as `kubectl get nodes --no-headers`, `kubectl describe pod ...`, or `kubectl logs ... --tail=20`. Set a longer timeout for slow API calls. The server is selected when `nika.k8s.access` is `auto` or `mcp`; `kubectl_only` omits it.
+Call `k8s_list_events(namespace=..., limit=...)` for event evidence. Pass `field_selector` to filter events, or `all_namespaces=true` for cluster-wide events. It returns one JSON object per event. Use `exec_shell` on `controller` for other Kubernetes operations, such as `kubectl get nodes --no-headers`, `kubectl describe pod ...`, or `kubectl logs ... --tail=20`. Set a longer timeout for slow API calls. The server is selected when `nika.k8s.access` is `auto` or `mcp`; `kubectl_only` omits it.
 
 ## Capture packets
 
@@ -240,11 +242,11 @@ In sessions that use the installed NIKA code, capture uses `dumpcap` or `tcpdump
 1. Call `packet_capture_start(device, interface, capture_filter=..., max_duration_sec=..., max_packets=...)`. It returns a `capture_id`.
 2. Run traffic with `exec_shell`, `active_tcp_probe`, or the scenario's traffic workflow.
 3. Call `packet_capture_stop(capture_id)`.
-4. Call `packet_capture_inspect(capture_id, view="summary")` for an overview. In sessions using the installed NIKA code, pass `display_filter` with Wireshark syntax to narrow any view; on the pinned `0.2.0` engine, use the `packets` or `protocol` view for filtered evidence because `display_filter` does not constrain `summary`, `conversations`, `endpoints`, or `expert` statistics.
+4. Call `packet_capture_inspect(capture_id, view="summary")` for an overview. On the current engine, pass `display_filter` with Wireshark syntax to narrow any view. On the `0.2.0` engine, use the `packets` or `protocol` view for filtered evidence because `display_filter` does not constrain `summary`, `conversations`, `endpoints`, or `expert` statistics.
 
 Use `limit` and `offset` to page through `packets`, `protocol`, or `expert` results. Each page returns up to 50 items. The `protocol` view requires a protocol name and counts only matching packets. For example, call `packet_capture_inspect(capture_id, view="protocol", protocol="tcp", limit=10, offset=0)`. If `truncated` is true, use `offset=10` for the next page. The `expert` view groups findings and reports each group's `frequency`.
 
-The pinned benchmark engine for release `0.1.0` has no packet capture tools. The pinned benchmark engine for `0.2.0` returns up to 200 `expert` items in one response without `frequency` and ignores `limit` and `offset` for that view. In the `protocol` view, its `total_available` counts packets before applying the protocol name filter.
+The `0.1.0` engine has no packet capture tools. The `0.2.0` engine returns up to 200 `expert` items in one response without `frequency` and ignores `limit` and `offset` for that view. In its `protocol` view, `total_available` counts packets before the protocol name filter.
 
 Set bounded duration and packet limits. The capture and metadata remain on the node; the stop result includes the container path.
 
@@ -258,7 +260,7 @@ With the installed NIKA code, IOS XR port names `GigabitEthernet0/0/0/N` and `Gi
 
 Some tool results, such as long command output, full routing tables, device logs, or event lists, can run to hundreds of kilobytes. One such result could fill the model's context window and end the trial for a reason unrelated to the diagnosis. The MCP gateway therefore passes at most 10,000 characters of each tool result's text to the agent.
 
-The limit is part of what the agent observes, like the tool list and the phase rules, so every agent gets the same one and each release's [benchmark engine](../development/benchmark-contracts.md#c-agent-interface) fixes it. A larger or disabled limit would change the task and make scores incomparable, so NIKA has no setting for it.
+The limit is part of what the agent observes, like the tool list and the phase rules, so every agent gets the same one and each release's [benchmark engine](../../specs/benchmark-contracts.md#c-agent-interface) fixes it. A larger or disabled limit would change the task and make scores incomparable, so NIKA has no setting for it.
 
 The limit is a ceiling, not context management. To read less, an agent asks for less: `prometheus_query`, `syslog_query`, `flow_records`, `flow_top_talkers`, and `k8s_list_events` take a `limit`; `packet_capture_start` takes a capture filter, `max_packets`, and `max_duration_sec`, and `packet_capture_inspect` takes a display filter and a `limit`; and `exec_shell` commands can pipe through `head` or `grep`. Deciding what stays in the model's context across calls is the harness's job, because only the harness knows its model's context window.
 
@@ -274,4 +276,4 @@ On the current engine, a JSON result with a `rows` list keeps its other fields a
 
 ## Submit a diagnosis
 
-`task_mcp_server` exposes `submit` after `begin_submission_mcp_phase(session_id, diagnosis_report)`. Read `resource_id` and `fault_type` values from the frozen submission context, then call `submit` with `is_anomaly` and `root_causes: [{resource_id, fault_type}, ...]`. The server accepts only catalog IDs. See [Root-cause ground truth and scoring](../benchmarks/root-cause-evaluation.md).
+In the [submission phase](agent-reference.md#shared-run-contract), `task_mcp_server` exposes `submit`. Read `resource_id` and `fault_type` values from the frozen submission context, then call `submit` with `is_anomaly` and `root_causes: [{resource_id, fault_type}, ...]`. The server accepts only catalog IDs. See [Root-cause ground truth and scoring](../benchmarks/root-cause-evaluation.md).

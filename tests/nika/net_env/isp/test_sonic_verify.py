@@ -4,16 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from nika.net_env.isp.bgp.plan import BgpOriginatedPrefix, BgpPlan, BgpSession
 from nika.net_env.isp.containerlab.verify_sonic import (
     _addresses_ok,
     _appl_routes_ok,
     _bgp_data_plane_probes,
     _services_ok,
 )
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
+from nika.net_env.routing.bgp.plan import BgpOriginatedPrefix, BgpPlan, BgpSession
 from nika.net_env.utils.sonic.render import SonicRouter
-from nika.topology.models import NetworkTopology, TopoLink, TopoNode
 
 pytestmark = pytest.mark.unit
 
@@ -37,18 +35,6 @@ class FakeRuntime:
         if isinstance(value, BaseException):
             raise value
         return value
-
-
-def _tiny_plan():
-    topology = NetworkTopology(
-        name="tiny",
-        source_format="sndlib-xml",
-        meta={},
-        nodes=(TopoNode(id="A"), TopoNode(id="B")),
-        links=(TopoLink(id="L1", source="A", target="B"),),
-        demands=(),
-    )
-    return compile_isp_plan(IspConfig(topology="polska", igp="isis"), topology=topology)
 
 
 def _router(name: str, **addresses: tuple[str, ...]) -> SonicRouter:
@@ -113,8 +99,10 @@ def test_addresses_ok_matches_kernel_ipv4_and_skips_ipv6() -> None:
     )
 
 
-def test_appl_db_host_routes_without_slash32_satisfy_igp_loopbacks() -> None:
-    plan = _tiny_plan()
+def test_appl_db_host_routes_without_slash32_satisfy_igp_loopbacks(
+    synthetic_isp_plan,
+) -> None:
+    plan = synthetic_isp_plan(igp="isis")
     a, b = plan.nodes
     present = {
         a.device_name: f"ROUTE_TABLE:{b.loopback}\nROUTE_TABLE:10.0.0.0/31\n",

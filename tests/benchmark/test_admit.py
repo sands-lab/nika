@@ -2,63 +2,53 @@
 
 from __future__ import annotations
 
-import pytest
-
 import threading
-import time
 from pathlib import Path
 from unittest.mock import patch
 
-from nika.workflows.benchmark.admit import (
+import pytest
+
+from nika.release.resource_class import (
     CLASS_CLAB,
     CLASS_K8S,
     CLASS_LARGE,
     CLASS_LIGHT,
-    can_admit,
-    pick_admissible,
-    resource_class,
     resource_class_for_row,
-    tier_limits,
+)
+from nika.workflows.benchmark.admit import (
+    TrialQueue,
+    resource_class,
 )
 from nika.workflows.benchmark.trials import Trial
+from tests.benchmark.trial_helpers import batch_trial, run_batch
 
 pytestmark = pytest.mark.unit
 
 
-def _trial(
-    *,
-    scenario: str,
-    problem: str = "x",
-    trial_index: int = 1,
-    case_index: int = 0,
-    backend: str | None = None,
-    case_key: str | None = None,
-) -> Trial:
-    row: dict = {"scenario": scenario, "problem": problem, "inject": {}}
-    if backend is not None:
-        row["backend"] = backend
-    key = case_key or f"{scenario}__{problem}"
-    return Trial(
-        case_index=case_index,
-        trial_index=trial_index,
-        row=row,
-        case_key=key,
-        trial_id=f"{key}__t{trial_index:02d}",
-    )
-
-
-def test_resource_class_containerlab_backend() -> None:
-    assert resource_class_for_row(
-        {"scenario": "isp_pdh", "backend": "containerlab"}
-    ) == (CLASS_CLAB)
-
-
-def test_resource_class_min3clos_without_backend() -> None:
-    assert resource_class_for_row({"scenario": "min3clos"}) == CLASS_CLAB
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ({"scenario": "isp_pdh", "backend": "containerlab"}, CLASS_CLAB),
+        ({"scenario": "min3clos"}, CLASS_CLAB),
+        ({"scenario": "k8s_lab"}, CLASS_K8S),
+        ({"scenario": "llmd_lab"}, CLASS_K8S),
+        ({"scenario": "iosxr_simple_bgp"}, CLASS_K8S),
+        ({"scenario": "isp_arpanet196912", "device_profile": "iosxr"}, CLASS_K8S),
+        ({"scenario": "isp_arpanet196912", "device_profile": "routeros"}, CLASS_K8S),
+        ({"scenario": "dc_clos"}, CLASS_LIGHT),
+        ({"scenario": "dc_clos", "topo_size": "m"}, CLASS_LIGHT),
+        ({"scenario": "isp_pdh", "backend": "kathara"}, CLASS_LIGHT),
+        ({"scenario": "dc_clos", "topo_size": "l"}, CLASS_LARGE),
+        ({"scenario": "campus_lan", "topo": "l"}, CLASS_LARGE),
+        ({"scenario": "isp_pdh", "task_id": "isp_pdh__containerlab__s"}, CLASS_CLAB),
+    ],
+)
+def test_resource_class_for_row(row, expected):
+    assert resource_class_for_row(row) == expected
 
 
 def test_resource_class_from_case_key_token() -> None:
-    trial = _trial(
+    trial = batch_trial(
         scenario="isp_pdh",
         case_key=(
             "isp_pdh__bgp_acl_block__s__isis__ibgp_rr__containerlab__"
@@ -68,139 +58,94 @@ def test_resource_class_from_case_key_token() -> None:
     assert resource_class(trial) == CLASS_CLAB
 
 
-def test_resource_class_k8s_family() -> None:
-    assert resource_class_for_row({"scenario": "k8s_lab"}) == CLASS_K8S
-    assert resource_class_for_row({"scenario": "llmd_lab"}) == CLASS_K8S
-    assert resource_class_for_row({"scenario": "iosxr_simple_bgp"}) == CLASS_K8S
+def test_unknown_future_resource_class_falls_back_to_heavy() -> None:
+    from nika.engine_protocol import TaskInfo
 
-
-@pytest.mark.parametrize("profile", ["iosxr", "routeros"])
-def test_native_isp_profiles_run_exclusively(profile) -> None:
-    assert (
-        resource_class_for_row(
-            {"scenario": "isp_arpanet196912", "device_profile": profile}
-        )
-        == CLASS_K8S
+    future_task = TaskInfo(
+        task_id="future-task",
+        scenario="dc_clos",
+        resource_class="gpu_cluster",
+        label="dc_clos/future",
     )
-
-
-def test_resource_class_light() -> None:
-    assert resource_class_for_row({"scenario": "dc_clos"}) == CLASS_LIGHT
-    assert resource_class_for_row({"scenario": "dc_clos", "topo_size": "m"}) == (
-        CLASS_LIGHT
+    future_trial = Trial(
+        case_index=0,
+        trial_index=1,
+        row=None,
+        case_key="future-task",
+        trial_id="future-task__t01",
+        task=future_task,
     )
-    assert (
-        resource_class_for_row({"scenario": "isp_pdh", "backend": "kathara"})
-        == CLASS_LIGHT
+    light = batch_trial(scenario="campus_lan", case_index=1)
+    assert resource_class(future_trial) == "gpu_cluster"
+    pending = TrialQueue([future_trial, light], batch_size=4, heavy_batch_size=1)
+    assert pending.admit(0) == (future_trial, 0)
+    assert pending.admit(1) is None
+    assert pending.admit(0) == (light, 0)
+
+
+@pytest.mark.parametrize("scenario", ["min3clos", "k8s_lab", "dc_clos"])
+def test_heavy_excludes_light_in_either_order(scenario):
+    heavy = batch_trial(scenario=scenario)
+    if scenario == "dc_clos":
+        heavy.row["topo_size"] = "l"
+    peer = batch_trial(scenario="llmd_lab")
+    light = batch_trial(scenario="campus_lan")
+    for first, second in [(heavy, light), (light, heavy)]:
+        pending = TrialQueue([first, second, peer], batch_size=4, heavy_batch_size=1)
+        assert pending.admit(0) == (first, 0)
+        assert pending.admit(1) is None
+        assert pending.admit(0) == (second, 0)
+        assert pending.admit(1) is None
+        assert pending.admit(0) == (peer, 0)
+        assert pending.admit(1) is None
+
+
+def test_heavy_classes_share_capacity_and_pass_waiting_light_trials():
+    heavy = [
+        batch_trial(scenario=name)
+        for name in ("k8s_lab", "min3clos", "llmd_lab", "min3clos", "dc_clos")
+    ]
+    heavy[-1].row["topo_size"] = "l"
+    light = [batch_trial(trial_index=i) for i in range(1, 10)]
+    queue = TrialQueue([heavy[0], *light, *heavy[1:]], batch_size=8, heavy_batch_size=4)
+    for running, trial in enumerate(heavy[:4]):
+        assert queue.admit(running) == (trial, 0)
+    assert queue.admit(4) is None
+    assert queue.admit(3) == (heavy[-1], 0)
+    assert queue.admit(1) is None
+    for running, trial in enumerate(light[:8]):
+        assert queue.admit(running) == (trial, 0)
+    assert queue.admit(8) is None
+    assert queue.admit(7) == (light[-1], 0)
+
+
+def test_light_backfill_drains_after_one_batch():
+    light = [batch_trial(trial_index=i) for i in range(1, 5)]
+    heavy = batch_trial(scenario="k8s_lab")
+    pending = TrialQueue(
+        [light[0], heavy, *light[1:]], batch_size=2, heavy_batch_size=1
     )
+    assert pending.admit(0) == (light[0], 0)
+    assert pending.admit(1) == (light[1], 0)
+    assert pending.admit(2) is None
+    assert pending.admit(1) == (light[2], 0)
+    assert pending.admit(1) is None
+    assert pending.admit(0) == (heavy, 0)
+    assert pending.admit(1) is None
+    assert pending.admit(0) == (light[-1], 0)
 
 
-def test_resource_class_large_topo() -> None:
-    assert resource_class_for_row({"scenario": "dc_clos", "topo_size": "l"}) == (
-        CLASS_LARGE
-    )
-    assert resource_class_for_row({"scenario": "campus_lan", "topo": "l"}) == (
-        CLASS_LARGE
-    )
-
-
-def test_pick_admissible_skips_blocked_head() -> None:
-    clab_b = _trial(scenario="min3clos", trial_index=2, case_index=1)
-    light = _trial(scenario="dc_clos", trial_index=1, case_index=2)
-    pending = [clab_b, light]
-    limits = tier_limits(batch_size=2, heavy_batch_size=1)
-    in_flight = {CLASS_CLAB: 1, CLASS_K8S: 0, CLASS_LIGHT: 0}
-    # Exclusive clab in flight: neither second clab nor light may start.
-    assert pick_admissible(pending, in_flight=in_flight, limits=limits) is None
-
-
-def test_k8s_exclusive_blocks_peers() -> None:
-    limits = tier_limits(batch_size=4, heavy_batch_size=1)
-    assert can_admit(CLASS_K8S, in_flight={}, limits=limits)
-    assert not can_admit(
-        CLASS_LIGHT,
-        in_flight={CLASS_K8S: 1},
-        limits=limits,
-    )
-    assert not can_admit(
-        CLASS_CLAB,
-        in_flight={CLASS_K8S: 1},
-        limits=limits,
-    )
-    assert not can_admit(
-        CLASS_K8S,
-        in_flight={CLASS_LIGHT: 1},
-        limits=limits,
-    )
-
-
-def test_clab_exclusive_blocks_peers() -> None:
-    limits = tier_limits(batch_size=4, heavy_batch_size=1)
-    assert can_admit(CLASS_CLAB, in_flight={}, limits=limits)
-    assert not can_admit(CLASS_LIGHT, in_flight={CLASS_CLAB: 1}, limits=limits)
-    assert not can_admit(CLASS_K8S, in_flight={CLASS_CLAB: 1}, limits=limits)
-    assert not can_admit(CLASS_CLAB, in_flight={CLASS_LIGHT: 2}, limits=limits)
-
-
-def test_large_exclusive_blocks_peers() -> None:
-    limits = tier_limits(batch_size=4, heavy_batch_size=1)
-    assert can_admit(CLASS_LARGE, in_flight={}, limits=limits)
-    assert not can_admit(CLASS_LIGHT, in_flight={CLASS_LARGE: 1}, limits=limits)
-    assert not can_admit(CLASS_LARGE, in_flight={CLASS_LIGHT: 1}, limits=limits)
-
-
-def test_heavy_batch_size_caps_heavy_tier_and_excludes_light() -> None:
-    limits = tier_limits(batch_size=8, heavy_batch_size=4)
-    # Heavy classes share one cap.
-    assert can_admit(CLASS_K8S, in_flight={CLASS_K8S: 2, CLASS_CLAB: 1}, limits=limits)
-    assert not can_admit(
-        CLASS_LARGE, in_flight={CLASS_K8S: 2, CLASS_CLAB: 2}, limits=limits
-    )
-    assert can_admit(CLASS_LIGHT, in_flight={CLASS_LIGHT: 7}, limits=limits)
-    assert not can_admit(CLASS_LIGHT, in_flight={CLASS_LIGHT: 8}, limits=limits)
-    # Tiers never overlap.
-    assert not can_admit(CLASS_LIGHT, in_flight={CLASS_CLAB: 1}, limits=limits)
-    assert not can_admit(CLASS_LARGE, in_flight={CLASS_LIGHT: 1}, limits=limits)
-    # During the heavy phase, later heavy trials fill free slots past lights.
-    light = _trial(scenario="dc_clos", trial_index=1, case_index=0)
-    k8s = _trial(scenario="llmd_lab", trial_index=1, case_index=1)
-    assert pick_admissible([light, k8s], in_flight={CLASS_K8S: 1}, limits=limits) == 1
-
-
-def test_pick_admissible_drains_host_for_blocked_exclusive() -> None:
-    light_a = _trial(scenario="dc_clos", trial_index=1, case_index=0)
-    k8s = _trial(scenario="k8s_lab", trial_index=1, case_index=1)
-    light_b = _trial(scenario="dc_clos", trial_index=1, case_index=2)
-    limits = tier_limits(batch_size=2, heavy_batch_size=1)
-    # Light ahead of the exclusive trial still starts.
-    assert pick_admissible([light_a, k8s, light_b], in_flight={}, limits=limits) == 0
-    # Exclusive head waits for peers: stop admitting lights behind it.
-    in_flight = {CLASS_LIGHT: 1}
-    assert pick_admissible([k8s, light_b], in_flight=in_flight, limits=limits) is None
-    assert (
-        pick_admissible(
-            [k8s, light_b],
-            in_flight=in_flight,
-            limits=limits,
-            allow_light_backfill=True,
-        )
-        == 1
-    )
-    assert (
-        pick_admissible(
-            [k8s, light_b],
-            in_flight={CLASS_LIGHT: 2},
-            limits=limits,
-            allow_light_backfill=True,
-        )
-        is None
-    )
-    assert pick_admissible([k8s, light_b], in_flight={}, limits=limits) == 0
+def test_hugepage_wait_keeps_the_original_head(monkeypatch):
+    monkeypatch.setattr("nika.firecracker.schedule.hugepage_need_mib", lambda row: 512)
+    first, second = [batch_trial(scenario="campus_lan", trial_index=i) for i in (1, 2)]
+    pending = TrialQueue([first, second], batch_size=2, heavy_batch_size=1)
+    assert pending.admit(0, free_mib=512) == (first, 512)
+    assert pending.admit(1, free_mib=511) is None
+    assert pending.admit(0, free_mib=512) == (second, 512)
 
 
 def test_run_trials_batch_bounded_light_backfill(tmp_path: Path) -> None:
     """Backfill a straggling light, then drain after one batch of bypasses."""
-    from nika.workflows.benchmark.run import _run_trials_batch
 
     order: list[str] = []
     lock = threading.Lock()
@@ -220,354 +165,74 @@ def test_run_trials_batch_bounded_light_backfill(tmp_path: Path) -> None:
                     backfilled.set()
 
     trials = [
-        _trial(scenario="dc_clos", trial_index=1, case_index=0),
-        _trial(scenario="k8s_lab", trial_index=1, case_index=1),
-        *[
-            _trial(scenario="dc_clos", trial_index=1, case_index=i, case_key=f"c{i}")
-            for i in range(2, 6)
-        ],
+        batch_trial(),
+        batch_trial(scenario="k8s_lab", case_index=1),
+        *[batch_trial(case_index=i, case_key=f"c{i}") for i in range(2, 6)],
     ]
     with patch(
-        "nika.workflows.benchmark.run._run_trial_with_timeout",
-        side_effect=_fake_run,
+        "nika.workflows.benchmark.worker_pool.run_trial_with_timeout", _fake_run
     ):
-        failures = _run_trials_batch(
-            trials,
-            continue_on_error=True,
-            case_timeout=0,
-            agent_type="byo.langgraph",
-            llm_provider=None,
-            model=None,
-            max_steps=None,
-            result_dir=str(tmp_path),
-            session_tag=None,
-            release_meta=None,
-            max_workers=2,
-            heavy_batch_size=1,
-        )
-
-    assert failures == []
+        assert not run_batch(tmp_path, trials=trials)
     assert order.index("k8s_lab") == 3
 
 
-def test_run_trials_batch_serializes_two_clab(tmp_path: Path) -> None:
-    from nika.workflows.benchmark.run import _run_trials_batch
+def test_heavy_trials_run_alone_before_waiting_lights(tmp_path):
+    heavy = [batch_trial(scenario=name) for name in ("min3clos", "k8s_lab", "dc_clos")]
+    heavy[-1].row["topo_size"] = "l"
+    light = [batch_trial(scenario="campus_lan", trial_index=i) for i in (1, 2)]
+    finished = []
+    started = []
 
-    active_clab = 0
-    max_clab = 0
-    lock = threading.Lock()
-
-    def _fake_run(trial: Trial, **_kwargs: object) -> None:
-        nonlocal active_clab, max_clab
-        with lock:
-            active_clab += 1
-            max_clab = max(max_clab, active_clab)
-        try:
-            time.sleep(0.08)
-        finally:
-            with lock:
-                active_clab -= 1
-
-    trials = [
-        _trial(scenario="min3clos", trial_index=1, case_index=0),
-        _trial(scenario="min3clos", trial_index=2, case_index=1),
-    ]
-    with patch(
-        "nika.workflows.benchmark.run._run_trial_with_timeout",
-        side_effect=_fake_run,
-    ):
-        failures = _run_trials_batch(
-            trials,
-            continue_on_error=True,
-            case_timeout=0,
-            agent_type="byo.langgraph",
-            llm_provider=None,
-            model=None,
-            max_steps=None,
-            result_dir=str(tmp_path),
-            session_tag=None,
-            release_meta=None,
-            max_workers=2,
-            heavy_batch_size=1,
-        )
-
-    assert failures == []
-    assert max_clab == 1
-
-
-def test_run_trials_batch_clab_exclusive_no_peer_sessions(tmp_path: Path) -> None:
-    """While a containerlab trial runs, light must not overlap."""
-    from nika.workflows.benchmark.run import _run_trials_batch
-
-    max_active = 0
-    active = 0
-    lock = threading.Lock()
-    clab_alone = threading.Event()
-
-    def _fake_run(trial: Trial, **_kwargs: object) -> None:
-        nonlocal active, max_active
-        with lock:
-            active += 1
-            max_active = max(max_active, active)
-            if resource_class(trial) == CLASS_CLAB:
-                assert active == 1, "clab overlapped another session"
-                clab_alone.set()
-        try:
-            time.sleep(0.12)
-        finally:
-            with lock:
-                active -= 1
-
-    trials = [
-        _trial(scenario="min3clos", trial_index=1, case_index=0),
-        _trial(scenario="dc_clos", trial_index=1, case_index=1),
-        _trial(scenario="dc_clos", trial_index=2, case_index=2),
-    ]
-    with patch(
-        "nika.workflows.benchmark.run._run_trial_with_timeout",
-        side_effect=_fake_run,
-    ):
-        failures = _run_trials_batch(
-            trials,
-            continue_on_error=True,
-            case_timeout=0,
-            agent_type="byo.langgraph",
-            llm_provider=None,
-            model=None,
-            max_steps=None,
-            result_dir=str(tmp_path),
-            session_tag=None,
-            release_meta=None,
-            max_workers=3,
-            heavy_batch_size=1,
-        )
-
-    assert failures == []
-    assert clab_alone.is_set()
-    assert max_active >= 1
-
-
-def test_run_trials_batch_waits_for_clab_before_light(tmp_path: Path) -> None:
-    """Light after two clab trials starts only after the active clab finishes."""
-    from nika.workflows.benchmark.run import _run_trials_batch
-
-    light_started_while_clab = threading.Event()
-    first_clab_done = threading.Event()
-    lock = threading.Lock()
-    clab_active = 0
-
-    def _fake_run(trial: Trial, **_kwargs: object) -> None:
-        nonlocal clab_active
-        cls = resource_class(trial)
-        if cls == CLASS_CLAB:
-            with lock:
-                clab_active += 1
-                assert clab_active == 1
-            try:
-                time.sleep(0.2)
-            finally:
-                with lock:
-                    clab_active -= 1
-                    first_clab_done.set()
+    def run(trial, **kwargs):
+        # The scheduler must account for a heavy trial before starting the
+        # next one. A fast worker can finish before its result is collected.
+        if trial in light:
+            assert len(finished) >= len(heavy)
         else:
-            with lock:
-                if clab_active > 0:
-                    light_started_while_clab.set()
-            time.sleep(0.05)
+            assert trial == heavy[len(finished)]
+        started.append(trial)
 
-    trials = [
-        _trial(scenario="min3clos", trial_index=1, case_index=0),
-        _trial(scenario="min3clos", trial_index=2, case_index=1),
-        _trial(scenario="dc_clos", trial_index=1, case_index=2),
-    ]
-    with patch(
-        "nika.workflows.benchmark.run._run_trial_with_timeout",
-        side_effect=_fake_run,
-    ):
-        failures = _run_trials_batch(
-            trials,
-            continue_on_error=True,
-            case_timeout=0,
-            agent_type="byo.langgraph",
-            llm_provider=None,
-            model=None,
-            max_steps=None,
-            result_dir=str(tmp_path),
-            session_tag=None,
-            release_meta=None,
-            max_workers=2,
-            heavy_batch_size=1,
+    with patch("nika.workflows.benchmark.worker_pool.run_trial_with_timeout", run):
+        assert not run_batch(
+            tmp_path,
+            trials=[*heavy, *light],
+            workers=4,
+            on_trial_finished=finished.append,
         )
-
-    assert failures == []
-    assert first_clab_done.is_set()
-    assert not light_started_while_clab.is_set()
-
-
-def test_run_trials_batch_k8s_exclusive_no_peer_sessions(tmp_path: Path) -> None:
-    """While a k8s trial runs, light must not overlap."""
-    from nika.workflows.benchmark.run import _run_trials_batch
-
-    max_active = 0
-    active = 0
-    lock = threading.Lock()
-    k8s_alone = threading.Event()
-
-    def _fake_run(trial: Trial, **_kwargs: object) -> None:
-        nonlocal active, max_active
-        with lock:
-            active += 1
-            max_active = max(max_active, active)
-            if resource_class(trial) == CLASS_K8S and active == 1:
-                k8s_alone.set()
-            assert not (resource_class(trial) == CLASS_K8S and active > 1), (
-                "k8s overlapped another session"
-            )
-        try:
-            time.sleep(0.12)
-        finally:
-            with lock:
-                active -= 1
-
-    trials = [
-        _trial(scenario="k8s_lab", trial_index=1, case_index=0),
-        _trial(scenario="dc_clos", trial_index=1, case_index=1),
-        _trial(scenario="dc_clos", trial_index=2, case_index=2),
-    ]
-    with patch(
-        "nika.workflows.benchmark.run._run_trial_with_timeout",
-        side_effect=_fake_run,
-    ):
-        failures = _run_trials_batch(
-            trials,
-            continue_on_error=True,
-            case_timeout=0,
-            agent_type="byo.langgraph",
-            llm_provider=None,
-            model=None,
-            max_steps=None,
-            result_dir=str(tmp_path),
-            session_tag=None,
-            release_meta=None,
-            max_workers=4,
-            heavy_batch_size=1,
-        )
-
-    assert failures == []
-    assert k8s_alone.is_set()
-    # Lights may overlap each other after k8s finishes, but never with k8s.
-    assert max_active >= 1
-
-
-def test_run_trials_batch_large_exclusive_no_peer_sessions(tmp_path: Path) -> None:
-    """While a topo_size=l trial runs, other sessions must not overlap."""
-    from nika.workflows.benchmark.run import _run_trials_batch
-
-    active = 0
-    lock = threading.Lock()
-    large_alone = threading.Event()
-
-    def _fake_run(trial: Trial, **_kwargs: object) -> None:
-        nonlocal active
-        with lock:
-            active += 1
-            if resource_class(trial) == CLASS_LARGE:
-                assert active == 1, "large overlapped another session"
-                large_alone.set()
-        try:
-            time.sleep(0.12)
-        finally:
-            with lock:
-                active -= 1
-
-    trials = [
-        Trial(
-            case_index=0,
-            trial_index=1,
-            row={
-                "scenario": "dc_clos",
-                "problem": "x",
-                "topo_size": "l",
-                "inject": {},
-            },
-            case_key="dc_clos__x__l",
-            trial_id="dc_clos__x__l__t01",
-        ),
-        _trial(scenario="dc_clos", trial_index=1, case_index=1),
-        _trial(scenario="dc_clos", trial_index=2, case_index=2),
-    ]
-    with patch(
-        "nika.workflows.benchmark.run._run_trial_with_timeout",
-        side_effect=_fake_run,
-    ):
-        failures = _run_trials_batch(
-            trials,
-            continue_on_error=True,
-            case_timeout=0,
-            agent_type="byo.langgraph",
-            llm_provider=None,
-            model=None,
-            max_steps=None,
-            result_dir=str(tmp_path),
-            session_tag=None,
-            release_meta=None,
-            max_workers=4,
-            heavy_batch_size=1,
-        )
-
-    assert failures == []
-    assert large_alone.is_set()
+    assert started[: len(heavy)] == heavy
+    assert sorted(started[len(heavy) :], key=lambda t: t.trial_index) == light
 
 
 def test_run_trials_batch_heavy_batch_size(tmp_path: Path) -> None:
-    """Heavy trials run up to ``heavy_batch_size`` at once, never beside light."""
-    from nika.workflows.benchmark.run import _run_trials_batch
-
+    """Both tiers fill available slots without overlap."""
     active = {"heavy": 0, "light": 0}
-    peak = {"heavy": 0, "light": 0}
+    started = {"heavy": 0, "light": 0}
+    barriers = {"heavy": threading.Barrier(2), "light": threading.Barrier(4)}
     lock = threading.Lock()
 
-    def _fake_run(trial: Trial, **_kwargs: object) -> None:
+    def run(trial: Trial, **kwargs) -> None:
         tier = "light" if resource_class(trial) == CLASS_LIGHT else "heavy"
         other = "heavy" if tier == "light" else "light"
         with lock:
-            assert active[other] == 0, f"{tier} overlapped {other}"
+            assert not active[other]
             active[tier] += 1
-            peak[tier] = max(peak[tier], active[tier])
+            started[tier] += 1
+            assert active[tier] <= barriers[tier].parties
+            first_batch = started[tier] <= barriers[tier].parties
         try:
-            time.sleep(0.1)
+            if first_batch:
+                barriers[tier].wait(timeout=5)
         finally:
             with lock:
                 active[tier] -= 1
 
     trials = [
+        *[batch_trial(case_index=i, case_key=f"l{i}") for i in range(4)],
         *[
-            _trial(scenario="dc_clos", trial_index=1, case_index=i, case_key=f"l{i}")
-            for i in range(4)
-        ],
-        *[
-            _trial(scenario="min3clos", trial_index=1, case_index=i, case_key=f"h{i}")
+            batch_trial(scenario="min3clos", case_index=i, case_key=f"h{i}")
             for i in range(4, 7)
         ],
     ]
-    with patch(
-        "nika.workflows.benchmark.run._run_trial_with_timeout",
-        side_effect=_fake_run,
-    ):
-        failures = _run_trials_batch(
-            trials,
-            continue_on_error=False,
-            case_timeout=0,
-            agent_type="byo.langgraph",
-            llm_provider=None,
-            model=None,
-            max_steps=None,
-            result_dir=str(tmp_path),
-            session_tag=None,
-            release_meta=None,
-            max_workers=4,
-            heavy_batch_size=2,
-        )
-
-    assert failures == []
-    assert peak == {"heavy": 2, "light": 4}
+    with patch("nika.workflows.benchmark.worker_pool.run_trial_with_timeout", run):
+        assert not run_batch(tmp_path, trials=trials, workers=4, heavy_limit=2)
+    assert started == {"light": 4, "heavy": 3}

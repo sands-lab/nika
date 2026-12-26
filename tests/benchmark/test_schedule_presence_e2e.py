@@ -13,11 +13,10 @@ from nika.evaluator.validity import detect_trial_validity
 from nika.runtime.factory import runtime_for_session
 from nika.utils.session_store import SessionStore
 from tests.nika.workflows.test_schedule_live import _events, _exec, _wait
-from tests.support.prerequisites import docker_available
 
 pytestmark = [
     pytest.mark.e2e,
-    pytest.mark.skipif(not docker_available(), reason="Docker required"),
+    pytest.mark.usefixtures("docker_daemon"),
 ]
 
 
@@ -25,7 +24,7 @@ pytestmark = [
 def test_scheduled_recovery_preserves_other_fault_presence(tmp_path, persistent_peer):
     events = [
         {
-            "problem": "link_down",
+            "failure": "link_down",
             "inject": {"host_name": "pc1", "intf_name": "eth0"},
             "duration": 10,
             "repeat": {"every": 16, "count": 2},
@@ -34,7 +33,7 @@ def test_scheduled_recovery_preserves_other_fault_presence(tmp_path, persistent_
     if persistent_peer:
         events.append(
             {
-                "problem": "link_down",
+                "failure": "link_down",
                 "inject": {"host_name": "pc2", "intf_name": "eth0"},
             }
         )
@@ -43,7 +42,7 @@ def test_scheduled_recovery_preserves_other_fault_presence(tmp_path, persistent_
         TrialRequest(
             task={
                 "scenario": "simple_bgp",
-                "problem": "link_down",
+                "failure": "link_down",
                 "schedule": {"agent_start": 0, "events": events},
             },
             failures=["link_down"],

@@ -5,27 +5,30 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
-from nika.config import RESULTS_DIR, resolve_results_root
+from nika.config import resolve_results_root
 from nika.utils.agent_session_id import make_agent_session_id, resolve_agent_session_id
 from nika.utils.session_artifacts import (
+    FAILURE_NAMES_KEY,
+    FRONTEND_TRIAL_RECORD,
+    GROUND_TRUTH_FILENAME,
     RUN_FILENAME,
+    TRIAL_RECORD_KEY,
     SessionStatus,
     is_finished_session,
     iter_session_dirs,
     order_run_json,
+    read_json_record,
     write_json_atomic,
 )
-from nika.utils.session_resolve import resolve_running_session_id
-from nika.utils.session_index import extract_gt_fields, extract_index_fields
+from nika.utils.session_index import extract_gt_fields
+from nika.utils.session_resolve import (
+    load_session_meta_for_close,
+    resolve_running_session_id,
+)
 from nika.utils.session_store import SessionStore
 
-
-# Session-document key naming who writes the trial's ``run.json``. A benchmark
-# trial's frontend writes that file, so engine-side session writes leave it alone.
-TRIAL_RECORD_KEY = "trial_record"
-FRONTEND_TRIAL_RECORD = "frontend"
 _frontend_trial_record: ContextVar[bool] = ContextVar(
     "nika_frontend_trial_record", default=False
 )
@@ -54,7 +57,26 @@ def frontend_writes_record(session_meta: Mapping[str, Any]) -> bool:
     return session_meta.get(TRIAL_RECORD_KEY) == FRONTEND_TRIAL_RECORD
 
 
+class AgentRecord(Protocol):
+    @property
+    def session_id(self) -> str: ...
+    @property
+    def session_dir(self) -> str: ...
+    @property
+    def scenario_name(self) -> str: ...
+    @property
+    def task_description(self) -> str: ...
+    def resolve_agent_session_id(self) -> str: ...
+    def deployment(self) -> dict[str, Any]: ...
+    def start_session(self, **fields: Any) -> None: ...
+    def end_session(self) -> None: ...
+    def update_session(self, **values: Any) -> None: ...
+
+
 class Session:
+    # Populated by task assignment or when loading a session with a task.
+    task_description: str
+
     def __init__(self) -> None:
         self.store = SessionStore()
 
@@ -72,11 +94,12 @@ class Session:
         topology_file: str | Path | None = None,
         runtime_workdir: str | Path | None = None,
         metadata: dict[str, Any] | None = None,
+        agent_session_id: str | None = None,
     ) -> None:
         self.session_id = session_id
         # Opaque handle for agents (env / MCP / sandbox). Never reuse the
         # human-readable benchmark trial id so case_key shortcuts stay off-agent.
-        self.agent_session_id = make_agent_session_id()
+        self.agent_session_id = agent_session_id or make_agent_session_id()
         self.scenario_name = scenario_name
         self.lab_name = lab_name
         self.scenario_topo_size = scenario_topo_size
@@ -98,32 +121,27 @@ class Session:
             results_root = resolve_results_root(result_dir)
             self.session_dir = os.path.join(str(results_root), session_id)
         os.makedirs(self.session_dir, exist_ok=True)
-        owner = (
-            {TRIAL_RECORD_KEY: FRONTEND_TRIAL_RECORD}
-            if creating_frontend_trial()
-            else {}
-        )
-        self.__dict__.update(owner)
-        self.store.create_session(
-            {
-                **owner,
-                "session_id": self.session_id,
-                "agent_session_id": self.agent_session_id,
-                "lab_name": self.lab_name,
-                "scenario_name": self.scenario_name,
-                "scenario_topo_size": self.scenario_topo_size,
-                "scenario_params": self.scenario_params,
-                "session_dir": self.session_dir,
-                "status": "running",
-                "backend": self.backend,
-                "topology_file": self.topology_file,
-                "runtime_workdir": self.runtime_workdir,
-                "metadata": self.metadata,
-            }
-        )
-        self._write_own_run_json(
-            {k: v for k, v in self.__dict__.items() if k != "store"}
-        )
+        if creating_frontend_trial():
+            self.trial_record = FRONTEND_TRIAL_RECORD
+        payload = self._metadata()
+        try:
+            self.store.create_session(payload, exclusive=True)
+            self._write_own_run_json(payload)
+        except BaseException as exc:
+            # Registration spans the runtime document, index and run.json.
+            # A failed write need not have installed our document.
+            try:
+                current = self.store.get_session(session_id)
+                if current.get("agent_session_id") == self.agent_session_id:
+                    status = "error" if isinstance(exc, Exception) else "aborted"
+                    self.store.delete_session(
+                        session_id, status=status, expected=payload
+                    )
+            except FileNotFoundError:
+                pass
+            except Exception as cleanup:  # noqa: BLE001 - cleanup must not mask original error
+                exc.add_note(f"Could not undo registration of {session_id}: {cleanup}")
+            raise
 
     def resolve_agent_session_id(self) -> str:
         """Return the required opaque ID for an agent run."""
@@ -148,13 +166,38 @@ class Session:
         except FileNotFoundError:
             if not session_id:
                 raise
-            from nika.workflows.session.close import load_session_meta_for_close
-
             session_meta = load_session_meta_for_close(session_id)
             if session_meta.get("status") not in (None, "running"):
                 raise
         self._apply_session_meta(session_meta)
         return self
+
+    def closed_session_dirs(
+        self, result_dir: str | Path | None = None
+    ) -> list[tuple[str, Path]]:
+        """Find finished sessions, retaining their paths even for copied runs."""
+        results_root = resolve_results_root(result_dir)
+        candidates: list[tuple[str, Path]] = []
+        for session_dir in iter_session_dirs(results_root):
+            run_path = session_dir / RUN_FILENAME
+            run_meta = json.loads(run_path.read_text(encoding="utf-8"))
+            if not is_finished_session(run_meta):
+                continue
+            sid = run_meta.get("session_id") or session_dir.name
+            if self.store.is_running(sid):
+                continue
+            candidates.append((sid, session_dir))
+
+        if not candidates:
+            raise FileNotFoundError(
+                f"No closed session found under {results_root}/. "
+                "Close a session with `nika session close` first."
+            )
+        if result_dir is None and len(candidates) > 1:
+            raise ValueError(
+                "Multiple closed sessions found under results/. Please pass --session_id to select one."
+            )
+        return candidates
 
     def load_closed_session(
         self,
@@ -168,48 +211,9 @@ class Session:
         Pass ``session_dir`` when the caller already knows it (benchmark trials)
         to skip the results-tree lookup.
         """
-        if session_id is not None:
-            return self._load_closed_session_from_id(
-                session_id, result_dir=result_dir, session_dir=session_dir
-            )
-
-        results_root = resolve_results_root(result_dir)
-        candidates: list[tuple[float, dict]] = []
-        for session_dir in iter_session_dirs(results_root):
-            run_path = session_dir / RUN_FILENAME
-            run_meta = json.loads(run_path.read_text(encoding="utf-8"))
-            if not is_finished_session(run_meta):
-                continue
-            sid = run_meta.get("session_id") or session_dir.name
-            if self._session_is_still_running(sid):
-                continue
-            candidates.append((run_path.stat().st_mtime, run_meta))
-
-        if not candidates:
-            raise FileNotFoundError(
-                f"No closed session found under {results_root}/. "
-                "Close a session with `nika session close` first."
-            )
-        if result_dir is None and len(candidates) > 1:
-            raise ValueError(
-                "Multiple closed sessions found under results/. Please pass --session_id to select one."
-            )
-        return self._apply_closed_session_meta(candidates[0][1])
-
-    def _session_is_still_running(self, session_id: str) -> bool:
-        try:
-            return self.store.get_session(session_id).get("status") == "running"
-        except FileNotFoundError:
-            return False
-
-    def _load_closed_session_from_id(
-        self,
-        session_id: str,
-        *,
-        result_dir: str | Path | None = None,
-        session_dir: str | Path | None = None,
-    ):
-        if self._session_is_still_running(session_id):
+        if session_id is None:
+            session_id, session_dir = self.closed_session_dirs(result_dir)[0]
+        if self.store.is_running(session_id):
             raise ValueError(
                 f"Session '{session_id}' is still running. Close it with `nika session close` before running eval."
             )
@@ -232,7 +236,11 @@ class Session:
             raise ValueError(
                 f"Session '{session_id}' is not closed. Run `nika session close` before running eval."
             )
-        return self._apply_closed_session_meta(run_meta, session_dir=session_dir)
+        if run_meta.get("session_id", session_id) != session_id:
+            raise ValueError(f"Session '{session_id}' does not own {run_path}")
+        self._apply_session_meta(run_meta)
+        self.session_dir = str(session_dir)
+        return self
 
     def _find_closed_session_dir(
         self,
@@ -240,32 +248,13 @@ class Session:
         *,
         result_dir: str | Path | None = None,
     ) -> Path:
-        results_root = resolve_results_root(result_dir)
-        direct = results_root / session_id
-        if (direct / RUN_FILENAME).exists():
-            return direct
-        # The index knows ``session_dir`` for trial ids with a ``__r<hash>``
-        # store suffix; check it before walking the whole results tree.
-        row = self.store.index.get_row(session_id)
-        if row and row.get("session_dir"):
-            indexed = Path(row["session_dir"])
-            if (indexed / RUN_FILENAME).exists() and (
-                result_dir is None or indexed.is_relative_to(results_root)
-            ):
-                return indexed
-        for session_dir in iter_session_dirs(results_root):
-            if session_dir.name == session_id:
-                return session_dir
-            # Copied benchmark runs have no local index and keep the original
-            # session ID (including its result-root suffix) in run.json.
-            if session_dir.parent.name == "trials":
-                try:
-                    meta = json.loads((session_dir / RUN_FILENAME).read_text("utf-8"))
-                except (OSError, ValueError):
-                    continue
-                if isinstance(meta, dict) and meta.get("session_id") == session_id:
-                    return session_dir
-        return direct
+        from nika.utils.session_resolve import find_closed_session_dir
+
+        return find_closed_session_dir(
+            session_id,
+            result_dir=result_dir,
+            store=self.store,
+        )
 
     def _apply_session_meta(self, session_meta: dict) -> None:
         for key, value in session_meta.items():
@@ -273,29 +262,36 @@ class Session:
                 continue
             setattr(self, key, value)
 
-    def _apply_closed_session_meta(
-        self, run_meta: dict, *, session_dir: Path | None = None
-    ):
-        self._apply_session_meta(run_meta)
-        resolved_dir = session_dir or Path(RESULTS_DIR) / (
-            run_meta.get("session_id") or ""
-        )
-        self.session_dir = str(resolved_dir)
-        return self
+    def deployment(self) -> dict[str, Any]:
+        return {
+            k: v
+            for k, v in self._metadata().items()
+            if k
+            not in {
+                "_owner_session_id",
+                "_owner_agent_session_id",
+                "_owner_created_at",
+                "launcher_nonce",
+            }
+        }
+
+    def _metadata(self) -> dict[str, Any]:
+        return {k: v for k, v in vars(self).items() if k != "store"}
 
     def _write_session(self) -> str:
         if not hasattr(self, "session_id"):
             raise ValueError("Session ID is not set.")
-        payload = {k: v for k, v in self.__dict__.items() if k != "store"}
+        payload = self._metadata()
         try:
             self.store.update_session(self.session_id, payload)
         except FileNotFoundError:
             # Runtime session doc may have been cleared by another process
             # (e.g. concurrent `nika env run` / session close) while a long
             # sandbox agent run was still in flight. Persist results only.
+            pass
+        with self.store.mutation_lock():
+            self.store._owned_record(self.session_id, payload)
             self._write_own_run_json(payload)
-            return self.session_id
-        self._write_own_run_json(payload)
         return self.session_id
 
     def _write_own_run_json(self, payload: dict) -> None:
@@ -314,25 +310,34 @@ class Session:
         )
         write_json_atomic(Path(self.session_dir) / RUN_FILENAME, serializable)
 
-    def update_session(self, key: str, value: Any):
-        setattr(self, key, value)
+    def update_session(
+        self, *, failure_names: list[str] | None = None, **values: Any
+    ) -> None:
+        """Persist one lifecycle transition to the active session and its run."""
+        if failure_names is not None:
+            values[FAILURE_NAMES_KEY] = failure_names
+        self._apply_session_meta(values)
         self._write_session()
 
-    def update_run_meta(self, key: str, value: Any):
+    def closed_run_unchanged(self) -> bool:
+        """Recheck a loaded snapshot under the store lock before publishing results."""
+        current = read_json_record(Path(self.session_dir) / RUN_FILENAME)
+        if not current or self.store.is_running(self.session_id):
+            return False
+        # A copied run keeps its original ID but lives at the caller's path.
+        current["session_dir"] = self.session_dir
+        return current == self._metadata()
+
+    def update_run_meta(self, **values: Any) -> None:
         """Update ``run.json`` for a closed session (no runtime session document)."""
-        setattr(self, key, value)
-        payload = {k: v for k, v in self.__dict__.items() if k != "store"}
-        # Drop legacy packaging field if present on older in-memory sessions.
-        payload.pop("root_cause_name", None)
+        self._apply_session_meta(values)
+        payload = self._metadata()
         self._write_run_json(payload)
         if hasattr(self, "session_id"):
-            fields = extract_index_fields(payload)
-            fields["session_id"] = self.session_id
-            fields.setdefault("status", "finished")
-            self.store.index.upsert(fields)
+            self.store.index_closed_run(self.session_id, payload)
 
     def write_gt(self, gt: dict[str, Any]):
-        write_json_atomic(Path(self.session_dir) / "ground_truth.json", gt, indent=4)
+        write_json_atomic(Path(self.session_dir) / GROUND_TRUTH_FILENAME, gt, indent=4)
         if hasattr(self, "session_id"):
             self.store.index.upsert(
                 {"session_id": self.session_id, **extract_gt_fields(gt)},
@@ -349,24 +354,41 @@ class Session:
             raise ValueError("Session ID is not set.")
         if status not in {"finished", "aborted", "error"}:
             status = "finished"
-        payload = {k: v for k, v in self.__dict__.items() if k != "store"}
-        payload["status"] = status
-        # Timeout / crash finalization often skips end_session(); still stamp a
-        # wall-clock end so inspect can show Duration for finished trials.
-        if not payload.get("end_time"):
-            payload["end_time"] = datetime.now().isoformat()
-            self.end_time = payload["end_time"]
-        self._write_own_run_json(payload)
-        self.store.delete_session(self.session_id, status=status)
+        payload = self._metadata()
+        try:
+            # A crash can leave a running record after run.json is final.
+            # A new attempt in the same slot has a different agent handle.
+            if status == "finished" and payload.get("session_dir"):
+                saved = read_json_record(Path(self.session_dir) / RUN_FILENAME)
+                if (
+                    saved
+                    and saved.get("session_id") == self.session_id
+                    and saved.get("agent_session_id") == payload.get("agent_session_id")
+                    and saved.get("status") in ("aborted", "error", "finished")
+                ):
+                    status = saved["status"]
+                    if saved.get("end_time"):
+                        return
+            if status == "finished" and payload.get("status") in ("aborted", "error"):
+                status = payload["status"]
+            payload["status"] = status
+            # Timeout or crash finalization can skip end_session().
+            if not payload.get("end_time"):
+                self.end_time = payload["end_time"] = datetime.now().isoformat()
+            # The same ID and directory can be reused during remote teardown.
+            # Verify the agent before publishing, as well as before deletion.
+            with self.store.mutation_lock():
+                self.store._owned_record(self.session_id, payload)
+                self._write_own_run_json(payload)
+        finally:
+            # The lab has stopped even if its results volume is full.
+            self.store.delete_session(self.session_id, status=status, expected=payload)
 
-    def start_session(self):
-        self.start_time = datetime.now().isoformat()
-        self._write_session()
+    def start_session(self, **fields: Any) -> None:
+        self.update_session(start_time=datetime.now().isoformat(), **fields)
 
-    def end_session(self):
-        self.end_time = datetime.now().isoformat()
-        self._write_session()
+    def end_session(self) -> None:
+        self.update_session(end_time=datetime.now().isoformat())
 
     def __str__(self) -> str:
-        payload = {k: v for k, v in self.__dict__.items() if k != "store"}
-        return str(payload)
+        return str(self._metadata())

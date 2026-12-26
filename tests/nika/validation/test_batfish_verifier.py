@@ -20,6 +20,7 @@ class _FakeClient:
     def __init__(self, answers=None, sanity=()):
         self.answers = answers or {}
         self.sanity = sanity
+        self.closed = False
 
     def initialize(self, snapshot):
         return {"snapshot": snapshot.snapshot_id, "components": {"Batfish": "test"}}
@@ -29,6 +30,9 @@ class _FakeClient:
 
     def sanity_checks(self):
         return self.sanity
+
+    def close(self):
+        self.closed = True
 
 
 class _FailedClient(_FakeClient):
@@ -171,12 +175,13 @@ def test_unsupported_intent_and_sanity_error_are_counted_separately(tmp_path) ->
 
 def test_provider_initialization_error_returns_a_complete_report(tmp_path) -> None:
     contract = _contract(_flow("reachability"), _flow("isolation"))
-    report = BatfishVerifier(client=_FailedClient()).verify(
-        contract, _snapshot(tmp_path)
-    )
+    client = _FailedClient()
+    report = BatfishVerifier(client=client).verify(contract, _snapshot(tmp_path))
     assert report.status == "error"
     assert all(result.status == "error" for result in report.results)
     assert report.sanity[0].check == "provider_initialization"
+    # The analyzer network is deleted even when initialization fails.
+    assert client.closed
 
 
 def test_rpki_flow_is_explicitly_unsupported_but_adjacency_is_modeled(
@@ -311,10 +316,10 @@ def test_runtime_ecmp_counts_selected_installed_active_next_hops(
     active, shadowed, expected_status
 ):
     import json
+
     from nika.net_env.contract import RouteNextHopsExpectation
-    from nika.net_env.isp.kathara.verify import verify_isp_contract
-    from nika.net_env.isp.verify_support import intent_command
-    from nika.net_env.verify_collection import VerifyCollection, CommandResult
+    from nika.net_env.frr_validation import intent_command, verify_frr_contract
+    from nika.probes.collection import CommandResult, VerifyCollection
 
     intent = ValidationIntent(
         id="route.ecmp",
@@ -358,7 +363,7 @@ def test_runtime_ecmp_counts_selected_installed_active_next_hops(
         ["r1"],
         0,
     )
-    report = verify_isp_contract(observations, contract=_contract(intent), plan=None)
+    report = verify_frr_contract(observations, contract=_contract(intent), plan=None)
     assert report.results[0].status == expected_status
 
 

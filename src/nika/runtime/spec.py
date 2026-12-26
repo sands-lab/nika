@@ -2,8 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
+
+__all__ = [
+    "FLOW_PROBE_PREFIX",
+    "LabSpec",
+    "LinkSpec",
+    "MachineInventory",
+    "NodeIdentity",
+    "NodeRole",
+    "NodeSpec",
+]
 
 
 class NodeRole(StrEnum):
@@ -41,9 +52,12 @@ class NodeIdentity:
 
     @classmethod
     def from_dict(cls, value: dict[str, object]) -> NodeIdentity:
+        capabilities = value.get("capabilities", ())
+        if not isinstance(capabilities, Iterable):
+            raise ValueError("Node capabilities must be iterable")
         return cls(
             role=NodeRole(str(value["role"])),
-            capabilities=tuple(str(item) for item in value.get("capabilities", [])),
+            capabilities=tuple(str(item) for item in capabilities),
             service_type=(
                 str(value["service_type"])
                 if value.get("service_type") is not None
@@ -81,6 +95,28 @@ class MachineInventory:
             if capability in identity.capabilities
         )
 
+    def resolve_node(
+        self,
+        *,
+        role: NodeRole | None = None,
+        capability: str | None = None,
+        fallback: str | None = None,
+    ) -> str:
+        """Resolve one node by declared role/capability, with optional fallback."""
+        matches = sorted(
+            name
+            for name, identity in self.nodes.items()
+            if (role is None or identity.role is role)
+            and (capability is None or capability in identity.capabilities)
+        )
+        if matches:
+            return fallback if fallback in matches else matches[0]
+        if fallback is not None:
+            return fallback
+        raise LookupError(
+            f"No machine matches role={role!r}, capability={capability!r}."
+        )
+
     def services(self) -> dict[str, list[str]]:
         grouped: dict[str, list[str]] = {}
         for name, identity in self.nodes.items():
@@ -107,15 +143,12 @@ class MachineInventory:
 
     @classmethod
     def from_dict(cls, value: dict[str, object]) -> MachineInventory:
-        malformed = sorted(
-            name for name, identity in value.items() if not isinstance(identity, dict)
-        )
-        if malformed:
+        identities = {name: row for name, row in value.items() if isinstance(row, dict)}
+        if malformed := sorted(value.keys() - identities.keys()):
             raise ValueError(f"Malformed machine identities: {malformed}")
         return cls(
             nodes={
-                name: NodeIdentity.from_dict(identity)
-                for name, identity in value.items()
+                name: NodeIdentity.from_dict(row) for name, row in identities.items()
             }
         )
 
@@ -139,3 +172,7 @@ class LabSpec:
     name: str
     nodes: list[NodeSpec] = field(default_factory=list)
     links: list[LinkSpec] = field(default_factory=list)
+
+
+# Helper container prefix running flow probes in a router's network namespace.
+FLOW_PROBE_PREFIX = "telemetry_flow_"

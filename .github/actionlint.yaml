@@ -2,3 +2,4 @@ self-hosted-runner:
   labels:
     - nika-audit
     - nika-heavy-lab
+    - nika-docs-fallback

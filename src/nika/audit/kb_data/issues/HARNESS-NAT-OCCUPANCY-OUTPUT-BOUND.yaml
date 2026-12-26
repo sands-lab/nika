@@ -27,7 +27,7 @@ detect:
   pattern: (?s)<warning>.*?exceeded the output limit and was truncated
   source_fingerprints:
   - src/nika/mcp/device_read.py: 57c7913098f16a76573a7f60976569f5ab58ea2a5fd3452b1a4d3c14af69feb4
-    src/nika/problems/service_networking/gateway.py: 9bb5f8fe2baf71e9458dbe7f7c2545bd30b8dd159421cc3f5e3ea938724e8a6f
+    src/nika/failures/service_networking/gateway.py: 9bb5f8fe2baf71e9458dbe7f7c2545bd30b8dd159421cc3f5e3ea938724e8a6f
 - kind: source_text
   where:
   - tool_result

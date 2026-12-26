@@ -7,18 +7,18 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from nika.problems.support.polling import wait_until
-from nika.validation.symptom.custom import evaluate_custom_baseline
-from nika.net_env.verify import ping_ok
+from nika.probes.network import ping_ok
 from nika.runtime.shared.host_tc import HostTcController
+from nika.utils.polling import wait_until
+from nika.validation.symptom.custom import evaluate_custom_baseline
 
 
 @dataclass
 class FailureE2EContext:
-    problem_name: str
+    failure_name: str
     scenario: str
     topo_size: str
-    problem: Any
+    failure: Any
     parsed: Any
     runtime: Any
     verify: dict[str, Any] | None = None
@@ -33,18 +33,21 @@ _IPERF_DURATION_SEC = 5
 
 
 def _ctx_intf(ctx: FailureE2EContext) -> str:
-    # Kathara keeps the parsed interface name as-is (``resolve_default_intf``).
-    return ctx.parsed.intf_name
+    from nika.failures.rca.inventory import resolve_default_intf
+
+    return resolve_default_intf(
+        ctx.parsed.intf_name, ctx.failure.net_env, ctx.parsed.host_name
+    )
 
 
 def _require_probe_path(ctx: FailureE2EContext):
-    from nika.validation.symptom.probe import _resolve_path
+    from nika.validation.symptom.probe import resolve_probe_path
 
-    path = _resolve_path(
+    path = resolve_probe_path(
         ctx.scenario,
         ctx.parsed,
         topo_size=ctx.topo_size or "s",
-        net_env=ctx.problem.net_env,
+        net_env=ctx.failure.net_env,
     )
     assert path is not None and path.dst_ip
     return path
@@ -60,7 +63,7 @@ def _wait_for_ping(runtime, src: str, dst: str, timeout_sec: float = 90.0) -> No
 
 
 def _capture_nano_cpus_pre(ctx: FailureE2EContext) -> None:
-    from nika.problems.support.cpu_quota_helpers import read_nano_cpus
+    from nika.failures.support.cpu_quota_helpers import read_nano_cpus
 
     ctx.original_nano = read_nano_cpus(ctx.runtime, ctx.parsed.host_name)
 
@@ -70,15 +73,11 @@ def _stash_original_nano(ctx: FailureE2EContext) -> None:
         ctx.symptom.setdefault("details", {})["_original_nano"] = ctx.original_nano
 
 
-def _qdisc(runtime, node: str, intf: str) -> str:
-    return runtime.exec(node, f"tc qdisc show dev {intf} 2>/dev/null || true").lower()
-
-
 def assert_link_down(ctx: FailureE2EContext) -> None:
-    from nika.problems.link_interface.link import _link_peer
+    from nika.failures.link_interface.link import _link_peer
 
     endpoint = ctx.parsed.host_name, _ctx_intf(ctx)
-    peer = _link_peer(ctx.problem.net_env, *endpoint)
+    peer = _link_peer(ctx.failure.net_env, *endpoint)
     for node, intf in [endpoint, peer] if peer is not None else [endpoint]:
         link = json.loads(ctx.runtime.exec(node, f"ip -j link show dev {intf}"))[0]
         assert "UP" in link["flags"] and "LOWER_UP" not in link["flags"], link
@@ -103,16 +102,9 @@ def assert_link_detach_recover(ctx: FailureE2EContext) -> None:
 
 
 def assert_link_flap_pre(ctx: FailureE2EContext) -> None:
-    from nika.validation.symptom.flap_probes import assert_baseline_healthy
-    from nika.validation.symptom.probe import _resolve_path
+    from nika.failures.link_interface.flap_probes import assert_baseline_healthy
 
-    path = _resolve_path(
-        ctx.scenario,
-        ctx.parsed,
-        topo_size=ctx.topo_size or "s",
-        net_env=ctx.problem.net_env,
-    )
-    assert path is not None and path.dst_ip
+    path = _require_probe_path(ctx)
     baseline_ok, baseline = assert_baseline_healthy(ctx.runtime, path)
     assert baseline_ok is True, baseline
 
@@ -123,79 +115,64 @@ def assert_link_flap(ctx: FailureE2EContext) -> None:
     assert comparison["periodic_loss"] or comparison.get("rerouted"), ctx.symptom
 
 
-def assert_link_capacity_bottleneck_pre(ctx: FailureE2EContext) -> None:
-    from nika.net_env.verify import iperf_throughput_bps
+def _capacity_throughput(ctx: FailureE2EContext, port: int) -> float | None:
+    from nika.probes.network import iperf_throughput_bps
 
-    from nika.validation.symptom.probe import _resolve_path
-
-    path = _resolve_path(
-        ctx.scenario,
-        ctx.parsed,
-        topo_size=ctx.topo_size or "s",
-        net_env=ctx.problem.net_env,
-    )
-    assert path is not None and path.dst_ip
-    # The Clos peer_host is an independent control, not the service owner.
-    destination = next(
-        endpoint.name
-        for endpoint in ctx.problem.net_env.model.endpoints
-        if endpoint.ip == path.dst_ip
-    )
-    _wait_for_ping(ctx.runtime, path.src_host, path.dst_ip)
-    baseline_bps = iperf_throughput_bps(
+    ends = ctx.before
+    return iperf_throughput_bps(
         ctx.runtime,
-        path.src_host,
-        destination,
-        path.dst_ip,
+        ends["src"],
+        ends["dst_host"],
+        ends["dst"],
         duration_sec=_IPERF_DURATION_SEC,
-        port=15211,
+        port=port,
     )
+
+
+def assert_link_capacity_bottleneck_pre(ctx: FailureE2EContext) -> None:
+    from nika.failures.support.data_plane_probes import probe_ends
+
+    # The control peer can differ from the node that owns the destination IP.
+    ends = probe_ends(ctx.failure, ctx.parsed)
+    assert "error" not in ends, ends
+    ctx.before = ends
+    _wait_for_ping(ctx.runtime, ends["src"], ends["dst"])
+    baseline_bps = _capacity_throughput(ctx, 15211)
     assert baseline_bps is not None and baseline_bps > _LOW_BPS_MAX, baseline_bps
-    ctx.before = {
-        "baseline_bps": baseline_bps,
-        "path": path,
-        "destination": destination,
-    }
+    ctx.before["baseline_bps"] = baseline_bps
 
 
 def assert_link_capacity_bottleneck(ctx: FailureE2EContext) -> None:
-    from nika.net_env.verify import iperf_throughput_bps, ping_stats
-    from nika.problems.link_interface.link import _link_peer
+    from nika.failures.link_interface.link import _link_peer
+    from nika.probes.network import ping_stats
 
-    baseline = ctx.before
-    path = baseline["path"]
-    baseline_bps = baseline["baseline_bps"]
-    src, peer, peer_ip = path.src_host, baseline["destination"], path.dst_ip
+    baseline_bps = ctx.before["baseline_bps"]
     resolved_intf = _ctx_intf(ctx)
-    host_qdisc = _qdisc(ctx.runtime, ctx.parsed.host_name, resolved_intf)
-    assert "tbf" not in host_qdisc and "netem" not in host_qdisc, host_qdisc
-
-    peer_ep = _link_peer(ctx.problem.net_env, ctx.parsed.host_name, resolved_intf)
-    assert peer_ep is not None
-    peer_qdisc = _qdisc(ctx.runtime, peer_ep[0], peer_ep[1])
-    assert "tbf" not in peer_qdisc and "netem" not in peer_qdisc, peer_qdisc
+    target = ctx.parsed.host_name, resolved_intf
+    peer = _link_peer(ctx.failure.net_env, *target)
+    assert peer is not None, target
+    for node, intf in (target, peer):
+        qdisc = ctx.runtime.exec(node, f"tc qdisc show dev {intf}").lower()
+        assert qdisc.lstrip().startswith("qdisc "), (node, intf, qdisc)
+        assert "tbf" not in qdisc and "netem" not in qdisc, (node, intf, qdisc)
 
     host_tc = HostTcController(ctx.runtime)
-    shaped = host_tc.egress_dev(ctx.parsed.host_name, resolved_intf)
-    assert shaped == host_tc.peer_name(*peer_ep)
-    assert "tbf" in host_tc.qdisc(shaped).lower(), host_tc.qdisc(shaped)
+    shaped = host_tc.egress_dev(*target)
+    assert shaped == host_tc.peer_name(*peer), (shaped, peer)
+    qdisc = host_tc.qdisc(shaped).lower()
+    assert "tbf" in qdisc, (shaped, qdisc)
 
-    # The symptom probe has already filled the 30kbit TBF queue. ICMP may be
+    # The symptom probe may already have filled the TBF queue. ICMP may be
     # dropped while the receiver's byte counter still proves traffic flows.
-    after_ping = ping_stats(ctx.runtime, src, peer_ip, count=5, interval_sec=0.2)
+    after_ping = ping_stats(
+        ctx.runtime, ctx.before["src"], ctx.before["dst"], count=5, interval_sec=0.2
+    )
     after = ctx.symptom["details"]["after"]
     assert after_ping.received > 0 or after["received_bytes"] > 0, (
         after_ping.raw,
         after,
     )
-    injected_bps = iperf_throughput_bps(
-        ctx.runtime,
-        src,
-        peer,
-        peer_ip,
-        duration_sec=_IPERF_DURATION_SEC,
-        port=15212,
-    )
+    injected_bps = _capacity_throughput(ctx, 15212)
     limited = host_tc.tbf_overlimits(shaped)
     assert limited is not None and limited > 0, (shaped, limited)
     if injected_bps is not None:
@@ -205,17 +182,7 @@ def assert_link_capacity_bottleneck(ctx: FailureE2EContext) -> None:
 
 
 def assert_link_capacity_bottleneck_recover(ctx: FailureE2EContext) -> None:
-    from nika.net_env.verify import iperf_throughput_bps
-
-    path = ctx.before["path"]
-    restored_bps = iperf_throughput_bps(
-        ctx.runtime,
-        path.src_host,
-        ctx.before["destination"],
-        path.dst_ip,
-        duration_sec=_IPERF_DURATION_SEC,
-        port=15213,
-    )
+    restored_bps = _capacity_throughput(ctx, 15213)
     assert restored_bps is not None and float(restored_bps) > _LOW_BPS_MAX
 
 
@@ -231,7 +198,7 @@ def assert_load_balancer_overload(ctx: FailureE2EContext) -> None:
 
 
 def assert_load_balancer_overload_recover(ctx: FailureE2EContext) -> None:
-    from nika.problems.support.cpu_quota_helpers import read_nano_cpus
+    from nika.failures.support.cpu_quota_helpers import read_nano_cpus
 
     assert ctx.symptom is not None
     original_nano = ctx.symptom.get("details", {}).get("_original_nano")
@@ -240,12 +207,12 @@ def assert_load_balancer_overload_recover(ctx: FailureE2EContext) -> None:
 
 
 def assert_sender_resource_contention_pre(ctx: FailureE2EContext) -> None:
-    from nika.net_env.verify import http_download_stats, ping_stats
-    from nika.problems.support.cpu_quota_helpers import read_nano_cpus
+    from nika.failures.support.cpu_quota_helpers import read_nano_cpus
+    from nika.probes.network import http_download_stats, ping_stats
 
     ctx.original_nano = read_nano_cpus(ctx.runtime, ctx.parsed.host_name)
     # Clos/SDN nginx only serves index.html; stage /small.bin before the probe.
-    ensure = getattr(ctx.problem, "_ensure_http_objects", None)
+    ensure = getattr(ctx.failure, "_ensure_http_objects", None)
     if callable(ensure):
         ensure(ctx.parsed)
     small_ok = http_download_stats(
@@ -265,7 +232,7 @@ def assert_sender_resource_contention_pre(ctx: FailureE2EContext) -> None:
 
 
 def assert_sender_resource_contention(ctx: FailureE2EContext) -> None:
-    from nika.net_env.verify import http_download_stats, ping_stats
+    from nika.probes.network import http_download_stats, ping_stats
 
     _stash_original_nano(ctx)
     artifact = ctx.verify["details"]
@@ -294,10 +261,10 @@ def assert_sender_resource_contention(ctx: FailureE2EContext) -> None:
 
 
 def assert_sender_resource_contention_recover(ctx: FailureE2EContext) -> None:
-    from nika.problems.endpoint_application.transport import (
+    from nika.failures.endpoint_application.transport import (
         _RECOVER_THROUGHPUT_MIN_RATIO,
     )
-    from nika.problems.support.cpu_quota_helpers import read_nano_cpus
+    from nika.failures.support.cpu_quota_helpers import read_nano_cpus
 
     original_nano = ctx.symptom.get("details", {}).get("_original_nano")
     if original_nano is None:
@@ -317,7 +284,7 @@ def assert_sender_resource_contention_recover(ctx: FailureE2EContext) -> None:
 def assert_bmv2_switch_down_pre(ctx: FailureE2EContext) -> None:
     import time
 
-    from nika.net_env.verify import http_ok
+    from nika.probes.network import http_ok
 
     path = _require_probe_path(ctx)
     # Gateway VIP is L4-translated TCP/80 and does not answer ICMP. Fabric
@@ -341,10 +308,10 @@ def assert_bmv2_switch_down(ctx: FailureE2EContext) -> None:
 
 
 def assert_incast_pre(ctx: FailureE2EContext) -> None:
-    from nika.validation.symptom.probe import _resolve_path, run_probe_snapshot
+    from nika.validation.symptom.probe import resolve_probe_path, run_probe_snapshot
 
-    path = _resolve_path(
-        ctx.scenario, ctx.parsed, topo_size=ctx.topo_size, net_env=ctx.problem.net_env
+    path = resolve_probe_path(
+        ctx.scenario, ctx.parsed, topo_size=ctx.topo_size, net_env=ctx.failure.net_env
     )
     assert path is not None and path.dst_ip
     # Healthy baseline: the receiver answers pings before the bursts start.
@@ -357,31 +324,31 @@ def assert_incast_pre(ctx: FailureE2EContext) -> None:
 def resolve_bgp_hijack_target(ctx: FailureE2EContext) -> None:
     """Pin the default hijacked prefix so the probe can watch it before inject."""
     if ctx.parsed.target_network is None:
-        ctx.parsed.target_network = ctx.problem._default_target_network()
+        ctx.parsed.target_network = ctx.failure._default_target_network()
 
 
 def assert_bgp_hijack_recover(ctx: FailureE2EContext) -> None:
-    repeated = ctx.problem.recover_fault(ctx.parsed)
+    repeated = ctx.failure.recover_fault(ctx.parsed)
     assert repeated["verified"], repeated
     assert wait_until(
-        lambda: evaluate_custom_baseline("bgp_hijacking", ctx.problem, ctx.parsed)[0],
+        lambda: evaluate_custom_baseline("bgp_hijacking", ctx.failure, ctx.parsed)[0],
         45,
     )
 
 
 def assert_receiver_resource_contention_pre(ctx: FailureE2EContext) -> None:
     """Ensure the receiver can fetch a large object before contention."""
-    from nika.net_env.verify import http_download_stats
+    from nika.probes.network import http_download_stats
 
     if ctx.scenario == "campus_lan":
-        url = ctx.problem._ensure_peer_large_object(ctx.parsed)
-        bps, seconds = ctx.problem._median_large_stats(
+        url = ctx.failure._ensure_peer_large_object(ctx.parsed)
+        bps, seconds = ctx.failure._median_large_stats(
             ctx.parsed, url, max_time_sec=120
         )
-        assert bps and seconds, ctx.problem._last_downloads
+        assert bps and seconds, ctx.failure._last_downloads
         return
 
-    ensure = getattr(ctx.problem, "_ensure_peer_large_object", None)
+    ensure = getattr(ctx.failure, "_ensure_peer_large_object", None)
     url = ensure(ctx.parsed) if callable(ensure) else None
     if not url:
         path = _require_probe_path(ctx)
@@ -395,17 +362,17 @@ def assert_receiver_resource_contention_pre(ctx: FailureE2EContext) -> None:
 def assert_isolation_http_pre(ctx: FailureE2EContext) -> None:
     """Capture healthy isolation probe (symptom up, control up when probed)."""
     from nika.validation.symptom import get_symptom_contract
-    from nika.validation.symptom.probe import _resolve_path, run_probe_snapshot
+    from nika.validation.symptom.probe import resolve_probe_path, run_probe_snapshot
 
-    contract = get_symptom_contract(ctx.problem_name)
+    contract = get_symptom_contract(ctx.failure_name)
     if contract.probe == "custom":
         from nika.validation.symptom.custom import evaluate_custom_baseline
 
-        before = evaluate_custom_baseline(ctx.problem_name, ctx.problem, ctx.parsed)
+        before = evaluate_custom_baseline(ctx.failure_name, ctx.failure, ctx.parsed)
         assert before is not None and before[0] is True, before
         return
-    path = _resolve_path(
-        ctx.scenario, ctx.parsed, topo_size=ctx.topo_size, net_env=ctx.problem.net_env
+    path = resolve_probe_path(
+        ctx.scenario, ctx.parsed, topo_size=ctx.topo_size, net_env=ctx.failure.net_env
     )
     assert path is not None
     before = run_probe_snapshot(ctx.runtime, contract.probe, path, params=ctx.parsed)
@@ -416,20 +383,19 @@ def assert_isolation_http_pre(ctx: FailureE2EContext) -> None:
 
 
 def assert_tcp_rwnd_pre(ctx: FailureE2EContext) -> None:
-    from nika.net_env.verify import (
+    from nika.failures.traffic_queueing_resource.tcp_rwnd_helpers import (
+        _bytes_from,
+        primary_ipv4,
+        read_sysctl_snapshot,
+    )
+    from nika.probes.network import (
         http_download_stats,
         iperf_throughput_bps,
         median_throughput_bps,
         ping_stats,
     )
-    from nika.problems.traffic_queueing_resource.tcp_rwnd_helpers import (
-        _bytes_from,
-        primary_ipv4,
-        read_sysctl_snapshot,
-    )
-
-    from nika.problems.support.polling import wait_until
     from nika.traffic.workload import BULK_DOWNLOAD
+    from nika.utils.polling import wait_until
 
     receiver = ctx.parsed.host_name
     sender_host = ctx.parsed.sender_host
@@ -440,7 +406,7 @@ def assert_tcp_rwnd_pre(ctx: FailureE2EContext) -> None:
     # Enterprise sync clients spread their initial downloads over 60 seconds.
     # Measure the baseline only after all declared downloads carry data, so
     # later clients cannot change the competing traffic across the comparison.
-    workload = ctx.problem.net_env.business_workload()
+    workload = ctx.failure.net_env.business_workload()
     assert workload is not None
     receivers = [target[0] for target in workload.targets(BULK_DOWNLOAD)]
     assert receivers
@@ -498,13 +464,13 @@ def assert_tcp_rwnd_pre(ctx: FailureE2EContext) -> None:
 
 
 def assert_tcp_rwnd(ctx: FailureE2EContext) -> None:
-    from nika.net_env.verify import (
+    from nika.failures.traffic_queueing_resource.tcp_rwnd_helpers import sysctl_get
+    from nika.probes.network import (
         http_download_stats,
         iperf_throughput_bps,
         median_throughput_bps,
         ping_stats,
     )
-    from nika.problems.traffic_queueing_resource.tcp_rwnd_helpers import sysctl_get
 
     baseline = ctx.before
     receiver = ctx.parsed.host_name
@@ -546,17 +512,25 @@ def assert_tcp_rwnd(ctx: FailureE2EContext) -> None:
 
 
 def assert_tcp_rwnd_recover(ctx: FailureE2EContext) -> None:
-    from nika.net_env.verify import iperf_throughput_bps
-    from nika.problems.traffic_queueing_resource.tcp_rwnd_helpers import (
+    from nika.failures.support.perf_helpers import (
+        HEALTHY_RWND_SHARE_MAX as _HEALTHY_RWND_SHARE_MAX,
+    )
+    from nika.failures.support.perf_helpers import (
+        STREAM_RUNS as _STREAM_RUNS,
+    )
+    from nika.failures.support.perf_helpers import (
+        median_rwnd_share as _median_rwnd_share,
+    )
+    from nika.failures.support.perf_helpers import (
+        start_sink as _start_sink,
+    )
+    from nika.failures.support.perf_helpers import (
+        stream as _stream,
+    )
+    from nika.failures.traffic_queueing_resource.tcp_rwnd_helpers import (
         read_sysctl_snapshot,
     )
-    from nika.validation.symptom.perf_probes import (
-        _HEALTHY_RWND_SHARE_MAX,
-        _STREAM_RUNS,
-        _median_rwnd_share,
-        _start_sink,
-        _stream,
-    )
+    from nika.probes.network import iperf_throughput_bps
 
     baseline = ctx.before
     receiver = ctx.parsed.host_name
@@ -589,13 +563,13 @@ def assert_tcp_rwnd_recover(ctx: FailureE2EContext) -> None:
 
 
 def assert_ospf_acl_withdrawal(ctx: FailureE2EContext) -> None:
-    from nika.problems.support.ospf import ospf_health
-    from nika.problems.support.polling import wait_until
+    from nika.failures.support.ospf import ospf_health
+    from nika.utils.polling import wait_until
 
     observed = {}
 
     def withdrawn():
-        observed.update(ospf_health(ctx.problem, ctx.parsed.host_name))
+        observed.update(ospf_health(ctx.failure, ctx.parsed.host_name))
         return not observed["neighbors"] and not observed["routes"]
 
     assert wait_until(withdrawn, 90, interval_s=3), observed
@@ -607,16 +581,16 @@ def assert_ospf_acl_recover(ctx: FailureE2EContext) -> None:
 
 
 def assert_ospf_stubs_recover(ctx: FailureE2EContext) -> None:
-    from nika.problems.support.polling import wait_until
-    from nika.validation.symptom.routing_probes import _ospf_routes
+    from nika.failures.support.routing_state import ospf_routes
+    from nika.utils.polling import wait_until
 
-    stubs = ctx.problem._audit_ospf_stubs["stubs"]
+    stubs = ctx.failure._audit_ospf_stubs["stubs"]
 
     def restored():
         observers = {
             r for prefixes in stubs.values() for obs in prefixes.values() for r in obs
         }
-        routed = {r: _ospf_routes(ctx.problem, r) for r in observers}
+        routed = {r: ospf_routes(ctx.failure, r) for r in observers}
         return all(
             prefix in routed[r]
             for prefixes in stubs.values()
@@ -628,70 +602,86 @@ def assert_ospf_stubs_recover(ctx: FailureE2EContext) -> None:
 
 
 def assert_bgp_adjacencies_recover(ctx: FailureE2EContext) -> None:
-    from nika.problems.support.polling import wait_until
-    from nika.validation.symptom.routing_probes import _read_view, _is_up
+    from nika.failures.support.routing_adjacencies import (
+        is_up,
+        read_view,
+        routing_plan,
+    )
+    from nika.utils.polling import wait_until
 
-    plan = ctx.problem._audit_routing_plan
+    plan = routing_plan(ctx.failure)
+    assert plan is not None
 
     def restored():
-        states, _, errors = _read_view(ctx.problem, ctx.parsed.host_name, plan)
-        return not errors and all(_is_up("bgp", states.get(key)) for key in plan["up"])
+        states, _, errors = read_view(ctx.failure, ctx.parsed.host_name, plan)
+        return not errors and all(is_up("bgp", states.get(key)) for key in plan["up"])
 
     assert wait_until(restored, 180), plan
 
 
 def assert_readiness_probe_recover(ctx: FailureE2EContext) -> None:
-    from nika.problems.support.kubernetes.objects import LAST_APPLIED
-    from nika.validation.symptom.k8s_probes import target_port_baseline
+    from nika.failures.support.kubernetes.objects import LAST_APPLIED
+    from nika.failures.support.kubernetes.probes import target_port_baseline
 
-    problem = ctx.problem
-    original = problem._original
+    failure = ctx.failure
+    original = failure._original
     meta = original["metadata"]
-    live = problem.runtime.lab_api.kubectl_json(
-        problem.control_node(ctx.parsed),
+    live = failure.runtime.lab_api.kubectl_json(
+        failure.control_node(ctx.parsed),
         f"get deploy {meta['name']} -n {meta['namespace']}",
     )
     assert live["spec"] == original["spec"]
     assert (live["metadata"].get("annotations") or {}).get(LAST_APPLIED) == (
         meta.get("annotations") or {}
     ).get(LAST_APPLIED)
-    healthy, traffic = target_port_baseline(problem, ctx.parsed)
+    healthy, traffic = target_port_baseline(failure, ctx.parsed)
     assert healthy, traffic
 
 
 def assert_ospf_cut_edge_recover(ctx: FailureE2EContext) -> None:
-    from nika.net_env.verify import ping_stats
+    from nika.probes.network import ping_stats
 
-    base = ctx.problem._audit_ospf_cut_link
+    base = ctx.failure._audit_ospf_cut_link
     _wait_for_ping(ctx.runtime, base["src"], base["dst"])
     loss = ping_stats(
         ctx.runtime, base["src"], base["dst"], count=5, interval_sec=0.2
     ).loss_percent
     assert loss == 0.0, {"src": base["src"], "dst": base["dst"], "loss": loss}
-    assert (
-        ctx.problem.root_cause_resources(ctx.parsed)[0].id
-        == f"node/{ctx.parsed.host_name}"
-    )
+    resources = [item.id for item in ctx.failure.root_cause_resources(ctx.parsed)]
+    host = ctx.parsed.host_name
+    if ctx.failure_name == "ospf_stub_area_mismatch":
+        assert resources == [f"node/{host}"]
+    else:
+        # Either end of a timer mismatch is a valid diagnosis.
+        from nika.failures.rca.inventory import links_at_endpoint, parse_endpoint
+
+        endpoint = f"{host}:{ctx.parsed.intf_name}"
+        (link,) = links_at_endpoint(ctx.failure.net_env, endpoint)
+        (peer,) = [end for end in link if end != endpoint]
+        assert resources == [
+            f"interface/{node}/{port}"
+            for node, port in map(parse_endpoint, (endpoint, peer))
+        ]
 
 
 def assert_max_prefix_recover(ctx: FailureE2EContext) -> None:
     """The customer regains reachability after the receiver relearns its route."""
-    site = ctx.problem.customer_route(ctx.parsed.receiver_name, ctx.parsed.peer_name)
+    site = ctx.failure.customer_route(ctx.parsed.receiver_name, ctx.parsed.peer_name)
     assert site is not None
-    assert not ctx.problem._discover_flood_prefixes(ctx.parsed.peer_name)
+    assert not ctx.failure._discover_flood_prefixes(ctx.parsed.peer_name)
     _wait_for_ping(ctx.runtime, str(site["host"]), str(site["service_address"]))
 
 
 def assert_bgp_md5_recover(ctx: FailureE2EContext) -> None:
-    from nika.problems.support.polling import wait_until
-    from nika.validation.symptom.bgp_md5_probes import _received_prefixes
+    from nika.failures.routing_control_plane.bgp.md5_probes import _received_prefixes
+    from nika.utils.polling import wait_until
 
     assert_bgp_adjacencies_recover(ctx)
-    base = ctx.problem._audit_md5
+    base = ctx.failure._audit_md5
     assert wait_until(
         lambda: (
             set(base["prefixes"])
-            <= _received_prefixes(ctx.problem, base["observer"], base["local_address"])
+            <= _received_prefixes(ctx.failure, base["observer"], base["local_address"])
         ),
         180,
     ), base
@@ -699,12 +689,12 @@ def assert_bgp_md5_recover(ctx: FailureE2EContext) -> None:
 
 def assert_ipv4_family_recover(ctx: FailureE2EContext) -> None:
     assert (
-        ctx.problem.root_cause_resources(ctx.parsed)[0].id
+        ctx.failure.root_cause_resources(ctx.parsed)[0].id
         == f"node/{ctx.parsed.host_name}"
     )
-    baseline = ctx.problem._audit_ipv4_family
-    status = ctx.problem.ipv4_status(ctx.parsed.host_name, baseline["neighbor_ip"])
-    prefixes = ctx.problem.ipv4_prefixes(ctx.parsed.host_name, baseline["neighbor_ip"])
+    baseline = ctx.failure._audit_ipv4_family
+    status = ctx.failure.ipv4_status(ctx.parsed.host_name, baseline["neighbor_ip"])
+    prefixes = ctx.failure.ipv4_prefixes(ctx.parsed.host_name, baseline["neighbor_ip"])
     assert status["state"] == "Established", status
     assert status["configured"] and status["negotiated"], status
     assert status["received_prefix_count"] > 0, status
@@ -713,15 +703,17 @@ def assert_ipv4_family_recover(ctx: FailureE2EContext) -> None:
 
 def assert_overlay_ef_recover(ctx: FailureE2EContext) -> None:
     assert (
-        ctx.problem.root_cause_resources(ctx.parsed)[0].id
+        ctx.failure.root_cause_resources(ctx.parsed)[0].id
         == f"node/{ctx.parsed.host_name}"
     )
 
 
 def assert_prefix_length_recover(ctx: FailureE2EContext) -> None:
-    from nika.validation.symptom.bgp_prefix_probes import prefix_length_baseline
+    from nika.failures.routing_control_plane.bgp_prefix_probes import (
+        prefix_length_baseline,
+    )
 
-    healthy, reading = prefix_length_baseline(ctx.problem, ctx.parsed)
+    healthy, reading = prefix_length_baseline(ctx.failure, ctx.parsed)
     assert healthy, reading
 
 

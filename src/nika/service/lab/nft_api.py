@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from nika.service.lab.protocols import SupportsExec
+from nika.service.lab.protocols import CommandExecutor
 
 # Some Kathara/docker exec contexts omit sbin from PATH.
-_NFT_PATH = "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; "
+NFT_PATH = "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; "
 _NFT_PRESENT_CHECK = (
-    f"{_NFT_PATH}"
+    f"{NFT_PATH}"
     "if command -v nft >/dev/null 2>&1 || "
     "[ -x /usr/sbin/nft ] || [ -x /sbin/nft ]; then echo OK; else echo MISSING; fi"
 )
 _NFT_INSTALL_CMD = (
-    f"{_NFT_PATH}"
+    f"{NFT_PATH}"
     "command -v nft >/dev/null 2>&1 && exit 0; "
     "if command -v apt-get >/dev/null 2>&1; then "
     "apt-get update -qq && DEBIAN_FRONTEND=noninteractive "
@@ -38,7 +38,7 @@ def nft_drop_chains(family: str) -> tuple[str, ...]:
 
 def nft_list_chain_command(table: str, chain: str, family: str = "inet") -> str:
     """Shell command that prints one chain in nft's canonical rule form."""
-    return f"{_NFT_PATH}nft list chain {family} {table} {chain} 2>/dev/null"
+    return f"{NFT_PATH}nft list chain {family} {table} {chain} 2>/dev/null"
 
 
 def nft_chain_has_rule(listing: str, rule: str) -> bool:
@@ -52,77 +52,26 @@ def nft_chain_has_rule(listing: str, rule: str) -> bool:
     return any(_normalize_rule(line) == wanted for line in listing.splitlines())
 
 
-class NFTableMixin:
+class NFTableMixin(CommandExecutor):
     """nftables operations via ``exec_cmd``."""
 
-    def nft_list_ruleset(self: SupportsExec, host_name: str) -> str:
-        return self.exec_cmd(host_name, f"{_NFT_PATH}nft -a list ruleset")
+    def nft_list_ruleset(self, host_name: str) -> str:
+        return self.exec_cmd(host_name, f"{NFT_PATH}nft -a list ruleset")
 
-    def nft_list_tables(self: SupportsExec, host_name: str) -> str:
-        return self.exec_cmd(host_name, f"{_NFT_PATH}nft list tables")
+    def nft_list_tables(self, host_name: str) -> str:
+        return self.exec_cmd(host_name, f"{NFT_PATH}nft list tables")
 
-    def nft_list_chains(self: SupportsExec, host_name: str) -> str:
-        return self.exec_cmd(host_name, f"{_NFT_PATH}nft list chains")
-
-    def nft_add_table(
-        self: SupportsExec,
-        host_name: str,
-        table_name: str,
-        family: str = "inet",
-    ) -> str:
-        return self.exec_cmd(
-            host_name, f"{_NFT_PATH}nft add table {family} {table_name}"
-        )
-
-    def nft_add_chain(
-        self: SupportsExec,
-        host_name: str,
-        table: str,
-        chain: str,
-        family: str = "inet",
-        hook: str | None = None,
-        type: str | None = None,
-        policy: str | None = None,
-    ) -> str:
-        command = f"{_NFT_PATH}nft add chain {family} {table} {chain}"
-        if type and hook:
-            command += f" '{{ type {type} hook {hook} priority 0 ;"
-            if policy:
-                command += f" policy {policy} ;"
-            command += " }'"
-        return self.exec_cmd(host_name, command)
-
-    def nft_add_rule(
-        self: SupportsExec,
-        host_name: str,
-        table: str,
-        chain: str,
-        rule: str,
-        family: str = "inet",
-    ) -> str:
-        return self.exec_cmd(
-            host_name,
-            f"{_NFT_PATH}nft add rule {family} {table} {chain} {rule}",
-        )
-
-    def nft_delete_table(
-        self: SupportsExec,
-        host_name: str,
-        table_name: str,
-        family: str = "inet",
-    ) -> str:
-        return self.exec_cmd(
-            host_name, f"{_NFT_PATH}nft delete table {family} {table_name}"
-        )
+    def nft_list_chains(self, host_name: str) -> str:
+        return self.exec_cmd(host_name, f"{NFT_PATH}nft list chains")
 
     # Orchestrator / runtime semantic aliases
-    def list_nft_ruleset(self: SupportsExec, node: str) -> str:
-        return self.exec_cmd(node, f"{_NFT_PATH}nft list ruleset 2>/dev/null").strip()
+    def list_nft_ruleset(self, node: str) -> str:
+        return self.exec_cmd(node, f"{NFT_PATH}nft list ruleset 2>/dev/null").strip()
 
-    def _nft_checked(self: SupportsExec, node: str, args: str) -> str:
+    def _nft_checked(self, node: str, args: str) -> str:
         """Run ``nft <args>`` and raise when it exits non-zero."""
         raw = self.exec_cmd(
-            node, f"{_NFT_PATH}nft {args} 2>&1; printf '\\n{_RC_MARK}%s\\n' $?"
+            node, f"{NFT_PATH}nft {args} 2>&1; printf '\\n{_RC_MARK}%s\\n' $?"
         )
         output, marker, tail = (raw or "").rpartition(_RC_MARK)
         if not marker:
@@ -138,7 +87,7 @@ class NFTableMixin:
         return output.strip()
 
     def _nft_add_chain(
-        self: SupportsExec,
+        self,
         node: str,
         table: str,
         chain: str,
@@ -151,7 +100,7 @@ class NFTableMixin:
             f"'{{ type filter hook {hook} priority 0 ; policy accept ; }}'",
         )
 
-    def _ensure_nft_available(self: SupportsExec, node: str) -> None:
+    def _ensure_nft_available(self, node: str) -> None:
         check = self.exec_cmd(node, _NFT_PRESENT_CHECK)
         if "OK" in (check or ""):
             return
@@ -165,7 +114,7 @@ class NFTableMixin:
             )
 
     def add_nft_drop_rule(
-        self: SupportsExec,
+        self,
         node: str,
         rule: str,
         *,
@@ -190,13 +139,13 @@ class NFTableMixin:
         )
 
     def delete_nft_table(
-        self: SupportsExec,
+        self,
         node: str,
         *,
         table: str = "filter",
         family: str = "inet",
     ) -> None:
-        self.exec_cmd(node, f"{_NFT_PATH}nft delete table {family} {table}")
+        self.exec_cmd(node, f"{NFT_PATH}nft delete table {family} {table}")
         from nika.utils.network_change_log import log_network_change
 
         log_network_change(
@@ -208,11 +157,11 @@ class NFTableMixin:
             action="delete_table",
         )
 
-    def nft_ruleset_contains(self: SupportsExec, node: str, pattern: str) -> bool:
+    def nft_ruleset_contains(self, node: str, pattern: str) -> bool:
         return pattern in self.list_nft_ruleset(node)
 
     def nft_rule_present(
-        self: SupportsExec,
+        self,
         node: str,
         rule: str,
         *,
@@ -225,7 +174,7 @@ class NFTableMixin:
         return nft_chain_has_rule(listing, rule)
 
     def nft_drop_rule_present(
-        self: SupportsExec,
+        self,
         node: str,
         rule: str,
         *,

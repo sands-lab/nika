@@ -6,13 +6,15 @@ from typing import Any
 
 from nika.net_env.verify import (
     build_lab_verify_result,
-    default_route_via,
     frr_bgp_established,
+)
+from nika.probes.exec import (
+    default_route_via,
     host_has_ipv4,
     nodes_deployed,
-    ping_ok,
     service_active,
 )
+from nika.probes.network import ping_ok
 from nika.runtime.base import LabRuntime
 
 

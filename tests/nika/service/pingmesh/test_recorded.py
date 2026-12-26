@@ -7,6 +7,8 @@ from nika.service.pingmesh import recorded
 
 pytestmark = pytest.mark.unit
 
+RAW_ONE_PAGE = 'probe_success{expected=~"reachable|isolated"}[60s]'
+
 
 def test_recorded_audit_reports_policy_violations_and_failed_scrapes(monkeypatch):
     queries = []
@@ -42,7 +44,7 @@ def test_recorded_audit_reports_policy_violations_and_failed_scrapes(monkeypatch
     assert any("max_over_time" in q and "isolated" in q for q in queries)
     assert (
         queries[-1]
-        == 'probe_icmp_duration_seconds{phase="rtt",expected="reachable"}[1m] offset 1m'
+        == 'probe_icmp_duration_seconds{phase="rtt",expected="reachable"}[60s] offset 60s'
     )
 
 
@@ -184,3 +186,78 @@ def test_declared_design_limit_checks_latency_without_waiting_for_a_baseline(
     )
     assert bool(result["anomalies"]) is high
     assert result["summary"]["latency_status"] == ("failed" if high else "verified")
+
+
+@pytest.mark.parametrize("after_offset, anomaly", [(-20.0, False), (-120.0, True)])
+def test_recorded_outcomes_ignore_samples_before_the_telemetry_fence(
+    monkeypatch, after_offset, anomaly
+):
+    """A start-up drop before the fence is not a healthy-lab anomaly."""
+    import time
+
+    now = time.time()
+    after = now + after_offset
+    reachable = {"source": "a", "target": "b", "expected": "reachable"}
+    isolated = {"source": "a", "target": "c", "expected": "isolated"}
+    queries = []
+
+    def query(_api, *, query, limit):
+        queries.append(query)
+        if query == RAW_ONE_PAGE:
+            return [
+                {"metric": reachable, "values": [[after - 10, 0.0], [after + 5, 1.0]]},
+                {"metric": isolated, "values": [[after - 10, 1.0], [after + 5, 0.0]]},
+            ]
+        if "probe_success" in query:
+            # The unfenced one-minute minimum still holds the start-up drop.
+            return [
+                {"metric": reachable, "value": 0.0},
+                {"metric": isolated, "value": 0.0},
+            ]
+        return []
+
+    monkeypatch.setattr(recorded, "prometheus_query_for", query)
+    result = recorded.recorded_mesh(None, baselines={}, after=after)
+    assert bool(result["anomalies"]) is anomaly
+    assert (RAW_ONE_PAGE in queries) is (not anomaly)
+
+
+def test_recorded_latency_counts_only_samples_after_the_fence(monkeypatch):
+    labels = {"source": "a", "target": "b", "expected": "reachable"}
+
+    def query(_api, *, query, limit):
+        if "probe_success" in query:
+            return [{"metric": labels, "value": 1}]
+        if "duration_seconds" in query:
+            return [{"metric": labels, "values": [[1, 0.2], [2, 0.2], [3, 0.2]]}]
+        return []
+
+    monkeypatch.setattr(recorded, "prometheus_query_for", query)
+    result = recorded.recorded_mesh(None, baselines={("a", "b"): 0.01}, after=2.5)
+    assert not result["anomalies"]
+    assert result["summary"]["latency_status"] == "unverified"
+
+
+def test_rotated_pages_widen_every_query_window(monkeypatch):
+    """Three 30 s pages need a 120 s window to hold two scrapes of each target."""
+    labels = {"source": "a", "target": "b", "expected": "reachable"}
+    queries = []
+
+    def query(_api, *, query, limit):
+        queries.append(query)
+        if query == "max(pingmesh_coverage_window_seconds)":
+            return [{"value": 90.0}]
+        if "probe_success" in query:
+            return [{"metric": labels, "value": 1}]
+        if "duration_seconds" in query:
+            return [{"metric": labels, "values": [[1, 0.01], [2, 0.01]]}]
+        return []
+
+    monkeypatch.setattr(recorded, "prometheus_query_for", query)
+    result = recorded.recorded_mesh(None, baselines={("a", "b"): 0.01})
+    assert result["summary"]["latency_status"] == "verified"
+    assert any('probe_success{expected="reachable"}[120s]' in q for q in queries)
+    assert queries[-2:] == [
+        'probe_icmp_duration_seconds{phase="rtt",expected="reachable"}[120s]',
+        'probe_icmp_duration_seconds{phase="rtt",expected="reachable"}[120s] offset 120s',
+    ]

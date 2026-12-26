@@ -10,9 +10,9 @@ remote_app = typer.Typer(help="NIKA Remote lab-host control plane.")
 @remote_app.command("serve")
 def remote_serve(
     host: str = typer.Option(
-        "0.0.0.0",
+        "127.0.0.1",
         "--host",
-        help="Bind address for the remote daemon.",
+        help="Bind address. Set this host's private address to serve other machines.",
     ),
     port: int = typer.Option(
         8700,
@@ -22,8 +22,12 @@ def remote_serve(
     ),
 ) -> None:
     """Run the lab-host remote daemon (env/failure/session/MCP)."""
+    from nika.agents.sandbox.backend import ensure_sandbox_hooks_registered
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
     from nika.remote.server import serve_remote
 
+    ensure_sandbox_hooks_registered()
+    ensure_monitoring_hooks_registered()
     typer.echo(f"Starting NIKA Remote on http://{host}:{port}")
     serve_remote(host=host, port=port)
 
@@ -38,14 +42,14 @@ def remote_health(
 ) -> None:
     """Probe a remote daemon ``/health`` endpoint."""
     from nika.remote.client import RemoteClient, RemoteError
-    from nika.remote.config import RemoteConfig, load_remote_config, remote_token
+    from nika.remote.config import RemoteConfig, remote_token
 
     if url:
         client = RemoteClient(
             RemoteConfig(enabled=True, url=url, artifact_root="", token=remote_token())
         )
     else:
-        client = RemoteClient(load_remote_config())
+        client = RemoteClient()
     try:
         resp = client.health()
     except RemoteError as exc:

@@ -7,6 +7,7 @@ import pytest
 
 from agent.utils.display import agent_output, display_agent_event
 from agent.utils.loggers import MessageLogger
+from tests.agent._assertions import read_messages
 
 pytestmark = pytest.mark.unit
 
@@ -31,10 +32,7 @@ def test_display_does_not_change_trajectory(tmp_path, capsys, enabled):
         assert "✗ Tool ping\nunreachable" in output
     else:
         assert output == ""
-    entries = [
-        json.loads(line)
-        for line in (tmp_path / "messages.jsonl").read_text().splitlines()
-    ]
+    entries = read_messages(tmp_path)
     assert [
         (
             entry.pop("event"),

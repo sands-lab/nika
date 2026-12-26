@@ -5,26 +5,30 @@ Mutations stay on the host ports, outside the namespaces exposed to agents.
 
 from __future__ import annotations
 
-from functools import cached_property
 import hashlib
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
+from functools import cached_property
+from pathlib import Path
 
-from nika.config import RUNTIME_DIR
+from nika.config import runtime_dir
 from nika.runtime.base import RuntimeCapabilityError
 from nika.runtime.shared.containers import isolated_container_pid
-from nika.runtime.shared.processes import process_command
 from nika.runtime.shared.link_faults import corrupt_commands, host_veth_for
+from nika.runtime.shared.processes import process_command
 from nika.utils.network_change_log import log_network_change
 
 # Every host command here is a short iproute2/tc/nsenter call; a stuck sudo
 # prompt or wedged netlink call must not hang fault injection forever.
 _HOST_CMD_TIMEOUT_SEC = 60.0
-_FLAP_DIR = RUNTIME_DIR / "link-flaps"
+
+
+def _flap_dir() -> Path:
+    """Host directory of flap worker pidfiles, under the configured state directory."""
+    return runtime_dir() / "link-flaps"
 
 
 class HostTcController:
@@ -102,7 +106,7 @@ class HostTcController:
     @cached_property
     def _helper(self):
         """Share a control shell per lab on Docker-only hosts, outside the packet path."""
-        import docker
+        from docker import errors as docker_errors
 
         from nika.net_env.utils.kathara.docker_files.docker_images import (
             ensure_nika_docker_images,
@@ -118,7 +122,7 @@ class HostTcController:
         labels = {"nika.lab_name": lab, "nika.host_tc": name}
         try:
             helper = containers.get(name)
-        except docker.errors.NotFound:
+        except docker_errors.NotFound:
             ensure_nika_docker_images([nika_image("base")])
             try:
                 return containers.run(
@@ -130,7 +134,7 @@ class HostTcController:
                     cap_add=["NET_ADMIN"],
                     detach=True,
                 )
-            except docker.errors.APIError as exc:
+            except docker_errors.APIError as exc:
                 if exc.status_code != 409:
                     raise
                 helper = containers.get(name)
@@ -441,7 +445,7 @@ fi""",
     def start_link_flap(self, peer: str, down_time: int, up_time: int) -> None:
         """Flap a host-side veth without putting fault state in the lab node."""
         if not self._docker_only:
-            _FLAP_DIR.mkdir(parents=True, exist_ok=True)
+            _flap_dir().mkdir(parents=True, exist_ok=True)
         pid_path = self._flap_pid_path(peer)
         worker = process_command(
             "flap", pid_path, str(down_time), str(up_time), *self.wire_ends(peer)
@@ -465,15 +469,18 @@ fi""",
         cls, lab_name: str | None = None, *, all_labs: bool = False
     ) -> None:
         """Stop workers with verified birth identities in the requested scope."""
-        if not lab_name and not all_labs:
+        if all_labs:
+            prefix = ""
+        elif lab_name:
+            prefix = cls._flap_pid_prefix(lab_name)
+        else:
             return
-        prefix = "" if all_labs else cls._flap_pid_prefix(lab_name)
-        for path in _FLAP_DIR.glob(f"{prefix}*.pid"):
+        for path in _flap_dir().glob(f"{prefix}*.pid"):
             cls._run(*process_command("stop", str(path)))
 
     def _flap_pid_path(self, peer: str) -> str:
         # A Docker-only worker lives in the per-lab helper and shares its lifetime.
-        directory = Path("/run") if self._docker_only else _FLAP_DIR
+        directory = Path("/run") if self._docker_only else _flap_dir()
         return str(
             directory / f"{self._flap_pid_prefix(self.runtime.lab_name)}{peer}.pid"
         )

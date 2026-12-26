@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import warnings
 from typing import Any, Literal
 
 from pydantic import (
@@ -15,8 +14,16 @@ from pydantic import (
     model_validator,
 )
 
-from nika.agents.provider_env import validate_provider_for_agent
-from nika.mcp.tool_output import MAX_CHARS
+from nika.engine_protocol import AccessPolicy
+from nika.run_config.providers import (
+    resolve_agent_provider_rules,
+    validate_provider_name,
+)
+
+ProviderName = Literal["openai", "anthropic", "deepseek", "custom"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+K8sAccessMode = Literal["auto", "mcp", "kubectl_only"]
+_SANDBOX_MEMORY_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgt]?)(?:i?b)?\s*$")
 
 
 class RemoteSettings(BaseModel):
@@ -25,31 +32,6 @@ class RemoteSettings(BaseModel):
     enabled: bool = False
     url: str | None = None
     artifact_root: str | None = None
-
-
-# VM memory of labs that outgrow the default ``vm_memory``: k8s labs, the SR
-# Linux min3clos, Cisco XRd (whose build otherwise runs out of memory), and
-# dc_clos (size l uses more than 4 GiB in the guest). A variant whose routers
-# run a router platform is sized from the platform instead (see
-# nika.firecracker.image.vm_memory_mib); ``vm_memory_overrides`` entries take
-# precedence over both.
-DEFAULT_VM_MEMORY_OVERRIDES = {
-    "dc_clos": "8GiB",
-    "k8s_lab": "8GiB",
-    "llmd_lab": "8GiB",
-    "min3clos": "8GiB",
-    "iosxr_simple_bgp": "8GiB",
-}
-# vCPUs of labs that outgrow the default ``vm_cpus``. 11-router SR Linux labs
-# use about 10 host cores natively. A variant whose routers run a router
-# platform is sized from the platform instead (see
-# nika.firecracker.image.vm_cpus); ``vm_cpus_overrides`` entries take
-# precedence over both.
-DEFAULT_VM_CPU_OVERRIDES = {
-    "isp_pdh": 12,
-    "isp_di-yuan": 12,
-    "isp_dfn-gwin": 12,
-}
 
 
 def _gib(value: str) -> str:
@@ -75,13 +57,12 @@ class FirecrackerSettings(BaseModel):
     root: str = "runtime/firecracker"
     vm_cpus: int = Field(default=4, ge=1)
     # Scenario id or <scenario>@<device_profile> -> vCPUs. Overrides the size
-    # NIKA derives from the variant's router platform and DEFAULT_VM_CPU_OVERRIDES.
+    # NIKA derives from the variant's router platform and scenario defaults.
     vm_cpus_overrides: dict[str, int] = Field(default_factory=dict)
     # Most Kathara labs use under 2 GiB; with huge pages, admission reserves all of it.
     vm_memory: str = "4GiB"
-    # Scenario id -> VM memory, for larger labs, merged over
-    # DEFAULT_VM_MEMORY_OVERRIDES. Image builds warn when a lab leaves too
-    # little of its VM memory free.
+    # Scenario id -> VM memory, for larger labs, merged over scenario defaults.
+    # Image builds warn when a lab leaves too little of its VM memory free.
     vm_memory_overrides: dict[str, str] = Field(default_factory=dict)
     # Back VM memory with 2 MiB huge pages reserved on the host (vm.nr_hugepages),
     # which Firecracker execution requires. Without them (false), the guest runs
@@ -135,12 +116,29 @@ class SandboxSettings(BaseModel):
     offline_sdk_wheels: bool = True
     upstream_proxy: str | None = None
 
+    @field_validator("memory")
+    @classmethod
+    def _memory_format(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        match = _SANDBOX_MEMORY_RE.fullmatch(value.lower())
+        if not match or float(match.group(1)) <= 0:
+            raise ValueError(
+                f"nika.sandbox.memory must look like '4g' or '512m', got {value!r}"
+            )
+        return value.strip()
+
 
 class JudgeSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: str = "openai"
+    provider: ProviderName = "openai"
     model: str = "gpt-5-mini"
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _normalize_provider(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
 
 
 class K8sSettings(BaseModel):
@@ -150,23 +148,21 @@ class K8sSettings(BaseModel):
 
     # auto|mcp: register k8s_mcp_server for agents
     # kubectl_only: power-user host kubectl; skip k8s MCP registration
-    access: str = "auto"
+    access: K8sAccessMode = "auto"
     apiserver: str | None = None
 
-    @field_validator("access")
+    @field_validator("access", mode="before")
     @classmethod
-    def _access_mode(cls, value: str) -> str:
-        normalized = (value or "auto").strip().lower()
-        allowed = {"auto", "mcp", "kubectl_only"}
-        if normalized not in allowed:
-            raise ValueError(f"nika.k8s.access must be one of {sorted(allowed)}")
-        return normalized
+    def _access_mode(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "auto"
+        return value.strip().lower() if isinstance(value, str) else value
 
 
 class LabSettings(BaseModel):
     """Control deployment, startup, teardown, and fault verification timing."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     deploy_attempts: int = 3
     deploy_ready_timeout_sec: float = 90.0
@@ -208,32 +204,11 @@ class LabSettings(BaseModel):
 class McpSettings(BaseModel):
     """Control MCP client timeouts and gateway binding."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     read_timeout_sec: float = 120.0
     gateway_host: str = "127.0.0.1"
     gateway_port: int = 0
-
-    @model_validator(mode="before")
-    @classmethod
-    def _drop_tool_output_limit(cls, data: Any) -> Any:
-        """Ignore ``tool_output_max_chars``, which configs from older NIKA set.
-
-        The tool output limit is part of what the agent observes, so the
-        release's benchmark engine fixes it.
-        """
-        if not isinstance(data, dict) or "tool_output_max_chars" not in data:
-            return data
-        data = dict(data)
-        if data.pop("tool_output_max_chars") != MAX_CHARS:
-            # A UserWarning, because Python hides DeprecationWarning by default.
-            warnings.warn(
-                "nika.mcp.tool_output_max_chars is ignored: the benchmark "
-                f"engine fixes the tool output limit at {MAX_CHARS} characters.",
-                UserWarning,
-                stacklevel=2,
-            )
-        return data
 
     @field_validator("gateway_port")
     @classmethod
@@ -333,34 +308,6 @@ class ExecutionSettings(BaseModel):
 class NikaSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    @model_validator(mode="before")
-    @classmethod
-    def _drop_observability(cls, data: Any) -> Any:
-        """Ignore ``nika.observability``, which saved run configs still hold.
-
-        It configured Langfuse tracing; the model proxy now records every
-        model call in ``model_calls.jsonl``. Also ignore ``nika.telemetry``:
-        the management subnet is fixed in code, not a run-config field.
-        """
-        if not isinstance(data, dict):
-            return data
-        if "observability" not in data and "telemetry" not in data:
-            return data
-        data = dict(data)
-        data.pop("telemetry", None)
-        if "observability" not in data:
-            return data
-        observability = data.pop("observability")
-        if isinstance(observability, dict) and observability.get("langfuse_enabled"):
-            # A UserWarning, because Python hides DeprecationWarning by default.
-            warnings.warn(
-                "nika.observability is ignored: Langfuse tracing was removed; "
-                "model_calls.jsonl records every model call.",
-                UserWarning,
-                stacklevel=2,
-            )
-        return data
-
     result_dir: str = "results"
     remote: RemoteSettings = Field(default_factory=RemoteSettings)
     execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
@@ -381,7 +328,7 @@ class NikaSettings(BaseModel):
 class AgentLlmSettings(BaseModel):
     """Control request timeout, retries and streaming for the LangGraph model factory."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     timeout_sec: float = 480.0
     max_retries: int = 2
@@ -402,14 +349,7 @@ class AgentLlmSettings(BaseModel):
         return value
 
 
-class DiagnosisAccessPolicy(BaseModel):
-    """Portable diagnosis permissions selected by an agent role."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    tools: list[str] = Field(default_factory=lambda: ["*"])
-    node_roles: list[str] = Field(default_factory=lambda: ["*"])
-    node_ids: list[str] = Field(default_factory=list)
+DiagnosisAccessPolicy = AccessPolicy
 
 
 class AgentAccessSettings(BaseModel):
@@ -423,7 +363,7 @@ class AgentAccessSettings(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _configured_role_exists(self) -> "AgentAccessSettings":
+    def _configured_role_exists(self) -> AgentAccessSettings:
         if self.role not in self.roles:
             raise ValueError(f"agent.access.role {self.role!r} is not defined")
         return self
@@ -432,7 +372,7 @@ class AgentAccessSettings(BaseModel):
 class SubmissionMapperSettings(BaseModel):
     """One model that maps the frozen report in ``mode: unstructured``."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     provider: Literal["openai", "anthropic", "deepseek", "custom"]
     model: str
@@ -447,7 +387,7 @@ class SubmissionMapperSettings(BaseModel):
     weight: float = 1.0
 
     @model_validator(mode="after")
-    def _valid(self) -> "SubmissionMapperSettings":
+    def _valid(self) -> SubmissionMapperSettings:
         if not self.model.strip():
             raise ValueError("agent.submission mapper model must not be empty")
         if self.samples < 1:
@@ -468,7 +408,7 @@ class AgentSubmissionSettings(BaseModel):
     ``model`` ...) or several (``mappers``).
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     mode: Literal["structured", "unstructured"] = "structured"
     provider: Literal["openai", "anthropic", "deepseek", "custom"] | None = None
@@ -488,7 +428,7 @@ class AgentSubmissionSettings(BaseModel):
     min_agreement: int = 1
 
     @model_validator(mode="after")
-    def _mode_fields(self) -> "AgentSubmissionSettings":
+    def _mode_fields(self) -> AgentSubmissionSettings:
         single_fields = (self.provider, self.model, self.base_url, self.temperature)
         single = any(value is not None for value in single_fields) or self.samples != 1
         if self.mode == "structured":
@@ -506,13 +446,6 @@ class AgentSubmissionSettings(BaseModel):
                 )
             if not self.mappers:
                 raise ValueError("agent.submission.mappers must not be empty")
-        elif not self.provider or not (self.model or "").strip():
-            raise ValueError(
-                "agent.submission.mode unstructured requires provider and model"
-            )
-        else:
-            # Validates samples and temperature like a mappers entry.
-            self.mapper_settings()
         if not 1 <= self.min_agreement <= len(self.mapper_settings()):
             raise ValueError(
                 "agent.submission.min_agreement must be between 1 and the "
@@ -526,6 +459,10 @@ class AgentSubmissionSettings(BaseModel):
             return []
         if self.mappers is not None:
             return list(self.mappers)
+        if not self.provider or not (self.model or "").strip():
+            raise ValueError(
+                "agent.submission.mode unstructured requires provider and model"
+            )
         return [
             SubmissionMapperSettings(
                 provider=self.provider,
@@ -552,10 +489,10 @@ class AgentSubmissionSettings(BaseModel):
 
 
 class AgentSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     type: str = "byo.langgraph"
-    provider: str = "openai"
+    provider: ProviderName = "openai"
     model: str | None = None
     # Inference endpoint for provider=custom; other providers ignore it.
     # OpenAI-style API root, usually ending in /v1 (http://host:8000/v1).
@@ -569,7 +506,23 @@ class AgentSettings(BaseModel):
     enable_skills: bool = True
     # Consecutive submit() validation failures before a final rejection (0 = unlimited).
     submit_reject_limit: int = 5
-    reasoning_effort: str | None = None
+    reasoning_effort: ReasoningEffort | None = None
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _normalize_provider(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("reasoning_effort", mode="before")
+    @classmethod
+    def _normalize_reasoning_effort(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            return normalized or None
+        return value
+
     # Output-token cap per model response. Not applied by Codex agents or SADE.
     max_tokens: int = 8192
     # Sampling. None = do not send, so the server applies the model's own
@@ -594,28 +547,6 @@ class AgentSettings(BaseModel):
 
     access: AgentAccessSettings = Field(default_factory=AgentAccessSettings)
     submission: AgentSubmissionSettings = Field(default_factory=AgentSubmissionSettings)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _lift_legacy_custom(cls, data: Any) -> Any:
-        """Accept the old ``agent.custom.base_url`` layout used by saved configs."""
-        if not isinstance(data, dict) or "custom" not in data:
-            return data
-        data = dict(data)
-        legacy = data.pop("custom") or {}
-        if not isinstance(legacy, dict):
-            raise ValueError("agent.custom must be a mapping")
-        unknown = set(legacy) - {"base_url"}
-        if unknown:
-            raise ValueError(f"unknown agent.custom keys: {sorted(unknown)}")
-        if legacy.get("base_url") is not None:
-            warnings.warn(
-                "agent.custom.base_url is deprecated; use agent.base_url instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            data.setdefault("base_url", legacy["base_url"])
-        return data
 
     @field_validator("max_steps")
     @classmethod
@@ -713,12 +644,10 @@ class RunConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_agent_provider(self) -> RunConfig:
-        from nika.agents.registry import find_agent_spec
-
         agent_type = self.agent.type.strip()
-        spec = find_agent_spec(agent_type)
-        if spec is None or spec.requires_provider:
-            validate_provider_for_agent(agent_type, self.agent.provider)
+        allowed, requires = resolve_agent_provider_rules(agent_type)
+        if requires:
+            validate_provider_name(agent_type, self.agent.provider, allowed=allowed)
         return self
 
 

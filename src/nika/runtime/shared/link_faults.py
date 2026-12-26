@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 import re
+from collections.abc import Iterable
 
 
 def corrupt_commands(dev: str, percentage: int) -> list[str]:

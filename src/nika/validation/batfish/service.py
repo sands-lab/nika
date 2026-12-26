@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, suppress
 from typing import Any
 
 PYBATFISH_VERSION = "2025.7.7.2423"
@@ -12,8 +14,24 @@ def ensure_batfish_service(
     *, host: str = "127.0.0.1", port: int = 9996, timeout_sec: float = 120
 ) -> dict[str, Any]:
     """Start or reuse the pinned Batfish build with the FRR next-hop correction."""
+    with batfish_service(
+        host=host, port=port, timeout_sec=timeout_sec, persistent=True
+    ) as (versions, _):
+        return versions
+
+
+@contextmanager
+def batfish_service(
+    *,
+    host: str = "127.0.0.1",
+    port: int = 9996,
+    timeout_sec: float = 120,
+    persistent: bool = False,
+) -> Iterator[tuple[dict[str, Any], int]]:
+    """Reuse a running analyzer or own a private one for this validation."""
     if host not in {"127.0.0.1", "localhost"}:
-        return _wait_for_service(host, port, timeout_sec)
+        yield _wait_for_service(host, port, timeout_sec), port
+        return
     try:
         import docker
         from docker.errors import NotFound
@@ -22,31 +40,51 @@ def ensure_batfish_service(
             "Batfish validation requires `uv sync --extra batfish`."
         ) from exc
 
-    client = docker.from_env()
-    try:
-        container = client.containers.get(BATFISH_CONTAINER_NAME)
-        if container.status != "running":
-            container.start()
-    except NotFound:
+    with closing(docker.from_env()) as client:
         try:
-            client.images.get(BATFISH_IMAGE)
+            container = client.containers.get(BATFISH_CONTAINER_NAME)
         except NotFound:
-            from nika.config import REPO_ROOT
+            container = None
+        if container is not None and container.status != "running" and not persistent:
+            container = None
+        remove_on_exit = container is None
+        if container is None:
+            try:
+                client.images.get(BATFISH_IMAGE)
+            except NotFound:
+                from nika.config import REPO_ROOT
 
-            client.images.build(
-                path=str(REPO_ROOT / "scripts" / "batfish"), tag=BATFISH_IMAGE, rm=True
+                client.images.build(
+                    path=str(REPO_ROOT / "scripts" / "batfish"),
+                    tag=BATFISH_IMAGE,
+                    rm=True,
+                )
+            container = client.containers.create(
+                BATFISH_IMAGE,
+                name=BATFISH_CONTAINER_NAME if persistent else None,
+                ports={"9996/tcp": ("127.0.0.1", port if persistent else 0)},
+                environment={"JAVA_TOOL_OPTIONS": f"-Xmx{_batfish_heap()}"},
             )
-        container = client.containers.run(
-            BATFISH_IMAGE,
-            name=BATFISH_CONTAINER_NAME,
-            detach=True,
-            ports={"9996/tcp": ("127.0.0.1", port)},
-            environment={"JAVA_TOOL_OPTIONS": f"-Xmx{_batfish_heap()}"},
-        )
-    versions = _wait_for_service(host, port, timeout_sec)
-    versions["container_id"] = container.id
-    versions["container_image"] = BATFISH_IMAGE
-    return versions
+        try:
+            if remove_on_exit or container.status != "running":
+                container.start()
+            if remove_on_exit and not persistent:
+                container.reload()
+                port = int(
+                    container.attrs["NetworkSettings"]["Ports"]["9996/tcp"][0][
+                        "HostPort"
+                    ]
+                )
+            versions = _wait_for_service(host, port, timeout_sec)
+            versions["container_id"] = container.id
+            versions["container_image"] = BATFISH_IMAGE
+            if persistent:
+                remove_on_exit = False
+            yield versions, port
+        finally:
+            if remove_on_exit:
+                with suppress(NotFound):
+                    container.remove(force=True)
 
 
 def _batfish_heap() -> str:

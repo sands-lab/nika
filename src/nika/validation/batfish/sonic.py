@@ -19,8 +19,8 @@ from dataclasses import replace
 from ipaddress import ip_interface
 from pathlib import Path
 
-from nika.net_env.utils.sonic.common import sonic_port
 from nika.net_env.utils.sonic.render import SONIC_PREAMBLE, SonicRouter, config_db
+from nika.platforms.sonic.common import sonic_port
 from nika.validation.base import ValidationSnapshot
 from nika.validation.batfish.snapshot import (
     SNAPSHOT_METADATA_FILENAME,

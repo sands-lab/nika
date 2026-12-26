@@ -34,8 +34,8 @@ from nika.net_env.enterprise_branch.topology import (
     overlay_qos_within,
     routeros_rate,
 )
-from nika.net_env.isp.routeros import _filter_rule
-from nika.net_env.utils.routeros.common import INTERFACE_RATE_KBPS, bridged_interface
+from nika.net_env.utils.routeros.render import filter_rule
+from nika.platforms.routeros.common import INTERFACE_RATE_KBPS, bridged_interface
 
 OVERLAY_VRF = "overlay"
 _ENTERPRISE = "dst in 10.0.0.0/8 && dst-len <= 24"
@@ -211,13 +211,13 @@ def _render_bgp(edge: RouterOsEdge) -> list[str]:
         return []
     lines = []
     if edge.is_hub:
-        lines.append(_filter_rule("POLICY-OUT", f"if ({_ENTERPRISE}) {{ accept; }}"))
+        lines.append(filter_rule("POLICY-OUT", f"if ({_ENTERPRISE}) {{ accept; }}"))
     else:
         lines.extend(
-            _filter_rule("POLICY-OUT", f"if (dst == {prefix}) {{ accept; }}")
+            filter_rule("POLICY-OUT", f"if (dst == {prefix}) {{ accept; }}")
             for prefix in edge.advertised
         )
-    lines.append(_filter_rule("POLICY-OUT", "reject;"))
+    lines.append(filter_rule("POLICY-OUT", "reject;"))
     for tunnel in edge.tunnels:
         chain = f"POLICY-IN-{tunnel.iface}"
         for match, accept, preference in tunnel.imports or (
@@ -230,8 +230,8 @@ def _render_bgp(edge: RouterOsEdge) -> list[str]:
                     if preference is None
                     else f"set bgp-local-pref {preference}; accept;"
                 )
-            lines.append(_filter_rule(chain, f"if ({match}) {{ {action} }}"))
-        lines.append(_filter_rule(chain, "reject;"))
+            lines.append(filter_rule(chain, f"if ({match}) {{ {action} }}"))
+        lines.append(filter_rule(chain, "reject;"))
     lines.append(
         f"/routing bgp instance add name=CORE as={edge.asn} "
         f"router-id={edge.router_id} vrf={OVERLAY_VRF}"
@@ -458,7 +458,7 @@ class RouterOsEdgeView(FrrEdgeView):
         return _cli(f"/interface/wireguard/peers/print terse where interface={iface}")
 
     def wireguard_ok(self, iface: str, output: str) -> bool:
-        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+        from nika.platforms.routeros.parse import routeros_terse_rows
 
         # A CLI error or an empty table is output too; require the peer row.
         try:
@@ -494,7 +494,7 @@ class RouterOsEdgeView(FrrEdgeView):
         return self.bgp_route(prefix)
 
     def installed_next_hops(self, prefix: str, output: str) -> set[str]:
-        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+        from nika.platforms.routeros.parse import routeros_terse_rows
 
         try:
             rows = routeros_terse_rows(output)
@@ -520,7 +520,7 @@ class RouterOsEdgeView(FrrEdgeView):
     def qos_checks(
         self, outputs: tuple[str, ...], qos: OverlayQosSpec
     ) -> dict[str, bool]:
-        from nika.net_env.utils.routeros.parse import routeros_terse_rows
+        from nika.platforms.routeros.parse import routeros_terse_rows
 
         try:
             trees, marks = (routeros_terse_rows(output) for output in outputs)
@@ -553,13 +553,13 @@ class RouterOsEdgeView(FrrEdgeView):
         return _cli(f"/ping {target} count=1")
 
     def ping_ok(self, runtime, edge: str, target: str) -> bool:
-        from nika.net_env.verify import exec_or_empty
+        from nika.probes.exec import exec_or_empty
 
         output = exec_or_empty(runtime, edge, self.ping(target), timeout=15)
         return "received=1" in output
 
 
 def _cli(command: str) -> str:
-    from nika.service.lab.routeros_api import CLI_COMMAND
+    from nika.platforms.routeros.common import CLI_COMMAND
 
     return CLI_COMMAND.format(command=command)

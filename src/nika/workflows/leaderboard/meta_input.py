@@ -8,13 +8,12 @@ from typing import Any
 
 import yaml
 
+from nika.utils.errors import NikaLeaderboardError
 from nika.workflows.leaderboard.schema import (
     METADATA_FILENAME,
     README_FILENAME,
     SubmissionMetadata,
 )
-
-DEFAULT_SUBMISSION_DIRNAME = "submission"
 
 META_TEMPLATE: dict[str, Any] = {
     "info": {
@@ -68,7 +67,7 @@ Brief description of your troubleshooting agent / system.
 """
 
 
-class MetaInputError(ValueError):
+class MetaInputError(NikaLeaderboardError, ValueError):
     """Invalid submission metadata / template input."""
 
 

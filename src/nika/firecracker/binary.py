@@ -11,7 +11,6 @@ a Rust container (no host toolchain or root needed) into
 
 from __future__ import annotations
 
-import fcntl
 import functools
 import hashlib
 import os
@@ -22,6 +21,7 @@ import time
 from pathlib import Path
 
 from nika.firecracker.config import firecracker_root
+from nika.utils.locks import host_file_lock
 
 FIRECRACKER_VERSION = "v1.17.0"
 FIRECRACKER_REPO = "https://github.com/firecracker-microvm/firecracker"
@@ -44,9 +44,8 @@ chown "$OWNER" /w/firecracker
 """
 
 
-@functools.cache
 def build_key() -> str:
-    payload = f"{FIRECRACKER_VERSION}\n{RUST_IMAGE}\n{platform.machine()}\n"
+    payload = f"{FIRECRACKER_REPO}\n{FIRECRACKER_VERSION}\n{RUST_IMAGE}\n{platform.machine()}\n{BUILD}\n"
     return hashlib.sha256(payload.encode() + PATCH.read_bytes()).hexdigest()[:12]
 
 
@@ -57,10 +56,7 @@ def ensure_firecracker() -> Path:
     binary = out / "firecracker"
     if binary.exists():
         return binary
-    locks = root / "locks"
-    locks.mkdir(parents=True, exist_ok=True)
-    with open(locks / "firecracker.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with host_file_lock(root / "locks" / "firecracker.lock"):
         if binary.exists():  # another process built it meanwhile
             return binary
         print(

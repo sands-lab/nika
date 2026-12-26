@@ -10,7 +10,6 @@ import os
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-
 from urllib.parse import urlsplit
 
 import httpx
@@ -18,7 +17,6 @@ import httpx
 from nika.agents.provider_env import (
     DEEPSEEK_OPENAI_BASE_URL,
     ENV_ANTHROPIC_API_KEY,
-    ENV_ANTHROPIC_AUTH_TOKEN,
     ENV_ANTHROPIC_BASE_URL,
     ENV_DEEPSEEK_API_KEY,
     ENV_DEEPSEEK_BASE_URL,
@@ -79,9 +77,6 @@ def _request_spec(
             headers = {"anthropic-version": ANTHROPIC_VERSION}
             if key := _env(ENV_ANTHROPIC_API_KEY, sources):
                 headers["x-api-key"] = key
-            else:
-                token = _env(ENV_ANTHROPIC_AUTH_TOKEN, sources)
-                headers["Authorization"] = f"Bearer {token}"
             explicit = _env(ENV_ANTHROPIC_BASE_URL, sources)
             root = (
                 openai_compat_to_anthropic_base_url(explicit) + "/v1"
@@ -90,7 +85,9 @@ def _request_spec(
             )
             return root, headers
         case "custom":
-            root = (base_url or "").strip() or resolve_custom_base_url(sources)
+            root = (base_url or "").strip()
+            if not root and sources is not None:
+                root = resolve_custom_base_url(sources)
             headers = {}
             if key := resolve_custom_api_key(sources):
                 headers["Authorization"] = f"Bearer {key}"

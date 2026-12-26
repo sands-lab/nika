@@ -110,8 +110,8 @@ def test_differences_name_the_node_fact_and_both_values():
 
 @pytest.mark.contract
 def test_netlab_frr_ebgp_keeps_native_intra_as_next_hop_and_export_scope():
-    from nika.net_env.isp.netlab import _bind_ibgp_policies, netlab_topology
     from nika.net_env.net_env_pool import get_net_env_instance
+    from nika.net_env.synthesis.netlab_plan import _bind_ibgp_policies, netlab_topology
 
     env = get_net_env_instance(
         "isp_abilene", igp="ospf", bgp_mode="ebgp", backend="kathara"
@@ -139,6 +139,25 @@ def test_netlab_frr_ebgp_keeps_native_intra_as_next_hop_and_export_scope():
     assert "route-map BGP-OUT-ipv4 out" not in ebgp
     rr_config = _bind_ibgp_policies({"r1": config}, model, "ibgp_rr")["r1"]
     assert "neighbor 10.255.0.2 route-map BGP-OUT-ipv4 out" in rr_config
+
+
+@pytest.mark.contract
+@pytest.mark.skipif(find_spec("netsim") is None, reason="Install the netlab extra")
+def test_routeros_generation_reproduces_the_stored_configs(tmp_path):
+    """Rendering again must keep the customer route policies that labs deploy."""
+    from nika.net_env.net_env_pool import get_net_env_instance
+    from nika.net_env.synthesis.rendered import stored_configs
+
+    env = get_net_env_instance(
+        "isp_abilene",
+        igp="ospf",
+        bgp_mode="ebgp",
+        backend="kathara",
+        device_profile="routeros",
+    )
+    stored = stored_configs(env)
+    assert "POLICY-CUSTOMER-OUT" in stored[env.bgp_plan.customer_site.provider]
+    assert env.render_netlab_configs(tmp_path) == stored
 
 
 @pytest.mark.integration

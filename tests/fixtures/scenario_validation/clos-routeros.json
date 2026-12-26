@@ -2150,7 +2150,7 @@
   "failure_checks": [
     {
       "name": "origin-withdrawal",
-      "problem": "bgp_missing_route_advertisement",
+      "failure": "bgp_missing_route_advertisement",
       "params": {
         "host_name": "leaf_2",
         "prefix": "10.0.2.0/24"

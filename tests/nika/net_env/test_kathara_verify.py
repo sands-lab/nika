@@ -1,13 +1,18 @@
 from __future__ import annotations
 
-import re
 import json
+import re
 
 import pytest
-from tests.support.net_env import stub_verify_collection  # noqa: F401
+
 from nika.net_env.dc_clos.lab import DCClos
 from nika.net_env.dc_clos.verify import verify_dc_clos_lab, verify_dc_clos_lab_startup
-from nika.net_env.enterprise_branch.topology import build_topo_spec
+from nika.net_env.enterprise_branch.topology import (
+    BuiltTunnel,
+    TopoSpec,
+    build_topo_spec,
+    hub_iface_for,
+)
 from nika.net_env.enterprise_branch.verify import (
     verify_enterprise_branch_lab,
     verify_enterprise_branch_lab_startup,
@@ -24,9 +29,8 @@ from nika.runtime.factory import resolve_backend, runtime_for_session
 from tests.support.integration_base import IntegrationTestCase
 from tests.support.net_env import (
     assert_verify_success,
-    instantiate_with_mocked_kathara,
+    stub_verify_collection,  # noqa: F401
 )
-from tests.support.prerequisites import docker_available
 from tests.support.scenario_evaluate import evaluate_scenario
 from tests.support.simple_bgp.verify import verify_simple_bgp_lab
 
@@ -182,9 +186,7 @@ def _dc_clos_lab(
 
     ``idle`` = (router, peer) leaves that one planned session Idle.
     """
-    lab = instantiate_with_mocked_kathara(
-        "nika.net_env.dc_clos.lab.Kathara.get_instance", lambda: DCClos("s")
-    )
+    lab = DCClos("s")
     summaries = {
         (
             host,
@@ -201,13 +203,11 @@ def _dc_clos_lab(
     return lab, summaries
 
 
-def _enterprise_branch_tunnels(spec) -> list:
+def _enterprise_branch_tunnels(spec: TopoSpec) -> list[BuiltTunnel]:
     """Mirror the tunnel graph with sequential /30 tunnel IPs.
 
     BGP peer checks and primary-path preference then line up with FakeRuntime.
     """
-    from nika.net_env.enterprise_branch.topology import BuiltTunnel
-
     tunnels = []
     for tun_i, tspec in enumerate(spec.tunnels):
         tunnels.append(
@@ -218,10 +218,8 @@ def _enterprise_branch_tunnels(spec) -> list:
                 primary=tspec.primary,
                 local_pref=tspec.local_pref,
                 spoke_iface=tspec.iface,
-                hub_iface=(
-                    f"wg_{tspec.local_site}"
-                    if tspec.primary
-                    else f"wg_{tspec.local_site}_b"
+                hub_iface=hub_iface_for(
+                    tspec.local_site, tspec.remote_site, backup=not tspec.primary
                 ),
                 spoke_tunnel_ip=f"172.30.0.{tun_i * 4 + 2}",
                 hub_tunnel_ip=f"172.30.0.{tun_i * 4 + 1}",
@@ -303,7 +301,7 @@ class FakeRuntime:
         if command.startswith("cat /sys/class/net/"):
             return "up"
         if command.startswith("ip -4 -o addr show"):
-            return "\n".join((f"inet {addr}/24" for addr in HOST_ADDRS.get(host, ())))
+            return "\n".join(f"inet {addr}/24" for addr in HOST_ADDRS.get(host, ()))
         if command == "ip route show default":
             return "default via 195.11.14.1 via 10.0.0.1"
         if command == "ip -d link show type vrf":
@@ -319,7 +317,7 @@ class FakeRuntime:
             return "123"
         if command in {"systemctl is-active named", "systemctl is-active apache2"}:
             return "active"
-        if command == "pgrep -x simple_switch":
+        if command == "pgrep -x simple_switch_g":
             return "123"
         if command == "pgrep -x python3":
             return "456"
@@ -413,7 +411,7 @@ class FakeRuntime:
             return "200"
         if command == "kubectl get nodes --no-headers":
             return "\n".join(
-                (f"node{idx} Ready control-plane 1m v1.0" for idx in range(6))
+                f"node{idx} Ready control-plane 1m v1.0" for idx in range(6)
             )
         if command == "kubectl get ns word-ns -o jsonpath={.status.phase}":
             return "Active"
@@ -439,33 +437,24 @@ class FakeRuntime:
 @pytest.mark.unit
 @pytest.mark.usefixtures("stub_verify_collection")
 class KatharaVerifyUnitTest:
-    def assert_verified(self, result: dict) -> None:
-        assert_verify_success(result)
-
     def test_simple_bgp_verify_passes(self) -> None:
         assert_verify_success(verify_simple_bgp_lab(FakeRuntime(), scenario_name="x"))
 
-    def test_dc_clos_startup_verify_passes(self) -> None:
+    def test_dc_clos_startup_and_full_verification(self) -> None:
         lab, summaries = _dc_clos_lab()
+        topology = {
+            "scenario_name": "dc_clos",
+            "nodes": tuple(lab.lab.machines),
+            "bgp_neighbors": lab.bgp_neighbors,
+            "client_addresses": lab.client_addresses,
+        }
         assert_verify_success(
-            verify_dc_clos_lab_startup(
-                FakeRuntime(overrides=summaries),
-                scenario_name="dc_clos",
-                nodes=tuple(lab.lab.machines),
-                bgp_neighbors=lab.bgp_neighbors,
-                client_addresses=lab.client_addresses,
-            )
+            verify_dc_clos_lab_startup(FakeRuntime(overrides=summaries), **topology)
         )
-
-    def test_dc_clos_verify_passes(self) -> None:
-        lab, summaries = _dc_clos_lab()
         assert_verify_success(
             verify_dc_clos_lab(
                 FakeRuntime(overrides=summaries),
-                scenario_name="dc_clos",
-                nodes=tuple(lab.lab.machines),
-                bgp_neighbors=lab.bgp_neighbors,
-                client_addresses=lab.client_addresses,
+                **topology,
                 dns_servers=lab.dns_servers,
                 web_urls=tuple(lab.web_urls),
             )
@@ -489,30 +478,29 @@ class KatharaVerifyUnitTest:
             "leaf_2": ["172.16.0.5"]
         }
 
-    def test_sdn_l3_clos_startup_verify_passes(self) -> None:
+    def test_sdn_l3_clos_startup_and_full_verification(self) -> None:
         model = build_clos_fabric_model("s")
         assert_verify_success(
             verify_sdn_l3_clos_lab_startup(
                 FakeRuntime(), scenario_name="sdn_l3_clos", model=model
             )
         )
-
-    def test_k8s_startup_verify_passes(self) -> None:
-        assert_verify_success(verify_k8s_lab_startup(FakeRuntime(), scenario_name="x"))
-
-    def test_llmd_startup_verify_passes(self) -> None:
-        assert_verify_success(verify_llmd_lab_startup(FakeRuntime(), scenario_name="x"))
-
-    def test_enterprise_branch_startup_verify_passes(self) -> None:
-        spec = build_topo_spec("s")
         assert_verify_success(
-            verify_enterprise_branch_lab_startup(
-                FakeRuntime(),
-                scenario_name="enterprise_branch",
-                topo_size="s",
-                spec=spec,
+            verify_sdn_l3_clos_lab(
+                FakeRuntime(), scenario_name="sdn_l3_clos", model=model
             )
         )
+
+    @pytest.mark.parametrize(
+        "startup,full",
+        [
+            (verify_k8s_lab_startup, verify_k8s_lab),
+            (verify_llmd_lab_startup, verify_llmd_lab),
+        ],
+    )
+    def test_cluster_startup_and_full_verification(self, startup, full) -> None:
+        assert_verify_success(startup(FakeRuntime(), scenario_name="x"))
+        assert_verify_success(full(FakeRuntime(), scenario_name="x"))
 
     def test_enterprise_branch_startup_frr_failure(self) -> None:
         spec = build_topo_spec("s")
@@ -579,7 +567,7 @@ class KatharaVerifyUnitTest:
             ),
         )
 
-        def startup(prefer_backup_on_br1: bool):
+        def startup(prefer_backup_on_br1: bool, policies=preferences):
             installed = _installed_hq_routes(
                 spec,
                 tunnels,
@@ -594,7 +582,7 @@ class KatharaVerifyUnitTest:
                 topo_size="s",
                 built_tunnels=tunnels,
                 spec=spec,
-                import_preferences=preferences,
+                import_preferences=policies,
             )
 
         assert_verify_success(startup(prefer_backup_on_br1=True))
@@ -604,8 +592,34 @@ class KatharaVerifyUnitTest:
             "preferred_path_hq_server_on_br1",
         }
 
-    def test_enterprise_branch_verify_passes(self) -> None:
+        # A stale route may still reach HQ after every peer denies the prefix.
+        corp = next(lan for lan in spec.sites["hq"].lans if lan.role == "corp")
+        denied = tuple(
+            ImportPreference(
+                node="br1_edge",
+                interface=bt.spoke_iface,
+                prefix=corp.prefix,
+                permit=False,
+            )
+            for bt in tunnels
+            if bt.spoke == "br1"
+        )
+        failed = startup(prefer_backup_on_br1=False, policies=denied)
+        assert not failed["verified"]
+        assert {key for key, ok in failed["checks"].items() if not ok} == {
+            "preferred_path_hq_corp_on_br1"
+        }
+
+    def test_enterprise_branch_startup_and_full_verification(self) -> None:
         spec = build_topo_spec("s")
+        assert_verify_success(
+            verify_enterprise_branch_lab_startup(
+                FakeRuntime(),
+                scenario_name="enterprise_branch",
+                topo_size="s",
+                spec=spec,
+            )
+        )
         assert_verify_success(
             verify_enterprise_branch_lab(
                 FakeRuntime(),
@@ -615,20 +629,6 @@ class KatharaVerifyUnitTest:
                 spec=spec,
             )
         )
-
-    def test_sdn_l3_clos_verify_passes(self) -> None:
-        model = build_clos_fabric_model("s")
-        assert_verify_success(
-            verify_sdn_l3_clos_lab(
-                FakeRuntime(), scenario_name="sdn_l3_clos", model=model
-            )
-        )
-
-    def test_k8s_verify_passes(self) -> None:
-        assert_verify_success(verify_k8s_lab(FakeRuntime(), scenario_name="x"))
-
-    def test_llmd_verify_passes(self) -> None:
-        assert_verify_success(verify_llmd_lab(FakeRuntime(), scenario_name="x"))
 
     def test_llmd_unready_model_server_fails(self) -> None:
         result = verify_llmd_lab(
@@ -658,31 +658,20 @@ class KatharaVerifyUnitTest:
 
         assert not result["checks"]["nodes_deployed"]
 
-    def test_k8s_startup_not_ready_fails(self) -> None:
-        result = verify_k8s_lab_startup(
+    @pytest.mark.parametrize("verify", [verify_k8s_lab_startup, verify_k8s_lab])
+    def test_k8s_not_ready_fails(self, verify) -> None:
+        result = verify(
             FakeRuntime(
                 overrides={("controller", "kubectl get nodes --no-headers"): ""}
             ),
             scenario_name="x",
         )
         assert not result["verified"]
-        assert not result["checks"]["k3s_nodes_ready"]
-
-    def test_k8s_not_ready_fails(self) -> None:
-        result = verify_k8s_lab(
-            FakeRuntime(
-                overrides={("controller", "kubectl get nodes --no-headers"): ""}
-            ),
-            scenario_name="x",
-        )
-
-        assert not result["verified"]
-
         assert not result["checks"]["k3s_nodes_ready"]
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class KatharaScenarioVerifyIntegrationTest(IntegrationTestCase):
     def test_simple_bgp_starts_and_verifies(self) -> None:
         scenario = "simple_bgp"

@@ -12,14 +12,13 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from nika.net_env.verify import exec_or_empty, process_running
-from nika.telemetry import CONFIG_DIR, DEVICE_EXEC_WORKERS, MGMT_VRF
+from nika.probes.exec import exec_or_empty, pids, process_running
+from nika.telemetry import CONFIG_DIR, DEVICE_EXEC_WORKERS, MGMT_VRF, SYSLOG_PORT
 from nika.utils.parallel import bounded_parallel_map
 
 if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
 
-SYSLOG_PORT = 514
 SYSLOG_DIR = "/var/log/remote"
 SYSLOG_HOSTS = f"{CONFIG_DIR}/syslog_hosts"
 # Distro AppArmor profiles allow this path; /etc/telemetry/rsyslog.conf is denied.
@@ -138,7 +137,9 @@ def collector_lines(
 def _exporter_running(runtime: LabRuntime, name: str) -> bool:
     from nika.telemetry import routeros, srl
 
-    if exec_or_empty(runtime, name, f"pgrep -f {SYSLOG_FORWARDER}").strip():
+    # The brackets keep pgrep from matching the shell that runs it.
+    pattern = f"[{SYSLOG_FORWARDER[0]}]{SYSLOG_FORWARDER[1:]}"
+    if pids(exec_or_empty(runtime, name, f"pgrep -f '{pattern}'")):
         return True
     if srl.syslog_enabled(runtime, name):
         return True

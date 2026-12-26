@@ -12,22 +12,23 @@ from collections.abc import Callable, Mapping
 from ipaddress import ip_network
 from typing import Any
 
-from nika.net_env.isp.bgp.plan import BgpPlan
 from nika.net_env.isp.containerlab import verify as clab
-from nika.net_env.isp.fib import LINUX_FIB_COMMAND, linux_fib, verify_fib
-from nika.net_env.isp.igp.plan import IspPlan, igp_components
 from nika.net_env.isp.kathara import verify as frr
-from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
+from nika.net_env.isp.traffic_stubs import IspTrafficAttachment
 from nika.net_env.isp.verify_support import sample_traffic
+from nika.net_env.routing.bgp.plan import BgpPlan
+from nika.net_env.routing.fib import LINUX_FIB_COMMAND, linux_fib, verify_fib
+from nika.net_env.routing.igp.plan import RoutingPlan, igp_components
 from nika.net_env.utils.sonic.common import BOOT_SERVICES
 from nika.net_env.utils.sonic.render import SonicRouter
-from nika.net_env.verify import build_lab_verify_result, nodes_deployed
-from nika.net_env.verify_collection import (
+from nika.net_env.verify import build_lab_verify_result
+from nika.probes.collection import (
     VerifyCommand,
     collect_verify_commands,
     mesh_ping_command,
     ping_command,
 )
+from nika.probes.exec import nodes_deployed
 from nika.runtime.base import LabRuntime
 
 _SERVICES = BOOT_SERVICES
@@ -136,7 +137,7 @@ def _addresses_ok(runtime, routers: Mapping[str, SonicRouter]) -> bool:
     return True
 
 
-def _appl_routes_ok(runtime, plan: IspPlan, bgp_plan: BgpPlan | None) -> bool:
+def _appl_routes_ok(runtime, plan: RoutingPlan, bgp_plan: BgpPlan | None) -> bool:
     """FRR's IGP and BGP routes reach SONiC's APPL_DB through FPM."""
     loopbacks = {node.device_name: node.loopback for node in plan.nodes}
     wanted: dict[str, set[str]] = {node.device_name: set() for node in plan.nodes}
@@ -198,7 +199,7 @@ def _bgp_data_plane_ok(runtime, bgp_plan: BgpPlan) -> bool:
 def verify_isp_sonic_lab(
     runtime: LabRuntime,
     *,
-    plan: IspPlan,
+    plan: RoutingPlan,
     routers: Mapping[str, SonicRouter],
     port_name: Callable[[str], str],
     scenario_name: str,
@@ -214,12 +215,14 @@ def verify_isp_sonic_lab(
         expected.append(bgp_plan.customer_site.host_name)
     all_hosts = [host.host_name for host in traffic.hosts] if traffic else []
     traffic = sample_traffic(traffic, bgp_plan=bgp_plan)
-    runtime = _collect(runtime, plan, bgp_plan, traffic, routers, full=full)
+    collected = _collect(runtime, plan, bgp_plan, traffic, routers, full=full)
     checks: dict[str, bool] = {
-        "nodes_deployed": nodes_deployed(runtime, expected),
-        "sonic_services": _services_ok(runtime, routers),
-        "igp_adjacencies": frr._igp_adjacencies_ok(runtime, plan),
-        "loopbacks_reachable": clab._loopbacks_reachable(runtime, plan, traffic, None),
+        "nodes_deployed": nodes_deployed(collected, expected),
+        "sonic_services": _services_ok(collected, routers),
+        "igp_adjacencies": frr._igp_adjacencies_ok(collected, plan),
+        "loopbacks_reachable": clab._loopbacks_reachable(
+            collected, plan, traffic, None
+        ),
     }
     details: dict[str, Any] = {
         "topology_name": plan.topology_name,
@@ -229,15 +232,15 @@ def verify_isp_sonic_lab(
     }
     if bgp_plan is not None:
         if site := bgp_plan.customer_site:
-            checks["customer_site_reaches_service"] = "3 received" in runtime.exec(
+            checks["customer_site_reaches_service"] = "3 received" in collected.exec(
                 site.host_name, ping_command(site.service_address, count=3)
             )
-        checks["bgp_sessions"] = frr._bgp_sessions_ok(runtime, bgp_plan)
+        checks["bgp_sessions"] = frr._bgp_sessions_ok(collected, bgp_plan)
         checks["bgp_prefixes_propagated"] = frr._bgp_prefixes_propagated_ok(
-            runtime, bgp_plan
+            collected, bgp_plan
         )
     if not full:
-        return runtime.finish(
+        return collected.finish(
             build_lab_verify_result(
                 scenario_name=scenario_name,
                 verified=all(checks.values()),
@@ -245,30 +248,32 @@ def verify_isp_sonic_lab(
                 details=details,
             )
         )
-    checks["inventory_addresses"] = _addresses_ok(runtime, routers)
-    checks["appl_db_routes"] = _appl_routes_ok(runtime, plan, bgp_plan)
+    checks["inventory_addresses"] = _addresses_ok(collected, routers)
+    checks["appl_db_routes"] = _appl_routes_ok(collected, plan, bgp_plan)
     details.update(
         node_count=len(plan.nodes),
         link_count=len(plan.links),
         inventory=plan.inventory,
     )
     if traffic is not None:
-        checks["stub_hosts_addressed"] = clab._stub_hosts_addressed_ok(runtime, traffic)
-        checks["stub_gateway_reachable"] = clab._stub_gateway_ok(runtime, traffic)
-        checks["stub_remote_reachable"] = clab._stub_remote_ok(runtime, traffic)
+        checks["stub_hosts_addressed"] = clab._stub_hosts_addressed_ok(
+            collected, traffic
+        )
+        checks["stub_gateway_reachable"] = clab._stub_gateway_ok(collected, traffic)
+        checks["stub_remote_reachable"] = clab._stub_remote_ok(collected, traffic)
         details["hosts"] = plan.inventory.get("hosts")
     if bgp_plan is not None:
         checks["bgp_prefixes_originated"] = frr._bgp_prefixes_originated_ok(
-            runtime, bgp_plan
+            collected, bgp_plan
         )
-        checks["bgp_infra_denied"] = frr._bgp_infra_denied_ok(runtime, bgp_plan)
-        checks["bgp_data_plane"] = _bgp_data_plane_ok(runtime, bgp_plan)
+        checks["bgp_infra_denied"] = frr._bgp_infra_denied_ok(collected, bgp_plan)
+        checks["bgp_data_plane"] = _bgp_data_plane_ok(collected, bgp_plan)
         details["bgp"] = bgp_plan.inventory
     fibs, fib_errors = {}, {}
     for node in plan.nodes:
         try:
             fibs[node.device_name] = linux_fib(
-                runtime.json(node.device_name, LINUX_FIB_COMMAND)
+                collected.json(node.device_name, LINUX_FIB_COMMAND)
             )
         except (ValueError, KeyError, TypeError) as exc:
             fib_errors[node.device_name] = str(exc)
@@ -281,7 +286,7 @@ def verify_isp_sonic_lab(
         "checked": [host.host_name for host in traffic.hosts] if traffic else [],
         "selection": "component endpoints and explicit observers",
     }
-    return runtime.finish(
+    return collected.finish(
         build_lab_verify_result(
             scenario_name=scenario_name,
             verified=all(checks.values()),

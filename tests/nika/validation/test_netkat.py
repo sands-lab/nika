@@ -2,8 +2,6 @@
 
 import pytest
 
-from tests.support.scenario_validation import assert_scenario_acceptance
-
 from nika.net_env.contract import (
     NetworkEntity,
     PathConstraint,
@@ -19,6 +17,7 @@ from nika.validation.netkat.model import (
 )
 from nika.validation.netkat.verifier import NetKatVerifier, write_snapshot
 from nika.workflows.validation.forwarding import build_forwarding_experiment
+from tests.support.scenario_validation import assert_scenario_acceptance
 
 
 @pytest.mark.contract
@@ -137,6 +136,7 @@ def test_large_forwarding_counterexample_is_fully_classified(
     scenario, tmp_path, katch_image
 ):
     from nika.workflows.validation.scenario import validate_scenario_design
+    from nika.workflows.validation.scenario_build import load_scenario_build
 
     spec = build_forwarding_experiment(scenario, topo_size="l")
     result = validate_scenario_design(spec, tmp_path)
@@ -148,6 +148,10 @@ def test_large_forwarding_counterexample_is_fully_classified(
     assert negative["failed"] == len(
         result["counterexamples"]["missing-endpoint-route"]["failed_ids"]
     )
+    assert load_scenario_build(tmp_path)["scenario"] == scenario
+    (tmp_path / "candidate.json").unlink()
+    with pytest.raises(FileNotFoundError, match="candidate.json.*Rebuild"):
+        load_scenario_build(tmp_path)
 
 
 @pytest.mark.contract

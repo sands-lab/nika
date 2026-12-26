@@ -39,6 +39,7 @@ from pathlib import Path
 from statistics import median
 from typing import TYPE_CHECKING
 
+from nika.net_env.isp.traffic_stubs import BULK_OBJECT, BULK_ROOT, IspTrafficAttachment
 from nika.net_env.utils.rack_workload import seed_for
 from nika.traffic.workload import (
     BULK_DOWNLOAD,
@@ -53,14 +54,10 @@ from nika.traffic.workload import (
 )
 
 if TYPE_CHECKING:
-    from nika.net_env.isp.bgp.plan import BgpPlan
-    from nika.net_env.isp.igp.plan import IspPlan
-    from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
+    from nika.net_env.routing.bgp.plan import BgpPlan
+    from nika.net_env.routing.igp.models import RoutingPlan
 
 BULK_PORT = 8080
-BULK_ROOT = "/var/www"
-BULK_OBJECT = "large.bin"
-BULK_OBJECT_SIZE = "8M"
 # One transfer per this many PoPs: the userspace switches that carry every
 # lab link spend CPU per forwarded packet, so only a few transfers run.
 BULK_POPS_PER_FLOW = 6
@@ -75,11 +72,6 @@ SESSION_ARGS = (
     "--burst", "3", "--burst-every", "20-40", "--burst-kb", "8-64",
 )  # fmt: skip
 
-# Stub startup line that creates the published data set (sparse file).
-BULK_OBJECT_STARTUP = (
-    f"mkdir -p {BULK_ROOT} && truncate -s {BULK_OBJECT_SIZE} {BULK_ROOT}/{BULK_OBJECT}"
-)
-
 
 @dataclass(frozen=True)
 class BulkFlow:
@@ -90,10 +82,10 @@ class BulkFlow:
     kbps: int
 
 
-def demand_by_device(topology: str | Path, plan: "IspPlan") -> dict:
+def demand_by_device(topology: str | Path, plan: RoutingPlan) -> dict:
     """SNDlib demand values keyed by ``(src_device, dst_device)``."""
-    from nika.net_env.isp.traffic.resolve import series_from_demands
     from nika.topology import load_topology
+    from nika.traffic.matrix.resolve import series_from_demands
 
     device_of = {node.node_id: node.device_name for node in plan.nodes}
     series = series_from_demands(load_topology(topology))
@@ -107,7 +99,7 @@ def demand_by_device(topology: str | Path, plan: "IspPlan") -> dict:
 
 
 def stub_demands(
-    plan: "IspPlan", traffic: "IspTrafficAttachment", topology: str | Path
+    plan: RoutingPlan, traffic: IspTrafficAttachment, topology: str | Path
 ) -> dict[tuple[str, str], float] | None:
     """The topology's demand matrix between the PoP edge stubs, or ``None``.
 
@@ -122,7 +114,7 @@ def stub_demands(
     return demands or None
 
 
-def reachability_groups(plan: "IspPlan", bgp_plan: "BgpPlan | None") -> list[list[str]]:
+def reachability_groups(plan: RoutingPlan, bgp_plan: BgpPlan | None) -> list[list[str]]:
     """Router groups whose stubs may talk: one per AS under eBGP, else one."""
     devices = sorted(node.device_name for node in plan.nodes)
     if bgp_plan is None or bgp_plan.mode != "ebgp":
@@ -168,7 +160,7 @@ def select_bulk_flows(
 
 
 def igp_unique_path(
-    plan: "IspPlan", groups: list[list[str]], src: str, dst: str
+    plan: RoutingPlan, groups: list[list[str]], src: str, dst: str
 ) -> list[tuple[str, str]] | None:
     """Egress ``(router, iface)`` hops of the single IGP shortest path, or None.
 
@@ -218,9 +210,8 @@ def igp_unique_path(
 
 
 def _service_sites(
-    plan: "IspPlan",
     groups: list[list[str]],
-    bgp_plan: "BgpPlan | None",
+    bgp_plan: BgpPlan | None,
     demand: Mapping[tuple[str, str], float],
     router_services: bool,
 ) -> list[tuple[str, str, str]]:
@@ -253,9 +244,9 @@ def _service_sites(
 
 
 def build_isp_workload(
-    plan: "IspPlan",
-    traffic: "IspTrafficAttachment",
-    bgp_plan: "BgpPlan | None",
+    plan: RoutingPlan,
+    traffic: IspTrafficAttachment,
+    bgp_plan: BgpPlan | None,
     topology: str | Path,
     *,
     router_services: bool,
@@ -339,7 +330,7 @@ def build_isp_workload(
         if kbps >= BULK_TRANSIT_MIN_KBPS:
             exercises.append(WorkloadExercise(BULK_TRANSIT, target))
 
-    sites = _service_sites(plan, groups, bgp_plan, demand, router_services)
+    sites = _service_sites(groups, bgp_plan, demand, router_services)
     for node, address, pop in sites:
         group = next(g for g in groups if pop in g)
         if not node:

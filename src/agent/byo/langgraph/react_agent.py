@@ -16,8 +16,9 @@ from agent.byo.langgraph.middleware import (
     react_recursion_limit,
 )
 from agent.byo.langgraph.phases.diagnosis import DiagnosisPhase
+from agent.llm.callbacks import AgentCallbackLogger
 from agent.protocols import DIAGNOSIS
-from agent.utils.loggers import AgentCallbackLogger, MessageLogger
+from agent.utils.loggers import MessageLogger
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,8 @@ class BasicReActAgent(DiagnosisAgent):
         )
 
     async def diagnose(self, task_description: str) -> str:
+        if self.llm_provider is None or self.model is None:
+            raise ValueError("LangGraph diagnosis requires a provider and model")
         diagnosis_phase = DiagnosisPhase(
             llm_provider=self.llm_provider,
             model=self.model,

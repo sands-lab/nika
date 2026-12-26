@@ -1,128 +1,102 @@
 # Integrate a custom agent
 
-Bring your own agent, written with any framework, and NIKA tests it on real network incidents: it provides the lab, the tools your agent uses to inspect it, and the scoring.
-
-This guide builds an agent with [NOOA](https://github.com/NVIDIA-NeMo/labs-OO-Agents), NVIDIA's object-oriented agent framework. Other frameworks follow the same steps.
-
-## How a run works
-
-Every run of `nika agent run` goes through the same steps:
-
-```mermaid
-flowchart LR
-    A[Start lab] --> B[Inject fault] --> C[Diagnose] --> D[Submit] --> E[Score]
-    classDef nika fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a
-    classDef agent fill:#fef3c7,stroke:#b45309,color:#78350f
-    class A,B,D,E nika
-    class C agent
-```
-
-Blue steps are run by NIKA; the orange step is run by your agent.
-
-1. **Start lab** and **inject fault**: NIKA deploys the network and breaks it, for example by taking a link down.
-2. **Diagnose**: your agent gets a description of the symptoms and investigates the live network through NIKA's [MCP tools](mcp-servers.md), such as running commands on devices or measuring reachability. It returns a written diagnosis report.
-3. **Submit**: NIKA freezes the report and converts it into a structured answer, which component failed and how, by default with your agent's model. The answer comes only from the report; the network is no longer reachable.
-4. **Score**: NIKA compares that answer with the fault it injected, then closes the lab.
-
-Your agent implements **Diagnose**. NIKA handles the other steps.
-
-## 1. Write your agent
-
-A custom agent is one Python file in `src/agent/custom/`, and the file name is its name: `src/agent/custom/nooa.py` runs as agent type `custom.nooa`. You do not register it or edit NIKA.
-
-The file defines one class that inherits `DiagnosisAgent` and implements `diagnose`: it receives the incident description and returns the diagnosis report. `DiagnosisAgent` holds the run settings, such as `self.model` and `self.max_steps`, and its `diagnosis_mcp_config()` returns the MCP servers your agent may use. Create model clients from the standard `OPENAI_BASE_URL` and `OPENAI_API_KEY` variables (or `ANTHROPIC_*`): NIKA runs your agent in an isolated sandbox and points them at your provider.
-
-The example has two classes. `NetworkInvestigator` is the NOOA agent that reasons about the network. `NooaAgent` is the class NIKA runs: it declares what its sandbox needs, connects the investigator to the lab's MCP tools, and returns its report.
-
-```python
-from nooa import Agent
-from nooa.mcp import MCPManager, MCPTool
-from nooa.unifiedllm.registry import get_llm_client
-
-from agent.base import DiagnosisAgent
-
-
-class NetworkInvestigator(Agent):
-    """You are a network operations engineer troubleshooting a live network lab."""
-
-    def __init__(self, servers: dict[str, MCPTool], **kwargs):
-        super().__init__(**kwargs)
-        self.servers: dict[str, MCPTool] = servers
-
-    async def investigate(self, task: str) -> str:
-        """Find the root cause of the incident, using the MCP tools in `self.servers`.
-
-        Return a report that names the faulty devices, interfaces or links,
-        the root cause, and the evidence for it.
-        """
-        ...  # NOOA's model writes and runs Python here
-
-
-class NooaAgent(DiagnosisAgent):
-    dependencies = ["nooa[mcp]==0.0.10", "litellm<1.106"]
-    requires_python = ">=3.12,<3.14"
-    providers = ["openai", "custom"]
-
-    async def diagnose(self, task_description: str) -> str:
-        servers = {
-            name: await MCPManager.create_url_server(
-                name, cfg["url"], headers=cfg["headers"]
-            )
-            for name, cfg in self.diagnosis_mcp_config().items()
-        }
-        llm = get_llm_client(f"openai/{self.model}")
-        investigator = NetworkInvestigator(servers, llm=llm)
-        return await investigator.investigate(task_description)
-```
-
-Your framework is not installed in NIKA's environment. The class attributes, all optional, tell NIKA what to set up in the agent's sandbox:
-
-| Attribute | Default | Meaning |
-| --- | --- | --- |
-| `dependencies` | none | pip requirements, installed from PyPI on every run. Pin versions so every run installs the same packages. |
-| `requires_python` | the sandbox's Python | Version specifier, such as `">=3.12,<3.14"`. When the sandbox's Python does not match, NIKA downloads a matching interpreter into the sandbox and installs your agent and its packages there from PyPI. |
-| `providers` | all | LLM providers your model client supports, among `openai`, `anthropic`, `deepseek`, and `custom`. NIKA rejects any other provider before the run starts. |
-
-NIKA reads these attributes without importing your file, so write them as literal values, on a class that inherits `DiagnosisAgent` directly. Everything under `src/agent/` is copied into the sandbox, where the agent must not learn which benchmark runs it: keep the word "NIKA" out of the file, including comments.
-
-The repository ships the complete NOOA agent as [`src/agent/custom/nooa.py`](../../src/agent/custom/nooa.py), which also records its tool calls and model turns and honors the step limit. The [NOOA agent example](nooa-example.md) explains those additions.
-
-## 2. Run it
-
-For this NOOA example, configure an [OpenAI API key](../operations/agent-sandbox.md#api-keys), then select a supported provider and model in your existing configuration:
-
-```shell
-uv run nika config set agent.type=custom.nooa \
-  agent.provider=openai agent.model=gpt-5-mini
-uv run nika agent run --problem dc_clos_s_link_down
-```
-
-These settings preserve your sandbox runtime and select `custom.nooa` for both `nika agent run` and `nika benchmark run`. NIKA runs the agent in its sandbox, carries out every step above, and prints the score at the end. `uv run nika agent list` shows the agent with its providers.
-
-For an OpenAI-compatible endpoint, use the [NOOA profile setup](nooa-example.md#run-it) and run with that profile instead. Custom agents use API credentials; subscription logins apply only to the built-in Codex and Claude agents.
-
-<details>
-<summary>Example investigation from a real run</summary>
-
-*The NOOA agent on the earlier DC Clos topology, running `dc_clos_s_link_down` with `nvidia/Qwen3.6-35B-A3B-NVFP4`; shortened from the recorded trace and report.*
-
-```text
-Tool: run_pingmesh_snapshot(count=3)
-Result: client_0 → dns_pod0, webserver0_pod0: 100% loss; server-to-server paths healthy
-
-Tool: exec_shell(host_name="client_0", command="ip addr show; ip route show …")
-Tool: exec_shell(host_name="super_spine_router_0", command="ip addr show …")
-Tool: exec_shell(host_name=…, command='vtysh -c "show bgp summary"') on each router
-
-Report: The physical link between client_0:eth0 and super_spine_router_0:eth2 is
-        DOWN, isolating client_0 from the fabric. BGP sessions are up, but
-        192.168.0.0/24 is not advertised because eth2 is down.
-
-Score: detection, root cause, and localization 1.0 (17 steps, 20 tool calls)
-```
-
-</details>
+Run your own Python harness on a network incident by implementing one method. Your harness receives the task description and [MCP tools](mcp-servers.md), investigates the network and returns a written diagnosis. NIKA deploys the environment, freezes the report and scores the submitted answer.
 
 ## Agents in their own project
 
-An agent in `src/agent/custom/` lives in your NIKA checkout. If it already has its own repository, or you want to version it separately, NIKA can run it from that project instead: register the project with `nika agent add`, which reads a `nika-agent.yaml` manifest, or pass its class as `-a module.path:ClassName`. The [registration reference](agent-reference.md#custom-agent-registration) describes both.
+Keep your harness in its own repository. If `my_harness.py` already provides an asynchronous `investigate` function, save this adapter beside it as `investigator.py`. Adapt the call to your framework.
+
+```python
+from agent.base import DiagnosisAgent
+from my_harness import investigate
+
+
+class Investigator(DiagnosisAgent):
+    async def diagnose(self, task_description: str) -> str:
+        return await investigate(
+            prompt=task_description,
+            mcp_servers=self.diagnosis_mcp_config(),
+            model=self.model,
+            logger=self.message_logger(),
+        )
+```
+
+Use `logger.log(event, payload)` to record real interactions in `messages.jsonl`. Log `llm_start` before generation and `llm_end` with the model, response text and usage for that call. Pair each `tool_start` with `tool_end` or `tool_error` using the same `tool_call_id`. Keep credentials and headers out of the trace. The runner records phase start and completion.
+
+Pass `task_description` to your harness as the investigation prompt. NIKA supplies it for each call, including any follow-up after a scheduled network change. Use the URLs and headers from `diagnosis_mcp_config()` for this run. Read the model endpoint and credentials from the sandbox's `OPENAI_*` or `ANTHROPIC_*` variables.
+
+Return a nonblank report naming the affected resources, likely causes and evidence, or explain why the network appears healthy. Include the evidence needed to interpret your conclusion. After NIKA freezes the report, the submission worker cannot query the network. Raise an exception if the investigation fails.
+
+Put `nika-agent.yaml` and any `pyproject.toml` in the project root. Declare dependencies in `pyproject.toml` or the [sandbox settings](agent-reference.md#sandbox-definition). Choose a top-level module name such as `investigator`. NIKA reserves `agent` for the SDK.
+
+```yaml
+id: investigator
+class: investigator:Investigator
+```
+
+For a working example, use the [investigator](../../sdk/python/example/investigator.py) and [manifest](../../sdk/python/example/nika-agent.yaml) in `sdk/python/example`. The investigator runs `ip -brief link` on `leaf_1` in the small Clos environment and records the MCP call and its output. It reports only that node’s interface state. Adapt the node and checks for other tasks.
+
+With a [provider and sandbox configured](../operations/agent-sandbox.md), run these commands from the NIKA checkout. Replace `sdk/python/example` with your project directory when you switch to your own harness.
+
+```shell
+uv run nika agent add sdk/python/example
+uv run nika agent run -a investigator --problem dc_clos_s_link_down
+```
+
+Open the [session viewer](../operations/session-inspect.md) to check the investigation and score. The same `diagnose` method works with both [submission modes](../benchmarks/evaluation-pipeline.md#diagnosis-and-submission).
+
+- In `structured` mode, the agent's model uses the frozen report to select the affected resources and fault types. Override `submit` only if your framework supplies its own submission worker.
+- In `unstructured` mode, NIKA sends the report to [independent mapping models](../benchmarks/evaluation-pipeline.md#several-mapping-models) and combines their answers. NIKA skips your `submit` method.
+
+---
+
+Use the following sections to debug a harness offline, add retrieval or memory, or develop a one-file agent.
+
+## Debug a harness without a network environment
+
+The [Python SDK](../../sdk/python/pyproject.toml) runs the same diagnosis entry point as the sandbox. Use a separate Python 3.12 or newer environment. The SDK and the full NIKA installation both provide the `agent` package.
+
+From the NIKA checkout, copy the [example harness](../../sdk/python/example/preview.py) and [task](../../sdk/python/example/task.json) into a separate directory. The harness echoes the prompt without calling a model or MCP server. The minimal SDK has no runtime dependencies.
+
+```shell
+mkdir ../harness-check
+cp sdk/python/example/preview.py sdk/python/example/task.json ../harness-check/
+uv venv --python 3.12 ../harness-check/.venv
+uv pip install --python ../harness-check/.venv/bin/python ./sdk/python
+cd ../harness-check
+AGENT_WORKSPACE="$PWD" .venv/bin/python -m agent.runtime diagnosis && cat report.json
+```
+
+Expect the task description in `report`. Use the report only after a successful exit. With `AGENT_WORKSPACE` set and `task.json` present, a retry clears the old report even if the task is invalid. Check stderr for setup errors and `messages.jsonl` for harness errors.
+
+For your own harness, change `agent_class` and install its dependencies in the same environment. A live investigation needs the session’s MCP connections.
+
+To test the default structured submission worker locally, install `'./sdk/python[submission]'` from the NIKA checkout in the same separate environment. The default worker needs a model. With `report.json`, a matching [submission_context.json](../../sdk/python/schemas/submission_context.schema.json) and an active task MCP connection in the workspace, run `.venv/bin/python -m agent.runtime submission`. See [custom submission](agent-reference.md#custom-agent-integration) for an override. For a scored run, use the [registered project](#agents-in-their-own-project).
+
+The [workspace schemas](../../specs/agent-integration.md#workspace-files) describe the JSON exchanged with a worker in any language. The registered entry point is a Python class. It can delegate the investigation to another process.
+
+## Check a failed run
+
+- **No report** — Check the worker exit status and `agent_error`. Blank text and reports starting with `ERROR:` stop diagnosis.
+- **Missing evidence** — Check the tool name, node, call budget and paired events. The preview and the example investigator make no model calls during diagnosis.
+- **No structured answer** — Check that the frozen report matches the submission context exactly, including whitespace. The inherited worker needs the submission dependencies, a configured model and access to the task server. Verify that the server accepted `submit` in the session viewer. A returned string alone does not record an answer.
+
+## Retrieval and memory
+
+Your harness chooses which documents to retrieve, how to index them and which evidence to retain between model calls. For retrieval-augmented generation (RAG), place permitted reference material under the [project import root](agent-reference.md#custom-agent-registration). During diagnosis, the sandbox can reach the session's MCP gateway and model proxy. A setup-time download permission does not provide access to a remote index during diagnosis.
+
+Keep trial-specific notes in the current workspace. Exclude held-out answers, other trials' traces and credentials from the project. Each scheduled follow-up starts a fresh worker with the previous provisional report in its prompt. Include evidence that may disappear after recovery.
+
+## One-file agents
+
+For a small harness inside a NIKA checkout, define a `DiagnosisAgent` subclass in `src/agent/custom/<name>.py` (it may extend a helper subclass in the same file, leaving one most-derived agent class). Run it with `-a custom.<name>`. Registration is automatic. See the [NOOA example](nooa-example.md) for a working implementation.
+
+Declare any of these optional attributes as literal values on the class so NIKA can prepare the sandbox before importing your code.
+
+| Attribute | What to specify |
+| --- | --- |
+| `dependencies` | A list of pip requirements. Pin versions for repeatable installation. |
+| `requires_python` | An interpreter version constraint, such as `">=3.12,<3.14"`. |
+| `providers` | A list of supported providers. Omitting it allows all [providers](agent-reference.md#providers). |
+
+Files under `src/agent/` are visible inside the sandbox. Keep the benchmark name out of them, including comments. See [registration options](agent-reference.md#custom-agent-registration) for alternatives and the [agent integration contract](../../specs/agent-integration.md) for phase behavior and trace events.

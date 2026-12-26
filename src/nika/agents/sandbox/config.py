@@ -6,18 +6,6 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-ENV_SANDBOX_CPUS = "NIKA_SANDBOX_CPUS"
-ENV_SANDBOX_MEMORY = "NIKA_SANDBOX_MEMORY"
-ENV_SANDBOX_OFFLINE_SDK_WHEELS = "NIKA_SANDBOX_OFFLINE_SDK_WHEELS"
-ENV_SANDBOX_UPSTREAM_PROXY = "NIKA_SANDBOX_UPSTREAM_PROXY"
-
-ENV_GATEWAY_URL = "NIKA_MCP_GATEWAY_URL"
-ENV_GATEWAY_AGENT_URL = "NIKA_MCP_GATEWAY_AGENT_URL"
-# Access token of a remote gateway's session (a local gateway keeps its own).
-ENV_GATEWAY_SESSION_TOKEN = "NIKA_MCP_GATEWAY_SESSION_TOKEN"
-# Comma-separated MCP servers the trial's gateway serves to the agent.
-ENV_GATEWAY_SERVERS = "NIKA_MCP_GATEWAY_SERVERS"
-
 SANDBOX_GATEWAY_HOST_BRIDGE = "host.docker.internal"
 DEFAULT_AGENTENV_URL = "http://127.0.0.1:8800"
 
@@ -67,7 +55,6 @@ def load_credential_sources(
     """
     from nika.agents.provider_env import (
         ENV_ANTHROPIC_API_KEY,
-        ENV_ANTHROPIC_AUTH_TOKEN,
         ENV_ANTHROPIC_BASE_URL,
         ENV_CUSTOM_API_KEY,
         ENV_CUSTOM_BASE_URL,
@@ -75,6 +62,7 @@ def load_credential_sources(
         ENV_DEEPSEEK_BASE_URL,
         ENV_OPENAI_API_KEY,
         ENV_OPENAI_BASE_URL,
+        apply_custom_overrides,
         map_provider_credentials,
     )
 
@@ -87,18 +75,16 @@ def load_credential_sources(
         ENV_OPENAI_API_KEY,
         ENV_OPENAI_BASE_URL,
         ENV_ANTHROPIC_API_KEY,
-        ENV_ANTHROPIC_AUTH_TOKEN,
         ENV_ANTHROPIC_BASE_URL,
         ENV_CUSTOM_BASE_URL,
         ENV_CUSTOM_API_KEY,
-        "CUSTOM_API_BASE",
-        "CUSTOM_API_KEY",
         "NIKA_CUSTOM_MODEL",
     ):
         value = os.environ.get(key, "").strip()
         if value:
             merged[key] = value
 
+    apply_custom_overrides(merged)
     if not provider:
         return merged
 

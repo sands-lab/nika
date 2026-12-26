@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import shlex
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from nika.runtime.base import LabRuntime
-from nika.service.packet_capture import artifact, capture_backend, inspect
+from nika.service.packet_capture.artifact import read_meta, write_meta
+from nika.service.packet_capture.capture_backend import (
+    discard_capture,
+    remote_paths,
+    start_capture,
+    stop_capture,
+)
+from nika.service.packet_capture.inspect import inspect_capture, tshark_version
 from nika.service.packet_capture.limits import clamp_start_limits
 from nika.service.packet_capture.models import CaptureMeta
 
@@ -38,7 +45,7 @@ class CaptureManager:
             max_bytes=max_bytes,
         )
         capture_id = uuid.uuid4().hex
-        running = capture_backend.start_capture(
+        meta = start_capture(
             self.runtime,
             capture_id=capture_id,
             device=device,
@@ -46,46 +53,41 @@ class CaptureManager:
             capture_filter=capture_filter,
             limits=limits,
         )
-        meta = CaptureMeta(
-            capture_id=capture_id,
-            device=device,
-            interface=running.interface,
-            capture_filter=capture_filter,
-            remote_path=running.remote_path,
-            pid_path=running.pid_path,
-            capture_backend=running.capture_backend,
-            limits=limits,
-            status="running",
-            started_at=running.started_at,
-        )
-        artifact.write_meta(self.runtime, device, meta.to_dict())
+        try:
+            write_meta(self.runtime, device, meta.to_dict())
+        except BaseException as error:
+            discard_capture(self.runtime, device, capture_id, error)
+            raise
         return {
             "capture_id": capture_id,
             "status": "running",
-            "started_at": running.started_at,
+            "started_at": meta.started_at,
             "limits_applied": limits.to_dict(),
         }
 
     def stop(self, capture_id: str) -> dict:
-        meta = CaptureMeta.from_dict(artifact.read_meta(self.runtime, capture_id))
+        meta = CaptureMeta.from_dict(read_meta(self.runtime, capture_id))
+        remote_path, pid_path = remote_paths(capture_id)
+        meta.remote_path = remote_path
+        meta.pid_path = pid_path
         if meta.status == "failed":
             raise RuntimeError(f"Capture {capture_id!r} failed to produce an artifact")
         if meta.status == "stopped":
             return self._stop_payload(meta)
 
         try:
-            stats = capture_backend.stop_capture(
+            stats = stop_capture(
                 self.runtime,
                 device=meta.device,
-                pid_path=meta.pid_path,
-                remote_path=meta.remote_path,
+                pid_path=pid_path,
+                remote_path=remote_path,
                 capture_backend=meta.capture_backend,
             )
         except FileNotFoundError:
             meta.status = "failed"
-            artifact.write_meta(self.runtime, meta.device, meta.to_dict())
+            write_meta(self.runtime, meta.device, meta.to_dict())
             raise
-        stopped_at = datetime.now(timezone.utc).isoformat()
+        stopped_at = datetime.now(UTC).isoformat()
         meta.status = "stopped"
         meta.stopped_at = stopped_at
         meta.packet_count = stats.packet_count
@@ -93,10 +95,10 @@ class CaptureManager:
         meta.dropped_packets = stats.dropped_packets
         meta.dumpcap_version = stats.dumpcap_version
         try:
-            meta.tshark_version = inspect.tshark_version(self.runtime, meta.device)
+            meta.tshark_version = tshark_version(self.runtime, meta.device)
         except (OSError, RuntimeError):
             meta.tshark_version = None
-        artifact.write_meta(self.runtime, meta.device, meta.to_dict())
+        write_meta(self.runtime, meta.device, meta.to_dict())
         return self._stop_payload(meta)
 
     def inspect(
@@ -109,14 +111,17 @@ class CaptureManager:
         limit: int | None = None,
         offset: int = 0,
     ) -> dict:
-        meta = CaptureMeta.from_dict(artifact.read_meta(self.runtime, capture_id))
+        meta = CaptureMeta.from_dict(read_meta(self.runtime, capture_id))
+        remote_path, pid_path = remote_paths(capture_id)
+        meta.remote_path = remote_path
+        meta.pid_path = pid_path
         if meta.status == "failed":
             raise RuntimeError(f"Capture {capture_id!r} failed; start a new capture")
         if meta.status != "stopped":
             raise RuntimeError(
                 f"Capture {capture_id!r} is not stopped yet; call packet_capture_stop first"
             )
-        quoted_remote = shlex.quote(meta.remote_path)
+        quoted_remote = shlex.quote(remote_path)
         exists = self.runtime.exec(
             meta.device,
             f"test -f {quoted_remote} && echo yes || echo no",
@@ -124,17 +129,17 @@ class CaptureManager:
         ).strip()
         if exists != "yes":
             raise FileNotFoundError(
-                f"Capture file missing on {meta.device!r}: {meta.remote_path}"
+                f"Capture file missing on {meta.device!r}: {remote_path}"
             )
 
         if display_filter and display_filter not in meta.inspect_display_filters:
             meta.inspect_display_filters.append(display_filter)
-            artifact.write_meta(self.runtime, meta.device, meta.to_dict())
+            write_meta(self.runtime, meta.device, meta.to_dict())
 
-        payload = inspect.inspect_capture(
+        payload = inspect_capture(
             self.runtime,
             meta.device,
-            meta.remote_path,
+            remote_path,
             view=view,
             display_filter=display_filter,
             protocol=protocol,

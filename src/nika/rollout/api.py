@@ -8,13 +8,16 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal, cast
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-from nika.config import REPO_ROOT
+from nika.engine_protocol import ScoreStatus
 from nika.run_config.schema import RunConfig
+from nika.task import Task
+
+RolloutOutcome = Literal["success", "agent_failed", "endpoint_failed", "infra_failed"]
 
 
 class RolloutRequest(BaseModel):
@@ -23,7 +26,7 @@ class RolloutRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     schema_version: Literal[1] = 1
     request_id: str = Field(min_length=1)
-    task: dict[str, Any]
+    task: Task
     run_config: RunConfig
     # Optional external agent project containing nika-agent.yaml.
     agent_project: Path | None = None
@@ -36,10 +39,10 @@ class RolloutResult(BaseModel):
     schema_version: Literal[1] = 1
     request_id: str
     request_sha256: str
-    outcome: str
+    outcome: RolloutOutcome
     reward: float | None
     reward_name: str = "rca_f1"
-    score_status: str | None = None
+    score_status: ScoreStatus | None = None
     session_id: str | None = None
     returncode: int
     artifacts: dict[str, str]
@@ -63,7 +66,7 @@ def run_rollout(request: RolloutRequest, output_dir: Path) -> RolloutResult:
     config_path = output_dir / "run-config.yaml"
     config_path.write_text(yaml.safe_dump(config))
     task_path = output_dir / "task.yaml"
-    task_path.write_text(yaml.safe_dump({"cases": [request.task]}))
+    task_path.write_text(yaml.safe_dump({"cases": [serialized["task"]]}))
     env = {**os.environ, "NIKA_RUN_CONFIG": str(config_path)}
     if request.agent_project is not None:
         env["NIKA_AGENTS_FILE"] = str(output_dir / "agents.yaml")
@@ -77,7 +80,6 @@ def run_rollout(request: RolloutRequest, output_dir: Path) -> RolloutResult:
                 str(request.agent_project.resolve()),
             ],
             env=env,
-            cwd=REPO_ROOT,
             check=True,
             capture_output=True,
             text=True,
@@ -98,28 +100,32 @@ def run_rollout(request: RolloutRequest, output_dir: Path) -> RolloutResult:
     ]
     with (output_dir / "console.log").open("w") as console:
         proc = subprocess.run(
-            command, env=env, cwd=REPO_ROOT, stdout=console, stderr=subprocess.STDOUT
+            command,
+            env=env,
+            stdout=console,
+            stderr=subprocess.STDOUT,
         )
     runs = list((output_dir / "native/trials").glob("*/run.json"))
-    outcome, reward, session_id, score_status, artifacts = (
-        "infra_failed",
-        None,
-        None,
-        None,
-        {},
-    )
+    outcome: RolloutOutcome = "infra_failed"
+    reward: float | None = None
+    session_id: str | None = None
+    score_status: ScoreStatus | None = None
+    artifacts: dict[str, str] = {}
     if len(runs) == 1:
         run_path = runs[0]
         run = json.loads(run_path.read_text())
         metrics_path = run_path.with_name("eval_metrics.json")
         metrics = json.loads(metrics_path.read_text()) if metrics_path.exists() else {}
-        outcome = run.get("outcome", "infra_failed")
-        reward = (
-            metrics.get("rca_f1")
-            if outcome == "success"
-            else (0.0 if outcome == "agent_failed" else None)
+        outcome = cast(RolloutOutcome, run.get("outcome", "infra_failed"))
+        session_id = run.get("session_id")
+        score_status = cast(
+            ScoreStatus | None,
+            metrics.get("score_status") or run.get("score_status"),
         )
-        session_id, score_status = run.get("session_id"), metrics.get("score_status")
+        if outcome == "success" and score_status in (None, "scored"):
+            reward = metrics.get("rca_f1")
+        elif outcome == "agent_failed" and score_status in (None, "no_submission"):
+            reward = 0.0
         artifacts = {
             p.name: str(p.relative_to(output_dir))
             for p in run_path.parent.iterdir()

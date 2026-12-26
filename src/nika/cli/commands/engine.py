@@ -34,11 +34,15 @@ def engine_serve(
     ),
 ) -> None:
     """Serve this NIKA's benchmark engine; the frontend starts it in a container."""
+    from nika.agents.sandbox.backend import ensure_sandbox_hooks_registered
     from nika.benchmark_engine.container import ENV_ENGINE_TOKEN
     from nika.benchmark_engine.server import serve_engine
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
 
     token = os.environ.get(ENV_ENGINE_TOKEN, "")
     if not token:
         typer.secho(f"{ENV_ENGINE_TOKEN} is not set.", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
+    ensure_sandbox_hooks_registered()
+    ensure_monitoring_hooks_registered()
     serve_engine(host=host, port=port, token=token, parent_pid=parent_pid)

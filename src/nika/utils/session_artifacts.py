@@ -4,17 +4,33 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import tempfile
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
 
 from nika.config import RESULTS_DIR
+from nika.config import sessions_dir as default_sessions_dir
+from nika.utils.locks import host_file_lock
 
+logger = logging.getLogger(__name__)
+
+GROUND_TRUTH_FILENAME = "ground_truth.json"
+SUBMISSION_FILENAME = "submission.json"
+EVAL_METRICS_FILENAME = "eval_metrics.json"
+LLM_JUDGE_FILENAME = "llm_judge.json"
 RUN_FILENAME = "run.json"
 SESSION_EVENTS_FILENAME = "nika.jsonl"
+
+# Field names in persisted runs and injection records.
+HEALTHY_FAILURE = "healthy"
+FAILURE_NAMES_KEY = "problem_names"
+FAILURE_NAME_KEY = "problem_name"
+FAILURE_CLASS_KEY = "problem_class"
 
 SessionStatus = Literal["running", "finished", "aborted", "error"]
 
@@ -22,7 +38,7 @@ _TERMINAL_STATUSES = frozenset(
     {"finished", "aborted", "error", "interrupted", "failed"}
 )
 
-# Preferred key order for human-readable ``run.json``. Agent / problem fields
+# Preferred key order for human-readable ``run.json``. Agent / failure fields
 # come first; bulky inventory (``metadata.machine_identities``) and paths last.
 # Unknown keys keep their relative order between the known blocks.
 _RUN_JSON_KEY_ORDER: tuple[str, ...] = (
@@ -39,7 +55,7 @@ _RUN_JSON_KEY_ORDER: tuple[str, ...] = (
     "scenario_topo_size",
     "lab_name",
     "backend",
-    "problem_names",
+    FAILURE_NAMES_KEY,
     "failure_domain",
     "agent_type",
     "llm_provider",
@@ -55,7 +71,6 @@ _RUN_JSON_KEY_ORDER: tuple[str, ...] = (
     "benchmark_id",
     "benchmark_version",
     "benchmark_split",
-    "benchmark_job_id",
     "benchmark_run_id",
     "benchmark_official",
     "benchmark_n_trials",
@@ -74,8 +89,41 @@ _RUN_JSON_KEY_ORDER: tuple[str, ...] = (
 # from the engine's trial handle under this key, verbatim.
 ENGINE_RECORD_KEY = "engine"
 
+# Session-document key naming who writes the trial's ``run.json``. A benchmark
+# trial's frontend writes that file, so engine-side session writes leave it alone.
+TRIAL_RECORD_KEY = "trial_record"
+FRONTEND_TRIAL_RECORD = "frontend"
+
 # Keys written last because they hold bulky inventories.
 _RUN_JSON_TRAILING_KEYS: tuple[str, ...] = ("metadata", ENGINE_RECORD_KEY)
+
+
+def append_jsonl_lines(
+    path: Path,
+    lines: list[str],
+    *,
+    dir_fd: int | None = None,
+    is_active: Callable[[], bool] | None = None,
+) -> None:
+    """Append physical records even if the previous writer omitted its last LF."""
+    if not lines:
+        return
+    if is_active is not None and not is_active():
+        return
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+    if dir_fd is not None:
+        fd = os.open(path.name, flags, 0o644, dir_fd=dir_fd)
+    else:
+        fd = os.open(path, flags, 0o644)
+    with os.fdopen(fd, "r+b") as out:
+        if is_active is not None and not is_active():
+            return
+        prefix = b""
+        if out.seek(0, os.SEEK_END):
+            out.seek(-1, os.SEEK_END)
+            if out.read(1) != b"\n":
+                prefix = b"\n"
+        out.write(prefix + "\n".join(lines).encode("utf-8") + b"\n")
 
 
 def order_run_json(payload: dict[str, Any]) -> dict[str, Any]:
@@ -143,17 +191,21 @@ def write_json_atomic(
     indent: int | None = 2,
     ensure_ascii: bool = True,
     sort_keys: bool = False,
+    exclusive: bool = False,
+    before_publish: Callable[[], None] | None = None,
 ) -> None:
-    """Write ``data`` as JSON via a same-directory temp file and ``os.replace``.
+    """Publish JSON atomically, refusing to replace a file when exclusive.
 
     Readers (resume scans, inspect, a parent watching a worker) never see a
-    truncated or half-written document.
+    truncated or half-written document. Run *before_publish* only after the
+    temporary file is complete. Raising leaves the existing file untouched.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
     )
+    published = False
     try:
         # mkstemp uses 0600; keep the usual world-readable mode because
         # sandboxed agents may read mounted session files as another uid.
@@ -173,27 +225,61 @@ def write_json_atomic(
             )
             if indent is not None:
                 handle.write("\n")
-        os.replace(tmp_name, target)
+            # A host crash must not leave an empty file under the final name.
+            handle.flush()
+            os.fsync(handle.fileno())
+        if before_publish is not None:
+            before_publish()
+        if exclusive:
+            # Link only a complete document. Concurrent creators get FileExistsError.
+            os.link(tmp_name, target)
+            published = True
+            try:
+                os.unlink(tmp_name)
+            except OSError as exc:
+                logger.warning("Could not remove temporary file %s: %s", tmp_name, exc)
+        else:
+            os.replace(tmp_name, target)
+            published = True
     except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
+        if not published:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
         raise
 
 
-def update_run_json(
-    session_dir: str | Path, mutate: Callable[[dict[str, Any]], None]
-) -> bool:
-    """Read-modify-write ``run.json`` atomically; False when it is absent/invalid."""
-    run_path = Path(session_dir) / RUN_FILENAME
+def is_artifact_id(value: object) -> bool:
+    """An artifact ID names a single file or directory within its parent's scope."""
+    return (
+        isinstance(value, str)
+        and value not in {"", ".", ".."}
+        and not any(c in value for c in ("/", "\\", "\x00"))
+    )
+
+
+def read_json_record(path: Path) -> dict[str, Any] | None:
+    """Read one optional artifact, skipping missing or malformed records."""
     try:
-        run_meta = json.loads(run_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def update_run_json(
+    session_dir: str | Path, mutate: Callable[[dict[str, Any]], bool | None]
+) -> bool:
+    """Skip publication when the record is absent, invalid or the mutation returns False."""
+    run_path = Path(session_dir) / RUN_FILENAME
+    run_meta = read_json_record(run_path)
+    if run_meta is None:
         return False
-    if not isinstance(run_meta, dict):
+    if mutate(run_meta) is False:
         return False
-    mutate(run_meta)
     write_json_atomic(run_path, order_run_json(run_meta))
     return True
 
@@ -212,7 +298,14 @@ def _read_bytes(path: Path, size: int | None = None) -> bytes:
         return handle.read() if size is None else handle.read(size)
 
 
-def seal_traces(session_dir: str | Path) -> None:
+def session_mutation_lock(
+    sessions_dir: Path | None = None,
+) -> AbstractContextManager[None]:
+    """Guard the slot without opening or rebuilding the session index."""
+    return host_file_lock((sessions_dir or default_sessions_dir()) / ".ownership.lock")
+
+
+def seal_traces(session_dir: str | Path, *, expected: dict | None = None) -> None:
     """Record each trace file's length and hash in ``run.json`` when a trial ends."""
     root = Path(session_dir)
     try:
@@ -223,12 +316,20 @@ def seal_traces(session_dir: str | Path) -> None:
                 "bytes": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(),
             }
-        update_run_json(root, lambda meta: meta.update({TRACE_SEAL_KEY: seal}))
+
+        def stamp(meta):
+            if expected is None or all(meta.get(k) == v for k, v in expected.items()):
+                meta[TRACE_SEAL_KEY] = seal
+                return None
+            return False
+
+        with session_mutation_lock():
+            update_run_json(root, stamp)
     except OSError:
         pass
 
 
-def trace_seal_problems(session_dir: str | Path) -> list[str] | None:
+def trace_seal_errors(session_dir: str | Path) -> list[str] | None:
     """Trace files that changed after the trial; ``None`` when the trial is unsealed.
 
     ``nika.jsonl`` may grow after the seal; ``messages.jsonl`` must not.
@@ -241,10 +342,13 @@ def trace_seal_problems(session_dir: str | Path) -> list[str] | None:
     seal = run_meta.get(TRACE_SEAL_KEY) if isinstance(run_meta, dict) else None
     if not isinstance(seal, dict):
         return None
-    problems = []
+    failures = []
     for name in TRACE_FILENAMES:
         entry = seal.get(name)
-        size = entry.get("bytes") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            failures.append(name)
+            continue
+        size = entry.get("bytes")
         try:
             actual = _read_bytes(root / name)
         except OSError:
@@ -256,25 +360,19 @@ def trace_seal_problems(session_dir: str | Path) -> list[str] | None:
             or (len(actual) > size and name not in _APPEND_ONLY_TRACES)
             or hashlib.sha256(actual[:size]).hexdigest() != entry.get("sha256")
         ):
-            problems.append(name)
-    return problems
+            failures.append(name)
+    return failures
 
 
 def is_finished_session(run_meta: dict) -> bool:
-    """True when the session is no longer actively running.
-
-    Includes normal finish as well as aborted/error terminals (any end_time
-    or explicit non-running status). Callers that need only successful
-    completion should check ``normalize_session_status(...) == "finished"``.
-    """
-    status = normalize_session_status(run_meta)
-    if status != "running":
-        return True
-    return run_meta.get("end_time") is not None
+    """Include aborted and failed sessions once teardown is complete."""
+    return normalize_session_status(run_meta) != "running"
 
 
 def normalize_session_status(run_meta: dict) -> SessionStatus:
     """Map ``run.json`` status / end_time into the inspect status chip set."""
+    if not isinstance(run_meta, dict):
+        raise ValueError("run.json must contain a JSON object")
     raw = str(run_meta.get("status") or "").strip().lower()
     if raw in {"aborted", "interrupted"}:
         return "aborted"
@@ -282,6 +380,9 @@ def normalize_session_status(run_meta: dict) -> SessionStatus:
         return "error"
     if raw == "finished":
         return "finished"
+    # Older frontends wrote end_time when the agent returned, before stop.
+    if raw == "running" and ENGINE_RECORD_KEY in run_meta:
+        return "running"
     if raw == "running" or not raw:
         if run_meta.get("end_time") is not None:
             return "finished"
@@ -300,6 +401,8 @@ def last_session_error(session_dir: str | Path) -> str | None:
     """
     path = Path(session_dir) / SESSION_EVENTS_FILENAME
     try:
+        if path.is_symlink() or not path.is_file():
+            return None
         lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         return None
@@ -309,7 +412,7 @@ def last_session_error(session_dir: str | Path) -> str | None:
             continue
         try:
             record = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(record, dict) or record.get("level") != "ERROR":
             continue
@@ -323,14 +426,12 @@ def is_job_run_dir(path: str | Path) -> bool:
     """True when ``path`` is a benchmark job/result root, not a trial session.
 
     Job folders write ``run.json`` (release/job metadata) plus markers such as
-    ``benchmark_job.json``, ``RELEASE.lock.json``, and/or a ``trials/`` tree.
+    ``RELEASE.lock.json`` or a ``trials/`` tree.
     Those must not be indexed or closed as lab sessions — especially before any
     nested trial ``run.json`` exists (empty or partial ``trials/``).
     """
     root = Path(path)
     if (root / "trials").is_dir():
-        return True
-    if (root / "benchmark_job.json").is_file():
         return True
     if (root / "RELEASE.lock.json").is_file():
         return True
@@ -367,8 +468,18 @@ def iter_session_dirs(results_dir: str | Path | None = None) -> list[Path]:
             entries = sorted(dir_path.iterdir(), key=lambda p: p.name.lower())
         except OSError:
             return
+        # Leaderboard exports repeat the trial IDs under their own package
+        # identity. Discover them only when that package is the requested root.
+        if (
+            depth
+            and dir_path / "identity.yaml" in entries
+            and dir_path / "metadata.yaml" in entries
+            and dir_path / "trials" in entries
+            and dir_path / RUN_FILENAME not in entries
+        ):
+            return
         for entry in entries:
-            if not entry.is_dir():
+            if entry.is_symlink() or not entry.is_dir():
                 continue
             name = entry.name
             if name.startswith(".") or name in skip_names:

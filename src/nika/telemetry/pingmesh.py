@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import shlex
 from pathlib import Path
 
-from nika.net_env.verify import exec_or_empty, process_running
+from nika.probes.exec import exec_or_empty, process_running
 from nika.runtime.spec import NodeRole
-from nika.telemetry import CONFIG_DIR, MGMT_VRF, TELEMETRY_SUBNET
+from nika.telemetry import CONFIG_DIR, MGMT_VRF
 from nika.telemetry import pingmesh_targets as targets
 
 CONFIG = f"{CONFIG_DIR}/blackbox.json"
@@ -118,20 +117,9 @@ def probe(runtime, name: str) -> str | None:
     )
 
 
-def _is_service_ipv4(value: str) -> bool:
-    """Whether an address is a data-plane IPv4 endpoint, not loopback or telemetry."""
-    try:
-        address = ipaddress.ip_interface(value).ip
-    except ValueError:
-        return False
-    return (
-        address.version == 4
-        and not address.is_loopback
-        and address not in ipaddress.ip_network(TELEMETRY_SUBNET)
-    )
-
-
 def endpoint_address(runtime, name: str, interfaces: list[str]) -> str | None:
+    from nika.telemetry import is_service_ipv4
+
     raw = exec_or_empty(runtime, name, "ip -j -4 addr show")
     try:
         rows = json.loads(raw)
@@ -147,7 +135,7 @@ def endpoint_address(runtime, name: str, interfaces: list[str]) -> str | None:
                     len(fields) >= 2
                     and fields[0] == "inet"
                     and "global" in fields
-                    and _is_service_ipv4(fields[1])
+                    and is_service_ipv4(fields[1])
                 ):
                     return fields[1].split("/")[0]
         return None
@@ -155,9 +143,7 @@ def endpoint_address(runtime, name: str, interfaces: list[str]) -> str | None:
         if row.get("ifname", "").split("@", 1)[0] not in interfaces:
             continue
         for addr in row.get("addr_info", []):
-            if addr.get("scope") == "global" and _is_service_ipv4(
-                addr.get("local", "")
-            ):
+            if addr.get("scope") == "global" and is_service_ipv4(addr.get("local", "")):
                 return addr["local"]
     return None
 
@@ -242,8 +228,21 @@ def running(runtime, collector: str, exporters: dict[str, str]) -> bool:
     )
 
 
+_SCRAPE_JOBS = frozenset({"pingmesh", "pingmesh_status"})
+_SUPPORTED_QUERY = (
+    "curl -fsS --max-time 3 --get "
+    "--data-urlencode 'query=count(pingmesh_endpoint_supported == 1)' "
+    "'http://127.0.0.1:9090/api/v1/query'"
+)
+
+
 def _scrapes_running(runtime, collector: str) -> bool:
-    """Check completed scrapes; a rotated target can await its first sample."""
+    """Check completed probe and status scrapes and one supported endpoint.
+
+    A rotated target can await its first sample. ``health == "up"`` only means
+    the exporter answered, so readiness also requires Prometheus to hold the
+    status series that latency calibration reads.
+    """
     raw = exec_or_empty(
         runtime,
         collector,
@@ -256,15 +255,23 @@ def _scrapes_running(runtime, collector: str) -> bool:
     probes = [
         row
         for row in rows
-        if row.get("labels", {}).get("job") == "pingmesh"
+        if row.get("labels", {}).get("job") in _SCRAPE_JOBS
         and row.get("health") != "unknown"
     ]
-    return bool(probes) and all(row.get("health") == "up" for row in probes)
+    jobs = {row["labels"]["job"] for row in probes}
+    if jobs != _SCRAPE_JOBS or not all(row.get("health") == "up" for row in probes):
+        return False
+    try:
+        result = json.loads(exec_or_empty(runtime, collector, _SUPPORTED_QUERY))
+        return float(result["data"]["result"][0]["value"][1]) >= 1.0
+    except (ValueError, KeyError, TypeError, IndexError):
+        return False
 
 
 def start_kubernetes_probers(runtime, controller: str, endpoints: dict) -> None:
     """Run cached blackbox and responder containers in host-network pods."""
     import base64
+
     from nika.net_env.utils.k8s_workload_cache import BLACKBOX_EXPORTER_IMAGE
 
     items = []
@@ -362,6 +369,15 @@ def start_kubernetes_probers(runtime, controller: str, endpoints: dict) -> None:
         controller,
         f"kubectl -n kube-system wait --for=condition=Ready --timeout=120s pod {pods}",
         timeout=130,
+    )
+    # A readiness probe that fires before its exporter binds leaves a Warning
+    # event. Clear the start-up warnings of these probe pods only.
+    runtime.exec(
+        controller,
+        f"for pod in {pods}; do kubectl -n kube-system --request-timeout=20s "
+        "delete events --field-selector "
+        'type=Warning,involvedObject.name="$pod" >/dev/null 2>&1; done; true',
+        timeout=60,
     )
 
 

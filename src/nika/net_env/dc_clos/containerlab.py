@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
+import subprocess
+import tempfile
+import time
 from copy import deepcopy
 from dataclasses import replace
-import subprocess
-import time
-import tempfile
 from types import SimpleNamespace
 
 import yaml
 from docker.utils import parse_bytes
 
 from nika.config import clab_workdir
+from nika.net_env.clos.design import TopoSize
 from nika.net_env.dc_clos.lab import DCClos
-from nika.net_env.isp.containerlab.lab import SRL_IMAGE, SRL_TYPE, SRL_PASSWORD
-from nika.net_env.isp.traffic.stubs import PlannedHost
+from nika.net_env.routing.igp.models import PlannedHost
 from nika.net_env.synthesis.netlab import run_netlab
 from nika.net_env.synthesis.netlab_kathara import FRR_MULTIPATH, kathara_topology
 from nika.net_env.synthesis.rendered import stored_configs
@@ -24,20 +24,18 @@ from nika.net_env.utils.containerlab.mgmt_subnet import (
     mgmt_ipv4_addresses,
     mgmt_ipv4_network,
 )
-from nika.net_env.utils.sonic.common import (
-    KIND as SONIC_KIND,
-    PORT_MTU,
-    sonic_port,
-)
+from nika.net_env.utils.sonic.deploy import SonicDeployMixin
 from nika.net_env.utils.sonic.render import (
     clab_kind,
     translate_frr_design,
     write_node_files,
 )
 from nika.net_env.verify import FRR_BGP_PEERS, BgpPeerQuery, srl_bgp_established_peers
+from nika.platforms.sonic.common import KIND as SONIC_KIND
+from nika.platforms.sonic.common import PORT_MTU, sonic_port
+from nika.platforms.srlinux.common import SRL_IMAGE, SRL_PASSWORD, SRL_TYPE
 from nika.runtime.containerlab.parse import parse_clab_topology
-from nika.runtime.spec import MachineInventory, NodeIdentity, NodeRole
-from nika.net_env.utils.sonic.deploy import SonicDeployMixin
+from nika.runtime.spec import NodeIdentity, NodeRole
 from nika.utils.parallel import bounded_parallel_map
 
 
@@ -55,7 +53,7 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
 
     def __init__(
         self,
-        topo_size="s",
+        topo_size: TopoSize = "s",
         device_profile=None,
         rendered=True,
         routing_parameters=None,
@@ -72,7 +70,7 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
             self, routing_parameters
         )
         self._fabric_edges = DCClos.get_topology(self)
-        self._design_lab = self.lab
+        self._design_lab = self.require_lab()
         self.backend = "containerlab"
         self.device_profile = profile
         self.sonic = profile == "sonic"
@@ -84,9 +82,6 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
                 + (("frr",) if self.sonic else ("srl",)),
             )
         self.load_machines()
-        self.metadata["machine_identities"] = MachineInventory(
-            self.machine_identities
-        ).to_dict()
         self.lab = None
         if routing_parameters is not None:
             with tempfile.TemporaryDirectory() as work:
@@ -193,8 +188,6 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
         }
 
     def _srl_documents(self, configs):
-        if self.sonic:
-            return None
         documents = {n: srl_config_document(c) for n, c in configs.items()}
         for name, document in documents.items():
             # netlab 26.10's SRL BGP macro requires loopback data even for
@@ -265,9 +258,11 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
         return routers
 
     def _document(self):
+        if self.name is None:
+            raise RuntimeError("Containerlab requires a lab name")
         addresses = mgmt_ipv4_addresses(self.name, len(self.routers))
         self._mgmt = dict(zip(self.routers, addresses, strict=True))
-        nodes = {
+        nodes: dict[str, dict] = {
             n: {"kind": SONIC_KIND}
             if self.sonic
             else {"kind": "nokia_srlinux", "type": SRL_TYPE}
@@ -277,12 +272,15 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
             nodes[n]["mgmt-ipv4"] = self._mgmt[n]
         for e in self.model.endpoints:
             machine = self._design_lab.machines[e.name]
+            cpu = machine.get_cpu(1_000_000_000)
+            if cpu is None:
+                raise ValueError(f"Missing CPU limit for {e.name}")
             nodes[e.name] = {
                 "kind": "linux",
                 "image": machine.get_image(),
                 "cmd": "sleep infinity",
                 "network-mode": "none",
-                "cpu": machine.get_cpu(1_000_000_000) / 1_000_000_000,
+                "cpu": cpu / 1_000_000_000,
                 "memory": f"{parse_bytes(machine.get_mem())}b",
             }
         links = []
@@ -320,7 +318,11 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
             return super()._topology_segments()
         return self.get_topology()
 
-    def _prepare_runtime_files(self):
+    def prepare_runtime_files(self) -> None:
+        if self.topology_file is not None:
+            return
+        if self.name is None:
+            raise RuntimeError("Containerlab requires a lab name")
         self.runtime_workdir = clab_workdir(self.name)
         self.topology_file = self.runtime_workdir / "dc_clos.clab.yml"
         self.topology_file.write_text(yaml.safe_dump(self._document(), sort_keys=False))
@@ -330,7 +332,10 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
             for router in self.sonic_routers.values():
                 write_node_files(root, router)
         else:
-            for node, document in self.routing_documents.items():
+            documents = self.routing_documents
+            if documents is None:
+                raise RuntimeError("Missing SR Linux routing documents")
+            for node, document in documents.items():
                 (root / f"{node}.yaml").write_text(
                     yaml.safe_dump(document, sort_keys=False)
                 )
@@ -344,6 +349,8 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
         )
 
     def _configure_srl(self, node):
+        if self.runtime_workdir is None:
+            raise RuntimeError("Containerlab runtime files have not been prepared")
         deadline = time.monotonic() + 600
         command = [
             "gnmic",
@@ -367,7 +374,7 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
         while True:
             result = subprocess.run(command, capture_output=True, text=True)
             if result.returncode == 0:
-                self._build_runtime().exec(node, 'sr_cli "save startup"', timeout=30)
+                self.get_runtime().exec(node, 'sr_cli "save startup"', timeout=30)
                 return
             if (
                 any(code in result.stderr for code in ("InvalidArgument", "NotFound"))
@@ -379,7 +386,7 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
             time.sleep(5)
 
     def _configure_endpoint(self, node):
-        runtime = self._build_runtime()
+        runtime = self.get_runtime()
         fs = self._design_lab.machines[node].fs
         for path in fs.walk.files():
             runtime.write_file(node, path, fs.readtext(path))
@@ -412,7 +419,7 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
         if self.sonic:
 
             def remove_source(node):
-                output = self._build_runtime().exec(
+                output = self.get_runtime().exec(
                     node,
                     "if mountpoint -q /etc/sonic/startup; then umount -l /etc/sonic/startup || exit 1; fi; "
                     "test ! -e /etc/sonic/startup/frr.conf && echo sources_removed",
@@ -433,7 +440,7 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
         from nika.net_env.dc_clos.verify import verify_dc_clos_lab
 
         return verify_dc_clos_lab(
-            self._build_runtime(),
+            self.get_runtime(),
             scenario_name=self.LAB_NAME,
             # Exporter helpers share router namespaces and are checked by
             # telemetry readiness rather than the network node inventory.

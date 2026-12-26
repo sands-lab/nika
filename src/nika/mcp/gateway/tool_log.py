@@ -3,7 +3,7 @@
 The gateway sees every tool call of a session, so it writes each call, its
 arguments, and the result the agent received into the session directory. The
 agent cannot reach this file; with the model proxy's ``model_calls.jsonl`` it
-is the authoritative record of a run (see :mod:`nika.evaluator.trace_parser`).
+is the authoritative record of a run (see :mod:`nika.evaluation.trace_parser`).
 """
 
 from __future__ import annotations
@@ -14,9 +14,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from nika.runtime.shared.execution import is_timeout_output
-
-TOOL_CALLS_FILENAME = "tool_calls.jsonl"
+from nika.utils.trace_events import TOOL_CALLS_FILENAME
+from nika.utils.trace_events import is_tool_timeout as is_tool_timeout
 
 _lock = threading.Lock()
 
@@ -37,33 +36,6 @@ def _jsonrpc_payload(body: bytes, content_type: str) -> dict[str, Any] | None:
         if isinstance(value, dict) and ("result" in value or "error" in value):
             return value
     return None
-
-
-def is_tool_timeout(output: Any) -> bool:
-    """Recognize runtime timeout output in MCP results and trace records."""
-    if isinstance(output, list):
-        return any(
-            is_tool_timeout(block.get("text"))
-            for block in output
-            if isinstance(block, dict) and block.get("type") == "text"
-        )
-    if isinstance(output, dict):
-        if isinstance(output.get("content"), list):
-            return is_tool_timeout(output["content"])
-        return output.get("error") == "tool_execution_error" and is_tool_timeout(
-            output.get("details")
-        )
-    if not isinstance(output, str):
-        return False
-    output = output.strip()
-    if output.startswith("{"):
-        try:
-            value = json.loads(output)
-        except ValueError:
-            pass
-        else:
-            return is_tool_timeout(value) if isinstance(value, dict) else False
-    return is_timeout_output(output)
 
 
 def tool_result(body: bytes, content_type: str) -> tuple[bool, str]:

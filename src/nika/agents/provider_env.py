@@ -7,10 +7,11 @@ backends then hand the agent placeholders or a model proxy, never the keys.
 
 from __future__ import annotations
 
-import logging
 import os
-import warnings
-from typing import TYPE_CHECKING, Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING
 
 # Standard provider credentials and endpoints (shared with agent code).
 from agent.runtime.contract import (
@@ -23,23 +24,50 @@ from agent.runtime.contract import (
     ENV_DEEPSEEK_BASE_URL,
     ENV_OPENAI_API_KEY,
     ENV_OPENAI_BASE_URL,
-    SUPPORTED_PROVIDERS,
+)
+from agent.runtime.contract import (
     UNAUTHENTICATED_API_KEY as CUSTOM_UNAUTHENTICATED_API_KEY,
 )
+from nika.run_config.providers import validate_provider_name
 
 if TYPE_CHECKING:
     from agent.runtime.task import LlmClientSettings
-
-logger = logging.getLogger(__name__)
 
 # Custom / self-hosted OpenAI-compatible
 ENV_CUSTOM_BASE_URL = "NIKA_CUSTOM_BASE_URL"
 ENV_CUSTOM_API_KEY = "NIKA_CUSTOM_API_KEY"
 ENV_CUSTOM_MODEL = "NIKA_CUSTOM_MODEL"
 
-# Deprecated aliases (still read with a warning)
-_DEPRECATED_CUSTOM_BASE = "CUSTOM_API_BASE"
-_DEPRECATED_CUSTOM_KEY = "CUSTOM_API_KEY"
+# Scoped overrides for custom provider settings so in-process callers avoid
+# mutating process-global os.environ.
+_custom_overrides: ContextVar[dict[str, str | None] | None] = ContextVar(
+    "nika_custom_provider_overrides", default=None
+)
+
+
+@contextmanager
+def custom_provider_context(
+    *, base_url: str | None = None, model: str | None = None
+) -> Iterator[None]:
+    """Scope custom provider URL/model overrides without mutating ``os.environ``."""
+    overrides: dict[str, str | None] = {
+        ENV_CUSTOM_BASE_URL: (base_url or "").strip() or None,
+        ENV_CUSTOM_MODEL: (model or "").strip() or None,
+    }
+    token = _custom_overrides.set(overrides)
+    try:
+        yield
+    finally:
+        _custom_overrides.reset(token)
+
+
+def apply_custom_overrides(sources: dict[str, str]) -> None:
+    """Apply the active run's endpoint and model to a host credential snapshot."""
+    for key, value in (_custom_overrides.get() or {}).items():
+        if value is None:
+            sources.pop(key, None)
+        else:
+            sources[key] = value
 
 
 def agent_providers(agent_type: str) -> frozenset[str] | None:
@@ -57,35 +85,17 @@ def _credential_family(agent_type: str, provider: str) -> str:
     return spec.client_family(provider) if spec is not None else "openai"
 
 
-_warned: set[str] = set()
-
-
 def _env_get(key: str, sources: Mapping[str, str] | None = None) -> str:
     if sources is not None:
         return (sources.get(key) or "").strip()
+    overrides = _custom_overrides.get()
+    if overrides is not None and key in overrides:
+        return overrides[key] or ""
     return os.environ.get(key, "").strip()
 
 
-def _warn_deprecated(old: str, new: str) -> None:
-    if old in _warned:
-        return
-    _warned.add(old)
-    warnings.warn(
-        f"{old} is deprecated; use {new} instead.",
-        DeprecationWarning,
-        stacklevel=3,
-    )
-    logger.warning("%s is deprecated; use %s instead.", old, new)
-
-
 def resolve_custom_base_url(sources: Mapping[str, str] | None = None) -> str:
-    """Return custom OpenAI-compatible base URL (new name, then deprecated)."""
-    if value := _env_get(ENV_CUSTOM_BASE_URL, sources):
-        return value
-    if value := _env_get(_DEPRECATED_CUSTOM_BASE, sources):
-        _warn_deprecated(_DEPRECATED_CUSTOM_BASE, ENV_CUSTOM_BASE_URL)
-        return value
-    return ""
+    return _env_get(ENV_CUSTOM_BASE_URL, sources)
 
 
 def openai_compat_to_anthropic_base_url(url: str) -> str:
@@ -103,12 +113,7 @@ def openai_compat_to_anthropic_base_url(url: str) -> str:
 
 def resolve_custom_api_key(sources: Mapping[str, str] | None = None) -> str:
     """Return custom API key if set (optional for unauthenticated endpoints)."""
-    if value := _env_get(ENV_CUSTOM_API_KEY, sources):
-        return value
-    if value := _env_get(_DEPRECATED_CUSTOM_KEY, sources):
-        _warn_deprecated(_DEPRECATED_CUSTOM_KEY, ENV_CUSTOM_API_KEY)
-        return value
-    return ""
+    return _env_get(ENV_CUSTOM_API_KEY, sources)
 
 
 def resolve_custom_model(sources: Mapping[str, str] | None = None) -> str | None:
@@ -118,19 +123,9 @@ def resolve_custom_model(sources: Mapping[str, str] | None = None) -> str | None
 
 def validate_provider_for_agent(agent_type: str, provider: str) -> str:
     """Normalize and validate *provider* for *agent_type*."""
-    normalized = provider.strip().lower()
-    if normalized not in SUPPORTED_PROVIDERS:
-        raise ValueError(
-            f"Unsupported LLM provider {provider!r}. "
-            f"Choose one of: {', '.join(SUPPORTED_PROVIDERS)}."
-        )
-    allowed = agent_providers(agent_type)
-    if allowed is not None and normalized not in allowed:
-        raise ValueError(
-            f"Provider {normalized!r} is not supported for agent {agent_type!r}. "
-            f"Allowed: {', '.join(sorted(allowed))}."
-        )
-    return normalized
+    return validate_provider_name(
+        agent_type, provider, allowed=agent_providers(agent_type)
+    )
 
 
 def has_provider_credentials(
@@ -141,25 +136,13 @@ def has_provider_credentials(
         case "openai":
             return bool(_env_get(ENV_OPENAI_API_KEY, sources))
         case "anthropic":
-            return bool(_env_get(ENV_ANTHROPIC_API_KEY, sources)) or bool(
-                _env_get(ENV_ANTHROPIC_AUTH_TOKEN, sources)
-            )
+            return bool(_env_get(ENV_ANTHROPIC_API_KEY, sources))
         case "deepseek":
             return bool(_env_get(ENV_DEEPSEEK_API_KEY, sources))
         case "custom":
             return bool(resolve_custom_base_url(sources))
         case _:
             return False
-
-
-def _compat_anthropic_token(sources: Mapping[str, str] | None = None) -> str:
-    """Prefer ANTHROPIC_API_KEY; fall back to deprecated AUTH_TOKEN."""
-    if value := _env_get(ENV_ANTHROPIC_API_KEY, sources):
-        return value
-    if value := _env_get(ENV_ANTHROPIC_AUTH_TOKEN, sources):
-        _warn_deprecated(ENV_ANTHROPIC_AUTH_TOKEN, ENV_ANTHROPIC_API_KEY)
-        return value
-    return ""
 
 
 def map_provider_credentials(
@@ -186,7 +169,7 @@ def map_provider_credentials(
         return out
 
     if provider == "anthropic":
-        key = _compat_anthropic_token(sources)
+        key = _env_get(ENV_ANTHROPIC_API_KEY, sources)
         if key:
             out[ENV_ANTHROPIC_API_KEY] = key
         # Official Anthropic needs no base URL. ANTHROPIC_BASE_URL selects a gateway.
@@ -272,7 +255,7 @@ def host_model_endpoint(
     return None, None
 
 
-def host_llm_client() -> "LlmClientSettings":
+def host_llm_client() -> LlmClientSettings:
     """Model client settings (``agent.llm``) for clients NIKA runs on the host."""
     from agent.runtime.task import LlmClientSettings
     from nika.run_config.loader import get_run_config

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import pytest
 from typing import ClassVar
+
+import pytest
+
 from nika.net_env.min3clos.verify import (
     CLIENT1,
     CLIENT2,
@@ -15,7 +17,6 @@ from nika.service.containerlab import (
     create_host_api,
 )
 from tests.support.api_smoke import ApiSmokeMixin, assert_json_payload
-from tests.support.prerequisites import min3clos_prerequisites
 from tests.support.integration_base import SharedSessionTestCase
 
 pytestmark = pytest.mark.integration
@@ -24,9 +25,7 @@ CLIENT_INTF = "eth1"
 LEAF_INTF = "e1-1"
 
 
-@pytest.mark.skipif(
-    not min3clos_prerequisites(), reason="containerlab, gnmic, or Docker not available"
-)
+@pytest.mark.usefixtures("require_containerlab")
 class ContainerlabApiSmokeTest(SharedSessionTestCase, ApiSmokeMixin):
     SCENARIO = "min3clos"
     ENV_RUN_ARGS: ClassVar[list[str]] = []

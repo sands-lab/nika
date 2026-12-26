@@ -6,12 +6,18 @@ import shutil
 import time
 from typing import TYPE_CHECKING, Any
 
-import nika.runtime.kathara.patch  # noqa: F401
 from Kathara.manager.Kathara import Kathara
 from Kathara.model.Link import BRIDGE_LINK_NAME
 
+import nika.runtime.kathara.patch  # noqa: F401
+from nika.platforms.spec import Backend
 from nika.runtime.base import LabRuntime, RuntimeCapabilityError
 from nika.runtime.kathara.bridge import sandbox_key
+from nika.runtime.kathara.docker_utils import (
+    get_machine_container,
+    link_neighbors,
+    list_lab_containers,
+)
 from nika.runtime.shared.containers import (
     docker_client,
     isolated_container_pid,
@@ -22,22 +28,17 @@ from nika.runtime.shared.containers import (
     run_labelled_helper,
     unpause_container,
 )
-from nika.utils.parallel import bounded_parallel_map
-from nika.runtime.shared.host_tc import HostTcController
-from nika.runtime.shared.settings import lab_settings as _lab_settings
 from nika.runtime.shared.execution import (
     exec_with_timeout,
     merge_exec_output,
     without_shell_history,
 )
-from nika.service.shell import ShellResolver
-from nika.service.kathara.docker_utils import (
-    get_machine_container,
-    link_neighbors,
-    list_lab_containers,
-)
+from nika.runtime.shared.host_tc import HostTcController
+from nika.runtime.shared.settings import lab_settings as _lab_settings
+from nika.runtime.shared.shell import ShellResolver
 from nika.runtime.spec import MachineInventory
 from nika.utils.logger import log_error_event, log_event, log_warning_event
+from nika.utils.parallel import bounded_parallel_map
 
 if TYPE_CHECKING:
     from docker.models.containers import Container
@@ -77,31 +78,45 @@ def _prepare_from_host(jobs: list[tuple[Container, str]]) -> bool:
     return True
 
 
+# Hosts such as Ubuntu 24.04 default to rp_filter=2, and a new network namespace
+# inherits that IPv4 setting. Strict reverse-path filtering drops valid
+# asymmetric ECMP, VRF, and VIP traffic, so lab nodes turn it off in their own
+# namespace. The host's settings stay unchanged.
+_CONTAINER_RP_FILTER = (
+    "for f in /proc/sys/net/ipv4/conf/*/rp_filter; do "
+    'echo 0 2>/dev/null > "$f" || true; done'
+)
+
+
 class KatharaRuntime(LabRuntime):
     """Wrap existing Kathara deploy/exec behavior without changing semantics."""
 
     def __init__(self, net_env: NetworkEnvBase) -> None:
         self._net_env = net_env
-        self._instance = net_env.instance or Kathara.get_instance()
+        self._instance = Kathara.get_instance()
         self._shell = ShellResolver()
         # Deploy mutates link metadata. Remember which bridges NIKA chose so
         # a fresh deployment of this lab gets the same forwarding behavior.
         self._implicit_bridges = set()
 
     @property
-    def backend(self) -> str:
-        return "kathara"
+    def backend(self) -> Backend:
+        return Backend.KATHARA
 
     def _exec_raw(self, node: str, cmd: str, *, timeout: float = 10.0) -> str:
         def _run() -> str:
             isolated_container_pid(self.get_container(node))
-            # stream=False returns (stdout, stderr, exit_code).
-            stdout, stderr, _ = self._instance.exec(
+            result = self._instance.exec(
                 machine_name=node,
                 lab_name=self.lab_name,
                 command=cmd,
                 stream=False,
             )
+            if not isinstance(result, tuple):
+                raise RuntimeError(
+                    "Kathara returned a stream for a non-streaming command"
+                )
+            stdout, stderr, _ = result
             return merge_exec_output(stdout, stderr)
 
         return exec_with_timeout(_run, timeout=timeout, node=node, cmd=cmd)
@@ -117,7 +132,10 @@ class KatharaRuntime(LabRuntime):
 
     @property
     def lab_name(self) -> str:
-        return self._net_env.name or self._net_env.lab.name
+        name = self._net_env.name or self._net_env.require_lab().name
+        if not name:
+            raise ValueError("Kathara environment has no lab name.")
+        return name
 
     def _machine_containers(self) -> list[Container]:
         return list(self._instance.get_machines_api_objects(lab_name=self.lab_name))
@@ -156,23 +174,25 @@ class KatharaRuntime(LabRuntime):
         )
 
     def _prepare_interfaces(self, containers: list[Container]) -> None:
-        """Complete checksums before packets reach the bridge."""
+        """Turn off reverse-path filtering and complete checksums in each node."""
         lab = self._net_env.lab
+        if lab is None:
+            raise RuntimeError("Kathara lab is not initialized")
 
         jobs = []
         for container in containers:
             machine = lab.machines[container.labels["name"]]
             # A veth can defer the TCP checksum until after an injected bit
             # flip. Complete it at the sender, before any host-side classifier.
-            script = "\n".join(
+            lines = [_CONTAINER_RP_FILTER]
+            lines.extend(
                 f"ethtool -K eth{int(number)} tx off"
                 for number, interface in machine.interfaces.items()
                 if interface is not None
                 and interface.link.name != BRIDGE_LINK_NAME
                 and interface.link.is_bridge()
             )
-            if script:
-                jobs.append((container, script))
+            jobs.append((container, "\n".join(lines)))
         if not jobs or _prepare_from_host(jobs):
             return
 
@@ -203,8 +223,11 @@ class KatharaRuntime(LabRuntime):
 
     def _prepare_links(self) -> set[str]:
         """Select the Docker driver for every link before each SDK attempt."""
+        lab = self._net_env.lab
+        if lab is None:
+            raise RuntimeError("Kathara lab is not initialized")
         wires = set()
-        for link in self._net_env.lab.links.values():
+        for link in lab.links.values():
             # Kathará adds the host bridge after deployment, then includes
             # it in plugin discovery on retry even though it skips creation.
             if link.name == BRIDGE_LINK_NAME:
@@ -247,6 +270,7 @@ class KatharaRuntime(LabRuntime):
                 lab_name=self.lab_name,
             )
             return False
+        design = self._net_env.require_lab()
         self._net_env._ensure_docker_images()
 
         lab = _lab_settings()
@@ -255,7 +279,7 @@ class KatharaRuntime(LabRuntime):
         for attempt in range(1, attempts + 1):
             try:
                 wires = self._prepare_links()
-                Kathara.get_instance().deploy_lab(lab=self._net_env.lab)
+                self._instance.deploy_lab(lab=design)
                 containers = self._wait_deploy_ready(lab.deploy_ready_timeout_sec)
                 self._prepare_interfaces(containers)
                 from nika.runtime.kathara.wires import connect_wires
@@ -280,17 +304,30 @@ class KatharaRuntime(LabRuntime):
             f"Lab {self.lab_name} failed to deploy after {attempts} attempts"
         ) from last_error
 
-    def destroy(self) -> None:
-        """Undeploy the lab and VERIFY its containers are gone."""
+    def _remove_fault_helpers(self) -> None:
+        """Stop link flaps, then remove every helper labelled for this lab."""
         try:
             HostTcController.cleanup_lab(self.lab_name)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - logged; the lab is still removed
             log_error_event(
                 "lab_undeploy_error",
                 f"Could not stop link flaps for {self.lab_name}: {exc}",
                 lab_name=self.lab_name,
             )
-        remove_lab_helpers(self.lab_name)
+        try:
+            remove_lab_helpers(self.lab_name)
+        except Exception as exc:  # noqa: BLE001 - the final check reports what remains
+            log_error_event(
+                "lab_undeploy_error",
+                f"Could not remove helpers of {self.lab_name}: {exc}",
+                lab_name=self.lab_name,
+            )
+
+    def destroy(self) -> None:
+        """Undeploy the lab and VERIFY its containers are gone."""
+        # Host-side link controllers are outside the Kathara lab inventory,
+        # so remove only resources explicitly labelled for this lab.
+        self._remove_fault_helpers()
         # undeploy_lab runs shutdown commands via an untimed docker exec in
         # each machine; under an injected CPU cap runc init starves forever.
         running = [
@@ -300,7 +337,7 @@ class KatharaRuntime(LabRuntime):
         ]
         try:
             bounded_parallel_map(lift_cpu_cap, running)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - best-effort CPU cap lift before undeploy
             log_error_event(
                 "lab_undeploy_error",
                 f"Could not lift CPU caps before undeploying {self.lab_name}: {exc}",
@@ -309,7 +346,7 @@ class KatharaRuntime(LabRuntime):
 
         try:
             self._instance.undeploy_lab(lab_name=self.lab_name)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - log undeploy error and verify remaining resources
             log_error_event(
                 "lab_undeploy_error",
                 f"Could not undeploy lab {self.lab_name}: {exc}",
@@ -322,14 +359,17 @@ class KatharaRuntime(LabRuntime):
             machines = len(self._machine_containers())
             # undeploy_lab removes links only after every machine call succeeds;
             # a failed machine removal leaves collision domains behind.
-            if machines == 0 and self._link_count() == 0:
+            helpers = lab_helpers(self.lab_name)
+            if machines == 0 and self._link_count() == 0 and not helpers:
                 return
             if not retried or machines == 0:
                 # one forced second attempt before we give up
                 retried = True
+                if helpers:
+                    self._remove_fault_helpers()
                 try:
                     self._instance.undeploy_lab(lab_name=self.lab_name)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - log retry undeploy error and keep polling
                     log_error_event(
                         "lab_undeploy_error",
                         f"Could not re-undeploy lab {self.lab_name}: {exc}",
@@ -341,8 +381,9 @@ class KatharaRuntime(LabRuntime):
         log_warning_event(
             "lab_undeploy_leaked",
             f"Lab {self.lab_name} still has "
-            f"{len(self._machine_containers())} container(s) and "
-            f"{self._link_count()} collision domain(s) after undeploy. It is "
+            f"{len(self._machine_containers())} container(s), "
+            f"{self._link_count()} collision domain(s) and "
+            f"{len(lab_helpers(self.lab_name))} helper(s) after undeploy. It is "
             "leaked and keeps consuming resources. Clean it up with "
             "`nika session close <session_id>` for the session that owns it.",
             lab_name=self.lab_name,
@@ -359,8 +400,7 @@ class KatharaRuntime(LabRuntime):
     def exists(self) -> bool:
         try:
             return self._lab_present()
-        except Exception:
-            # Keep teardown reachable when the inventory is unreadable:
+        except Exception:  # noqa: BLE001 - keep teardown reachable when inventory is unreadable
             # ``destroy()`` removes only resources labelled for this lab.
             return True
 
@@ -369,9 +409,10 @@ class KatharaRuntime(LabRuntime):
 
     def list_nodes(self) -> list[str]:
         """Return machines that have a container now (live, not the lab file)."""
+        # Docker exposes labels directly, Kubernetes pods on their metadata.
         names = {
-            (container.labels or {}).get("name")
-            for container in self._machine_containers()
+            (getattr(machine, "metadata", machine).labels or {}).get("name")
+            for machine in self._machine_containers()
         }
         return sorted(name for name in names if name)
 

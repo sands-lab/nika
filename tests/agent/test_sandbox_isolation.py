@@ -10,33 +10,32 @@ import pytest
 from nika.agents.sandbox.sbx.policy import sanitize_sandbox_name
 from nika.mcp.gateway.lifecycle import McpGatewayManager
 from nika.utils.net import pick_free_port
-from tests.agent.sandbox_support import (
-    run_cross_sandbox_isolation_probe,
-    sandbox_runtime_available,
+from tests.agent.sandbox_support import run_cross_sandbox_isolation_probe
+
+_LONG_ID = (
+    "isp_nobel-eu__bgp_acl_block__m__isis__ibgp_rr__kathara__frr__"
+    "host_name-amsterdam__t01"
 )
 
 
 @pytest.mark.unit
-def test_sandbox_names_are_unique_per_session() -> None:
-    a = sanitize_sandbox_name("20260724-120000-test-aaaaaa")
-    b = sanitize_sandbox_name("20260724-120000-test-bbbbbb")
-    assert a != b
-    assert a.startswith("agent-")
-    assert b.startswith("agent-")
-
-
-@pytest.mark.unit
-def test_sandbox_names_fit_linux_hostname_limit() -> None:
-    long_id = (
-        "isp_nobel-eu__bgp_acl_block__m__isis__ibgp_rr__kathara__frr__"
-        "host_name-amsterdam__t01"
-    )
-    name = sanitize_sandbox_name(long_id)
-    assert len(name) <= 63
-    assert name.startswith("agent-")
-    other = sanitize_sandbox_name(long_id.replace("amsterdam", "brussels"))
-    assert name != other
-    assert len(other) <= 63
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param(
+            "20260724-120000-test-aaaaaa", "20260724-120000-test-bbbbbb", id="sessions"
+        ),
+        pytest.param(
+            _LONG_ID, _LONG_ID.replace("amsterdam", "brussels"), id="long-prefix"
+        ),
+    ],
+)
+def test_sandbox_names_are_distinct_linux_hostnames(first, second):
+    names = {sanitize_sandbox_name(first), sanitize_sandbox_name(second)}
+    assert len(names) == 2
+    for name in names:
+        assert name.startswith("agent-")
+        assert len(name) <= 63
 
 
 @pytest.mark.integration
@@ -73,10 +72,7 @@ def test_concurrent_gateways_bind_distinct_ephemeral_ports() -> None:
 
 @pytest.mark.integration
 @pytest.mark.sandbox
-@pytest.mark.skipif(
-    not sandbox_runtime_available(),
-    reason="Docker Sandboxes runtime not available",
-)
+@pytest.mark.usefixtures("require_sbx")
 class SandboxCrossIsolationTest:
     def test_unallowed_mcp_gateway_port_is_blocked(self) -> None:
         """Sandbox reaches only its allowed gateway port, until access is revoked."""

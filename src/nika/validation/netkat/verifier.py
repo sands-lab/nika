@@ -9,6 +9,9 @@ from uuid import uuid4
 import docker
 
 from nika.net_env.contract import ValidationReport, ValidationResult
+from nika.net_env.utils.kathara.docker_files.docker_images import (
+    ensure_nika_docker_images,
+)
 from nika.utils.docker_files import upload_paths
 from nika.validation.netkat.model import ForwardingNetwork, prefix_test
 
@@ -92,7 +95,7 @@ class NetKatVerifier:
     name = "netkat"
     supported_properties = frozenset({"reachability", "isolation", "waypoint"})
 
-    def __init__(self, *, image=KATCH_IMAGE, timeout=300):
+    def __init__(self, *, image=KATCH_IMAGE, timeout: float = 300):
         self.image = image
         self.timeout = timeout
 
@@ -124,6 +127,7 @@ class NetKatVerifier:
                 remaining = self.timeout - (monotonic() - started)
                 if remaining <= 0:
                     raise TimeoutError("KATch analysis exceeded its time budget")
+                ensure_nika_docker_images([self.image])
                 client = docker.from_env()
                 container = client.containers.create(
                     self.image,
@@ -172,7 +176,7 @@ class NetKatVerifier:
                     )
                 for index, result in matched.items():
                     outcomes[pending[index][0]] = result
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - record batch error against pending intents
             for key, _ in pending:
                 outcomes[key] = "error"
             error = str(exc)

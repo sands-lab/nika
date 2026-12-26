@@ -33,6 +33,7 @@ from nika.net_env.enterprise_branch.addressing import (
     lan_host_ip,
 )
 from nika.net_env.enterprise_branch.topology import (
+    OVERLAY_QOS,
     PUBLIC_SERVICE_HOST,
     PUBLIC_SERVICE_IP,
     SYNC_OBJECT,
@@ -42,7 +43,6 @@ from nika.net_env.enterprise_branch.topology import (
     hub_iface_for,
     overlay_qos_for,
     overlay_qos_scale,
-    OVERLAY_QOS,
 )
 from nika.net_env.utils.rack_workload import seed_for
 from nika.traffic.workload import (
@@ -118,7 +118,7 @@ def guest_args(scale: float) -> tuple[str, ...]:
     """
     if scale >= 1.0:
         return GUEST_ARGS
-    args = dict(zip(GUEST_ARGS[::2], GUEST_ARGS[1::2]))
+    args: dict[str, str] = dict(zip(GUEST_ARGS[::2], GUEST_ARGS[1::2], strict=True))
     low, _, high = args["--burst-kb"].partition("-")
     args["--burst-kb"] = (
         f"{max(1, round(int(low) * scale))}-{max(1, round(int(high) * scale))}"
@@ -129,6 +129,13 @@ def guest_args(scale: float) -> tuple[str, ...]:
 
 def _lan(spec: TopoSpec, site: str, role: str) -> LanSpec | None:
     return next((lan for lan in spec.sites[site].lans if lan.role == role), None)
+
+
+def _hosts(spec: TopoSpec, site: str, role: str):
+    lan = _lan(spec, site, role)
+    if lan is None:
+        raise ValueError(f"No {role} LAN at {site}")
+    return lan.host_names
 
 
 def _ip(spec: TopoSpec, site: str, role: str, index: int = 0) -> str:
@@ -147,19 +154,19 @@ def build_workload(
         connection_kbps=int(full.connection_kbps * scale),
         video_kbps=int(full.video_kbps * scale),
     )
-    regional_corp = _lan(spec, REGIONAL_BRANCH, "corp").host_names
+    regional_corp = _hosts(spec, REGIONAL_BRANCH, "corp")
     syncing = regional_corp[: load.sync_pcs]
     if len(syncing) < load.sync_pcs:
         raise ValueError("regional branch has fewer CORP PCs than sync clients")
     if load.sync_kbps > overlay_qos_for(size, rate_limit_kbps).rate_kbit:
         raise ValueError("regional sync exceeds the overlay egress")
     sync_url = f"http://{_ip(spec, 'hq', 'server')}:{SYNC_PORT}/{SYNC_OBJECT}"
-    hq_phone = _lan(spec, "hq", "corp").host_names[0]
+    hq_phone = _hosts(spec, "hq", "corp")[0]
     hq_phone_ip = _ip(spec, "hq", "corp")
 
     processes: list[WorkloadProcess] = [
         WorkloadProcess(
-            node=_lan(spec, "hq", "server").host_names[0],
+            node=_hosts(spec, "hq", "server")[0],
             app="file_server",
             traffic_source=False,
             command="filedist",
@@ -182,13 +189,11 @@ def build_workload(
     if load.sync_kbps >= BULK_TRANSIT_MIN_KBPS:
         # Every sync transfer leaves the file server's LAN interface.
         exercises.append(
-            WorkloadExercise(
-                BULK_TRANSIT, (_lan(spec, "hq", "server").host_names[0], "eth0")
-            )
+            WorkloadExercise(BULK_TRANSIT, (_hosts(spec, "hq", "server")[0], "eth0"))
         )
     hq_peers: list[str] = []
     for branch in spec.branch_names():
-        corp = _lan(spec, branch, "corp").host_names
+        corp = _hosts(spec, branch, "corp")
         regional = branch == REGIONAL_BRANCH
         for host in syncing if regional else ():
             processes.append(
@@ -219,7 +224,7 @@ def build_workload(
         leg = f"{kbps}/{payload}"
         hq_peers.append(f"{_ip(spec, branch, 'corp')}:{MEDIA_PORT}/{leg}")
         processes.append(_media(corp[0], [f"{hq_phone_ip}:{MEDIA_PORT}/{leg}"]))
-    dc2_phone = _lan(spec, "dc2", "corp").host_names[0]
+    dc2_phone = _hosts(spec, "dc2", "corp")[0]
     voice = f"{VOICE_KBPS}/{VOICE_PAYLOAD}"
     hq_peers.append(f"{_ip(spec, 'dc2', 'corp')}:{MEDIA_PORT}/{voice}")
     processes.append(_media(dc2_phone, [f"{hq_phone_ip}:{MEDIA_PORT}/{voice}"]))

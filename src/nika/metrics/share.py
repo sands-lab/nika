@@ -16,13 +16,13 @@ import io
 import json
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
-from nika.metrics.stack import GRAFANA_URL
-from nika.workflows.benchmark.run_progress import annotate_progress
+from nika.metrics import GRAFANA_URL
+from nika.metrics.run_progress import annotate_progress
 
 CLOUDFLARED_VERSION = "2026.10.3"
 TUNNEL_IMAGE = f"nika-metrics-tunnel:{CLOUDFLARED_VERSION}"
@@ -130,7 +130,7 @@ def share_run(
     if stale is not None:
         stale.remove(force=True)
 
-    created = datetime.now(timezone.utc).replace(microsecond=0)
+    created = datetime.now(UTC).replace(microsecond=0)
     expires = created + timedelta(days=settings.ttl_days)
     command = [
         "/bin/busybox",
@@ -232,7 +232,7 @@ def stop_all_shares() -> int:
 
 def run_links() -> list[dict[str, Any]]:
     """Dashboard links of this checkout's runs, newest first, with live state."""
-    from nika.workflows.benchmark.run_progress import list_progress_docs
+    from nika.metrics.run_progress import list_progress_docs
 
     live = {share["run_id"] for share in list_shares()}
     links = [
@@ -258,17 +258,17 @@ def share_result_dir(result_dir: str | Path) -> dict[str, Any]:
 
     Raises ``RuntimeError`` when the directory holds no benchmark run.
     """
-    from nika.workflows.benchmark.release import load_run_config
-    from nika.workflows.benchmark.run_progress import run_display_name
+    from nika.metrics.run_progress import run_display_name
+    from nika.release.catalog import load_run_record
 
-    job = load_run_config(Path(result_dir))
-    run_id = (job or {}).get("run_id") or (job or {}).get("job_id")
+    job = load_run_record(Path(result_dir))
+    run_id = (job or {}).get("run_id")
     if not job or not run_id:
         raise RuntimeError(f"{result_dir} holds no benchmark run (no run.json)")
     try:
         started = datetime.fromisoformat(str(job.get("created_at")))
     except ValueError:
-        started = datetime.now(timezone.utc)
+        started = datetime.now(UTC)
     record = share_run(
         str(run_id),
         result_dir,

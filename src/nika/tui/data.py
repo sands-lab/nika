@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-from nika.config import REPO_ROOT
+from nika.config import BENCHMARK_POOL_DIR, REPO_ROOT
 
 CONFIG_DIR = REPO_ROOT / "config"
 
@@ -38,14 +38,16 @@ class AgentProfile:
 
 
 def load_profile(path: Path) -> AgentProfile:
-    from nika.run_config.loader import load_run_config
+    from nika.agents.config import resolve_agent_model
+    from nika.agents.provider_env import agent_providers
+    from nika.run_config.loader import load_run_config, merge_cli
 
-    cfg = load_run_config(path)
+    cfg = merge_cli(load_run_config(path), provider_lookup=agent_providers)
     return AgentProfile(
         path=path,
         agent_type=cfg.agent.type,
         provider=cfg.agent.provider,
-        model=cfg.agent.model or "",
+        model=resolve_agent_model(cfg.agent.type, config=cfg, required=False),
         base_url=cfg.agent.base_url,
         template=path.name.endswith(".example.yaml"),
     )
@@ -76,7 +78,7 @@ class Task:
 
     label: str
     scenario: str
-    problem: str
+    failure: str
     topo_size: str
     domain: str
     description: str
@@ -111,18 +113,18 @@ class TaskCatalog:
         return self._tasks or []
 
     def _load(self) -> None:
-        from nika.workflows.case import DEFAULT_CATALOG, load_example_cases
+        from nika.workflows.case import load_example_cases
 
         try:
             try:
                 rows = load_example_cases()
                 self.source = "registered cases"
-            except Exception as exc:  # generated cases need Docker for some labs
-                rows = load_example_cases(DEFAULT_CATALOG)
+            except Exception as exc:  # noqa: BLE001 - generated cases need Docker for some labs
+                rows = load_example_cases(BENCHMARK_POOL_DIR)
                 self.source = "working pool"
                 self.error = f"Generated cases unavailable ({type(exc).__name__}); showing the working pool."
             self._tasks = _group_tasks(rows)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - record load error for TUI
             self.error = f"Could not load tasks: {exc}"
             self._tasks = []
         finally:
@@ -130,10 +132,10 @@ class TaskCatalog:
 
 
 def _group_tasks(rows: list[dict[str, Any]]) -> list[Task]:
+    from nika.failures.registry import get_failure_class
     from nika.net_env.net_env_pool import scenario_requires_topo_size
-    from nika.problems.registry import get_problem_class
-    from nika.workflows.case import DEPLOY_KEYS
     from nika.workflows.benchmark.task_label import format_task_label
+    from nika.workflows.case import DEPLOY_KEYS
 
     tasks: dict[str, Task] = {}
     for row in rows:
@@ -148,17 +150,17 @@ def _group_tasks(rows: list[dict[str, Any]]) -> list[Task]:
         ):
             continue
         try:
-            label = format_task_label(row["scenario"], row["problem"], size)
+            label = format_task_label(row["scenario"], row["failure"], size)
         except ValueError:
             continue
         task = tasks.get(label)
         if task is None:
-            cls = get_problem_class(row["problem"], row["scenario"])
+            cls = get_failure_class(row["failure"])
             domain = getattr(cls, "failure_domain", None) or ""
             task = tasks[label] = Task(
                 label=label,
                 scenario=row["scenario"],
-                problem=row["problem"],
+                failure=row["failure"],
                 topo_size=size or "",
                 domain=str(getattr(domain, "value", domain)),
                 description=" ".join(
@@ -170,23 +172,22 @@ def _group_tasks(rows: list[dict[str, Any]]) -> list[Task]:
 
 
 def running_sessions() -> list[dict[str, Any]]:
-    from nika.workflows.session.list import list_sessions
+    from nika.execution.sessions import list_sessions
 
     try:
         return list_sessions(running_only=True)
-    except Exception:
+    except Exception:  # noqa: BLE001 - TUI falls back to empty session list
         return []
 
 
 def session_hosts(session_id: str) -> list[str]:
-    from nika.workflows.session.containers import list_session_containers
+    from nika.execution.containers import list_session_containers
 
     _, _, containers = list_session_containers(session_id)
     return sorted({str(c.get("name")) for c in containers if c.get("name")})
 
 
-def releases() -> list[tuple[str, bool]]:
-    """(version, deprecated) for each frozen release, newest first."""
-    from nika.workflows.benchmark.release import is_deprecated_release, list_releases
+def releases() -> list[str]:
+    from nika.release.catalog import list_releases
 
-    return [(v, is_deprecated_release(v)) for v in reversed(list_releases())]
+    return list(reversed(list_releases()))

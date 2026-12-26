@@ -1,11 +1,12 @@
 """Catalog of vendored ISP topologies (SNDlib and Topology Zoo).
 
-Every topology is one file under ``net_env/isp/topologies``: ``<name>.xml`` for
+Every topology is one file under ``nika/topology/data``: ``<name>.xml`` for
 SNDlib XML and ``<name>.graphml`` for Topology Zoo GraphML.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 
@@ -376,7 +377,7 @@ _ZOO_SUFFIX = ".graphml"
 
 def topology_data_root() -> Path:
     """Return the directory that holds the vendored topology files."""
-    return Path(__file__).resolve().parents[1] / "net_env" / "isp" / "topologies"
+    return Path(__file__).resolve().parent / "data"
 
 
 def topology_path(name: str) -> Path:
@@ -413,7 +414,9 @@ def _load_catalog_topology(name: str) -> NetworkTopology:
 def load_topology(name_or_path: str | Path) -> NetworkTopology:
     """Load a vendored topology by catalog name, or parse an XML/GraphML path."""
     if isinstance(name_or_path, str) and name_or_path in ISP_TOPOLOGY_NAMES:
-        return _load_catalog_topology(name_or_path)
+        topology = _load_catalog_topology(name_or_path)
+        # The frozen records are safe to share. Metadata is caller-owned.
+        return replace(topology, meta=dict(topology.meta))
     path = Path(name_or_path)
     if not path.is_file():
         raise SndlibUnsupportedError(

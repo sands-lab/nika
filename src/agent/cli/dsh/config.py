@@ -11,23 +11,16 @@ import os
 import shutil
 from pathlib import Path
 
-from agent.llm.endpoints import (
+from agent.runtime.contract import (
     ENV_DEEPSEEK_API_KEY,
     ENV_DEEPSEEK_BASE_URL,
     ENV_OPENAI_API_KEY,
     ENV_OPENAI_BASE_URL,
+    REASONING_EFFORT_LEVELS,
 )
-from agent.runtime.contract import REASONING_EFFORT_LEVELS
 
 ENV_DSH_HOME = "DSH_HOME"
 DSH_BIN = "dsh"
-
-
-def resolve_dsh_model(model: str | None) -> str:
-    """Use *model* when set; otherwise raise."""
-    if model and model.strip():
-        return model.strip()
-    raise ValueError("The run has no DeepSeek Harness model.")
 
 
 def map_dsh_effort(reasoning_effort: str | None) -> str | None:
@@ -47,7 +40,7 @@ def map_dsh_effort(reasoning_effort: str | None) -> str | None:
             return "low"
         case "medium" | "high":
             return "high"
-        case "xhigh":
+        case "xhigh" | "max":
             return "max"
         case _:
             return None

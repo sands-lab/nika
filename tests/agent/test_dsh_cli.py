@@ -1,83 +1,68 @@
 from __future__ import annotations
 
-import json
 import os
 import unittest.mock
 
 import pytest
 import yaml
 
-from agent.cli.dsh.config import dsh_env, map_dsh_effort, resolve_dsh_model
+from agent.cli.dsh.config import dsh_env, map_dsh_effort
 from agent.cli.dsh.dsh_worker import (
-    DshMaxStepsReached,
-    DshWorker,
     MCP_TOOL_TIMEOUT_MS,
+    DshWorker,
     build_headless_patch,
-    is_model_response_start,
     sanitize_mcp_server_name,
 )
-from agent.protocols import DIAGNOSIS, SUBMISSION
+from agent.cli.worker_common import MaxStepsReached
+from agent.protocols import DIAGNOSIS
+from tests.agent._assertions import read_messages
 
 pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def _no_model_metadata_network(monkeypatch):
-    monkeypatch.setattr(
-        "agent.cli.dsh.dsh_worker.model_context_window", lambda *args: None
-    )
 
 
 class DshMcpPatchTest:
     """Headless-profile patch generation for DeepSeek Harness MCP clients."""
 
-    def test_xhigh_maps_native_max_to_upstream_xhigh(self) -> None:
-        patch = yaml.safe_load(
-            build_headless_patch(
-                {},
-                model="custom-model",
-                base_url="http://proxy/v1",
-                reasoning_effort="xhigh",
-                max_tokens=8192,
-            )
-        )
-        config = next(row["config"] for row in patch if row.get("id") == "llm-pi-ai")
-        provider = next(iter(config["providers"].values()))
-        assert provider["reasoning"] == "max"
-        assert provider["models"][0]["reasoningEfforts"] == {"max": "xhigh"}
-
-    def test_custom_model_uses_served_context(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(
+        ("effort", "native", "window"),
+        [("xhigh", "max", None), ("high", "high", 1_000_000)],
+    )
+    def test_proxy_reasoning_and_context(self, monkeypatch, effort, native, window):
         monkeypatch.setattr(
-            "agent.cli.dsh.dsh_worker.model_context_window", lambda *args: 1_000_000
+            "agent.cli.dsh.dsh_worker.model_context_window", lambda *args: window
         )
-        patch = yaml.safe_load(
-            build_headless_patch(
-                {},
-                model="custom-model",
-                base_url="http://proxy/v1",
-                reasoning_effort="high",
-                max_tokens=8192,
-            )
+        patch = build_headless_patch(
+            {},
+            model="custom-model",
+            base_url="http://proxy/v1",
+            reasoning_effort=effort,
+            max_tokens=8192,
         )
-        config = next(row["config"] for row in patch if row.get("id") == "llm-pi-ai")
-        provider = next(iter(config["providers"].values()))
-        assert provider["models"] == [
-            {
-                "id": "custom-model",
-                "contextWindow": 1_000_000,
-                "reasoningEfforts": {"high": "high"},
-            }
-        ]
-        assert provider["reasoning"] == "high"
+        ops = yaml.safe_load(patch)
+        config = next(row["config"] for row in ops if row.get("id") == "llm-pi-ai")
+        provider = config["providers"]["proxy"]
+        model = {"id": "custom-model", "reasoningEfforts": {native: effort}}
+        if window is not None:
+            model["contextWindow"] = window
+        assert provider["models"] == [model]
+        assert provider["reasoning"] == native
         assert provider["defaultMaxTokens"] == 8192
 
     def test_http_servers_become_streamable_http_entries(self) -> None:
+        headers = {
+            "X-Session-Id": "sess",
+            "X-Session-Token": "tok",
+            "true": "bool",
+            "123": "integer",
+            "null": "missing",
+            "#test": "comment",
+        }
         patch = build_headless_patch(
             {
                 "kathara_base_mcp_server": {
                     "transport": "http",
                     "url": "http://gw:9000/mcp/kathara_base_mcp_server/mcp",
-                    "headers": {"X-Session-Id": "sess", "X-Session-Token": "tok"},
+                    "headers": headers,
                 }
             },
             model="deepseek-v4-flash",
@@ -93,24 +78,9 @@ class DshMcpPatchTest:
         assert len(row["config"]["serverName"]) <= 32
         assert row["config"]["transport"] == "streamable-http"
         assert row["config"]["url"] == "http://gw:9000/mcp/kathara_base_mcp_server/mcp"
-        assert row["config"]["headers"]["X-Session-Id"] == "sess"
+        assert row["config"]["headers"] == headers
         assert row["config"]["toolCallTimeoutMs"] == MCP_TOOL_TIMEOUT_MS
         assert row["config"]["failOnStartupError"] is True
-
-    def test_shortens_task_server_name(self) -> None:
-        patch = build_headless_patch(
-            {
-                "task_mcp_server": {
-                    "transport": "http",
-                    "url": "http://gw:9000/mcp/task_mcp_server/mcp",
-                }
-            },
-            model="deepseek-v4-flash",
-        )
-        ops = yaml.safe_load(patch)
-        inserted = next(op["insert"] for op in ops if "insert" in op)
-        assert inserted[0]["config"]["serverName"] == "task"
-        assert inserted[0]["id"] == "mcp-task"
 
     def test_server_names_are_unique_after_sanitize(self) -> None:
         used: set[str] = set()
@@ -143,16 +113,13 @@ class DshMcpPatchTest:
         assert by_id["agent-default-model"]["config"]["model"] == "deepseek-v4-flash"
         assert by_id["agent-default-model"]["config"]["reasoningEffort"] == "high"
 
-    def test_omits_reasoning_when_unset_or_none(self) -> None:
-        patch = build_headless_patch({}, model="m", reasoning_effort=None)
+    @pytest.mark.parametrize("effort", [None, "none"], ids=["unset", "none"])
+    def test_omits_reasoning_when_unset_or_none(self, effort) -> None:
+        patch = build_headless_patch({}, model="m", reasoning_effort=effort)
         ops = yaml.safe_load(patch)
         by_id = {op["id"]: op for op in ops if "id" in op}
         assert "reasoningEffort" not in by_id["llm-deepseek"]["config"]
         assert "reasoningEffort" not in by_id["agent-default-model"]["config"]
-        none_patch = build_headless_patch({}, model="m", reasoning_effort="none")
-        none_ops = yaml.safe_load(none_patch)
-        none_by_id = {op["id"]: op for op in none_ops if "id" in op}
-        assert "reasoningEffort" not in none_by_id["agent-default-model"]["config"]
 
 
 class DshEnvTest:
@@ -175,11 +142,12 @@ class DshEnvTest:
         assert env["DSH_TELEMETRY_DISABLED"] == "1"
         assert str(tmp_path / ".npm-prefix" / "bin") in env["PATH"].split(os.pathsep)
 
-    def test_rejects_missing_model(self) -> None:
-        with pytest.raises(ValueError):
-            resolve_dsh_model(None)
-        with pytest.raises(ValueError):
-            resolve_dsh_model("  ")
+    @pytest.mark.parametrize("model", [None, "  "])
+    def test_rejects_missing_model(self, tmp_path, model) -> None:
+        with pytest.raises(ValueError, match="DeepSeek Harness model"):
+            DshWorker(
+                "session", tmp_path, DIAGNOSIS, model=model, llm_provider="custom"
+            )
 
     def test_maps_reasoning_effort(self) -> None:
         assert map_dsh_effort(None) is None
@@ -187,133 +155,70 @@ class DshEnvTest:
         assert map_dsh_effort("low") == "low"
         assert map_dsh_effort("medium") == "high"
         assert map_dsh_effort("xhigh") == "max"
+        assert map_dsh_effort("max") == "max"
         with pytest.raises(ValueError):
             map_dsh_effort("turbo")
 
 
-class DshWorkerConfigTest:
-    """DshWorker constructor validation and phase MCP servers."""
-
-    def test_rejects_invalid_phase(self) -> None:
-        with pytest.raises(ValueError):
-            DshWorker(
-                session_id="sess-123",
-                session_dir="/tmp/sess-123",
-                phase="invalid_phase",
-                model="deepseek-v4-flash",
-                llm_provider="deepseek",
-            )
-
-    @pytest.mark.parametrize(
-        ("phase", "expected_server_name"),
-        [
-            (DIAGNOSIS, "kathara_base"),
-            (SUBMISSION, "task"),
-        ],
+def test_dsh_mcp_config(tmp_path, phase_server):
+    phase, server = phase_server
+    worker = DshWorker(
+        "sess", tmp_path, phase, "deepseek-v4-flash", llm_provider="deepseek"
     )
-    def test_mcp_config_exposes_only_current_phase_servers(
-        self, tmp_path, agent_task, phase: str, expected_server_name: str
-    ) -> None:
-        agent_task()
-        worker = DshWorker(
-            session_id="sess-123",
-            session_dir=str(tmp_path),
-            phase=phase,
-            model="deepseek-v4-flash",
-            llm_provider="deepseek",
-        )
-        worker.workspace.mkdir()
-        worker._write_profile_patch()
+    worker._setup_workspace()
+    worker._write_profile_patch()
+    ops = yaml.safe_load(worker._patch_path.read_text())
+    inserted = next(op["insert"] for op in ops if "insert" in op)
+    [entry] = inserted
+    name = server.removesuffix("_mcp_server")
+    assert entry["config"]["serverName"] == name
+    assert entry["id"] == f"mcp-{name}"
 
-        ops = yaml.safe_load(worker._patch_path.read_text())
-        inserted = next(op["insert"] for op in ops if "insert" in op)
-        names = {row["config"]["serverName"] for row in inserted}
-        assert names == {expected_server_name}
 
-    def test_setup_workspace_installs_codex_skill_layout(
-        self, tmp_path, agent_task
-    ) -> None:
-        agent_task(enable_skills=True)
-        worker = DshWorker(
-            session_id="sess-123",
-            session_dir=str(tmp_path),
-            phase=DIAGNOSIS,
-            model="deepseek-v4-flash",
-            llm_provider="deepseek",
-        )
-        worker._setup_workspace()
-        workspace = tmp_path / "dsh_workspace"
-        assert (workspace / ".agents" / "skills").is_dir()
-        assert (workspace / "AGENTS.md").is_file()
+def test_dsh_installs_codex_skill_layout(tmp_path, agent_task):
+    agent_task(enable_skills=True)
+    _diagnosis_worker(tmp_path, "sess")._setup_workspace()
+    workspace = tmp_path / "dsh_workspace"
+    assert (workspace / ".agents" / "skills").is_dir()
+    assert (workspace / "AGENTS.md").is_file()
+
+
+def _diagnosis_worker(tmp_path, session_id: str, **options) -> DshWorker:
+    return DshWorker(
+        session_id=session_id,
+        session_dir=str(tmp_path),
+        phase=DIAGNOSIS,
+        llm_provider="deepseek",
+        model="deepseek-v4-flash",
+        stream_output=False,
+        **options,
+    )
 
 
 class DshStepBudgetTest:
     """cli.dsh counts model responses like the other agents' max_steps."""
 
-    def test_step_start_is_a_model_response(self) -> None:
-        assert is_model_response_start({"type": "status", "phase": "step_start"})
-        assert not is_model_response_start({"type": "status", "phase": "turn_start"})
-        assert not is_model_response_start({"type": "status", "phase": "turn_end"})
-        assert not is_model_response_start({"type": "status", "phase": "step_end"})
-        assert not is_model_response_start({"type": "text", "text": "hi"})
-
-    def test_turn_and_step_start_count_as_one_response(self, tmp_path) -> None:
-        worker = DshWorker(
-            session_id="sess-pair",
-            session_dir=str(tmp_path),
-            phase=DIAGNOSIS,
-            model="deepseek-v4-flash",
-            llm_provider="deepseek",
-            max_steps=1,
-            stream_output=False,
-        )
-        worker._log_dsh_event({"type": "status", "phase": "turn_start", "turn": 1})
-        worker._log_dsh_event(
-            {"type": "status", "phase": "step_start", "turn": 1, "step": 1}
-        )
+    @pytest.mark.parametrize("turns", [False, True], ids=["steps-only", "with-turns"])
+    def test_only_step_start_spends_the_budget(self, tmp_path, turns):
+        worker = _diagnosis_worker(tmp_path, "sess-limit", max_steps=1)
+        if turns:
+            worker._log_dsh_event({"type": "status", "phase": "turn_start"})
+        worker._log_dsh_event({"type": "status", "phase": "step_start"})
         worker._log_dsh_event({"type": "text", "text": "partial"})
-        worker._log_dsh_event(
-            {"type": "status", "phase": "step_end", "turn": 1, "step": 1}
-        )
-        worker._log_dsh_event({"type": "status", "phase": "turn_end", "turn": 1})
-        worker._log_dsh_event({"type": "status", "phase": "turn_start", "turn": 2})
-        with pytest.raises(DshMaxStepsReached):
+        worker._log_dsh_event({"type": "status", "phase": "step_end"})
+        if turns:
+            worker._log_dsh_event({"type": "status", "phase": "turn_end"})
+            worker._log_dsh_event({"type": "status", "phase": "turn_start", "turn": 2})
+        with pytest.raises(MaxStepsReached):
             worker._log_dsh_event(
                 {"type": "status", "phase": "step_start", "turn": 2, "step": 1}
             )
-
-    def test_response_past_max_steps_stops_dsh(self, tmp_path) -> None:
-        worker = DshWorker(
-            session_id="sess-limit",
-            session_dir=str(tmp_path),
-            phase=DIAGNOSIS,
-            model="deepseek-v4-flash",
-            llm_provider="deepseek",
-            max_steps=1,
-            stream_output=False,
-        )
-        worker._log_dsh_event(
-            {"type": "status", "phase": "step_start", "turn": 1, "step": 1}
-        )
-        worker._log_dsh_event({"type": "text", "text": "partial"})
-        worker._log_dsh_event(
-            {"type": "status", "phase": "step_end", "turn": 1, "step": 1}
-        )
-        with pytest.raises(DshMaxStepsReached):
-            worker._log_dsh_event(
-                {"type": "status", "phase": "step_start", "turn": 2, "step": 1}
-            )
+        start, end = read_messages(tmp_path)
+        assert start["event"] == "llm_start"
+        assert end["event"] == "llm_end" and end["text"] == "partial"
 
     def test_one_llm_end_per_step(self, tmp_path) -> None:
-        worker = DshWorker(
-            session_id="sess-steps",
-            session_dir=str(tmp_path),
-            phase=DIAGNOSIS,
-            model="deepseek-v4-flash",
-            llm_provider="deepseek",
-            max_steps=5,
-            stream_output=False,
-        )
+        worker = _diagnosis_worker(tmp_path, "sess-steps", max_steps=5)
         worker._log_dsh_event(
             {"type": "status", "phase": "step_start", "turn": 1, "step": 1}
         )
@@ -344,10 +249,7 @@ class DshStepBudgetTest:
         worker._log_dsh_event(
             {"type": "status", "phase": "turn_end", "usage": {"input_tokens": 9}}
         )
-        rows = [
-            json.loads(line)
-            for line in (tmp_path / "messages.jsonl").read_text().splitlines()
-        ]
+        rows = read_messages(tmp_path)
         assert [r["event"] for r in rows] == [
             "llm_start",
             "tool_start",
@@ -356,8 +258,9 @@ class DshStepBudgetTest:
             "llm_start",
             "llm_end",
         ]
-        tools = [r for r in rows if r["event"] in {"tool_start", "tool_end"}]
-        assert tools[0]["tool"]["name"] == "show_bgp_summary"
-        ends = [r for r in rows if r["event"] == "llm_end"]
-        assert ends[-1]["text"] == "BGP is down."
-        assert ends[-1]["usage_metadata"]["input_tokens"] == 9
+        assert rows[1]["tool"]["name"] == "show_bgp_summary"
+        assert rows[1]["tool_call_id"] == rows[2]["tool_call_id"] == "c1"
+        assert rows[1]["input"] == rows[2]["input"]
+        assert rows[2]["output"] == "neighbor down"
+        assert rows[-1]["text"] == "BGP is down."
+        assert rows[-1]["usage_metadata"]["input_tokens"] == 9

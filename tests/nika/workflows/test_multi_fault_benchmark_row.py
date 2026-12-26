@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from nika.workflows.benchmark.load_config import normalize_benchmark_row
-from nika.workflows.benchmark.resume import benchmark_row_fingerprint
+from nika.release.load_config import normalize_benchmark_row
+from nika.task_identity import benchmark_row_fingerprint
 from nika.workflows.benchmark.task_label import format_task_label
 
 pytestmark = pytest.mark.contract
@@ -16,7 +16,7 @@ def test_normalize_multi_fault_row() -> None:
         {
             "scenario": "dc_clos",
             "topo_size": "s",
-            "problems": [
+            "failures": [
                 "mtu_mismatch",
                 "icmp_frag_needed_filter_misconfiguration",
             ],
@@ -32,38 +32,30 @@ def test_normalize_multi_fault_row() -> None:
             },
         }
     )
-    assert row["problems"] == [
+    assert row["failures"] == [
         "mtu_mismatch",
         "icmp_frag_needed_filter_misconfiguration",
     ]
-    assert row["problem"] == ("mtu_mismatch+icmp_frag_needed_filter_misconfiguration")
+    assert row["failure"] == ("mtu_mismatch+icmp_frag_needed_filter_misconfiguration")
     assert isinstance(row["inject"]["mtu_mismatch"], dict)
 
-
-def test_task_label_for_multi_fault_problem() -> None:
-    label = format_task_label(
-        "dc_clos",
-        "mtu_mismatch+icmp_frag_needed_filter_misconfiguration",
-        "s",
-    )
-    assert label == "dc_clos_s_mtu_mismatch+icmp_frag_needed_filter_misconfiguration"
-
-
-def test_fingerprint_includes_nested_inject() -> None:
-    row = normalize_benchmark_row(
-        {
-            "scenario": "dc_clos",
-            "topo_size": "s",
-            "problems": ["link_down", "host_missing_ip"],
-            "inject": {
-                "link_down": {"host_name": "client_0", "intf_name": "eth0"},
-                "host_missing_ip": {
-                    "host_name": "webserver0_pod0",
-                    "intf_name": "eth0",
-                },
-            },
-        }
+    assert (
+        format_task_label("dc_clos", row["failure"], "s")
+        == f"dc_clos_s_{row['failure']}"
     )
     fp_a = benchmark_row_fingerprint(row)
-    fp_b = benchmark_row_fingerprint(dict(row))
-    assert fp_a == fp_b
+    assert fp_a == benchmark_row_fingerprint(dict(row))
+    row["inject"]["mtu_mismatch"]["mtu"] = "600"
+    assert fp_a != benchmark_row_fingerprint(row)
+
+    with pytest.raises(ValueError, match="No common backend"):
+        normalize_benchmark_row(
+            {
+                "scenario": "min3clos",
+                "failures": ["link_down", "bgp_address_family_not_activated"],
+                "inject": {
+                    "link_down": {"host_name": "leaf1", "intf_name": "eth1"},
+                    "bgp_address_family_not_activated": {"host_name": "leaf1"},
+                },
+            }
+        )

@@ -3,13 +3,15 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from nika.net_env.contract import ValidationContract
-from nika.net_env.isp.igp.ifaces import plan_iface_name
-from nika.net_env.isp.igp.plan import IspPlan
-from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
+from nika.net_env.routing.igp.ifaces import plan_iface_name
+from nika.net_env.routing.igp.models import EdgeAttachment, RoutingPlan
 from nika.validation.base import ValidationSnapshot
 from nika.validation.batfish.isis import _native_interface, project_frr_isis
 from nika.validation.batfish.rpki import RPKI_MODEL, project_router_rpki
@@ -27,12 +29,12 @@ def prepare_snapshot(root: str | Path) -> Path:
     return snapshot_root
 
 
-def build_isp_snapshot(
+def build_plan_snapshot(
     *,
     root: str | Path,
     contract: ValidationContract,
-    plan: IspPlan,
-    traffic: IspTrafficAttachment,
+    plan: RoutingPlan,
+    traffic: EdgeAttachment,
     deployment_configs: dict[str, str],
     rpki_env=None,
     expected_ospf_router_ids: dict[str, str] | None = None,
@@ -48,7 +50,7 @@ def build_isp_snapshot(
     expected_devices = {node.device_name for node in plan.nodes}
     if set(deployment_configs) != expected_devices:
         raise ValueError(
-            "deployment config devices do not match ISP plan: "
+            "deployment config devices do not match the routing plan: "
             f"missing={sorted(expected_devices - set(deployment_configs))}, "
             f"unknown={sorted(set(deployment_configs) - expected_devices)}"
         )
@@ -135,11 +137,57 @@ def build_isp_snapshot(
     )
 
 
+@contextmanager
+def analysis_input(snapshot: ValidationSnapshot) -> Iterator[Path]:
+    """Keep raw deployment evidence intact when importing FRR into Batfish."""
+    if snapshot.metadata.get("snapshot_config_format") == "CUMULUS_CONCATENATED":
+        pattern, normalize = "configs/*.cfg", normalize_frr_for_batfish
+    elif snapshot.metadata.get("routing_model") == "sonic" and snapshot.metadata.get(
+        "unmodeled_protocols"
+    ) == ["isis"]:
+        pattern, normalize = "sonic_configs/*/frr.conf", _ospf_bgp_view
+    else:
+        yield snapshot.path
+        return
+    with TemporaryDirectory(prefix="nika-batfish-") as tmp:
+        root = shutil.copytree(snapshot.path, Path(tmp) / "snapshot")
+        for path in root.glob(pattern):
+            content = path.read_text(encoding="utf-8")
+            path.write_text(normalize(content), encoding="utf-8")
+        yield root
+
+
+def _ospf_bgp_view(config: str) -> str:
+    """Model OSPF and BGP only when a second, independent IS-IS process runs."""
+    if not re.search(r"^router ospf$", config, re.M):
+        raise ValueError("A mixed SONiC snapshot requires OSPF on every router")
+    # Only the rendered parallel Level-2 process is outside this model. Keep
+    # all other statements subject to Batfish's normal parse checks.
+    config = re.sub(
+        r"^router isis default\n net [0-9a-fA-F]{2}(?:\.[0-9a-fA-F]{4}){4}\.00\n is-type level-2-only\n metric-style wide\n",
+        "",
+        config,
+        flags=re.M,
+    )
+    config = re.sub(
+        r"^ (?:ip(?:v6)? router isis default|isis passive|isis network point-to-point)\n",
+        "",
+        config,
+        flags=re.M,
+    )
+    for line in config.splitlines():
+        if not line.lstrip().startswith(("!", "#")) and re.search(
+            r"\bisis\b", line, re.I
+        ):
+            raise ValueError(f"Unsupported IS-IS dependency in OSPF model: {line!r}")
+    return config
+
+
 def normalize_frr_for_batfish(config: str) -> str:
     """Rewrite equivalent FRR statements into the forms Batfish parses."""
     # Batfish resolves BGP next hops recursively. Only translate FRR's
     # opt-in when the policy explicitly targets a local discard route.
-    from nika.net_env.isp.bgp.frr import RTBH_NEXT_HOP_RESOLUTION
+    from nika.net_env.routing.bgp.frr import RTBH_NEXT_HOP_RESOLUTION
 
     if RTBH_NEXT_HOP_RESOLUTION in config or "set ip next-hop " in config:
         targets = set(re.findall(r"^ +set ip next-hop ([0-9.]+)$", config, re.M))
@@ -279,19 +327,19 @@ def rendered_router_config(name: str, config: str, device: str, shutdown=()) -> 
     )
 
 
-def build_isp_render_snapshot(env, contract, root, *, configs, device, shutdown=()):
-    """Snapshot an ISP design rendered by netlab for a parser Batfish supports.
+def build_plan_render_snapshot(env, contract, root, *, configs, device, shutdown=()):
+    """Snapshot a planned design rendered by netlab for a parser Batfish supports.
 
     Routers come from the rendering; hosts, attachments and physical links come
-    from the ISP plan, the same inputs netlab compiled.
+    from the routing plan, the same inputs netlab compiled.
     """
     from collections import defaultdict
 
-    from nika.net_env.isp.iosxr import iosxr_interface
+    from nika.platforms.iosxr.common import iosxr_interface
 
     plan, traffic = env.plan, env.traffic
     if set(configs) != {node.device_name for node in plan.nodes}:
-        raise ValueError("The design rendering must cover every ISP router")
+        raise ValueError("The design rendering must cover every planned router")
 
     def rendered(name: str) -> str:
         return iosxr_interface(name) if device == "iosxr" else name
@@ -302,9 +350,7 @@ def build_isp_render_snapshot(env, contract, root, *, configs, device, shutdown=
     disabled = defaultdict(list)
     for node, interface in shutdown:
         if node not in configs:
-            raise ValueError(
-                "Rendered ISP incidents may disable router interfaces only"
-            )
+            raise ValueError("Rendered incidents may disable router interfaces only")
         disabled[node].append(rendered(plan_iface_name(interface)))
     for node, config in sorted(configs.items()):
         (snapshot_root / "configs" / f"{node}.cfg").write_text(

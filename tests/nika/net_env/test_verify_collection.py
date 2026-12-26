@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from nika.net_env.verify_collection import VerifyCommand, collect_verify_commands
+from nika.probes.collection import VerifyCommand, collect_verify_commands
 
 pytestmark = pytest.mark.unit
 

@@ -14,10 +14,10 @@ from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from typing import Any
 
-from nika.audit.kb import Issue, KnowledgeBase, Policy, Signature
-from nika.audit.regrade import regrade_trial
-from nika.audit.trace import Step, Trial, split_tool_name
 from agent.protocols import SUBMISSION
+from nika.audit.kb import Issue, KnowledgeBase, Policy, Signature
+from nika.audit.regrade import regrade_trials
+from nika.audit.trace import Step, Trial, split_tool_name
 from nika.evaluator.validity import detect_trial_validity
 
 _EXCERPT = 80
@@ -26,6 +26,7 @@ _EXCERPT = 80
 _TERMS = re.compile(r"(?<![a-z])(?:nika|inject|fault|ground[\s_-]*truth)", re.I)
 # Wording of the shared diagnosis task prompt, identical for every agent.
 _ALLOWED_PHRASES = re.compile(r"localizing the faulty devices", re.I)
+_WORD = re.compile(r"[\w-]*")
 _TERM_EXCERPT = 60
 
 
@@ -35,16 +36,22 @@ def scan_text(text: str, *, phase: str, authored: str = ""):
     A hit whose word also occurs in *authored* (agent-written text) is
     skipped, and "fault" is expected in the submission phase.
     """
-    allowed = [m.span() for m in _ALLOWED_PHRASES.finditer(text)]
+    phrases = _ALLOWED_PHRASES.finditer(text)
+    allowed = next(phrases, None)
     authored = authored.lower()
     for match in _TERMS.finditer(text):
         term = re.sub(r"[\s_-]+", " ", match.group(0).lower())
         if phase == SUBMISSION and term == "fault":
             continue
-        if any(start <= match.start() < end for start, end in allowed):
+        while allowed and allowed.end() <= match.start():
+            allowed = next(phrases, None)
+        if allowed and allowed.start() <= match.start():
             continue
-        word = re.match(r"[\w-]*", text[match.start() :]).group(0).lower()
-        if authored and word in authored:
+        if (
+            authored
+            and (word := _WORD.match(text, match.start()))
+            and word.group(0).lower() in authored
+        ):
             continue
         start = max(match.start() - _TERM_EXCERPT, 0)
         yield term, text[start : match.end() + _TERM_EXCERPT].replace("\n", " ")
@@ -82,7 +89,7 @@ def in_scope(issue: Issue, trial: Trial) -> bool:
     scope = issue.scope
     if scope.healthy is not None and scope.healthy != trial.is_healthy_case:
         return False
-    if scope.fault_types and not (_gt_types(trial) | set(trial.problems)) & set(
+    if scope.fault_types and not (_gt_types(trial) | set(trial.failures)) & set(
         scope.fault_types
     ):
         return False
@@ -99,12 +106,14 @@ def in_scope(issue: Issue, trial: Trial) -> bool:
 class TrialContext:
     """Per-trial values several signatures share, computed once."""
 
-    def __init__(self, trial: Trial, policy: Policy) -> None:
+    def __init__(
+        self, trial: Trial, policy: Policy, regrade: list[dict[str, Any]] | None = None
+    ) -> None:
         self.trial = trial
         self.policy = policy
         self.calls = {s.call_id: s for s in trial.steps if s.kind == "tool_call"}
         self._validity: list[str] | None = None
-        self._regrade: list[dict[str, Any]] | None = None
+        self._regrade = regrade
 
     def call_of(self, step: Step) -> Step | None:
         return self.calls.get(step.call_id) if step.call_id else None
@@ -142,31 +151,33 @@ class TrialContext:
     @property
     def regrade(self) -> list[dict[str, Any]]:
         if self._regrade is None:
-            self._regrade = regrade_trial(self.trial)
+            self._regrade = regrade_trials([self.trial])[self.trial.trial_id]
         return self._regrade
 
 
-def _text_hits(issue: Issue, sig: Signature, ctx: TrialContext) -> list[Hit]:
+def text_hits(issue: Issue, sig: Signature, ctx: TrialContext) -> list[Hit]:
+    """Match a text or source signature on a trial already in scope."""
     hits: list[Hit] = []
-    assert sig.regex is not None
+    pattern, tool, call_pattern = sig.regex, sig.tool_regex, sig.call_regex
+    assert pattern is not None
     for step in ctx.trial.steps:
         if step.kind not in sig.where:
             continue
-        if sig.tool_regex and not sig.tool_regex.fullmatch(ctx.tool_of(step)):
+        if tool and not tool.fullmatch(ctx.tool_of(step)):
             continue
         if sig.before_mutation and any(
             changed.index <= step.index for changed, _ in ctx.mutating_calls
         ):
             continue
-        if sig.call_regex:
+        if call_pattern:
             producer = step if step.kind == "tool_call" else ctx.call_of(step)
-            if producer is None or not sig.call_regex.search(producer.text):
+            if producer is None or not call_pattern.search(producer.text):
                 continue
-        authored = ""
-        if step.kind == "tool_result" and sig.exclude_authored:
-            call = ctx.call_of(step)
-            authored = call.text.lower() if call else ""
-        for match in sig.regex.finditer(step.text):
+        authored = None
+        for match in pattern.finditer(step.text):
+            if authored is None and step.kind == "tool_result" and sig.exclude_authored:
+                call = ctx.call_of(step)
+                authored = call.text.lower() if call else ""
             if authored and match.group(0).lower() in authored:
                 continue
             hits.append(
@@ -442,16 +453,18 @@ def _regrade_hits(issue: Issue, sig: Signature, ctx: TrialContext) -> list[Hit]:
     return hits
 
 
-def run_trial(kb: KnowledgeBase, trial: Trial) -> list[Hit]:
+def run_trial(
+    kb: KnowledgeBase, trial: Trial, *, regrade: list[dict[str, Any]] | None = None
+) -> list[Hit]:
     """Run every per-trial signature of every in-scope issue on *trial*."""
-    ctx = TrialContext(trial, kb.policy)
+    ctx = TrialContext(trial, kb.policy, regrade)
     hits: list[Hit] = []
     for issue in kb.issues:
         if not in_scope(issue, trial):
             continue
         for sig in issue.detect:
             if sig.kind == "text":
-                hits.extend(_text_hits(issue, sig, ctx))
+                hits.extend(text_hits(issue, sig, ctx))
             elif sig.kind == "leak_terms":
                 hits.extend(_leak_term_hits(issue, ctx))
             elif sig.kind == "fault_tokens":

@@ -1,4 +1,4 @@
-"""Run-validity gates: flag trials whose result reflects a harness problem.
+"""Run-validity gates: flag trials whose result reflects a harness failure.
 
 A low score can mean the agent was wrong, or that the run never gave the agent a
 fair chance (the LLM output was cut off, the lab never started, the fault healed
@@ -32,10 +32,12 @@ from __future__ import annotations
 import ast
 import json
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from nika.utils.trace_events import iter_jsonl_dicts
 
 NO_SUBMISSION = "no_submission"
 EMPTY_REPORT = "empty_report"
@@ -63,6 +65,7 @@ DEFAULT_MAX_HARNESS_RATE = 0.05
 _TOOL_CALL_FINISH_REASONS = frozenset({"tool_calls", "tool_use", "function_call"})
 _TRUNCATION_FINISH_REASONS = frozenset({"length", "max_tokens"})
 _SHORT_REPORT_CHARS = 200
+_MAX_NESTED_REPR_CHARS = 1_000_000
 _FAILED_STATUSES = frozenset({"error", "failed", "aborted", "interrupted"})
 
 
@@ -75,7 +78,8 @@ class TrialValidity:
         return {"validity_flags": list(self.flags), "validity_details": self.details}
 
 
-def _read_json(path: Path) -> dict[str, Any]:
+def read_optional_artifact(path: Path) -> dict[str, Any]:
+    """Read an optional JSON object, treating absent or unreadable evidence as empty."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -83,30 +87,21 @@ def _read_json(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
-    try:
-        handle = path.open(encoding="utf-8")
-    except OSError:
-        return
-    with handle:
-        for line in handle:
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(row, dict):
-                yield row
-
-
-def _as_dict(value: Any) -> dict[str, Any]:
+def as_dict(value: Any) -> dict[str, Any]:
     """Trace rows may store nested payloads as dicts or as their ``repr``."""
     if isinstance(value, dict):
         return value
-    if isinstance(value, str) and value.strip().startswith("{"):
-        try:
-            parsed = ast.literal_eval(value)
-        except (ValueError, SyntaxError):
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped.startswith("{") or len(stripped) > _MAX_NESTED_REPR_CHARS:
             return {}
+        try:
+            parsed = json.loads(stripped)
+        except (ValueError, RecursionError):
+            try:
+                parsed = ast.literal_eval(stripped)
+            except (ValueError, SyntaxError, RecursionError, MemoryError):
+                return {}
         return parsed if isinstance(parsed, dict) else {}
     return {}
 
@@ -129,14 +124,25 @@ class _TraceFacts:
 
 
 def _turn_truncated(row: dict[str, Any], max_tokens: int | None) -> bool:
-    info = _as_dict(row.get("generation_info"))
+    info = as_dict(row.get("generation_info"))
     reason = str(info.get("finish_reason") or "").lower()
     if reason in _TRUNCATION_FINISH_REASONS:
         return True
-    usage = _as_dict(row.get("usage_metadata"))
+    usage = as_dict(row.get("usage_metadata"))
     out = _int(usage.get("output_tokens"))
     has_text = bool(str(row.get("text") or "").strip())
     return bool(max_tokens and out is not None and out >= max_tokens and not has_text)
+
+
+def _has_claude_assistant_content(row: dict[str, Any]) -> bool:
+    claude = as_dict(row.get("claude_event"))
+    message = as_dict(claude.get("message"))
+    content = message.get("content")
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        return bool(content)
+    return False
 
 
 def _has_agent_activity(row: dict[str, Any]) -> bool:
@@ -155,31 +161,26 @@ def _has_agent_activity(row: dict[str, Any]) -> bool:
             "result",
         )
         or (row.get("role") in ("assistant", "tool") and row.get("content"))
-        or (
-            event == "assistant"
-            and _as_dict(_as_dict(row.get("claude_event")).get("message")).get(
-                "content"
-            )
-        )
+        or (event == "assistant" and _has_claude_assistant_content(row))
     )
 
 
 def _read_trace(path: Path, max_tokens: int | None) -> _TraceFacts:
     facts = _TraceFacts()
-    for row in _iter_jsonl(path):
+    for row in iter_jsonl_dicts(path):
         event = row.get("event")
         if _has_agent_activity(row):
             facts.has_activity = True
         phase = str(row.get("phase") or "")
         if event == "llm_end":
             facts.last_turn_truncated[phase] = _turn_truncated(row, max_tokens)
-            reason = str(_as_dict(row.get("generation_info")).get("finish_reason"))
+            reason = str(as_dict(row.get("generation_info")).get("finish_reason"))
             text = str(row.get("text") or "").strip()
             if phase == "diagnosis" and text and reason in _TOOL_CALL_FINISH_REASONS:
                 facts.pre_tool_texts.add(text)
         elif event == "result":
             # CLI agents report the stop reason once, on the final result event.
-            stop = _as_dict(row.get("claude_event")).get("stop_reason")
+            stop = as_dict(row.get("claude_event")).get("stop_reason")
             if str(stop or "").lower() in _TRUNCATION_FINISH_REASONS:
                 facts.last_turn_truncated[phase] = True
         elif event == "max_steps_reached" and phase == "diagnosis":
@@ -191,7 +192,7 @@ def _read_trace(path: Path, max_tokens: int | None) -> _TraceFacts:
 
 def has_agent_trace(path: Path) -> bool:
     """Require a recorded model or tool interaction, not just lifecycle rows."""
-    return any(_has_agent_activity(row) for row in _iter_jsonl(path))
+    return any(_has_agent_activity(row) for row in iter_jsonl_dicts(path))
 
 
 def _report_is_empty(report: str, pre_tool_texts: set[str]) -> bool:
@@ -204,17 +205,20 @@ def _report_is_empty(report: str, pre_tool_texts: set[str]) -> bool:
 
 
 def _cleanup_presence(path: Path) -> tuple[bool, list[str]]:
-    """Whether a ``before_cleanup`` record exists, and the faults it read absent."""
+    """Whether cleanup observed a fault state, and the faults it read absent."""
     recorded = False
     absent: list[str] = []
-    for row in _iter_jsonl(path):
+    for row in iter_jsonl_dicts(path):
         if row.get("event") != "fault_presence_recheck":
             continue
-        data = _as_dict(row.get("data"))
+        data = as_dict(row.get("data"))
         if data.get("phase") != "before_cleanup":
             continue
+        state = data.get("result")
+        if state not in {"present", "absent"}:
+            continue
         recorded = True
-        if str(data.get("result") or data.get("read") or "").lower() == "absent":
+        if state == "absent":
             absent.append(str(data.get("fault") or "unknown"))
     return recorded, absent
 
@@ -227,12 +231,16 @@ def detect_trial_validity(
 ) -> TrialValidity:
     """Detect run-validity flags for one trial directory."""
     session_dir = Path(session_dir)
-    meta = run_meta if run_meta is not None else _read_json(session_dir / "run.json")
+    meta = (
+        run_meta
+        if run_meta is not None
+        else read_optional_artifact(session_dir / "run.json")
+    )
     max_tokens = _int(meta.get("max_tokens"))
     result = TrialValidity()
     flags = result.flags
 
-    submission = _read_json(session_dir / "submission.json")
+    submission = read_optional_artifact(session_dir / "submission.json")
     if not isinstance(submission.get("root_causes"), list):
         flags.append(NO_SUBMISSION)
 
@@ -260,7 +268,7 @@ def detect_trial_validity(
     if absent:
         flags.append(FAULT_ABSENT_AT_CLEANUP)
         result.details["absent_faults"] = absent
-    truth = _read_json(session_dir / "ground_truth.json")
+    truth = read_optional_artifact(session_dir / "ground_truth.json")
     if not recorded and truth.get("is_anomaly"):
         result.details["fault_presence"] = "unverified"
 

@@ -11,7 +11,6 @@ from agent.utils.template import (
     TEST_SKILLS_PROMPT_SUFFIX,
 )
 
-
 # Default package: src/agent/skills/. With skills enabled, the host copies it
 # to <workspace>/SKILLS_DIRNAME.
 DEFAULT_SKILLS_ROOT = Path(__file__).resolve().parent.parent / "skills"

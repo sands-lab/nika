@@ -4,16 +4,32 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Literal
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal, Protocol
 
-from nika.traffic.od_flows import ODFLowGenerator
-from nika.net_env.isp.traffic.models import TrafficMatrixSeries
-from nika.net_env.isp.traffic.od import series_to_od_dicts
 from nika.runtime.base import LabRuntime
+from nika.traffic.od_flows import ODFLowGenerator
 
 
-def host_ips_from_isp_inventory(inventory: dict[str, Any] | None) -> dict[str, str]:
-    """Map stub host name → bare IPv4 from ISP traffic inventory (data plane)."""
+class ReplayInterval(Protocol):
+    @property
+    def duration_sec(self) -> int: ...
+
+
+class ReplaySeries(Protocol):
+    @property
+    def intervals(self) -> Sequence[ReplayInterval]: ...
+
+    def to_od_dicts(
+        self,
+        *,
+        scale: float = 1.0,
+        inventory: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, dict[str, int]]]: ...
+
+
+def host_ips_from_inventory(inventory: dict[str, Any] | None) -> dict[str, str]:
+    """Map stub host name → bare IPv4 from the traffic inventory (data plane)."""
     mapping: dict[str, str] = {}
     if not inventory:
         return mapping
@@ -27,7 +43,7 @@ def host_ips_from_isp_inventory(inventory: dict[str, Any] | None) -> dict[str, s
 
 
 class SndlibTrafficReplayer:
-    """Replay TrafficMatrixSeries intervals in order using iperf3 OD flows."""
+    """Replay traffic matrix series intervals in order using iperf3 OD flows."""
 
     def __init__(self, runtime: LabRuntime):
         self.runtime = runtime
@@ -35,10 +51,11 @@ class SndlibTrafficReplayer:
 
     def replay(
         self,
-        series: TrafficMatrixSeries,
+        series: ReplaySeries,
         *,
         scale: float = 1.0,
         inventory: dict[str, Any] | None = None,
+        od_dicts: Sequence[dict[str, dict[str, int]]] | None = None,
         unit: Literal["K", "M"] = "K",
         udp: bool = True,
         background: bool = False,
@@ -46,10 +63,14 @@ class SndlibTrafficReplayer:
         server_args: str = "",
         client_args: str = "",
     ) -> list[dict[str, Any]]:
-        od_list = series_to_od_dicts(series, scale=scale, inventory=inventory)
+        od_list = (
+            list(od_dicts)
+            if od_dicts is not None
+            else series.to_od_dicts(scale=scale, inventory=inventory)
+        )
         if max_intervals is not None:
             od_list = od_list[: max(0, int(max_intervals))]
-        host_ips = host_ips_from_isp_inventory(inventory)
+        host_ips = host_ips_from_inventory(inventory)
         results: list[dict[str, Any]] = []
         for index, (interval, od) in enumerate(
             zip(series.intervals, od_list, strict=False)

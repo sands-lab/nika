@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import pytest
-
 import json
 from pathlib import Path
 
+import pytest
+
 from nika.agents.sandbox.model_calls import ModelCallLog
-from nika.evaluator.trace_parser import AgentTraceParser
+from nika.evaluation.trace_parser import AgentTraceParser
 
 pytestmark = pytest.mark.unit
 
@@ -200,7 +200,7 @@ class TraceParserTest:
         assert metrics["in_tokens"] == 30
         assert metrics["out_tokens"] == 6
 
-    def test_issue_398_legacy_claude_counts_distinct_main_agent_replies(
+    def test_claude_counts_distinct_main_agent_replies_without_proxy(
         self, tmp_path: Path
     ) -> None:
         # Issue #398: three replies, one with four parallel tool calls; Claude
@@ -240,7 +240,9 @@ class TraceParserTest:
         assert metrics["steps"] == 3
         assert metrics["tool_calls"] == 5
 
-    def test_legacy_claude_excludes_sub_agent_replies(self, tmp_path: Path) -> None:
+    def test_claude_excludes_sub_agent_replies_without_proxy(
+        self, tmp_path: Path
+    ) -> None:
         def reply(message_id: str, parent: str | None = None) -> dict:
             claude_event: dict = {
                 "type": "assistant",
@@ -265,9 +267,7 @@ class TraceParserTest:
         )
         assert AgentTraceParser(trace_path=path).parse_trace()["steps"] == 2
 
-    def test_legacy_claude_result_only_phase_has_unknown_steps(
-        self, tmp_path: Path
-    ) -> None:
+    def test_claude_result_alone_cannot_determine_steps(self, tmp_path: Path) -> None:
         path = _write_trace(
             tmp_path,
             [
@@ -448,3 +448,68 @@ class TraceParserTest:
         )
         metrics = AgentTraceParser(trace_path=path).parse_trace()
         assert metrics["time_taken"] == 120
+
+    def test_empty_tool_calls_log_reports_zero_calls(self, tmp_path: Path) -> None:
+        trace = _write_trace(tmp_path, [{"phase": "diagnosis", "event": "tool_start"}])
+        (tmp_path / "tool_calls.jsonl").write_text("", encoding="utf-8")
+        metrics = AgentTraceParser(trace_path=trace).parse_trace()
+        assert metrics["tool_calls"] == 0
+        assert metrics["tool_errors"] == 0
+
+    def test_unreadable_tool_calls_log_raises_instead_of_reporting_zero(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        trace = _write_trace(tmp_path, [{"phase": "diagnosis", "event": "tool_start"}])
+        tool_log = tmp_path / "tool_calls.jsonl"
+        tool_log.write_text('{"phase":"diagnosis"}\n', encoding="utf-8")
+        real_open = Path.open
+
+        def _deny_tool_log(self: Path, *args, **kwargs):
+            if self == tool_log:
+                raise PermissionError(f"cannot read {self}")
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", _deny_tool_log)
+        parser = AgentTraceParser(trace_path=trace)
+        with pytest.raises(PermissionError, match="tool_calls.jsonl"):
+            parser.parse_trace()
+        # Unreadable host log must not silently clobber counters to 0.
+        assert parser.tool_calls == 1
+
+    @pytest.mark.parametrize(
+        ("content", "match"),
+        [
+            ('{"phase":"diagnosis"}\n{broken\n', r"tool_calls\.jsonl:2"),
+            ('{"phase":"diagnosis"}\n["not-an-object"]\n', r"tool_calls\.jsonl:2"),
+        ],
+    )
+    def test_malformed_or_non_dict_tool_calls_raise_with_location(
+        self, tmp_path: Path, content: str, match: str
+    ) -> None:
+        trace = _write_trace(tmp_path, [])
+        (tmp_path / "tool_calls.jsonl").write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError, match=match):
+            AgentTraceParser(trace_path=trace).parse_trace()
+
+    def test_unreadable_and_malformed_messages_log_raise_without_host_logs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        trace_file = tmp_path / "messages.jsonl"
+        trace_file.write_text('{"phase":"diagnosis"}\n[1, 2]\n', encoding="utf-8")
+        with pytest.raises(ValueError, match=r"messages\.jsonl:2"):
+            AgentTraceParser(trace_path=str(trace_file)).parse_trace()
+
+        trace_file.write_text('{"phase":"diagnosis"}\n{bad\n', encoding="utf-8")
+        with pytest.raises(ValueError, match=r"messages\.jsonl:2"):
+            AgentTraceParser(trace_path=str(trace_file)).parse_trace()
+
+        real_open = Path.open
+
+        def _deny_messages(self: Path, *args, **kwargs):
+            if self == trace_file:
+                raise PermissionError(f"cannot read {self}")
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", _deny_messages)
+        with pytest.raises(PermissionError, match="messages.jsonl"):
+            AgentTraceParser(trace_path=str(trace_file)).parse_trace()

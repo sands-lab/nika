@@ -24,10 +24,9 @@ from nika.agents.sandbox.sbx.client import (
     run_sbx_checked,
     run_sbx_optional,
 )
+from nika.utils.errors import NikaRuntimeError
 
 logger = logging.getLogger(__name__)
-
-_MCP_POLICY_PREFIX = "nika-mcp-"
 
 # Needed when agents install packages from PyPI (offline wheels disabled).
 _PYPI_NETWORK_HOSTS = (
@@ -152,7 +151,7 @@ def allowed_network_resources(policy: Any, sandbox_name: str) -> list[str]:
 ALLOW_ALL_RESOURCE = "**"
 
 
-class SbxPolicyError(RuntimeError):
+class SbxPolicyError(NikaRuntimeError, RuntimeError):
     """The sbx network policy cannot confine NIKA's agent sandboxes."""
 
 

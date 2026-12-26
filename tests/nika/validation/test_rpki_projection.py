@@ -2,12 +2,11 @@
 
 import pytest
 
+from nika.failures.rca.inventory import load_offline_net_env
 from nika.net_env.contract import BgpRouteExpectation, ValidationContract
 from nika.net_env.isp.contract import bgp_adjacency_intents
-from nika.problems.rca.inventory import load_offline_net_env
 from nika.validation.batfish.kathara import build_kathara_snapshot
 from nika.validation.batfish.verifier import BatfishVerifier
-from tests.support.prerequisites import docker_available
 
 
 @pytest.mark.unit
@@ -42,13 +41,14 @@ def test_route_expectations_distinguish_best_and_accepted_origins():
 
 @pytest.mark.integration
 @pytest.mark.live
-@pytest.mark.skipif(not docker_available(), reason="Docker unavailable")
+@pytest.mark.usefixtures("docker_daemon")
 @pytest.mark.parametrize("scenario", ["isp_abilene_ebgp_rpki", "isp_geant_ebgp_rpki"])
 def test_fixed_vrp_projection_with_batfish_route_policy_evaluation(scenario, tmp_path):
     import docker
     from docker.errors import NotFound
     from pybatfish.client.session import Session
     from pybatfish.datamodel.route import BgpRoute
+
     from nika.validation.batfish.service import (
         BATFISH_CONTAINER_NAME,
         ensure_batfish_service,

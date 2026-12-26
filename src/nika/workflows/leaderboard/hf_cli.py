@@ -6,8 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from nika.utils.errors import NikaLeaderboardError
 
-class HuggingFaceCliError(RuntimeError):
+
+class HuggingFaceCliError(NikaLeaderboardError, RuntimeError):
     """Failed to talk to the Hugging Face Hub."""
 
 
@@ -22,12 +24,8 @@ class HfPullRequestResult:
 
 def ensure_hf_token() -> str:
     """Resolve Hub credentials from the environment or saved ``hf auth login``."""
-    try:
-        from huggingface_hub import get_token
-    except ImportError as exc:
-        raise HuggingFaceCliError(
-            "huggingface_hub is required (install via `uv sync`)."
-        ) from exc
+    from huggingface_hub import get_token
+
     token = get_token()
     if not token:
         raise HuggingFaceCliError(
@@ -38,12 +36,8 @@ def ensure_hf_token() -> str:
 
 
 def _api() -> Any:
-    try:
-        from huggingface_hub import HfApi
-    except ImportError as exc:
-        raise HuggingFaceCliError(
-            "huggingface_hub is required for trajectory submit (install via `uv sync`)."
-        ) from exc
+    from huggingface_hub import HfApi
+
     return HfApi(token=ensure_hf_token())
 
 
@@ -53,7 +47,7 @@ def ensure_hf_auth(repo_id: str) -> None:
     try:
         api.whoami()
         api.repo_info(repo_id=repo_id, repo_type="dataset")
-    except Exception as exc:  # noqa: BLE001 — Hub raises many types
+    except Exception as exc:
         raise HuggingFaceCliError(
             f"HF authentication/dataset check failed: {exc}"
         ) from exc
@@ -80,7 +74,7 @@ def upload_folder_create_pr(
             commit_description=commit_description,
             create_pr=True,
         )
-    except Exception as exc:  # noqa: BLE001 — Hub raises many types
+    except Exception as exc:
         raise HuggingFaceCliError(f"HF upload/create_pr failed: {exc}") from exc
 
     pr_url = getattr(info, "pr_url", None) or ""
@@ -94,7 +88,7 @@ def upload_folder_create_pr(
                 new_status="open",
                 repo_type=repo_type,
             )
-        except Exception as exc:  # noqa: BLE001 — Hub raises many types
+        except Exception as exc:
             raise HuggingFaceCliError(
                 f"HF PR {pr_url or pr_num} was created but is still a draft; "
                 f"open it for review on the Hub ({exc})"

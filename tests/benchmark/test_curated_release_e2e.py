@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
-from nika.workflows.benchmark.release import load_run_config
+from nika.release.catalog import load_run_record
 from nika.workflows.benchmark.run import run_benchmark_from_release
 from nika.workflows.benchmark.trials import (
     expand_trials,
@@ -22,14 +22,13 @@ from nika.workflows.benchmark.trials import (
     scan_trials,
     trial_dir,
 )
-from nika.workflows.eval.summary import run_eval_summary
+from nika.workflows.eval.summary import collect_eval_summary
 from nika.workflows.leaderboard.meta_input import write_submission_templates
 from nika.workflows.leaderboard.pack import pack_leaderboard_submission
 from nika.workflows.leaderboard.validate import validate_leaderboard_submission
 from tests.benchmark.curated import CURATED_VERSION, freeze_curated_release
-from tests.leaderboard.test_e2e_release_pack import _fill_staging
+from tests.leaderboard.helpers import _fill_staging
 from tests.support.integration_pipeline import deepseek_api_key_available, load_test_env
-from tests.support.prerequisites import docker_available
 
 load_test_env()
 
@@ -41,7 +40,7 @@ _MAX_STEPS = 15
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.live,
-    pytest.mark.skipif(not docker_available(), reason="Docker required"),
+    pytest.mark.usefixtures("docker_daemon"),
     pytest.mark.skipif(
         not deepseek_api_key_available(),
         reason="DEEPSEEK_API_KEY required for curated live E2E",
@@ -62,10 +61,10 @@ class TestCuratedReleaseLiveE2E:
         runs_dir = tmp_path / "benchmark_runs"
 
         with (
-            patch("nika.workflows.benchmark.release.RELEASES_DIR", releases_root),
+            patch("nika.release.catalog.RELEASES_DIR", releases_root),
             patch(
-                "nika.workflows.benchmark.run_progress.BENCHMARK_RUNS_DIR",
-                runs_dir,
+                "nika.metrics.run_progress.benchmark_runs_dir",
+                lambda: runs_dir,
             ),
         ):
             run_benchmark_from_release(
@@ -83,7 +82,7 @@ class TestCuratedReleaseLiveE2E:
                 release=release,
             )
 
-            job = load_run_config(result_dir)
+            job = load_run_record(result_dir)
             assert job is not None
             assert job["official"] is True
             assert job["agent_type"] == _AGENT
@@ -132,7 +131,9 @@ class TestCuratedReleaseLiveE2E:
                 )
 
             summary_csv = result_dir / "summary.csv"
-            run_eval_summary(results_dir=str(result_dir), output_path=str(summary_csv))
+            collect_eval_summary(
+                results_dir=str(result_dir), output_path=str(summary_csv)
+            )
             assert summary_csv.is_file()
             assert summary_csv.stat().st_size > 0
 

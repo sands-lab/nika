@@ -940,7 +940,7 @@
     "failure_checks": [
         {
             "name": "ospf-area-failure",
-            "problem": "ospf_area_misconfiguration",
+            "failure": "ospf_area_misconfiguration",
             "params": {
                 "host_name": "router_dist_1_1"
             },

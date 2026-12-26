@@ -1,4 +1,4 @@
-name: Retry failed workflows
+name: Retry Claude issue triage
 
 # GitHub Actions cannot rerun a failed run by itself, so rerun its failed jobs
 # once from a workflow_run trigger. Workflows listed here must be idempotent:

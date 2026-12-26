@@ -82,17 +82,22 @@ def test_contract_rejects_invalid_property_shape_and_order() -> None:
         )
 
 
-def test_report_status_uses_required_intents_only() -> None:
+@pytest.fixture
+def report_contract() -> ValidationContract:
     required = _contract().intents[0]
     optional = required.model_copy(update={"id": "z.optional", "level": "optional"})
-    contract = ValidationContract(
+    return ValidationContract(
         contract_id="test.report",
         scenario="test",
         design_source={},
         intents=(required, optional),
     )
+
+
+def test_report_status_uses_required_intents_only(report_contract) -> None:
+    required, optional = report_contract.intents
     report = ValidationReport.from_results(
-        contract,
+        report_contract,
         "unit",
         (
             ValidationResult(
@@ -111,3 +116,26 @@ def test_report_status_uses_required_intents_only() -> None:
         ),
     )
     assert report.status == "passed"
+
+
+def test_report_requires_one_result_per_declared_intent_from_one_verifier(
+    report_contract,
+) -> None:
+    required, optional = (
+        ValidationResult(
+            intent=intent.id, verifier="runtime", status="passed", duration_ms=1
+        )
+        for intent in report_contract.intents
+    )
+    extra = required.model_copy(update={"intent": "undeclared"})
+    static = optional.model_copy(update={"verifier": "batfish"})
+
+    for results in (
+        (required,),
+        (optional,),
+        (required, optional, required),
+        (required, optional, extra),
+        (required, static),
+    ):
+        with pytest.raises(ValueError):
+            ValidationReport.from_results(report_contract, "runtime", results)

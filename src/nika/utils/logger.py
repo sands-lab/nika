@@ -25,12 +25,36 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
-from nika.remote.config import event_origin
+ENV_REMOTE_SERVER = "NIKA_REMOTE_SERVER"
+# Set by ``nika engine serve``: the process runs environments, never agents.
+ENV_ENGINE_SERVER = "NIKA_ENGINE_SERVER"
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def is_remote_server() -> bool:
+    """True when this process is the lab-host remote daemon."""
+    return os.environ.get(ENV_REMOTE_SERVER, "false").strip().lower() in _TRUTHY
+
+
+def is_engine_server() -> bool:
+    """True inside a benchmark engine container's service."""
+    return os.environ.get(ENV_ENGINE_SERVER) == "1"
+
+
+def event_origin() -> dict[str, str]:
+    """Extra field for log rows the lab-host daemon writes, so they can be told apart.
+
+    The daemon and agent hosts can have different system clocks.
+    See ``remote_clock_offset_sec``.
+    """
+    return {"origin": "remote"} if is_remote_server() else {}
+
 
 # Per-context binding: concurrent trials finalized from parent threads (or
 # remote API request threads) each write to their own ``nika.jsonl``.
@@ -41,11 +65,25 @@ _bound_events_path: ContextVar[str | None] = ContextVar(
 # session themselves (e.g. helper threads started inside a trial worker).
 _default_events_path: str | None = None
 _logger_lock = threading.Lock()
+_pinned_events: ContextVar[TextIO | None] = ContextVar("pinned_events", default=None)
+
+
+@contextmanager
+def pinned_events(stream: TextIO):
+    """Route this context's JSONL events to an already verified open file."""
+    token = _pinned_events.set(stream)
+    try:
+        yield
+    finally:
+        _pinned_events.reset(token)
 
 
 def current_events_path() -> str | None:
     """``nika.jsonl`` path events from the current context are written to."""
     return _bound_events_path.get() or _default_events_path
+
+
+_TRACEBACKS = logging.Formatter()
 
 
 def event_entry(record: logging.LogRecord) -> dict[str, Any]:
@@ -62,6 +100,8 @@ def event_entry(record: logging.LogRecord) -> dict[str, Any]:
     extra = getattr(record, "data", None)
     if extra:
         entry["data"] = extra
+    if record.exc_info:
+        entry["exception"] = _TRACEBACKS.formatException(record.exc_info)
     entry.update(event_origin())
     return entry
 
@@ -88,13 +128,35 @@ class _JsonlHandler(logging.Handler):
         if not path:
             return
         try:
+            line = (
+                json.dumps(event_entry(record), ensure_ascii=False, default=str) + "\n"
+            )
+            stream = _pinned_events.get()
+            if stream is not None:
+                stream.write(line)
+                return
             with open(path, "a", encoding="utf-8") as f:
-                f.write(
-                    json.dumps(event_entry(record), ensure_ascii=False, default=str)
-                    + "\n"
-                )
-        except Exception:
+                f.write(line)
+        except Exception:  # noqa: BLE001 - logging.Handler.emit contract
             self.handleError(record)
+
+
+class _ModuleWarningHandler(_JsonlHandler):
+    """Adds warnings from ``nika.*`` module loggers to the session log.
+
+    They still reach stderr when nothing else handles them, as they would
+    without this handler.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        logger: logging.Logger | None = logging.getLogger(record.name)
+        while logger is not None:
+            if any(handler is not self for handler in logger.handlers):
+                return
+            logger = logger.parent if logger.propagate else None
+        if logging.lastResort is not None:
+            logging.lastResort.handle(record)
 
 
 _console_events = False
@@ -106,7 +168,7 @@ class _ConsoleHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             print(format_event_line(event_entry(record)), file=sys.stderr, flush=True)
-        except Exception:
+        except Exception:  # noqa: BLE001 - logging.Handler.emit contract
             self.handleError(record)
 
 
@@ -147,6 +209,7 @@ def _attach_jsonl_handler() -> None:
 
 
 system_logger = _build_logger()
+logging.getLogger("nika").addHandler(_ModuleWarningHandler(logging.WARNING))
 
 
 def refresh_logger() -> logging.Logger:
@@ -189,6 +252,14 @@ def bind_session_dir(session_dir: str | Path) -> None:
         logger = logging.getLogger("SystemLogger")
         if not any(isinstance(h, _JsonlHandler) for h in logger.handlers):
             _attach_jsonl_handler()
+
+
+def release_session_dir(session_dir: str | Path) -> None:
+    """Stop sending events of threads without a session to this closed session."""
+    global _default_events_path
+    with _logger_lock:
+        if _default_events_path == os.path.join(str(session_dir), "nika.jsonl"):
+            _default_events_path = None
 
 
 def elapsed_ms(started: float) -> float:

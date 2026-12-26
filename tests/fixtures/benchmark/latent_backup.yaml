@@ -1,8 +1,7 @@
 cases:
 - scenario: enterprise_branch
   topo_size: s
-  problem: wireguard_peer_key_misconfiguration+link_down
-  problems:
+  failures:
   - wireguard_peer_key_misconfiguration
   - link_down
   inject:
@@ -28,8 +27,7 @@ cases:
   - syslog
 - scenario: enterprise_branch
   topo_size: s
-  problem: wireguard_peer_key_misconfiguration+link_down
-  problems:
+  failures:
   - wireguard_peer_key_misconfiguration
   - link_down
   inject:

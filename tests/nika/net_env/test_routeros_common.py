@@ -2,10 +2,8 @@
 
 import pytest
 
-from nika.net_env.utils.routeros.common import (
-    routeros_config_applied,
-    routeros_interface,
-)
+from nika.net_env.utils.routeros.common import routeros_config_applied
+from nika.platforms.routeros.common import routeros_interface
 
 pytestmark = pytest.mark.unit
 
@@ -35,7 +33,7 @@ def test_first_container_interface_is_reserved_for_management():
 def test_port_mapping_follows_the_router_attachment_layout():
     from types import SimpleNamespace
 
-    from nika.net_env.utils.routeros.common import bridged_interface, routeros_port
+    from nika.platforms.routeros.common import bridged_interface, routeros_port
 
     # A converted router keeps the environment's eth0 and bridges it to dp1.
     assert bridged_interface("eth0") == "ether2"
@@ -59,7 +57,7 @@ def test_a_gap_in_the_container_interfaces_is_rejected():
 
 
 def test_terse_rows_read_numbered_items_and_flag_only_routes():
-    from nika.net_env.utils.routeros.parse import routeros_terse_rows
+    from nika.platforms.routeros.parse import routeros_terse_rows
 
     output = (
         "Flags: D - dynamic; X - disabled\n"
@@ -76,7 +74,7 @@ def test_terse_rows_read_numbered_items_and_flag_only_routes():
 
 
 def test_restore_script_readds_only_changed_menu_groups():
-    from nika.net_env.utils.routeros.common import routeros_restore_script
+    from nika.platforms.routeros.common import routeros_restore_script
 
     saved = (
         "# 2026-10-22 by RouterOS 7.21.5\n"

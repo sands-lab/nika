@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Literal
 
 CaptureStatus = Literal["running", "stopped", "failed"]
@@ -11,7 +11,7 @@ CaptureBackendKind = Literal["dumpcap", "tcpdump"]
 InspectViewName = Literal["summary", "packets", "protocol", "expert"]
 
 
-class InspectView(str, Enum):
+class InspectView(StrEnum):
     SUMMARY = "summary"
     PACKETS = "packets"
     PROTOCOL = "protocol"

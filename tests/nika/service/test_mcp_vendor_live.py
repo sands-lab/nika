@@ -12,16 +12,17 @@ from nika.agents.mcp_config import MCPServerConfig
 from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
 from tests.support.integration_base import IntegrationTestCase
 from tests.support.integration_pipeline import tool_text_list
-from tests.support.prerequisites import (
-    docker_available,
-    docker_image_available,
-    min3clos_prerequisites,
-)
+from tests.support.prerequisites import commands_available, docker_image_available
 
 pytestmark = [pytest.mark.integration, pytest.mark.nightly]
 
+_VENDOR_IMAGES: dict[str, tuple[str, str]] = {
+    "iosxr_simple_bgp": ("ios-xr/xrd-control-plane:26.2.1", "IOS-XR"),
+    "routeros_simple_bgp": ("vrnetlab/mikrotik_routeros:7.21.5", "RouterOS"),
+}
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+
+@pytest.mark.usefixtures("docker_daemon")
 class TestVendorMcpLive(IntegrationTestCase):
     @pytest.mark.parametrize(
         ("scenario", "server", "tool", "node", "command", "extra_args"),
@@ -33,10 +34,6 @@ class TestVendorMcpLive(IntegrationTestCase):
                 "router1",
                 "show version",
                 None,
-                marks=pytest.mark.skipif(
-                    not docker_image_available("ios-xr/xrd-control-plane:26.2.1"),
-                    reason="IOS-XR image not available",
-                ),
                 id="iosxr",
             ),
             pytest.param(
@@ -46,10 +43,6 @@ class TestVendorMcpLive(IntegrationTestCase):
                 "router1",
                 "/system resource print",
                 None,
-                marks=pytest.mark.skipif(
-                    not docker_image_available("vrnetlab/mikrotik_routeros:7.21.5"),
-                    reason="RouterOS image not available",
-                ),
                 id="routeros",
             ),
             pytest.param(
@@ -59,10 +52,6 @@ class TestVendorMcpLive(IntegrationTestCase):
                 "leaf1",
                 "show version",
                 None,
-                marks=pytest.mark.skipif(
-                    not min3clos_prerequisites(),
-                    reason="Containerlab, gnmic, or Docker not available",
-                ),
                 id="srlinux",
             ),
         ],
@@ -76,6 +65,13 @@ class TestVendorMcpLive(IntegrationTestCase):
         command: str,
         extra_args: list[str] | None,
     ) -> None:
+        if scenario == "min3clos" and not commands_available("clab", "gnmic"):
+            pytest.skip("Containerlab and gnmic required")
+        required = _VENDOR_IMAGES.get(scenario)
+        if required is not None:
+            image, label = required
+            if not docker_image_available(image):
+                pytest.skip(f"{label} image not available")
         session_id = self._start_env(scenario, extra_args)
         try:
             self._assert_session_ready(session_id, scenario)
@@ -85,7 +81,9 @@ class TestVendorMcpLive(IntegrationTestCase):
                 )
 
                 async def _run() -> str:
-                    client = MultiServerMCPClient(connections=cfg)
+                    client = MultiServerMCPClient(
+                        connections=cfg, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     assert tool in tools and "exec_shell" in tools
                     cli_output = await tools[tool].ainvoke(

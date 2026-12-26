@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from ipaddress import ip_interface
 
-from nika.net_env.utils.sonic.common import (
+from nika.platforms.sonic.common import (
     CONFIG_DIR,
     HWSKU,
     HWSKU_DIR,

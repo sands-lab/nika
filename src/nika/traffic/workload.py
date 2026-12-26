@@ -1,15 +1,14 @@
-"""Always-on business workload that a scenario declares.
+"""Persistent traffic programs for environments and task profiles.
 
-A scenario returns a :class:`BusinessWorkload` from
-``NetworkEnvBase.business_workload()``: the processes its users and services
-run, and what that traffic exercises. Every session start (``nika env run``,
-benchmark trials, audits) launches it after lab verification and before any
-inject, so healthy and fault cases carry the same traffic. The processes live
-inside the lab nodes and end when the lab is undeployed.
+An environment declares a :class:`BusinessWorkload` for its users and
+services. A task can add a :class:`Workload` from a traffic profile. Both
+start after environment verification unless scheduled for later. Business
+services can start before their traffic sources. Task profile programs can
+be removed independently when an environment is reused.
 
 Programs come from :mod:`nika.traffic.apps`; each is copied to
 ``/usr/local/bin/<command>`` on its node. ``exercises`` lets failures whose
-symptom needs traffic (``ProblemBase.SYMPTOM_WORKLOAD``) keep to targets the
+symptom needs traffic (``Failure.SYMPTOM_WORKLOAD``) keep to targets the
 workload actually loads.
 """
 
@@ -103,9 +102,10 @@ class WorkloadExercise:
 
 
 @dataclass(frozen=True)
-class BusinessWorkload:
+class Workload:
+    """An immutable set of programs ready to launch on the selected nodes."""
+
     processes: tuple[WorkloadProcess, ...]
-    exercises: tuple[WorkloadExercise, ...] = ()
     nodes: tuple[str, ...] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -117,6 +117,19 @@ class BusinessWorkload:
             seen.add(key)
         object.__setattr__(
             self, "nodes", tuple(dict.fromkeys(p.node for p in self.processes))
+        )
+
+
+@dataclass(frozen=True)
+class BusinessWorkload(Workload):
+    """An environment's programs and the traffic properties they guarantee."""
+
+    exercises: tuple[WorkloadExercise, ...] = ()
+
+    def services_only(self) -> BusinessWorkload:
+        """Prepare services without claiming the full workload's guarantees."""
+        return BusinessWorkload(
+            processes=tuple(p for p in self.processes if not p.traffic_source)
         )
 
     def targets(self, kind: str) -> list[tuple[str, ...]]:
@@ -203,7 +216,7 @@ def _start_node(
     return [p for p in processes if not _running(runtime, p)]
 
 
-def start_workload(runtime: LabRuntime, workload: BusinessWorkload) -> None:
+def start_workload(runtime: LabRuntime, workload: Workload) -> None:
     """Launch every process not already running.
 
     Idempotent, so reusing a deployed lab does not duplicate processes.
@@ -222,7 +235,8 @@ def start_workload(runtime: LabRuntime, workload: BusinessWorkload) -> None:
         failed = [
             process
             for missing in bounded_parallel_map(
-                lambda node: _start_node(runtime, by_node[node]), list(by_node)
+                lambda node, by_node=by_node: _start_node(runtime, by_node[node]),
+                list(by_node),
             )
             for process in missing
         ]
@@ -248,7 +262,7 @@ def _signal_processes(
 @contextmanager
 def paused_workload(
     runtime: LabRuntime,
-    workload: BusinessWorkload | None,
+    workload: Workload | None,
     settle_sec: float,
     hosts: Iterable[str] = (),
 ) -> Iterator[None]:
@@ -257,9 +271,12 @@ def paused_workload(
     For test-path probes that read whole-port counters. The workload's
     programs, and any case background traffic on ``hosts``
     (:mod:`nika.traffic.profiles`), stop (SIGSTOP); transfers already handed
-    to the kernel get ``settle_sec`` to drain. They resume (SIGCONT)
-    afterwards, also on error.
+    to the kernel get ``settle_sec`` to drain. Prometheus on the telemetry
+    collector stops too, since each of its scrapes makes the exporters send
+    probe packets across the lab. Everything resumes (SIGCONT) afterwards,
+    also on error.
     """
+    from nika.telemetry import TELEMETRY_COLLECTOR
     from nika.traffic.profiles import BACKGROUND_COMMANDS, POD_PROGRAMS
 
     paths: dict[str, set[str]] = defaultdict(set)
@@ -268,12 +285,28 @@ def paused_workload(
     for host in hosts:
         paths[host].update(f"{INSTALL_DIR}/{c}" for c in BACKGROUND_COMMANDS)
         paths[host].update(POD_PROGRAMS)
-    if not paths:
+    collector = TELEMETRY_COLLECTOR if _has_node(runtime, TELEMETRY_COLLECTOR) else None
+    if not paths and collector is None:
         yield
         return
-    _signal_processes(runtime, paths, "STOP")
+
+    def signal_all(signal: str) -> None:
+        if paths:
+            _signal_processes(runtime, paths, signal)
+        if collector is not None:
+            runtime.exec(collector, f"pkill -{signal} -x prometheus || true")
+
     try:
+        # A partial STOP still resumes every process in ``finally``.
+        signal_all("STOP")
         time.sleep(settle_sec)
         yield
     finally:
-        _signal_processes(runtime, paths, "CONT")
+        signal_all("CONT")
+
+
+def _has_node(runtime: LabRuntime, node: str) -> bool:
+    try:
+        return node in runtime.list_nodes()
+    except Exception:  # noqa: BLE001 - an unlisted lab has no collector to pause
+        return False

@@ -8,7 +8,6 @@ Parent-side ``close_session`` owns this path (via ``SbxBackend.cleanup_session``
 from __future__ import annotations
 
 import logging
-import shutil
 from collections.abc import Mapping
 from typing import Any
 
@@ -20,7 +19,7 @@ logger = logging.getLogger(__name__)
 def cleanup_sbx_for_session(
     session_meta: Mapping[str, Any] | None,
 ) -> SandboxCleanupResult | None:
-    """Remove the sbx sandbox (and opaque workspace) owned by *session_meta*.
+    """Remove the sbx sandbox owned by *session_meta*.
 
     Only targets ``sanitize_sandbox_name(agent_session_id)`` for this session.
     Never lists or removes other sandboxes, so concurrent benchmark runs are
@@ -33,17 +32,15 @@ def cleanup_sbx_for_session(
 
     from nika.agents.sandbox.sbx.client import run_sbx_optional, sbx_available
     from nika.agents.sandbox.sbx.policy import sanitize_sandbox_name
-    from nika.agents.sandbox.workspace import opaque_agent_workspace_dir
     from nika.utils.agent_session_id import resolve_agent_session_id
 
-    agent_sid = resolve_agent_session_id(session_meta, allow_internal=True)
-    if not agent_sid:
+    try:
+        agent_sid = resolve_agent_session_id(session_meta)
+    except ValueError:
         return None
 
     sandbox_name = sanitize_sandbox_name(agent_sid)
-    workspace = opaque_agent_workspace_dir(agent_sid)
     removed_sandbox = False
-    removed_workspace = False
 
     if sbx_available():
         proc = run_sbx_optional(["rm", "--force", sandbox_name])
@@ -68,12 +65,6 @@ def cleanup_sbx_for_session(
                 combined or "(no output)",
             )
 
-    if workspace.is_dir():
-        shutil.rmtree(workspace, ignore_errors=True)
-        removed_workspace = not workspace.exists()
-
     return SandboxCleanupResult(
-        sandbox_name=sandbox_name,
-        removed_sandbox=removed_sandbox,
-        removed_workspace=removed_workspace,
+        sandbox_name=sandbox_name, removed_sandbox=removed_sandbox
     )

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from nika.agents.registry import get_agent_spec
+from nika.agents.registry import BUILTIN_AGENTS
 from nika.agents.sandbox.npm import (
     NPM_DIRNAME,
     npm_bin_dir,
@@ -22,7 +23,7 @@ def test_stage_npm_skips_empty_packages(tmp_path: Path) -> None:
 
 def test_stage_npm_copies_host_prefix(tmp_path: Path, monkeypatch) -> None:
     cache_root = tmp_path / "cache"
-    monkeypatch.setattr("nika.agents.sandbox.npm._NPM_CACHE", cache_root)
+    monkeypatch.setattr("nika.agents.sandbox.npm._npm_cache", lambda: cache_root)
 
     def fake_install(dest: Path, packages: tuple[str, ...]) -> None:
         lib = dest / "lib" / "node_modules" / "cli" / "lib"
@@ -45,10 +46,13 @@ def test_stage_npm_copies_host_prefix(tmp_path: Path, monkeypatch) -> None:
     assert staged.resolve().is_file()
 
 
-def test_cli_harnesses_declare_pinned_npm_packages() -> None:
-    opencode = get_agent_spec("cli.opencode")
-    dsh = get_agent_spec("cli.dsh")
-    assert opencode.template == "shell"
-    assert dsh.template == "shell"
-    assert opencode.npm_packages == ("opencode-ai@1.19.3",)
-    assert dsh.npm_packages == ("@deepseek-ai/dsh@0.2.1-rc.2",)
+_NPM_AGENTS = [spec for spec in BUILTIN_AGENTS if spec.npm_packages]
+
+
+@pytest.mark.parametrize("spec", _NPM_AGENTS, ids=lambda spec: spec.id)
+def test_cli_harnesses_declare_pinned_npm_packages(spec) -> None:
+    assert spec.template == "shell"
+    for pkg in spec.npm_packages:
+        name, sep, version = pkg.rpartition("@")
+        assert sep == "@" and name, pkg
+        assert re.fullmatch(r"\d+\.\d+\.\d+(?:[-+.][0-9A-Za-z.-]+)?", version), pkg

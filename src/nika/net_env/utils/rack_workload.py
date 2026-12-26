@@ -9,17 +9,20 @@ p4_dc_fabric also runs a partition/aggregate query service: see
 
 from __future__ import annotations
 
-import zlib
 from collections.abc import Iterable
 
 from nika.net_env.utils.download_object import download_object_commands
+from nika.traffic.rack_workload import FANOUT_PORT, fanout_processes, seed_for
 from nika.traffic.workload import BULK_DOWNLOAD, WorkloadExercise, WorkloadProcess
 
-FANOUT_PORT = 11311
-
-
-def seed_for(node: str) -> str:
-    return str(zlib.crc32(node.encode()) & 0xFFFF)
+__all__ = [
+    "FANOUT_PORT",
+    "bulk_downloads",
+    "client_processes",
+    "fanout_processes",
+    "seed_for",
+    "web_content_commands",
+]
 
 
 def web_content_commands(large_mb: int) -> list[str]:
@@ -66,56 +69,3 @@ def client_processes(
 def bulk_downloads(clients: Iterable[str]) -> list[WorkloadExercise]:
     """Every client's downloader repeatedly pulls large.bin into it."""
     return [WorkloadExercise(BULK_DOWNLOAD, (client,)) for client in clients]
-
-
-def fanout_processes(
-    aggregator: str,
-    workers: dict[str, str],
-    *,
-    count: int,
-    size: int,
-    period: str,
-    port: int = FANOUT_PORT,
-    worker_command: str = "shard",
-    aggregator_command: str = "query-frontend",
-    seed: str | None = None,
-) -> list[WorkloadProcess]:
-    """A query front end on ``aggregator`` and one shard per ``workers`` node.
-
-    ``workers`` maps node name to IPv4 address.
-    """
-    processes = [
-        WorkloadProcess(
-            node=node,
-            app="fanout",
-            command=worker_command,
-            traffic_source=False,
-            args=("worker", "--port", str(port)),
-        )
-        for node in workers
-    ]
-    targets: list[str] = []
-    for ip in workers.values():
-        targets += ["--worker", f"{ip}:{port}"]
-    processes.append(
-        WorkloadProcess(
-            node=aggregator,
-            app="fanout",
-            command=aggregator_command,
-            args=(
-                "aggregator",
-                *targets,
-                "--port",
-                str(port),
-                "--count",
-                str(count),
-                "--size",
-                str(size),
-                "--period",
-                period,
-                "--seed",
-                seed or seed_for(aggregator),
-            ),
-        )
-    )
-    return processes

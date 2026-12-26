@@ -8,10 +8,9 @@ relation is symmetric: when A declares B, B's admission also runs A.
 from collections import defaultdict
 from functools import cache
 
-from nika.problems.registry import (
-    get_problem_class,
-    list_avail_problem_instances,
-    resolve_problem_name,
+from nika.failures.registry import (
+    failure_classes,
+    get_failure_class,
 )
 
 FAMILIES = (
@@ -28,7 +27,7 @@ FAMILIES = (
 def confusable_graph() -> dict[str, frozenset[str]]:
     """Every fault's look-alikes, from declarations and families, in both directions."""
     graph: dict[str, set[str]] = defaultdict(set)
-    for name, cls in list_avail_problem_instances().items():
+    for name, cls in failure_classes().items():
         for other in cls.CONFUSABLE_WITH:
             graph[name].add(other)
             graph[other].add(name)
@@ -39,9 +38,8 @@ def confusable_graph() -> dict[str, frozenset[str]]:
 
 
 def neighbors(fault: str) -> list[str]:
-    name = resolve_problem_name(fault)
-    others = set(confusable_graph().get(name, ()))
-    cls = get_problem_class(fault)
+    others = set(confusable_graph().get(fault, ()))
+    cls = get_failure_class(fault)
     if cls is not None:
         others.update(cls.CONFUSABLE_WITH)
-    return sorted(others - {name})
+    return sorted(others - {fault})

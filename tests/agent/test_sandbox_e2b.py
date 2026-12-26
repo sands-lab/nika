@@ -20,24 +20,22 @@ pytestmark = [pytest.mark.integration, pytest.mark.sandbox]
 
 
 class _Ok(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def log_message(self, format: str, *args) -> None:  # noqa: A003
+    def log_message(self, format: str, *args) -> None:
         return
 
 
-@pytest.mark.skipif(
-    not e2b_runtime_available(),
-    reason="e2b service not configured (E2B_API_KEY)",
-)
 def test_e2b_sandbox_reaches_only_its_tunnel(tmp_path) -> None:
     """The sandbox reaches its mapped host service, no other host port, no internet.
 
     Its tunnel recovers when the relay is lost.
     """
+    if not e2b_runtime_available():
+        pytest.skip("e2b service not configured (E2B_API_KEY)")
     from nika.agents.sandbox.e2b.backend import E2bBackend
 
     config = replace(resolve_sandbox_config(), backend="e2b", keep_container=False)

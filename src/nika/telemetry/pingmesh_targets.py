@@ -7,8 +7,8 @@ import itertools
 import json
 import math
 import os
-import time
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -143,8 +143,8 @@ def main() -> None:
                 f"pingmesh_probe_budget_per_second {budget / INTERVAL}",
             ]
             lines.extend(
-                "pingmesh_endpoint_supported{node=%s} %d"
-                % (json.dumps(node), int(node in plan["endpoints"]))
+                f"pingmesh_endpoint_supported{{node={json.dumps(node)}}} "
+                f"{int(node in plan['endpoints'])}"
                 for node in plan.get("declared_endpoints", plan["endpoints"])
             )
             body = ("\n".join(lines) + "\n").encode()
@@ -154,7 +154,7 @@ def main() -> None:
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *_args):
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
     threading.Thread(

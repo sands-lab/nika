@@ -5,12 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from nika.net_env.vendor_validation import (
-    _parse_iosxr_bgp_summary,
+from nika.platforms.iosxr.common import (
     iosxr_bgp_prefix_paths,
     iosxr_bgp_table_prefixes,
-    routeros_bgp_table,
+    parse_iosxr_bgp_summary,
 )
+from nika.platforms.routeros.parse import routeros_bgp_table
 
 pytestmark = pytest.mark.unit
 FIXTURES = Path(__file__).with_name("fixtures") / "bgp_routes"
@@ -35,7 +35,7 @@ def test_captured_xr_table_and_local_asn():
         "195.11.14.0/24",
         "200.1.1.0/24",
     ]
-    asn, peers = _parse_iosxr_bgp_summary((FIXTURES / "iosxr-summary.txt").read_text())
+    asn, peers = parse_iosxr_bgp_summary((FIXTURES / "iosxr-summary.txt").read_text())
     assert asn == 1
     assert peers["193.10.11.2"].established
 
@@ -138,23 +138,23 @@ def test_captured_routeros_reflected_paths_keep_inactive_candidate():
 
 @pytest.mark.parametrize("profile", ["iosxr", "routeros"])
 def test_route_presence_rejects_unrecognized_output(profile):
-    from nika.net_env.native_routers import native_platform
+    from nika.platforms.registry import require_platform
 
-    ops = native_platform(profile).fault_ops(
-        SimpleNamespace(exec=lambda *a, **k: "unrecognized output"), "r1"
-    )
+    factory = require_platform(profile).fault_ops_factory
+    assert factory is not None
+    ops = factory(SimpleNamespace(exec=lambda *a, **k: "unrecognized output"), "r1")
     with pytest.raises(ValueError):
         ops.has_bgp_route("198.18.0.0/24")
 
 
 @pytest.mark.parametrize("profile", ["iosxr", "routeros"])
 def test_route_presence_reads_captured_available_paths(profile):
-    from nika.net_env.native_routers import native_platform
+    from nika.platforms.registry import require_platform
 
     output = (FIXTURES / f"{profile}-ibgp-path.txt").read_text()
-    ops = native_platform(profile).fault_ops(
-        SimpleNamespace(exec=lambda *a, **k: output), "r1"
-    )
+    factory = require_platform(profile).fault_ops_factory
+    assert factory is not None
+    ops = factory(SimpleNamespace(exec=lambda *a, **k: output), "r1")
     assert ops.has_bgp_route("198.18.0.0/24")
 
 
@@ -177,7 +177,7 @@ def test_srl_empty_ribs_are_readable_in_both_consumers(rib):
     import json
 
     from nika.net_env.srl_validation import selected_as_paths
-    from nika.service.containerlab.srl_api import srl_bgp_prefix_paths
+    from nika.platforms.srlinux.common import srl_bgp_prefix_paths
 
     data = {"network-instance": [{"name": "default", "bgp-rib": rib}]}
     assert srl_bgp_prefix_paths(json.dumps(data), "192.0.2.0/24") == []
@@ -188,7 +188,7 @@ def test_srl_empty_ribs_are_readable_in_both_consumers(rib):
     "output", ["", "[TIMEOUT]", "{}", '{"network-instance": [{"name": "default"}]}']
 )
 def test_srl_unreadable_rib_is_not_an_empty_rib(output):
-    from nika.service.containerlab.srl_api import srl_bgp_prefix_paths
+    from nika.platforms.srlinux.common import srl_bgp_prefix_paths
 
     with pytest.raises((ValueError, KeyError)):
         srl_bgp_prefix_paths(output, "192.0.2.0/24")

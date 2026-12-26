@@ -11,22 +11,21 @@ from pathlib import Path
 import pytest
 
 from agent.protocols import DIAGNOSIS, SUBMISSION
+from nika.execution.session_close import close_session
+from nika.task_identity import task_id_for_row
 from nika.utils.session_store import SessionStore
-from nika.workflows.benchmark.run import store_session_id_for_trial
 from nika.workflows.benchmark.trials import (
-    case_key_for_row,
     is_valid_trial,
+    store_session_id_for_trial,
     trial_dir,
     trial_dirname,
 )
-from nika.workflows.session.close import close_session
 from tests.benchmark.trial_helpers import ROW_A, mini_cases_yaml
-from tests.support.prerequisites import docker_available
 
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.ci_smoke,
-    pytest.mark.skipif(not docker_available(), reason="Docker not available"),
+    pytest.mark.usefixtures("docker_daemon"),
 ]
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -34,9 +33,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def test_injected_session_runs_agent_in_a_separate_process(tmp_path: Path) -> None:
     """The documented session workflow must survive separate CLI processes."""
+    from nika.execution.env_start import start_net_env
     from nika.utils.session import Session
     from nika.utils.session_id import resolve_session_tag
-    from nika.workflows.env.start import start_net_env
 
     session_id = start_net_env(
         "dc_clos",
@@ -108,7 +107,7 @@ def test_mini_benchmark_startup_smoke(tmp_path: Path) -> None:
     result_dir = tmp_path / "ci-smoke-run"
     subprocess_tmp = tmp_path / "tmp"
     subprocess_tmp.mkdir()
-    key = case_key_for_row(ROW_A)
+    key = task_id_for_row(ROW_A)
     expected_session_id = store_session_id_for_trial(trial_dirname(key, 1), result_dir)
     store = SessionStore()
     running_before = {str(row["session_id"]) for row in store.list_running_sessions()}

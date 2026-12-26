@@ -9,10 +9,11 @@ from pathlib import Path
 
 import yaml
 
-from nika.net_env.isp.containerlab.lab import SRL_IMAGE, SRL_TYPE
-from nika.net_env.synthesis.netlab import run_netlab
+from nika.net_env.synthesis.netlab import export_rules, run_netlab
 from nika.net_env.synthesis.parameters import RoutingParameters
 from nika.net_env.synthesis.srl_updates import srl_config_document
+from nika.platforms.srlinux.common import SRL_IMAGE, SRL_TYPE
+from nika.utils.yaml_io import load_yaml
 
 
 def _ospf_interfaces(document, node):
@@ -62,8 +63,185 @@ def _ospf_interfaces(document, node):
     return attachments
 
 
+_Port = tuple[str, str]
+_Peers = dict[str, list[tuple[str, int]]]
+
+
+def _srl_node(name: str, document: dict) -> tuple[dict, dict]:
+    try:
+        (instance,) = document["srl_nokia-network-instance:network-instance"]
+        (_, bgp) = next(
+            (key, value)
+            for key, value in instance["protocols"].items()
+            if key.endswith("-bgp:bgp")
+        )
+        asn = int(bgp["autonomous-system"])
+        router_id = str(IPv4Address(bgp["router-id"]))
+        (system0,) = [
+            row
+            for row in document["srl_nokia-interfaces:interface"]
+            if row["name"] == "system0"
+        ]
+        (loopback,) = system0["subinterface"]
+        (loopback_address,) = loopback["ipv4"]["address"]
+        loopback_ipv4 = str(IPv4Interface(loopback_address["ip-prefix"]))
+        loopback_ipv6 = loopback.get("ipv6", {}).get("address", [])
+        if len(loopback_ipv6) > 1:
+            raise ValueError("SR Linux system0 supports one IPv6 address")
+        if IPv4Interface(loopback_ipv4).ip != IPv4Address(router_id):
+            raise ValueError("SR Linux BGP router ID must match system0 IPv4")
+    except (KeyError, StopIteration, ValueError) as exc:
+        raise ValueError(f"Unsupported SR Linux BGP sketch on {name!r}") from exc
+
+    loopback_data = {"ipv4": loopback_ipv4}
+    if loopback_ipv6:
+        loopback_data["ipv6"] = str(IPv6Interface(loopback_ipv6[0]["ip-prefix"]))
+    node = {
+        "box": SRL_IMAGE,
+        "clab.type": SRL_TYPE,
+        "loopback": loopback_data,
+        "module": ["bgp", "routing"],
+        "bgp.as": asn,
+        "bgp.router_id": router_id,
+    }
+    return node, bgp
+
+
+def _srl_ports(name: str, document: dict, ports: dict[_Port, dict]) -> None:
+    for row in document["srl_nokia-interfaces:interface"]:
+        if row["name"] == "system0":
+            continue
+        (subinterface,) = row.get("subinterface", [])
+        addresses = subinterface.get("ipv4", {}).get("address", [])
+        if len(addresses) != 1:
+            raise ValueError(
+                f"SR Linux netlab requires one IPv4 address per routed interface: {name}:{row['name']}"
+            )
+        address = str(IPv4Interface(addresses[0]["ip-prefix"]))
+        if (name, row["name"]) in ports:
+            raise ValueError(f"Duplicate SR Linux interface: {name}:{row['name']}")
+        endpoint = {
+            "node": name,
+            "ifname": row["name"],
+            "ipv4": address,
+            "bgp.advertise": False,
+        }
+        ports[name, row["name"]] = endpoint
+        ipv6_addresses = subinterface.get("ipv6", {}).get("address", [])
+        if len(ipv6_addresses) > 1:
+            raise ValueError(
+                f"SR Linux netlab requires one IPv6 address per interface: {name}:{row['name']}"
+            )
+        if ipv6_addresses:
+            endpoint["ipv6"] = str(IPv6Interface(ipv6_addresses[0]["ip-prefix"]))
+
+
+def _peer_links(
+    nodes: dict[str, dict],
+    ports: dict[_Port, dict],
+    peer_rows: _Peers,
+    env,
+) -> tuple[list[dict], dict[tuple[str, str, int], dict]]:
+    """Resolve addressed peers once and retain the endpoint for policy binding."""
+    addresses = {key: IPv4Interface(port["ipv4"]) for key, port in ports.items()}
+    by_ip = defaultdict(list)
+    by_network = defaultdict(list)
+    for key, address in addresses.items():
+        by_ip[address.ip].append(key)
+        by_network[key[0], address.network].append(key)
+    links = []
+    endpoints = {}
+    used = set()
+    for name, peers in peer_rows.items():
+        for peer, remote_asn in peers:
+            matches = [key for key in by_ip[IPv4Address(peer)] if key[0] != name]
+            if len(matches) != 1:
+                raise ValueError(f"SR Linux peer {name}:{peer} has no unique interface")
+            remote = matches[0]
+            remote_name = remote[0]
+            if nodes[remote_name]["bgp.as"] != remote_asn:
+                raise ValueError(f"SR Linux peer AS mismatch for {name}:{peer}")
+            candidates = by_network[name, addresses[remote].network]
+            if len(candidates) != 1:
+                raise ValueError(
+                    f"SR Linux peer {name}:{peer} has no unique local interface"
+                )
+            local = candidates[0]
+            if (str(addresses[local].ip), nodes[name]["bgp.as"]) not in peer_rows[
+                remote_name
+            ]:
+                raise ValueError(f"SR Linux peer {name}:{peer} is not reciprocal")
+            if (name, peer, remote_asn) not in endpoints:
+                left, right = ports[local].copy(), ports[remote].copy()
+                endpoints[name, peer, remote_asn] = left
+                endpoints[
+                    remote_name, str(addresses[local].ip), nodes[name]["bgp.as"]
+                ] = right
+                links.append({"type": "p2p", "interfaces": [left, right]})
+                used.update((local, remote))
+    origins = env.bgp_origin_prefixes()
+    if not origins:
+        raise ValueError("SR Linux BGP sketch has no declared origin prefixes")
+    for prefix, owner in origins.items():
+        network = IPv4Network(prefix, strict=False)
+        if owner not in nodes:
+            raise ValueError(f"Unknown SR Linux origin node: {owner}")
+        if len(by_network[owner, network]) != 1:
+            raise ValueError(
+                f"Origin {prefix} does not match one fixed interface on {owner}"
+            )
+        nodes[owner].setdefault("bgp.advertise", []).append({"ipv4": str(network)})
+    links.extend(
+        {"type": "stub", "interfaces": [port]}
+        for key, port in ports.items()
+        if key not in used
+    )
+    return links, endpoints
+
+
+def _bind_exports(
+    nodes: dict[str, dict],
+    endpoints: dict[tuple[str, str, int], dict],
+    solved: RoutingParameters,
+) -> None:
+    ports = {(node, peer): port for (node, peer, _), port in endpoints.items()}
+    export_map = {(item.node, item.neighbor): item.terms for item in solved.bgp_exports}
+    if export_map and set(export_map) != ports.keys():
+        raise ValueError("Solved SR Linux exports must cover every fixed BGP peer")
+    for index, ((node_name, neighbor), terms) in enumerate(sorted(export_map.items())):
+        routing = nodes[node_name].setdefault("routing", {"prefix": {}, "policy": {}})
+        statements = export_rules(routing["prefix"], terms, f"NC_PFX_{index}_", start=1)
+        statements.append({"action": "deny"})
+        policy = f"NC_OUT_{index}"
+        routing["policy"][policy] = statements
+        ports[node_name, neighbor]["bgp.policy"] = {"out": policy}
+
+
+def _project_frr(topology: dict, documents: dict[str, dict]) -> None:
+    nodes, links = topology["nodes"], topology["links"]
+    ospf = {
+        name: _ospf_interfaces(document, nodes[name])
+        for name, document in documents.items()
+    }
+    topology["defaults.device"] = "frr"
+    for node in nodes.values():
+        node.pop("box")
+        node.pop("clab.type")
+        node["loopback"].pop("ipv6", None)
+    for link in links:
+        for endpoint in link["interfaces"]:
+            node = endpoint["node"]
+            if "ospf" in nodes[node]["module"]:
+                endpoint["ospf"] = ospf[node].pop(endpoint["ifname"] + ".0", False)
+                link["role"] = "internal"
+            endpoint["ifname"] = frr_interface(endpoint["ifname"])
+            endpoint.pop("ipv6", None)
+    if any(ospf.values()):
+        raise ValueError("OSPF refers to an unknown SR Linux interface")
+
+
 def srl_topology(
-    env, parameters=None, *, as_frr=False
+    env, parameters: dict | RoutingParameters | None = None, *, as_frr: bool = False
 ) -> tuple[dict, set[tuple[str, str, int]]]:
     """Build an upstream topology from existing SRL addresses and BGP peers.
 
@@ -86,74 +264,19 @@ def srl_topology(
         raise ValueError("SR Linux netlab construction supports BGP exports only")
 
     nodes = {}
-    interfaces = {}
-    ipv6_interfaces = {}
+    ports: dict[_Port, dict] = {}
+    documents = {}
     peer_rows = defaultdict(list)
     for name, raw in env.routing_documents.items():
         document = srl_config_document(raw) if isinstance(raw, str) else raw
-        try:
-            (instance,) = document["srl_nokia-network-instance:network-instance"]
-            (_, bgp) = next(
-                (key, value)
-                for key, value in instance["protocols"].items()
-                if key.endswith("-bgp:bgp")
-            )
-            asn = int(bgp["autonomous-system"])
-            router_id = str(IPv4Address(bgp["router-id"]))
-            (system0,) = [
-                row
-                for row in document["srl_nokia-interfaces:interface"]
-                if row["name"] == "system0"
-            ]
-            (loopback,) = system0["subinterface"]
-            (loopback_address,) = loopback["ipv4"]["address"]
-            loopback_ipv4 = str(IPv4Interface(loopback_address["ip-prefix"]))
-            loopback_ipv6 = loopback.get("ipv6", {}).get("address", [])
-            if len(loopback_ipv6) > 1:
-                raise ValueError("SR Linux system0 supports one IPv6 address")
-            if IPv4Interface(loopback_ipv4).ip != IPv4Address(router_id):
-                raise ValueError("SR Linux BGP router ID must match system0 IPv4")
-        except (KeyError, StopIteration, ValueError) as exc:
-            raise ValueError(f"Unsupported SR Linux BGP sketch on {name!r}") from exc
-
-        loopback_data = {"ipv4": loopback_ipv4}
-        if loopback_ipv6:
-            loopback_data["ipv6"] = str(IPv6Interface(loopback_ipv6[0]["ip-prefix"]))
-        node = {
-            "box": SRL_IMAGE,
-            "clab.type": SRL_TYPE,
-            "loopback": loopback_data,
-            "module": ["bgp", "routing"],
-            "bgp.as": asn,
-            "bgp.router_id": router_id,
-        }
+        documents[name] = document
+        node, bgp = _srl_node(name, document)
         nodes[name] = node
-        for row in document["srl_nokia-interfaces:interface"]:
-            if row["name"] == "system0":
-                continue
-            (subinterface,) = row.get("subinterface", [])
-            addresses = subinterface.get("ipv4", {}).get("address", [])
-            if len(addresses) != 1:
-                raise ValueError(
-                    f"SR Linux netlab requires one IPv4 address per routed interface: {name}:{row['name']}"
-                )
-            address = str(IPv4Interface(addresses[0]["ip-prefix"]))
-            if (name, row["name"]) in interfaces:
-                raise ValueError(f"Duplicate SR Linux interface: {name}:{row['name']}")
-            interfaces[name, row["name"]] = address
-            ipv6_addresses = subinterface.get("ipv6", {}).get("address", [])
-            if len(ipv6_addresses) > 1:
-                raise ValueError(
-                    f"SR Linux netlab requires one IPv6 address per interface: {name}:{row['name']}"
-                )
-            if ipv6_addresses:
-                ipv6_interfaces[name, row["name"]] = str(
-                    IPv6Interface(ipv6_addresses[0]["ip-prefix"])
-                )
+        _srl_ports(name, document, ports)
         for neighbor in bgp.get("neighbor", []):
             peer = str(IPv4Address(neighbor["peer-address"]))
             remote_asn = int(neighbor["peer-as"])
-            if remote_asn == asn:
+            if remote_asn == node["bgp.as"]:
                 raise ValueError(
                     "SR Linux netlab construction supports eBGP peers only"
                 )
@@ -163,146 +286,8 @@ def srl_topology(
 
     if not nodes:
         raise ValueError("No SR Linux BGP routing documents available")
-
-    # Match every configured peer to exactly one addressed remote interface.
-    links = []
-    expected = set()
-    used_interfaces = set()
-    built_links = set()
-    for name, peers in peer_rows.items():
-        for peer, remote_asn in peers:
-            matches = [
-                (remote_name, interface, address)
-                for (remote_name, interface), address in interfaces.items()
-                if remote_name != name
-                and IPv4Address(peer) == IPv4Interface(address).ip
-            ]
-            if len(matches) != 1:
-                raise ValueError(f"SR Linux peer {name}:{peer} has no unique interface")
-            remote_name, remote_interface, remote_address = matches[0]
-            if nodes[remote_name]["bgp.as"] != remote_asn:
-                raise ValueError(f"SR Linux peer AS mismatch for {name}:{peer}")
-            remote_network = IPv4Interface(remote_address).network
-            local_candidates = [
-                (key, address)
-                for key, address in interfaces.items()
-                if key[0] == name and IPv4Interface(address).network == remote_network
-            ]
-            if len(local_candidates) != 1:
-                raise ValueError(
-                    f"SR Linux peer {name}:{peer} has no unique local interface"
-                )
-            local_key, local_address = local_candidates[0]
-            remote_peers = peer_rows[remote_name]
-            reciprocal = [
-                row
-                for row in remote_peers
-                if row[0] == str(IPv4Interface(local_address).ip)
-                and row[1] == nodes[name]["bgp.as"]
-            ]
-            if len(reciprocal) != 1:
-                raise ValueError(f"SR Linux peer {name}:{peer} is not reciprocal")
-            local_interface = local_key[1]
-            remote_key = (remote_name, remote_interface)
-            link_key = frozenset((local_key, remote_key))
-            if link_key not in built_links:
-                local_endpoint = {
-                    "node": name,
-                    "ifname": local_interface,
-                    "ipv4": interfaces[local_key],
-                    "bgp.advertise": False,
-                }
-                remote_endpoint = {
-                    "node": remote_name,
-                    "ifname": remote_interface,
-                    "ipv4": remote_address,
-                    "bgp.advertise": False,
-                }
-                if local_key in ipv6_interfaces:
-                    local_endpoint["ipv6"] = ipv6_interfaces[local_key]
-                if remote_key in ipv6_interfaces:
-                    remote_endpoint["ipv6"] = ipv6_interfaces[remote_key]
-                links.append(
-                    {"type": "p2p", "interfaces": [local_endpoint, remote_endpoint]}
-                )
-                used_interfaces.update((local_key, remote_key))
-                built_links.add(link_key)
-            expected.add((name, peer, remote_asn))
-
-    origins = env.bgp_origin_prefixes()
-    if not origins:
-        raise ValueError("SR Linux BGP sketch has no declared origin prefixes")
-    for prefix, owner in origins.items():
-        network = IPv4Network(prefix, strict=False)
-        if owner not in nodes:
-            raise ValueError(f"Unknown SR Linux origin node: {owner}")
-        matching = [
-            key
-            for key, address in interfaces.items()
-            if key[0] == owner and IPv4Interface(address).network == network
-        ]
-        if len(matching) != 1:
-            raise ValueError(
-                f"Origin {prefix} does not match one fixed interface on {owner}"
-            )
-        nodes[owner].setdefault("bgp.advertise", []).append({"ipv4": str(network)})
-
-    for key, address in interfaces.items():
-        if key in used_interfaces:
-            continue
-        endpoint = {
-            "node": key[0],
-            "ifname": key[1],
-            "ipv4": address,
-            "bgp.advertise": False,
-        }
-        if key in ipv6_interfaces:
-            endpoint["ipv6"] = ipv6_interfaces[key]
-        links.append(
-            {
-                "type": "stub",
-                "interfaces": [endpoint],
-            }
-        )
-
-    export_map = {(item.node, item.neighbor): item.terms for item in solved.bgp_exports}
-    if export_map and set(export_map) != {(node, peer) for node, peer, _ in expected}:
-        raise ValueError("Solved SR Linux exports must cover every fixed BGP peer")
-    for index, ((node_name, neighbor), terms) in enumerate(sorted(export_map.items())):
-        prefixes, statements = {}, []
-        for seq, term in enumerate(terms, 1):
-            prefix_set = f"NC_PFX_{index}_{seq}"
-            prefixes[prefix_set] = [{"ipv4": term.prefix}]
-            statements.append(
-                {
-                    "action": "permit" if term.permit else "deny",
-                    "match": {"prefix": prefix_set},
-                }
-            )
-        statements.append({"action": "deny"})
-        node = nodes[node_name]
-        node.setdefault("routing", {"prefix": {}, "policy": {}})
-        node["routing"]["prefix"].update(prefixes)
-        policy = f"NC_OUT_{index}"
-        node["routing"]["policy"][policy] = statements
-        for link in links:
-            for endpoint in link["interfaces"]:
-                if endpoint["node"] != node_name:
-                    continue
-                peer_endpoint = next(
-                    (
-                        candidate
-                        for candidate in link["interfaces"]
-                        if candidate["node"] != node_name
-                    ),
-                    None,
-                )
-                if (
-                    peer_endpoint
-                    and str(IPv4Interface(peer_endpoint["ipv4"]).ip) == neighbor
-                ):
-                    endpoint["bgp.policy"] = {"out": policy}
-
+    links, endpoints = _peer_links(nodes, ports, peer_rows, env)
+    _bind_exports(nodes, endpoints, solved)
     topology = {
         "name": "nika-srl-bgp",
         "provider": "clab",
@@ -323,26 +308,8 @@ def srl_topology(
         "links": links,
     }
     if as_frr:
-        ospf = {}
-        for name, raw in env.routing_documents.items():
-            document = srl_config_document(raw) if isinstance(raw, str) else raw
-            ospf[name] = _ospf_interfaces(document, nodes[name])
-        topology["defaults.device"] = "frr"
-        for node in nodes.values():
-            node.pop("box")
-            node.pop("clab.type")
-            node["loopback"].pop("ipv6", None)
-        for link in links:
-            for endpoint in link["interfaces"]:
-                node = endpoint["node"]
-                if "ospf" in nodes[node]["module"]:
-                    endpoint["ospf"] = ospf[node].pop(endpoint["ifname"] + ".0", False)
-                    link["role"] = "internal"
-                endpoint["ifname"] = frr_interface(endpoint["ifname"])
-                endpoint.pop("ipv6", None)
-        if any(ospf.values()):
-            raise ValueError("OSPF refers to an unknown SR Linux interface")
-    return topology, expected
+        _project_frr(topology, documents)
+    return topology, set(endpoints)
 
 
 def frr_interface(name: str) -> str:
@@ -425,7 +392,7 @@ def retain_srl_attributes(configs, documents):
     requires a second protocol or policy renderer.
     """
     for name, text in configs.items():
-        output = yaml.safe_load(text)
+        output = load_yaml(text)
         for interface in documents[name]["srl_nokia-interfaces:interface"]:
             for sub in interface["subinterface"]:
                 if "ipv6" in sub:

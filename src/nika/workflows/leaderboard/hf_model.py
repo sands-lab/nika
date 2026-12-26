@@ -11,24 +11,22 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from nika.utils.errors import NikaLeaderboardError
+
 HF_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 
 
-class HfModelError(ValueError):
+class HfModelError(NikaLeaderboardError, ValueError):
     """The submitted model's Hugging Face repo cannot be determined."""
 
 
 def _model_info(repo: str, revision: str | None) -> Any:
-    try:
-        from huggingface_hub import HfApi
-        from huggingface_hub.errors import (
-            RepositoryNotFoundError,
-            RevisionNotFoundError,
-        )
-    except ImportError as exc:  # pragma: no cover - installed by uv sync
-        raise HfModelError(
-            "huggingface_hub is required (install via `uv sync`)."
-        ) from exc
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import (
+        RepositoryNotFoundError,
+        RevisionNotFoundError,
+    )
+
     try:
         return HfApi().model_info(repo, revision=revision)
     except RevisionNotFoundError as exc:
@@ -80,7 +78,7 @@ def resolve_hf_model(
     repo = (hf_model or str(extra.get("hf_repo") or "")).strip()
     detected = not repo
     if detected:
-        # Vendor APIs need no repo; runs without a recorded provider predate it.
+        # Only a custom endpoint needs model repository detection.
         if provider != "custom":
             return {}
         if not HF_REPO_RE.match(model):

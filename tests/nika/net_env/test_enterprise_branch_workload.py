@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from unittest.mock import patch
 
 from nika.config import pkg_path
 from nika.net_env.enterprise_branch.topology import (
@@ -15,8 +14,8 @@ from nika.net_env.enterprise_branch.topology import (
 from nika.net_env.enterprise_branch.workload import (
     GUEST_ARGS,
     REGIONAL_LOAD,
-    RegionalLoad,
     VIDEO_PAYLOAD,
+    RegionalLoad,
     build_workload,
 )
 from nika.traffic.workload import NAT_SESSIONS, REALTIME_BULK_CONTENTION
@@ -39,9 +38,8 @@ def test_background_profiles_fit_the_deployed_best_effort_class(
         prepare_background_traffic,
     )
 
-    with patch("nika.net_env.enterprise_branch.lab.Kathara.get_instance"):
-        env = EnterpriseBranch(topo_size=size, device_profile=device_profile)
-    monkeypatch.setattr(env, "_build_runtime", lambda: None)
+    env = EnterpriseBranch(topo_size=size, device_profile=device_profile)
+    monkeypatch.setattr(env, "get_runtime", lambda: None)
     monkeypatch.setattr(
         "nika.traffic.profiles.discover_endpoints",
         lambda *args, **kwargs: [
@@ -119,5 +117,5 @@ def test_workload_programs_exist_and_cover_declared_targets(size: str) -> None:
 
 
 def test_guest_peak_concurrency_exceeds_a_64_port_pool() -> None:
-    args = dict(zip(GUEST_ARGS[::2], GUEST_ARGS[1::2]))
+    args = dict(zip(GUEST_ARGS[::2], GUEST_ARGS[1::2], strict=True))
     assert int(args["--sessions"]) + int(args["--burst"]) > 64

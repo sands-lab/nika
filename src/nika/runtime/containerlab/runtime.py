@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import stat
 import subprocess
 import threading
 import time
@@ -10,8 +12,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import docker
+from docker import DockerClient
+from docker.errors import NotFound
+from docker.models.containers import Container
 
+from nika.platforms.spec import Backend
 from nika.runtime.base import LabRuntime
 from nika.runtime.containerlab.parse import parse_clab_topology
 from nika.runtime.shared.containers import (
@@ -26,6 +31,72 @@ from nika.runtime.shared.execution import (
     without_shell_history,
 )
 from nika.runtime.shared.settings import lab_settings as _lab_settings
+
+
+def _netns_names_as_root() -> set[str] | None:
+    """List ``/var/run/netns`` with passwordless sudo, or ``None`` if unavailable."""
+    try:
+        result = subprocess.run(
+            ["sudo", "-n", "ls", "-A", "--", "/var/run/netns"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return set(result.stdout.split()) if result.returncode == 0 else None
+
+
+def remove_orphaned_containerlab_management_network(lab_name: str | None) -> None:
+    """Remove this lab's unused Containerlab management network, if any."""
+    if not lab_name:
+        return
+    network_name = f"br-{lab_name}"
+
+    def docker_network(action: str) -> str | None:
+        try:
+            result = subprocess.run(
+                ["docker", "network", action, network_name],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(
+                f"Cannot {action} Docker network {network_name}: {exc}"
+            ) from exc
+        if result.returncode == 0:
+            return result.stdout
+        error = (result.stderr or result.stdout).strip()
+        if error.endswith(
+            (f"network {network_name} not found", f"No such network: {network_name}")
+        ):
+            return None
+        raise RuntimeError(f"Cannot {action} Docker network {network_name}: {error}")
+
+    output = docker_network("inspect")
+    if output is None:
+        return
+    try:
+        networks = json.loads(output)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Invalid Docker network inspection for {network_name}"
+        ) from exc
+    if (
+        not isinstance(networks, list)
+        or len(networks) != 1
+        or not isinstance(networks[0], dict)
+    ):
+        raise RuntimeError(f"Invalid Docker network inspection for {network_name}")
+    network = networks[0]
+    if "containerlab" in (network.get("Labels") or {}) and not network.get(
+        "Containers"
+    ):
+        docker_network("rm")
+
 
 # Upper bounds for ``clab`` subprocesses. Large SR Linux / XRd labs take
 # minutes to deploy; a hung clab must still fail instead of blocking forever.
@@ -51,17 +122,18 @@ class ContainerlabRuntime(LabRuntime):
         )
         # Logical node -> container. Filled from ``clab inspect`` and reused
         # by exec/get_container; refreshed on a miss or a Docker NotFound.
-        self._node_containers: dict[str, docker.models.containers.Container] = {}
+        self._node_containers: dict[str, Container] = {}
         self._node_map_lock = threading.Lock()
         self._topology_neighbors: dict[str, list[str]] | None = None
         self._netns_links: dict[Path, tuple[str, Path, int]] = {}
+        self._pending_netns = self._runtime_workdir / "unverified-netns.json"
 
     @property
-    def backend(self) -> str:
-        return "containerlab"
+    def backend(self) -> Backend:
+        return Backend.CONTAINERLAB
 
     @property
-    def _docker(self) -> docker.DockerClient:
+    def _docker(self) -> DockerClient:
         # Lazy: topology-only use (e.g. neighbor lookup) needs no daemon.
         return docker_client()
 
@@ -138,7 +210,7 @@ class ContainerlabRuntime(LabRuntime):
 
     def _inspect_node_map(
         self,
-    ) -> dict[str, docker.models.containers.Container] | None:
+    ) -> dict[str, Container] | None:
         result = self._run_clab(
             "inspect",
             "--name",
@@ -156,7 +228,7 @@ class ContainerlabRuntime(LabRuntime):
                     nodes.extend(item for item in value if isinstance(item, dict))
         elif isinstance(payload, list):
             nodes = [item for item in payload if isinstance(item, dict)]
-        mapping: dict[str, docker.models.containers.Container] = {}
+        mapping: dict[str, Container] = {}
         for entry in nodes:
             container_name = str(entry.get("name") or "")
             container_id = entry.get("container_id") or entry.get("id")
@@ -165,7 +237,7 @@ class ContainerlabRuntime(LabRuntime):
             node_name = self._logical_node_name(container_name)
             try:
                 mapping[node_name] = self._docker.containers.get(container_id)
-            except docker.errors.NotFound:
+            except NotFound:
                 continue
         return mapping
 
@@ -224,13 +296,13 @@ class ContainerlabRuntime(LabRuntime):
                 )
             ):
                 try:
-                    from nika.workflows.session.close import (
-                        remove_orphaned_containerlab_management_network,
-                    )
-
                     remove_orphaned_containerlab_management_network(self._lab_name)
-                except Exception:  # noqa: BLE001 - best-effort before re-raise
-                    pass
+                except Exception:  # noqa: BLE001 - best-effort cleanup before raising
+                    logging.getLogger(__name__).debug(
+                        "Containerlab network cleanup failed for %s",
+                        self._lab_name,
+                        exc_info=True,
+                    )
                 hint = (
                     f" Leftover Docker network br-{self._lab_name} may be "
                     "blocking deploy; run: nika session wipe -y"
@@ -242,8 +314,12 @@ class ContainerlabRuntime(LabRuntime):
             if attempt < 2 and ("too_many_pings" in low or "enhance_your_calm" in low):
                 try:
                     self.destroy()
-                except Exception:  # noqa: BLE001 - best-effort before retry
-                    pass
+                except Exception:  # noqa: BLE001 - best-effort cleanup before retry
+                    logging.getLogger(__name__).debug(
+                        "Containerlab cleanup before retry failed for %s",
+                        self._lab_name,
+                        exc_info=True,
+                    )
                 time.sleep(5)
                 continue
             break
@@ -260,7 +336,7 @@ class ContainerlabRuntime(LabRuntime):
         from nika.runtime.shared.containers import remove_lab_helpers
         from nika.runtime.shared.host_tc import HostTcController
 
-        self._remember_netns(
+        unreadable = self._remember_netns(
             self._docker.containers.list(
                 all=True, filters={"label": f"containerlab={self._lab_name}"}
             )
@@ -283,11 +359,20 @@ class ContainerlabRuntime(LabRuntime):
         remaining = self._docker.containers.list(
             all=True, filters={"label": f"containerlab={self._lab_name}"}
         )
-        self._remember_netns(remaining)
+        if result.returncode == 0:
+            unreadable.clear()
+        unreadable.update(self._remember_netns(remaining))
+        # Docker removal loses the labels even if later wire cleanup fails.
+        if unreadable:
+            from nika.utils.session_artifacts import write_json_atomic
+
+            if self._pending_netns.exists():
+                unreadable.update(json.loads(self._pending_netns.read_text()))
+            write_json_atomic(self._pending_netns, sorted(unreadable))
         for container in remaining:
             try:
                 container.remove(force=True, v=True)
-            except docker.errors.NotFound:
+            except NotFound:
                 pass
         for path in self._owned_netns():
             subprocess.run(
@@ -298,24 +383,51 @@ class ContainerlabRuntime(LabRuntime):
             )
         with self._node_map_lock:
             self._node_containers = {}
-        if result.returncode != 0 and self.exists():
-            # The nodes still run, so their host wires are live links.
-            return
-        ends = wire_ends_for_topology(self._topology_file, self._lab_name)
-        removed = remove_leftover_wire_ends(ends)
-        if removed:
-            print(
-                f"Removed leftover host wires for {self._lab_name}: {', '.join(removed)}"
-            )
+        # If destroy failed and nodes still run, their host wires are live links.
+        if result.returncode == 0 or not self.exists():
+            ends = wire_ends_for_topology(self._topology_file, self._lab_name)
+            removed = remove_leftover_wire_ends(ends)
+            if removed:
+                print(
+                    f"Removed leftover host wires for {self._lab_name}: {', '.join(removed)}"
+                )
+        if self._pending_netns.exists():
+            self._verify_netns_absent()
+
+    def _verify_netns_absent(self) -> None:
+        # A retry can start with a fresh runtime and no Docker labels left.
+        # These names allow checking absence, never deleting a replacement.
+        listed: set[str] | None = None
+        for name in json.loads(self._pending_netns.read_text()):
+            if not name or name == ".." or Path(name).name != name:
+                raise ValueError(f"Invalid namespace name: {name!r}")
+            path = Path("/var/run/netns") / name
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            except PermissionError:
+                # The directory can stay unreadable to this user; root can
+                # still confirm the name is gone.
+                listed = listed if listed is not None else _netns_names_as_root()
+                if listed is None:
+                    raise
+                if name not in listed:
+                    continue
+            raise RuntimeError(f"Cannot verify ownership of remaining namespace {path}")
+        self._pending_netns.unlink()
 
     def has_leftover_resources(self) -> bool:
         containers = self._docker.containers.list(
             all=True, filters={"label": f"containerlab={self._lab_name}"}
         )
         self._remember_netns(containers)
-        return bool(containers) or any(self._owned_netns())
+        return (
+            bool(containers) or self._pending_netns.exists() or any(self._owned_netns())
+        )
 
-    def _remember_netns(self, containers: list) -> None:
+    def _remember_netns(self, containers: list) -> set[str]:
+        denied = set()
         # Names alone cannot separate labs such as "lab" and "lab-extra".
         # Remember only exact container names supplied by this lab's label.
         for container in containers:
@@ -324,28 +436,33 @@ class ContainerlabRuntime(LabRuntime):
             if previous is not None and previous[0] == container.id:
                 continue
             try:
-                if path.is_symlink():
+                info = path.lstat()
+                if stat.S_ISLNK(info.st_mode):
                     self._netns_links[path] = (
                         container.id,
                         path.readlink(),
-                        path.lstat().st_ino,
+                        info.st_ino,
                     )
             # Setuid clab creates /var/run/netns with the caller's umask, so
             # it can be unreadable (mode 0700). Cleanup must still reach
             # ``clab destroy``, which removes clab's own links as root.
-            except (FileNotFoundError, PermissionError):
+            except PermissionError:
+                denied.add(container.name)
+            except FileNotFoundError:
                 pass
+        return denied
 
     def _owned_netns(self) -> Iterator[Path]:
         for path, (_container_id, target, inode) in self._netns_links.items():
             try:
+                info = path.lstat()
                 if (
-                    path.is_symlink()
-                    and path.lstat().st_ino == inode
+                    info.st_ino == inode
+                    and stat.S_ISLNK(info.st_mode)
                     and path.readlink() == target
                 ):
                     yield path
-            except (FileNotFoundError, PermissionError):
+            except FileNotFoundError:
                 pass
 
     def exists(self) -> bool:
@@ -362,13 +479,17 @@ class ContainerlabRuntime(LabRuntime):
         for node_name, container in sorted(self._node_containers.items()):
             try:
                 container.reload()
-            except docker.errors.NotFound:
+            except NotFound:
                 continue
             # ``container.image`` costs one more Docker API call per container;
             # the create-time reference is already in the reloaded attrs.
             image = (container.attrs.get("Config") or {}).get("Image") or (
                 container.attrs.get("Image", "")
             )
+            if container.name is None:
+                raise RuntimeError(
+                    f"Docker returned no container name for {node_name!r}"
+                )
             rows.append(
                 {
                     "container_id": container.short_id,
@@ -381,7 +502,7 @@ class ContainerlabRuntime(LabRuntime):
         return rows
 
     def list_nodes(self) -> list[str]:
-        from nika.telemetry.sonic import FLOW_PROBE_PREFIX
+        from nika.runtime.spec import FLOW_PROBE_PREFIX
 
         if not self._refresh_node_map():
             return []
@@ -393,7 +514,7 @@ class ContainerlabRuntime(LabRuntime):
             if not name.startswith(FLOW_PROBE_PREFIX)
         )
 
-    def _cached_container(self, node: str) -> docker.models.containers.Container:
+    def _cached_container(self, node: str) -> Container:
         """Return the mapped container, running ``clab inspect`` only on a miss."""
         container = self._node_containers.get(node)
         if container is None:
@@ -405,12 +526,12 @@ class ContainerlabRuntime(LabRuntime):
             )
         return container
 
-    def get_container(self, node: str) -> docker.models.containers.Container:
+    def get_container(self, node: str) -> Container:
         """Return ``node``'s container with fresh state (status, PID)."""
         container = self._cached_container(node)
         try:
             container.reload()
-        except docker.errors.NotFound:
+        except NotFound:
             self._forget_container(node, container)
             container = self._cached_container(node)
             container.reload()
@@ -435,7 +556,7 @@ class ContainerlabRuntime(LabRuntime):
                 _, (stdout, stderr) = container.exec_run(
                     ["/bin/sh", "-c", shell_cmd], demux=True
                 )
-            except docker.errors.NotFound:
+            except NotFound:
                 # The lab was redeployed under the same name; look it up again.
                 self._forget_container(node, container)
                 replacement = self.get_container(node)

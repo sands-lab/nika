@@ -1,20 +1,42 @@
 from nika.service.kathara.base_api import KatharaBaseAPI
 from nika.service.kathara.bmv2_api import BMv2APIMixin, KatharaBMv2API
-from nika.service.kathara.frr_api import FRRAPIMixin, KatharaFRRAPI
-from nika.service.kathara.intf_api import IntfAPIMixin, KatharaIntfAPI
-from nika.service.kathara.iosxr_api import IOSXRAPIMixin, KatharaIOSXRAPI
-from nika.service.kathara.k8s_api import KatharaK8sAPI, K8sAPIMixin
-from nika.service.kathara.netflow_api import KatharaNetflowAPI, NetflowAPIMixin
-from nika.service.kathara.nftable_api import KatharaNFTableAPI, NFTableMixin
-from nika.service.kathara.prometheus_api import (
-    KatharaPrometheusAPI,
-    PrometheusAPIMixin,
-)
-from nika.service.kathara.syslog_api import KatharaSyslogAPI, SyslogAPIMixin
-from nika.service.kathara.routeros_api import KatharaRouterOSAPI, RouterOSAPIMixin
+from nika.service.kathara.netflow_api import NetflowAPIMixin
+from nika.service.kathara.prometheus_api import PrometheusAPIMixin
 from nika.service.kathara.sdn_api import KatharaSdnAPI, SdnAPIMixin
-from nika.service.kathara.tc_api import KatharaTCAPI, TCMixin
+from nika.service.kathara.syslog_api import SyslogAPIMixin
 from nika.service.kathara.telemetry_api import KatharaTelemetryAPI, TelemetryAPIMixin
+from nika.service.lab.frr_api import FRRAPIMixin
+from nika.service.lab.intf_api import IntfAPIMixin
+from nika.service.lab.iosxr_api import IOSXRAPIMixin
+from nika.service.lab.k8s_api import K8sAPIMixin
+from nika.service.lab.nft_api import NFTableMixin
+from nika.service.lab.routeros_api import RouterOSAPIMixin
+from nika.service.lab.tc_api import TCMixin
+
+
+class KatharaFRRAPI(KatharaBaseAPI, FRRAPIMixin):
+    pass
+
+
+class KatharaIntfAPI(KatharaBaseAPI, IntfAPIMixin):
+    pass
+
+
+class KatharaIOSXRAPI(KatharaBaseAPI, IOSXRAPIMixin):
+    pass
+
+
+class KatharaNFTableAPI(KatharaBaseAPI, NFTableMixin):
+    pass
+
+
+class KatharaRouterOSAPI(KatharaBaseAPI, RouterOSAPIMixin):
+    pass
+
+
+class KatharaTCAPI(KatharaBaseAPI, TCMixin):
+    pass
+
 
 __all__ = [
     "KatharaAPIALL",
@@ -23,15 +45,11 @@ __all__ = [
     "KatharaFRRAPI",
     "KatharaIntfAPI",
     "KatharaIOSXRAPI",
-    "KatharaNetflowAPI",
     "KatharaNFTableAPI",
-    "KatharaPrometheusAPI",
-    "KatharaSyslogAPI",
     "KatharaRouterOSAPI",
     "KatharaSdnAPI",
     "KatharaTCAPI",
     "KatharaTelemetryAPI",
-    "KatharaK8sAPI",
 ]
 
 
@@ -51,8 +69,6 @@ class KatharaAPIALL(
     K8sAPIMixin,
     SdnAPIMixin,
 ):
-    """
-    Combined API for all Kathara functionalities.
-    """
+    """Combined API for all Kathara functionalities."""
 
     pass

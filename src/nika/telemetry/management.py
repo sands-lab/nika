@@ -26,12 +26,13 @@ from nika.telemetry import (
     DEVICE_EXEC_WORKERS,
     MGMT_VRF,
     NETFLOW,
-    PROMETHEUS,
     PINGMESH,
-    pingmesh,
+    PROMETHEUS,
     SYSLOG,
+    TELEMETRY_COLLECTOR,
     TELEMETRY_SUBNET,
     netflow,
+    pingmesh,
     prometheus,
     syslog,
     telemetry_link,
@@ -45,7 +46,6 @@ if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
 
 KINDS = {NETFLOW: netflow, PROMETHEUS: prometheus, SYSLOG: syslog, PINGMESH: pingmesh}
-TELEMETRY_COLLECTOR = "telemetry_collector"
 TELEMETRY_SWITCH = "telemetry_switch"
 # Routing table of each device's ``MGMT_VRF``.
 MGMT_VRF_TABLE = 4242
@@ -83,7 +83,7 @@ def attach(net_env: NetworkEnvBase, kinds: tuple[str, ...]) -> dict[str, Any]:
     ``telemetry_switch`` through a dedicated veth pair. The management
     interface follows the device's data interfaces.
     """
-    lab = net_env.lab
+    lab = net_env.require_lab()
     devices = _exporting_devices(net_env, kinds)
     link_peers = netflow.topology_peers(net_env)
     probe_plan = pingmesh.topology_plan(net_env)
@@ -119,11 +119,16 @@ def attach(net_env: NetworkEnvBase, kinds: tuple[str, ...]) -> dict[str, Any]:
             "data_ifaces": data_ifaces,
             "kinds": list(device_kinds),
         }
-        if (getattr(net_env, "native_routers", None) or {}).get(name) == "routeros":
-            from nika.net_env.utils.routeros.common import (
-                append_routeros_interface,
-                routeros_port,
-            )
+        from nika.platforms import get_platform
+
+        native_profile = (getattr(net_env, "native_routers", None) or {}).get(name)
+        native_platform = get_platform(native_profile)
+        if (
+            native_platform is not None
+            and native_platform.telemetry.kathara_bridged_mgmt
+        ):
+            from nika.net_env.utils.routeros.common import append_routeros_interface
+            from nika.platforms.routeros.common import routeros_port
 
             append_routeros_interface(
                 lab, lab.machines[name], plan_devices[name]["mgmt_iface"]
@@ -167,7 +172,7 @@ def _exporting_devices(
     Prometheus node metrics follow ``prometheus.exports_node_metrics``.
     """
     devices: dict[str, tuple[str, ...]] = {}
-    for name in sorted(net_env.lab.machines):
+    for name in sorted(net_env.require_lab().machines):
         identity = net_env.machine_identities.get(name)
         caps = set(identity.capabilities) if identity else set()
         allowed = set(KINDS)
@@ -192,7 +197,7 @@ def _add_node(
     capabilities: tuple[str, ...],
     mem: str = "256m",
 ) -> None:
-    net_env.lab.new_machine(name, image=image, cpus=0.5, mem=mem)
+    net_env.require_lab().new_machine(name, image=image, cpus=0.5, mem=mem)
     net_env.declare_machine(
         name, role=NodeRole.INFRASTRUCTURE, capabilities=capabilities
     )
@@ -347,8 +352,6 @@ def configure(runtime: LabRuntime, plan: dict[str, Any]) -> dict[str, Any]:
             netflow.snapshot_inventory(runtime, plan, versions[NETFLOW], addresses),
         )
     if PINGMESH in kinds:
-        import json
-
         endpoints = {
             name: {**endpoint, "management": addresses[name]}
             for name, endpoint in probe_endpoints.items()
@@ -360,14 +363,7 @@ def configure(runtime: LabRuntime, plan: dict[str, Any]) -> dict[str, Any]:
                 probe_plan.get("endpoints", {}),
             )
         )
-        config = json.loads(
-            files.get(
-                prometheus.PROMETHEUS_CONFIG,
-                '{"global":{"scrape_interval":"15s"},"scrape_configs":[]}',
-            )
-        )
-        config["scrape_configs"].extend([pingmesh.scrape_job(), pingmesh.status_job()])
-        files[prometheus.PROMETHEUS_CONFIG] = json.dumps(config)
+        prometheus.add_scrape_jobs(files, pingmesh.scrape_job(), pingmesh.status_job())
         lines += pingmesh.collector_lines()
     if PROMETHEUS not in kinds and (NETFLOW in kinds or PINGMESH in kinds):
         lines += prometheus.collector_lines()

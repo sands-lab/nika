@@ -26,5 +26,5 @@ def routing_links(model: ClosFabricModel) -> tuple[RoutingLink, ...]:
         RoutingLink(
             leaf, spine, str(subnet.network_address), str(subnet.network_address + 1)
         )
-        for (leaf, spine), subnet in zip(model.leaf_spine_links, subnets)
+        for (leaf, spine), subnet in zip(model.leaf_spine_links, subnets, strict=False)
     )

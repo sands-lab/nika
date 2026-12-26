@@ -12,17 +12,18 @@ from pathlib import Path
 import pytest
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
-from nika.agents.mcp_config import MCPServerConfig, SESSION_HEADER
-from nika.mcp.k8s.client import reset_client
-from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
-from nika.mcp.registry import K8S_MCP_SERVER
-from nika.problems.forwarding_encapsulation_policy.kubernetes_policy import (
+from nika.agents.mcp_config import SESSION_HEADER, MCPServerConfig
+from nika.execution.env_start import start_net_env
+from nika.execution.fault_inject import inject_failure
+from nika.execution.session_close import close_session
+from nika.failures.forwarding_encapsulation_policy.kubernetes_policy import (
     DEFAULT_POLICY_NAME,
 )
+from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
+from nika.mcp.k8s.client import reset_client
+from nika.mcp.registry import K8S_MCP_SERVER
+from nika.utils.session_id import resolve_session_tag
 from nika.utils.session_store import SessionStore
-from nika.workflows.env.start import start_net_env
-from nika.workflows.failure.inject import inject_failure
-from nika.workflows.session.close import close_session
 from tests.agent._assertions import _extract_tool_names
 from tests.agent.sandbox_support import sandbox_provider_credential_available
 from tests.support.integration_base import SharedSessionTestCase
@@ -32,8 +33,6 @@ from tests.support.integration_pipeline import (
     load_test_env,
     tool_text_list,
 )
-from tests.support.prerequisites import docker_available, privileged_lab_supported
-from nika.utils.session_id import resolve_session_tag
 
 load_test_env()
 
@@ -46,10 +45,6 @@ def _event_rows(result: object) -> list[dict]:
     Over the output limit, warning and elision markers sit between items.
     """
     return [json.loads(text) for text in tool_text_list(result) if text.startswith("{")]
-
-
-def _require_live_k8s() -> bool:
-    return docker_available() and privileged_lab_supported()
 
 
 def _session_k8s_meta(session_id: str) -> tuple[int, Path]:
@@ -94,7 +89,7 @@ def _wait_host_api(session_id: str, *, timeout_sec: float = 300.0) -> None:
             api = client.CoreV1Api(client.ApiClient(configuration))
             api.list_node(_request_timeout=5)
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             last = str(exc)
         time.sleep(5)
     raise TimeoutError(f"host k8s API not ready for {session_id}: {last}")
@@ -107,7 +102,7 @@ async def _with_k8s_tools(session_id: str, scenario: str, coro_fn):
             [K8S_MCP_SERVER, "kathara_base_mcp_server"]
         )
         assert K8S_MCP_SERVER in cfg
-        client = MultiServerMCPClient(connections=cfg)
+        client = MultiServerMCPClient(connections=cfg, handle_tool_errors=False)
         tools = {t.name: t for t in await client.get_tools()}
         assert "k8s_list_events" in tools and "exec_shell" in tools
         assert {name for name in tools if name.startswith("k8s_")} == {
@@ -135,11 +130,22 @@ def _ready(node: str) -> bool:
     return len(fields) > 1 and fields[1] == "Ready"
 
 
+def _query_kube_dns(session_id: str, scenario: str) -> tuple[str, str]:
+    async def _check(tools):
+        endpoints = await _kubectl(
+            tools,
+            "get service kube-dns -n kube-system -o jsonpath={.spec.clusterIP}",
+        )
+        pods = await _kubectl(
+            tools, "get pods -n kube-system -l k8s-app=kube-dns --no-headers"
+        )
+        return endpoints, pods
+
+    return asyncio.run(_with_k8s_tools(session_id, scenario, _check))
+
+
 @pytest.mark.integration
-@pytest.mark.skipif(
-    not _require_live_k8s(),
-    reason="Requires Docker and privileged Kathara/k3s support",
-)
+@pytest.mark.usefixtures("require_privileged_lab")
 class K8sMcpGatewayIntegrationTest(SharedSessionTestCase):
     """Deploy k8s_lab once; exercise host-side MCP and k8s faults."""
 
@@ -196,8 +202,9 @@ class K8sMcpGatewayIntegrationTest(SharedSessionTestCase):
             )
             try:
                 urllib.request.urlopen(bad, timeout=5)
-            except urllib.error.HTTPError:
-                pass
+                pytest.fail("expected unknown-session rejection")
+            except urllib.error.HTTPError as exc:
+                assert exc.code in {401, 403}
 
     def test_03_worker_apiserver_partition_symptom(self) -> None:
         assert self.session_id is not None
@@ -246,19 +253,7 @@ class K8sMcpGatewayIntegrationTest(SharedSessionTestCase):
         )
         self._assert_failure_injected("k8s_coredns_isolated")
 
-        async def _check(tools):
-            endpoints = await _kubectl(
-                tools,
-                "get service kube-dns -n kube-system -o jsonpath={.spec.clusterIP}",
-            )
-            pods = await _kubectl(
-                tools, "get pods -n kube-system -l k8s-app=kube-dns --no-headers"
-            )
-            return endpoints, pods
-
-        endpoints, pods = asyncio.run(
-            _with_k8s_tools(self.session_id, self.SCENARIO, _check)
-        )
+        endpoints, pods = _query_kube_dns(self.session_id, self.SCENARIO)
         assert endpoints and "." in endpoints
         assert pods.strip()
         assert all("1/1" in pod for pod in pods.splitlines())
@@ -342,10 +337,7 @@ class K8sMcpGatewayIntegrationTest(SharedSessionTestCase):
 
 @pytest.mark.e2e
 @pytest.mark.live
-@pytest.mark.skipif(
-    not _require_live_k8s(),
-    reason="Requires Docker and privileged Kathara/k3s support",
-)
+@pytest.mark.usefixtures("require_privileged_lab")
 @pytest.mark.skipif(
     not (
         claude_cli_available()
@@ -357,7 +349,7 @@ class K8sMcpClaudeAgentE2ETest(SharedSessionTestCase):
     """cli.claude against k8s_lab with a real k8s fault."""
 
     SCENARIO = "k8s_lab"
-    INJECT_PROBLEM = "k8s_coredns_isolated"
+    INJECT_FAILURE = "k8s_coredns_isolated"
     INJECT_PARAMS: dict[str, str] | None = None
     _READY_TIMEOUT_SEC = 900
 
@@ -390,7 +382,7 @@ class K8sMcpClaudeAgentE2ETest(SharedSessionTestCase):
         )
         session = Session()
         session.load_running_session(session_id=self.session_id)
-        session.update_session("task_description", steered)
+        session.update_session(task_description=steered)
 
         self._run_agent(
             agent_type="cli.claude",
@@ -435,10 +427,7 @@ class K8sMcpClaudeAgentE2ETest(SharedSessionTestCase):
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(
-    not _require_live_k8s(),
-    reason="Requires Docker and privileged Kathara/k3s support",
-)
+@pytest.mark.usefixtures("require_privileged_lab")
 class LlmdMcpGatewayIntegrationTest(SharedSessionTestCase):
     """Deploy llmd_lab; host MCP + one real k8s failure."""
 
@@ -466,19 +455,7 @@ class LlmdMcpGatewayIntegrationTest(SharedSessionTestCase):
         )
         self._assert_failure_injected("k8s_coredns_isolated")
 
-        async def _check(tools):
-            endpoints = await _kubectl(
-                tools,
-                "get service kube-dns -n kube-system -o jsonpath={.spec.clusterIP}",
-            )
-            pods = await _kubectl(
-                tools, "get pods -n kube-system -l k8s-app=kube-dns --no-headers"
-            )
-            return endpoints, pods
-
-        endpoints, pods = asyncio.run(
-            _with_k8s_tools(self.session_id, self.SCENARIO, _check)
-        )
+        endpoints, pods = _query_kube_dns(self.session_id, self.SCENARIO)
         assert endpoints and "." in endpoints
         assert pods.strip()
 
@@ -503,10 +480,7 @@ class LlmdMcpGatewayIntegrationTest(SharedSessionTestCase):
 
 @pytest.mark.e2e
 @pytest.mark.live
-@pytest.mark.skipif(
-    not _require_live_k8s(),
-    reason="Requires Docker and privileged Kathara/k3s support",
-)
+@pytest.mark.usefixtures("require_privileged_lab")
 @pytest.mark.skipif(
     not (
         claude_cli_available()
@@ -518,7 +492,7 @@ class LlmdMcpClaudeAgentE2ETest(SharedSessionTestCase):
     """cli.claude against llmd_lab with a real k8s fault."""
 
     SCENARIO = "llmd_lab"
-    INJECT_PROBLEM = "k8s_coredns_isolated"
+    INJECT_FAILURE = "k8s_coredns_isolated"
     INJECT_PARAMS: dict[str, str] | None = None
     _READY_TIMEOUT_SEC = 1800
 
@@ -542,7 +516,7 @@ class LlmdMcpClaudeAgentE2ETest(SharedSessionTestCase):
         )
         session = Session()
         session.load_running_session(session_id=self.session_id)
-        session.update_session("task_description", steered)
+        session.update_session(task_description=steered)
 
         self._run_agent(
             agent_type="cli.claude",
@@ -579,7 +553,7 @@ def _prod_shape_mcp_probe(
 
     Parallel agent/sandbox runs use separate processes so each
     ``mcp_gateway_for_session`` owns an ephemeral listen port and does not
-    share the in-process FastMCP / ``NIKA_MCP_GATEWAY_URL`` singleton.
+    share the in-process FastMCP server objects.
     """
     import urllib.error
     import urllib.request
@@ -597,7 +571,7 @@ def _prod_shape_mcp_probe(
             cfg = MCPServerConfig(session_id=session_id).load_http_config(
                 [K8S_MCP_SERVER, "kathara_base_mcp_server"]
             )
-            client = MultiServerMCPClient(connections=cfg)
+            client = MultiServerMCPClient(connections=cfg, handle_tool_errors=False)
             tools = {t.name: t for t in await client.get_tools()}
             assert "k8s_list_events" in tools and "exec_shell" in tools
 
@@ -666,10 +640,7 @@ def _prod_shape_mcp_probe(
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(
-    not _require_live_k8s(),
-    reason="Requires Docker and privileged Kathara/k3s support",
-)
+@pytest.mark.usefixtures("require_privileged_lab")
 class K8sMcpParallelSessionTest:
     """Two live k8s_lab sessions with production-shaped MCP isolation.
 
@@ -741,6 +712,6 @@ class K8sMcpParallelSessionTest:
                     continue
                 try:
                     close_session(session_id=sid)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
             reset_client()

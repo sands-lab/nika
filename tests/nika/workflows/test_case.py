@@ -6,27 +6,28 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 import yaml
+from typer.testing import CliRunner
 
 from nika.cli.main import app
 from nika.config import BENCHMARK_DIR
+from nika.execution.presence import bound_injected_failure
+from nika.execution.session_close import close_session
+from nika.release.candidate_context import row_to_case
+from nika.task_identity import task_id_for_row
 from nika.utils.session import Session
 from nika.utils.session_store import SessionStore
-from nika.validation.presence import bound_injected_problem
 from nika.workflows.case import load_example_cases
-from nika.workflows.benchmark.trials import task_id_for_row
-from nika.workflows.session.close import close_session
-from tests.support.prerequisites import docker_available, docker_image_available
+from tests.support.prerequisites import docker_image_available
 
 pytestmark = [
     pytest.mark.e2e,
-    pytest.mark.skipif(not docker_available(), reason="Docker required"),
+    pytest.mark.usefixtures("docker_daemon"),
 ]
 
 
 @pytest.mark.parametrize(
-    "scenario,host", [("dc_clos", "client_0"), ("iosxr_simple_bgp", "pc1")]
+    "scenario,host", [("dc_clos", "client_1_1"), ("iosxr_simple_bgp", "pc1")]
 )
 def test_manual_case_launch_and_recovery(
     tmp_path: Path, scenario: str, host: str
@@ -34,7 +35,7 @@ def test_manual_case_launch_and_recovery(
     import docker
 
     if scenario == "iosxr_simple_bgp":
-        from nika.net_env.utils.iosxr.common import IMAGE
+        from nika.platforms.iosxr.common import IMAGE
 
         if not docker_image_available(IMAGE):
             pytest.skip("Licensed XRd image required")
@@ -47,7 +48,9 @@ def test_manual_case_launch_and_recovery(
         row
         for row in load_example_cases(catalog, env=scenario, failure="link_down")
         if row["topo_size"] in ("s", "")
-        and row["inject"] == {"host_name": host, "intf_name": "eth0"}
+        and not row.get("device_profile")
+        and row["inject"]["host_name"] == host
+        and row["inject"]["intf_name"] == "eth0"
     )
     runner = CliRunner()
     session_id = None
@@ -73,10 +76,10 @@ def test_manual_case_launch_and_recovery(
         session = Session()
         session.load_running_session(session_id=session_id)
         lab_name = session.lab_name
-        bound = bound_injected_problem(session_id)
+        bound = bound_injected_failure(session_id)
         assert bound is not None
-        problem, params = bound
-        assert problem.verify_fault(params=params)["verified"]
+        failure, params = bound
+        assert failure.verify_fault(params=params)["verified"]
         down = runner.invoke(
             app,
             [
@@ -99,7 +102,7 @@ def test_manual_case_launch_and_recovery(
 
             destination = str(ROUTERS[peer_host]["pc_ip"].ip)
         else:
-            destination = problem.runtime.get_host_ip(peer_host, peer_intf)
+            destination = failure.runtime.get_host_ip(peer_host, peer_intf)
         assert destination
         ping_args = [
             "exec",
@@ -113,7 +116,7 @@ def test_manual_case_launch_and_recovery(
             "100% packet loss" in failed_ping.output
             or "Network is unreachable" in failed_ping.output
         )
-        assert problem.recover_fault(params=params)["verified"]
+        assert failure.recover_fault(params=params)["verified"]
         restored = runner.invoke(app, ping_args)
         assert restored.exit_code == 0, restored.output
         assert (
@@ -136,7 +139,7 @@ def test_failed_case_injection_cleans_up_its_lab(tmp_path: Path) -> None:
     import docker
 
     source = BENCHMARK_DIR / "working" / "pool" / "dc_clos" / "host_missing_ip.yaml"
-    row = load_example_cases(source)[0]
+    row = row_to_case(load_example_cases(source)[0])
     row["root_causes"] = [
         {
             "resource": {"kind": "interface", "node": "client_0", "name": "eth1"},

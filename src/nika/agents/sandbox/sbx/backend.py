@@ -18,6 +18,7 @@ from nika.agents.sandbox.backend import (
 from nika.agents.sandbox.config import SANDBOX_GATEWAY_HOST_BRIDGE
 from nika.agents.sandbox.model_calls import ModelCallLog
 from nika.agents.sandbox.model_proxy import start_model_proxy
+from nika.agents.sandbox.npm import stage_npm
 from nika.agents.sandbox.redact import redact_text
 from nika.agents.sandbox.sbx.agents import (
     native_sbx_agent,
@@ -30,7 +31,6 @@ from nika.agents.sandbox.sbx.client import (
     run_sbx_checked,
     run_sbx_optional,
     sbx_available,
-    sbx_host_lock,
     stream_sbx,
 )
 from nika.agents.sandbox.sbx.policy import (
@@ -48,9 +48,9 @@ from nika.agents.sandbox.sbx.policy import (
 from nika.agents.sandbox.sbx.proxy import (
     ensure_sbx_proxy_config,
     resolve_sbx_upstream_proxy,
+    sbx_host_lock,
 )
 from nika.agents.sandbox.sbx.wheels import install_agent_packages_in_sandbox
-from nika.agents.sandbox.npm import stage_npm
 from nika.agents.sandbox.wheels import needs_agent_venv, stage_wheels
 
 logger = logging.getLogger(__name__)
@@ -100,7 +100,7 @@ class SbxBackend(SandboxBackend):
 
         if not llm_provider:
             raise RuntimeError("Set agent.provider for sandboxed agents.")
-        self._upstream_proxy = resolve_sbx_upstream_proxy(env_file=self.config.env_file)
+        self._upstream_proxy = resolve_sbx_upstream_proxy()
         ensure_sbx_proxy_config(self._upstream_proxy)
         require_sbx_authenticated()
         ensure_sbx_ready()

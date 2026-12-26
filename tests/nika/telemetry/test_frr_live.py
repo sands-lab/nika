@@ -2,39 +2,24 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 import time
 
 import pytest
-from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from nika.agents.mcp_config import load_session_mcp_config
+from nika.execution.env_start import start_net_env
 from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
 from nika.runtime.factory import runtime_for_session
 from nika.utils.session_id import resolve_session_tag
-from nika.workflows.env.start import start_net_env
 from tests.support.integration_base import IntegrationTestCase
-from tests.support.integration_pipeline import tool_text_list
-from tests.support.prerequisites import docker_available
+from tests.support.telemetry import Telemetry
 
 pytestmark = pytest.mark.integration
 
 _LEAF = "leaf_1"
 
 
-def _tool_rows(name: str, raw: object) -> list[dict]:
-    rows: list[dict] = []
-    for text in tool_text_list(raw):
-        assert text, f"{name} returned empty output"
-        lowered = text.lower()
-        for bad in ("traceback", "tool_execution_error", "nika_session_id is not set"):
-            assert bad not in lowered, f"{name} looks like an error:\n{text[:800]}"
-        rows.append(json.loads(text))
-    return rows
-
-
-@pytest.mark.skipif(not docker_available(), reason="Docker is not available")
+@pytest.mark.usefixtures("docker_daemon")
 class TestDcClosFrrTelemetryYamlLive(IntegrationTestCase):
     """dc_clos s YAML: kernel interface series and FRR BGP peer gauges."""
 
@@ -58,31 +43,25 @@ class TestDcClosFrrTelemetryYamlLive(IntegrationTestCase):
 
             with mcp_gateway_for_session(session_id, scenario_name=self.scenario):
                 config = load_session_mcp_config(session_id, self.scenario)
+                telemetry = Telemetry(config)
                 assert "kathara_prometheus_mcp_server" in config
                 assert "kathara_netflow_mcp_server" in config
                 assert "kathara_syslog_mcp_server" in config
 
-                async def _prom(**args) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
-                    tools = {t.name: t for t in await client.get_tools()}
-                    return _tool_rows(
-                        "prometheus_query",
-                        await tools["prometheus_query"].ainvoke(args),
-                    )
-
-                ifaces = asyncio.run(
-                    _prom(
-                        query=f'node_network_receive_packets_total{{node="{_LEAF}"}}',
-                        limit=50,
-                    )
+                ifaces = telemetry.query(
+                    "prometheus_query",
+                    query=f'node_network_receive_packets_total{{node="{_LEAF}"}}',
+                    limit=50,
                 )
                 assert ifaces
-                bgp = asyncio.run(
-                    _prom(query=f'frr_bgp_peer_up{{node="{_LEAF}"}}', limit=50)
+                bgp = telemetry.query(
+                    "prometheus_query",
+                    query=f'frr_bgp_peer_up{{node="{_LEAF}"}}',
+                    limit=50,
                 )
                 assert bgp
                 assert any(item["value"] in {0, 1} for item in bgp)
-                mesh = asyncio.run(_prom(query="count(probe_success)"))
+                mesh = telemetry.query("prometheus_query", query="count(probe_success)")
                 assert mesh and mesh[0]["value"] > 0
 
                 runtime.exec(
@@ -90,23 +69,15 @@ class TestDcClosFrrTelemetryYamlLive(IntegrationTestCase):
                     "logger -p local7.info -t bgpd 'neighbor 10.0.0.2 Up'",
                 )
 
-                async def _syslog(**args) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
-                    tools = {t.name: t for t in await client.get_tools()}
-                    return _tool_rows(
-                        "syslog_query", await tools["syslog_query"].ainvoke(args)
-                    )
-
                 deadline = time.monotonic() + 30
                 logs: list[dict] = []
                 while time.monotonic() < deadline:
-                    logs = asyncio.run(
-                        _syslog(
-                            start_time="-180",
-                            host=_LEAF,
-                            contains="neighbor",
-                            limit=50,
-                        )
+                    logs = telemetry.query(
+                        "syslog_query",
+                        start_time="-180",
+                        host=_LEAF,
+                        contains="neighbor",
+                        limit=50,
                     )
                     if logs:
                         break

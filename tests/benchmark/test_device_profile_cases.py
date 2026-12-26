@@ -2,34 +2,39 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
 
 import pytest
 
+from nika.failures.registry import get_failure_class
 from nika.net_env.net_env_pool import deployment_needs_licensed_images
-from nika.problems.registry import get_problem_class
-from nika.problems.support.router_ops import (
+from nika.platforms.fault_ops import (
     failure_supports_profile,
     profile_fault_operations,
 )
+from nika.release.load_config import normalize_benchmark_row
+from nika.workflows.benchmark import profile_validation as validation
 from nika.workflows.benchmark.generate import (
-    _isp_stack_variants,
     build_failure_cases,
     iter_failure_case_specs,
     native_benchmark_profiles,
 )
-from nika.workflows.benchmark.load_config import normalize_benchmark_row
 
 pytestmark = pytest.mark.contract
 
 
+def _profile_cases(failure, scenario, profile, **routing):
+    return build_failure_cases(
+        failure=failure,
+        scenario=scenario,
+        topo_size="s",
+        deploy_options={"device_profile": profile, **routing},
+    )
+
+
 @pytest.mark.parametrize("profile", ["frr", "iosxr", "routeros"])
 def test_vrf_import_mismatch_targets_business_edges_in_each_deployment(profile):
-    cases, _ = build_failure_cases(
-        problem="vrf_route_target_mismatch",
-        scenario="enterprise_branch",
-        topo_size="s",
-        isp_options={"device_profile": profile},
-    )
+    cases, _ = _profile_cases("vrf_route_target_mismatch", "enterprise_branch", profile)
     # IOS XR replaces providers only; its Site Edges still run FRR.
     assert cases
     assert all(case["inject"]["host_name"].endswith("_edge") for case in cases)
@@ -48,14 +53,9 @@ def test_vrf_import_mismatch_targets_business_edges_in_each_deployment(profile):
 def test_ipv4_family_cases_require_a_platform_that_keeps_bgp_established(
     scenario, profile, bgp_mode, supported
 ):
-    options = {"device_profile": profile}
-    if bgp_mode is not None:
-        options.update(igp="ospf", bgp_mode=bgp_mode, rpki=False)
-    cases, _ = build_failure_cases(
-        problem="bgp_address_family_not_activated",
-        scenario=scenario,
-        topo_size="s",
-        isp_options=options,
+    routing = dict(igp="ospf", bgp_mode=bgp_mode, rpki=False) if bgp_mode else {}
+    cases, _ = _profile_cases(
+        "bgp_address_family_not_activated", scenario, profile, **routing
     )
     assert bool(cases) is supported
 
@@ -64,61 +64,50 @@ def test_ipv4_family_cases_require_a_platform_that_keeps_bgp_established(
     "failure", ["bgp_session_policy_missing", "bgp_address_family_not_activated"]
 )
 def test_native_only_bgp_compatibility_matches_generated_profiles(failure):
-    problem = get_problem_class(failure)
+    failure_id = get_failure_class(failure)
     for profile in (None, "frr", "nokia_srlinux", "sonic"):
-        assert not problem.is_compatible("isp_dfn-bwin/ebgp", profile)
-    assert problem.is_compatible("isp_dfn-bwin/ebgp", "routeros")
-    assert problem.is_compatible("isp_dfn-bwin/ebgp", "iosxr") is (
-        failure == "bgp_session_policy_missing"
-    )
-    if failure == "bgp_session_policy_missing":
-        assert not problem.is_compatible("isp_dfn-bwin/ibgp_rr", "routeros")
-    specs = [spec for spec in iter_failure_case_specs() if spec[0] == failure]
-    assert any(
-        scenario == "dc_clos" and options.get("device_profile") == "routeros"
-        for _, scenario, _, options in specs
-    )
-    isp_specs = [
-        options
-        for _, scenario, _, options in specs
-        if scenario == "isp_dfn-bwin" and options.get("device_profile") == "routeros"
-    ]
-    assert isp_specs
-    assert not any(
-        (options or {}).get("device_profile", "frr") == "frr"
-        for _, _, _, options in specs
-    )
-    if failure == "bgp_session_policy_missing":
-        assert all(options["bgp_mode"] == "ebgp" for options in isp_specs)
+        assert not failure_id.is_compatible("isp_dfn-bwin/ebgp", profile)
+    # ISP routers keep each other's host routes in the IGP without a BGP policy.
+    on_isp = failure != "bgp_session_policy_missing"
+    assert failure_id.is_compatible("isp_dfn-bwin/ebgp", "routeros") is on_isp
+    assert not failure_id.is_compatible("isp_dfn-bwin/ebgp", "iosxr")
+    scenarios = set()
+    for _, scenario, _, options in iter_failure_case_specs(failure=failure):
+        profile = (options or {}).get("device_profile", "frr")
+        assert profile != "frr"
+        if profile == "routeros":
+            scenarios.add(scenario)
+    assert "dc_clos" in scenarios
+    assert ("isp_dfn-bwin" in scenarios) is on_isp
 
 
 def test_compatibility_follows_the_vendor_fault_operations() -> None:
     # A failure needs every operation its native path uses; profiles offer
     # the operations their provider implements.
     assert {"bgp_asn", "set_bgp_asn"} <= profile_fault_operations("iosxr")
-    asn = get_problem_class("bgp_asn_misconfig")
+    asn = get_failure_class("bgp_asn_misconfig")
     assert failure_supports_profile(asn, "iosxr")
     assert failure_supports_profile(asn, "routeros") == (
         {"bgp_asn", "set_bgp_asn"} <= profile_fault_operations("routeros")
     )
     # Acting on the container interface needs no router operation.
-    assert failure_supports_profile(get_problem_class("link_down"), "routeros")
+    assert failure_supports_profile(get_failure_class("link_down"), "routeros")
     # TC on the container veth; RouterOS CHR still crosses it.
-    blackhole = get_problem_class("device_flow_blackhole")
+    blackhole = get_failure_class("device_flow_blackhole")
     assert blackhole.runs_on_device_profile("routeros")
     assert not blackhole.runs_on_device_profile("iosxr")
     # XRd drops the adjacency instead of staying Full but unrouted.
-    mismatch = get_problem_class("ospf_network_type_mismatch")
+    mismatch = get_failure_class("ospf_network_type_mismatch")
     assert mismatch.runs_on_device_profile("routeros")
     assert not mismatch.runs_on_device_profile("iosxr")
     # Routing service control requires a complete provider lifecycle.
-    routing_down = get_problem_class("routing_service_down")
+    routing_down = get_failure_class("routing_service_down")
     assert not failure_supports_profile(routing_down, "iosxr")
     assert not failure_supports_profile(routing_down, "routeros")
     # OSPF filters, OSPF interfaces and detached links run on every platform.
     for failure in ("ospf_acl_block", "ospf_neighbor_missing", "link_detach"):
         for profile in ("iosxr", "routeros", "sonic"):
-            assert failure_supports_profile(get_problem_class(failure), profile)
+            assert failure_supports_profile(get_failure_class(failure), profile)
 
 
 def test_generation_expands_native_profiles_only_at_size_s() -> None:
@@ -128,42 +117,29 @@ def test_generation_expands_native_profiles_only_at_size_s() -> None:
     assert native_benchmark_profiles("isp_abilene") == ["iosxr", "routeros"]
     assert native_benchmark_profiles("isp_geant") == []  # topology tier m
     assert native_benchmark_profiles("isp_abilene_ebgp_rpki") == []
-    specs = {
-        (scenario, size, (options or {}).get("device_profile"))
-        for problem, scenario, size, options in iter_failure_case_specs()
-        if problem == "link_down" and scenario == "dc_clos"
-    }
-    assert specs == {
-        ("dc_clos", "s", None),
-        ("dc_clos", "s", "iosxr"),
-        ("dc_clos", "s", "routeros"),
-        ("dc_clos", "m", None),
-        ("dc_clos", "l", None),
+    generated = set()
+    for _, scenario, size, options in iter_failure_case_specs(
+        failure="link_down", env="dc_clos"
+    ):
+        assert scenario == "dc_clos"
+        profile = (options or {}).get("device_profile")
+        if profile in {"nokia_srlinux", "sonic"}:
+            assert options["backend"] == "containerlab"
+        generated.add((size, profile))
+    assert generated == {
+        ("s", "iosxr"),
+        ("s", "routeros"),
         *(
-            ("dc_clos", size, profile)
+            (size, profile)
             for size in ("s", "m", "l")
-            for profile in ("nokia_srlinux", "sonic")
+            for profile in (None, "nokia_srlinux", "sonic")
         ),
     }
-    # dc_clos defaults to Kathara, so its Containerlab platforms name the backend.
-    containerlab_rows = [
-        options
-        for problem, scenario, _, options in iter_failure_case_specs()
-        if problem == "link_down" and scenario == "dc_clos" and options
-        if options["device_profile"] in ("nokia_srlinux", "sonic")
-    ]
-    assert containerlab_rows
-    assert all(row.get("backend") == "containerlab" for row in containerlab_rows)
 
 
 def test_targets_avoid_native_routers_that_cannot_run_the_failure() -> None:
     # XRd cannot restore a shut-down process; only FRR leaves qualify.
-    cases, rejected = build_failure_cases(
-        problem="routing_service_down",
-        scenario="dc_clos",
-        topo_size="s",
-        isp_options={"device_profile": "iosxr"},
-    )
+    cases, rejected = _profile_cases("routing_service_down", "dc_clos", "iosxr")
     assert cases
     assert {row["inject"]["host_name"] for row in cases} == {
         "leaf_1",
@@ -172,19 +148,11 @@ def test_targets_avoid_native_routers_that_cannot_run_the_failure() -> None:
         "leaf_4",
     }
     assert {row["inject"]["host_name"] for row in rejected} == {"spine_1", "spine_2"}
-    cases, rejected = build_failure_cases(
-        problem="routing_service_down",
-        scenario="dc_clos",
-        topo_size="s",
-        isp_options={"device_profile": "routeros"},
-    )
+    cases, rejected = _profile_cases("routing_service_down", "dc_clos", "routeros")
     assert not cases
     assert {row["reason"] for row in rejected} == {"unsupported_device_profile"}
-    cases, rejected = build_failure_cases(
-        problem="routing_service_down",
-        scenario="enterprise_branch",
-        topo_size="s",
-        isp_options={"device_profile": "iosxr"},
+    cases, rejected = _profile_cases(
+        "routing_service_down", "enterprise_branch", "iosxr"
     )
     assert "hq_edge" in {row["inject"]["host_name"] for row in cases}
     assert {row["inject"]["host_name"] for row in rejected} == {
@@ -192,21 +160,11 @@ def test_targets_avoid_native_routers_that_cannot_run_the_failure() -> None:
         "isp2_core",
     }
     # campus_lan converts its core: the OSPF binding fault also targets XR.
-    cases, _ = build_failure_cases(
-        problem="ospf_area_misconfiguration",
-        scenario="campus_lan",
-        topo_size="s",
-        isp_options={"device_profile": "iosxr"},
-    )
+    cases, _ = _profile_cases("ospf_area_misconfiguration", "campus_lan", "iosxr")
     targets = {case["inject"]["host_name"] for case in cases}
     assert any(name.startswith("router_core") for name in targets)
     # A native implementation targets the XR routers, named as NIKA nodes.
-    cases, _ = build_failure_cases(
-        problem="bgp_asn_misconfig",
-        scenario="dc_clos",
-        topo_size="s",
-        isp_options={"device_profile": "iosxr"},
-    )
+    cases, _ = _profile_cases("bgp_asn_misconfig", "dc_clos", "iosxr")
     assert cases and all(case["device_profile"] == "iosxr" for case in cases)
     assert cases[0]["root_causes"] == [
         {
@@ -214,50 +172,37 @@ def test_targets_avoid_native_routers_that_cannot_run_the_failure() -> None:
             "fault_type": "bgp_asn_misconfig",
         }
     ]
-    cases, rejected = build_failure_cases(
-        problem="ospf_network_type_mismatch",
-        scenario="isp_abilene",
-        topo_size="s",
-        isp_options={
-            "igp": "ospf",
-            "bgp_mode": "none",
-            "rpki": False,
-            "device_profile": "iosxr",
-        },
+    cases, rejected = _profile_cases(
+        "ospf_network_type_mismatch",
+        "isp_abilene",
+        "iosxr",
+        igp="ospf",
+        bgp_mode="none",
+        rpki=False,
     )
     assert not cases
     assert {row["reason"] for row in rejected} == {"unsupported_device_profile"}
 
 
 def test_native_rows_parse_and_need_licensed_images() -> None:
-    row = normalize_benchmark_row(
-        {
-            "scenario": "dc_clos",
-            "problem": "link_down",
-            "topo_size": "s",
-            "device_profile": "routeros",
-            "inject": {"host_name": "leaf_router_0_0", "intf_name": "eth0"},
-        }
-    )
+    link = {
+        "scenario": "dc_clos",
+        "failure": "link_down",
+        "topo_size": "s",
+        "inject": {"host_name": "leaf_router_0_0", "intf_name": "eth0"},
+    }
+    row = normalize_benchmark_row(dict(link, device_profile="routeros"))
     assert row["device_profile"] == "routeros"
-    # dc_clos also runs on Kathara, so its Containerlab rows keep the backend.
+    # dc_clos also runs on Kathara, so Containerlab rows keep the backend.
     row = normalize_benchmark_row(
-        {
-            "scenario": "dc_clos",
-            "problem": "link_down",
-            "topo_size": "s",
-            "backend": "containerlab",
-            "device_profile": "sonic",
-            "inject": {"host_name": "leaf_router_0_0", "intf_name": "eth0"},
-        }
+        dict(link, backend="containerlab", device_profile="sonic")
     )
     assert (row["backend"], row["device_profile"]) == ("containerlab", "sonic")
     with pytest.raises(ValueError):
         normalize_benchmark_row(
             {
+                **link,
                 "scenario": "sdn_l3_clos",
-                "problem": "link_down",
-                "topo_size": "s",
                 "device_profile": "iosxr",
                 "inject": {"host_name": "h1", "intf_name": "eth0"},
             }
@@ -269,40 +214,37 @@ def test_native_rows_parse_and_need_licensed_images() -> None:
 
 def test_bgp_md5_targets_originate_paths_in_route_reflector_plans() -> None:
     from nika.net_env.isp.bgp import compile_bgp_plan
-    from nika.net_env.isp.igp import IspConfig, compile_isp_plan
+    from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
 
     plan = compile_bgp_plan(
-        compile_isp_plan(IspConfig(topology="abilene", igp="isis")), "ibgp_rr"
+        compile_routing_plan(IgpConfig(topology="abilene", igp="isis")), "ibgp_rr"
     )
     originators = {item.device for item in plan.originated}
     for profile in ("frr", "iosxr", "routeros"):
-        cases, rejected = build_failure_cases(
-            problem="bgp_md5_password_mismatch",
-            scenario="isp_abilene",
-            topo_size="s",
-            isp_options={
-                "igp": "isis",
-                "bgp_mode": "ibgp_rr",
-                "rpki": False,
-                "device_profile": profile,
-            },
+        cases, rejected = _profile_cases(
+            "bgp_md5_password_mismatch",
+            "isp_abilene",
+            profile,
+            igp="isis",
+            bgp_mode="ibgp_rr",
+            rpki=False,
         )
         assert {case["inject"]["host_name"] for case in cases} == originators
         assert all(row["inject"]["host_name"] not in originators for row in rejected)
 
 
 def test_predicate_has_a_device_profile_dimension() -> None:
-    link_down = get_problem_class("link_down")
+    link_down = get_failure_class("link_down")
     assert link_down.is_compatible("dc_clos", "iosxr")
     assert not link_down.is_compatible("sdn_l3_clos", "iosxr")
     assert link_down.runs_on_device_profile("iosxr")
-    routing_down = get_problem_class("routing_service_down")
+    routing_down = get_failure_class("routing_service_down")
     # The mixed deployment retains FRR targets, but excludes native XR.
     assert routing_down.is_compatible("campus_lan", "iosxr")
     assert not routing_down.runs_on_device_profile("iosxr")
     # A Containerlab platform runs a failure through its provider (SONiC);
     # SR Linux needs the failure's declared Containerlab implementation.
-    max_prefix = get_problem_class("bgp_max_prefix_exceeded")
+    max_prefix = get_failure_class("bgp_max_prefix_exceeded")
     assert max_prefix.is_compatible("isp_abilene/ebgp", "sonic")
     assert not max_prefix.is_compatible("isp_abilene/ebgp", "nokia_srlinux")
     assert not max_prefix.is_compatible("isp_abilene/ebgp", backend="containerlab")
@@ -319,7 +261,7 @@ def test_predicate_has_a_device_profile_dimension() -> None:
     "failure", ["mtu_mismatch", "icmp_frag_needed_filter_misconfiguration"]
 )
 def test_pmtu_failures_run_where_routers_forward_in_linux(failure: str) -> None:
-    cls = get_problem_class(failure)
+    cls = get_failure_class(failure)
     # SONiC forwards in the kernel on every ISP it deploys; SR Linux does not.
     assert cls.is_compatible("isp_dfn-bwin", "sonic")
     assert not cls.is_compatible("isp_dfn-bwin", "nokia_srlinux")
@@ -327,8 +269,9 @@ def test_pmtu_failures_run_where_routers_forward_in_linux(failure: str) -> None:
     assert cls.is_compatible("isp_abilene", "frr")
     stacks = {
         (scenario, (options or {}).get("device_profile"))
-        for problem, scenario, _size, options in iter_failure_case_specs()
-        if problem == failure and scenario == "isp_dfn-bwin"
+        for _, scenario, _, options in iter_failure_case_specs(
+            failure=failure, env="isp_dfn-bwin"
+        )
     }
     assert stacks == {("isp_dfn-bwin", "sonic")}
 
@@ -336,27 +279,22 @@ def test_pmtu_failures_run_where_routers_forward_in_linux(failure: str) -> None:
 def test_validation_results_round_trip_and_key_isp_as_one_environment(
     tmp_path,
 ) -> None:
-    from nika.workflows.benchmark.profile_validation import (
-        VALIDATED,
-        cell_environment,
-        load_results,
-        validated_cells,
-        write_results,
-    )
+    from nika.net_env.net_env_pool import scenario_environment
 
-    assert cell_environment("isp_polska") == "isp"
-    assert cell_environment("dc_clos") == "dc_clos"
+    assert scenario_environment("isp_polska") == "isp"
+    assert scenario_environment("dc_clos") == "dc_clos"
     path = tmp_path / "device_profiles.yaml"
     record = {
         "environment": "dc_clos",
         "device_profile": "iosxr",
         "failure": "bgp_asn_misconfig",
-        "status": VALIDATED,
+        "status": validation.VALIDATED,
         "recovery": "restored",
     }
-    write_results({"dc_clos/iosxr/bgp_asn_misconfig": record}, path)
-    assert load_results(path) == {"dc_clos/iosxr/bgp_asn_misconfig": record}
-    assert validated_cells(path) == {"dc_clos/iosxr/bgp_asn_misconfig"}
+    records = {"dc_clos/iosxr/bgp_asn_misconfig": record}
+    validation.write_results(records, path)
+    assert validation.load_results(path) == records
+    assert validation.validated_cells(path) == records.keys()
 
 
 def test_profile_validation_covers_containerlab_provider_platforms(
@@ -365,22 +303,17 @@ def test_profile_validation_covers_containerlab_provider_platforms(
     import yaml
 
     from nika.workflows.benchmark import generate
-    from nika.workflows.benchmark import profile_validation as validation
 
-    root_causes = [
-        {
-            "resource": {"kind": "node", "node": "leaf1"},
-            "fault_type": "bgp_asn_misconfig",
-        }
-    ]
-    cases = [
-        {"inject": {"host_name": "leaf1"}, "root_causes": root_causes},
-        {
-            "device_profile": "sonic",
-            "inject": {"host_name": "leaf1"},
-            "root_causes": root_causes,
-        },
-    ]
+    base = {
+        "inject": {"host_name": "leaf1"},
+        "root_causes": [
+            {
+                "resource": {"kind": "node", "node": "leaf1"},
+                "fault_type": "bgp_asn_misconfig",
+            }
+        ],
+    }
+    cases = [base, {**base, "device_profile": "sonic"}]
     (tmp_path / "min3clos").mkdir()
     (tmp_path / "min3clos" / "bgp_asn_misconfig.yaml").write_text(
         yaml.safe_dump(
@@ -409,14 +342,10 @@ def test_profile_validation_covers_containerlab_provider_platforms(
             ]
         ),
     )
-    built = []
-    monkeypatch.setattr(
-        generate,
-        "build_failure_cases",
-        lambda **kwargs: (built.append(kwargs["isp_options"]), ([], []))[1],
-    )
+    build = Mock(return_value=([], []))
+    monkeypatch.setattr(generate, "build_failure_cases", build)
     generate.build_candidate_catalog(validated_only=True)
-    assert built == [None]
+    assert [call.kwargs["deploy_options"] for call in build.call_args_list] == [None]
 
 
 def test_runs_select_rows_by_platform_and_name_missing_licensed_images(
@@ -457,10 +386,10 @@ def test_runs_select_rows_by_platform_and_name_missing_licensed_images(
 def test_generic_guard_refuses_native_targets_before_running_commands(profile, method):
     from types import SimpleNamespace
 
-    from nika.problems.base import ProblemBase
+    from nika.failures.base import Failure
     from nika.runtime.base import RuntimeCapabilityError
 
-    class FrrOnlyFailure(ProblemBase):
+    class FrrOnlyFailure(Failure):
         def inject_fault(self, params):
             return "executed"
 
@@ -484,14 +413,13 @@ def test_profile_validation_resumes_and_preserves_other_writers(tmp_path, monkey
     from contextlib import contextmanager
 
     from nika.net_env.utils.kathara.docker_files import docker_images
-    from nika.workflows.benchmark import profile_validation as validation
-    from nika.workflows.benchmark.trials import task_id_for_row
+    from nika.task_identity import task_id_for_row
 
     path = tmp_path / "results.yaml"
     lock_path = tmp_path / "lab.lock"
     row = {
         "scenario": "dc_clos",
-        "problem": "link_down",
+        "failure": "link_down",
         "device_profile": "routeros",
         "inject": {"host_name": "r1", "intf_name": "eth0"},
     }
@@ -549,7 +477,7 @@ def test_profile_validation_resumes_and_preserves_other_writers(tmp_path, monkey
 
 def test_hijack_compatibility_covers_supported_backends() -> None:
     # ISP hijacking supports FRR, SONiC, and SR Linux router operations.
-    hijack = get_problem_class("bgp_hijacking")
+    hijack = get_failure_class("bgp_hijacking")
     assert hijack.is_compatible("enterprise_branch")
     assert not hijack.is_compatible("min3clos")
     assert hijack.is_compatible("isp_abilene", "sonic", backend="containerlab")
@@ -558,19 +486,15 @@ def test_hijack_compatibility_covers_supported_backends() -> None:
     assert hijack.is_compatible("isp_abilene", backend="kathara")
     assert hijack.is_compatible("isp_abilene", backend="containerlab")
     assert hijack.is_compatible("isp_abilene", "nokia_srlinux", backend="containerlab")
-    specs = list(iter_failure_case_specs())
-    assert not any(
-        problem == "bgp_hijacking" and scenario == "min3clos"
-        for problem, scenario, *_ in specs
-    )
+    assert not list(iter_failure_case_specs(failure="bgp_hijacking", env="min3clos"))
     # A link failure applied outside the nodes runs on both backends.
-    corruption = get_problem_class("link_packet_corruption")
+    corruption = get_failure_class("link_packet_corruption")
     assert corruption.is_compatible("min3clos", "sonic", backend="containerlab")
     assert corruption.is_compatible("isp_abilene", backend="containerlab")
 
 
 def test_forwarding_corruption_runs_on_containerlab_wire_ends() -> None:
-    corruption = get_problem_class("device_forwarding_packet_corruption")
+    corruption = get_failure_class("device_forwarding_packet_corruption")
     # The classifier sits on the host-side wire end, so any Containerlab
     # router platform carries it.
     assert corruption.is_compatible("min3clos", "nokia_srlinux")
@@ -586,7 +510,7 @@ def test_routeros_pairs_accept_host_side_link_faults() -> None:
 
     profile = {"device_profile": "routeros"}
     cases, _ = build_failure_cases(
-        problem="link_flap", scenario="dc_clos", topo_size="s", isp_options=profile
+        failure="link_flap", scenario="dc_clos", topo_size="s", deploy_options=profile
     )
     fabric_port = {"host_name": "leaf_1", "intf_name": "eth3"}
     pair = next(
@@ -594,7 +518,7 @@ def test_routeros_pairs_accept_host_side_link_faults() -> None:
         for case in cases
         if fabric_port.items() <= case["inject"].items()
     )
-    problem = get_problem_class("link_flap")(
+    problem = get_failure_class("link_flap")(
         "dc_clos", topo_size="s", device_profile="routeros", offline=True
     )
     assert problem.resolve_params(fabric_port).up_time == int(pair["up_time"]) == 3
@@ -610,12 +534,12 @@ def test_routeros_pairs_accept_host_side_link_faults() -> None:
             failure,
             {"forwarding_device": "spine_1", "intf_name": "eth0", "seed": "42"},
             "s",
-            isp_options=profile,
+            deploy_options=profile,
         )
 
 
 def test_containerlab_isp_size_follows_platform_memory() -> None:
-    from nika.workflows.benchmark.e2e_validation import containerlab_isp_supported
+    from nika.net_env.isp.capacity import containerlab_isp_supported
 
     # SR Linux keeps graphs of up to 11 routers; SONiC routers need less memory.
     assert containerlab_isp_supported("isp_pdh", "nokia_srlinux")
@@ -623,22 +547,25 @@ def test_containerlab_isp_size_follows_platform_memory() -> None:
     assert containerlab_isp_supported("isp_abilene", "sonic")
     assert containerlab_isp_supported("isp_geant", "sonic")
     assert not containerlab_isp_supported("isp_brain", "sonic")
-    variants = _isp_stack_variants(
-        "isp_geant", get_problem_class("bgp_max_prefix_exceeded")
-    )
-    assert {"backend": "containerlab", "device_profile": "sonic"} in variants
-    assert all(v["device_profile"] != "nokia_srlinux" for v in variants)
+    platforms = {
+        (options["backend"], options["device_profile"])
+        for _, _, _, options in iter_failure_case_specs(
+            env="isp_geant", failure="bgp_max_prefix_exceeded"
+        )
+    }
+    assert ("containerlab", "sonic") in platforms
+    assert all(profile != "nokia_srlinux" for _, profile in platforms)
 
 
 def test_compatibility_obeys_declared_path_bdp_ceiling() -> None:
+    from nika.failures.base import Failure
     from nika.net_env.net_env_pool import scenario_path_bdp_limit_bytes
-    from nika.problems.base import ProblemBase
 
-    class NeedsLargeBdp(ProblemBase):
+    class NeedsLargeBdp(Failure):
         minimum_path_bdp_bytes = 65536
 
     assert scenario_path_bdp_limit_bytes("enterprise_branch", "routeros") == 10000
-    assert not get_problem_class("tcp_receive_window_limited").is_compatible(
+    assert not get_failure_class("tcp_receive_window_limited").is_compatible(
         "enterprise_branch", "routeros"
     )
     assert not NeedsLargeBdp.is_compatible("enterprise_branch", "routeros")
@@ -651,11 +578,11 @@ def test_compatibility_obeys_declared_path_bdp_ceiling() -> None:
 
 
 def test_containerlab_catalog_task_id_round_trip() -> None:
-    from nika.workflows.benchmark.generate import default_pool_dir
-    from nika.workflows.benchmark.trials import task_id_for_row
+    from nika.config import BENCHMARK_POOL_DIR
+    from nika.task_identity import task_id_for_row
     from nika.workflows.case import load_example_cases
 
-    catalog = default_pool_dir() / "min3clos" / "host_static_blackhole.yaml"
+    catalog = BENCHMARK_POOL_DIR / "min3clos" / "host_static_blackhole.yaml"
     rows = load_example_cases(catalog)
     assert rows
     row = rows[0]
@@ -663,8 +590,8 @@ def test_containerlab_catalog_task_id_round_trip() -> None:
 
 
 def test_compatibility_obeys_declared_path_rate() -> None:
-    receiver = get_problem_class("receiver_resource_contention")
-    sender = get_problem_class("sender_resource_contention")
+    receiver = get_failure_class("receiver_resource_contention")
+    sender = get_failure_class("sender_resource_contention")
     # Every RouterOS path is slower than a CPU-starved reader.
     assert not receiver.is_compatible("dc_clos", "routeros")
     assert receiver.is_compatible("dc_clos", "iosxr")
@@ -673,9 +600,32 @@ def test_compatibility_obeys_declared_path_rate() -> None:
     assert sender.is_compatible("dc_clos", "routeros")
     assert not sender.is_compatible("enterprise_branch", "routeros")
     # TCP sustains about 1 Mbit/s even under heavy corruption.
-    assert not get_problem_class("link_packet_corruption").is_compatible(
+    assert not get_failure_class("link_packet_corruption").is_compatible(
         "dc_clos", "routeros"
     )
+
+
+def test_cases_without_a_reference_diagnosis_are_rejected():
+    # A switch-to-switch link has no receiver that counts corrupted frames.
+    cases, rejected = build_failure_cases(
+        failure="link_packet_corruption",
+        scenario="p4_dc_fabric",
+        topo_size="s",
+        deploy_options=None,
+    )
+    assert cases
+    assert {row["reason"] for row in rejected} == {"no_reference_diagnosis"}
+
+
+def test_advertisement_faults_need_a_network_statement_to_withdraw():
+    cases, rejected = build_failure_cases(
+        failure="bgp_missing_route_advertisement",
+        scenario="routeros_simple_bgp",
+        topo_size="",
+        deploy_options=None,
+    )
+    assert not cases
+    assert "network statement" in rejected[0]["error"]
 
 
 def test_every_environment_baseline_profile_parses() -> None:
@@ -690,25 +640,28 @@ def test_faulty_and_healthy_cases_run_the_same_baseline() -> None:
     from nika.workflows.benchmark.generate import _healthy_specs
 
     baseline = {"pattern": "uniform", "load_mbps": 1.0}
-    for problem in ("link_down", "link_flap"):
+    documents = []
+    for failure in ("link_down", "link_flap"):
         cases, _ = build_failure_cases(
-            problem=problem, scenario="dc_clos", topo_size="s", isp_options=None
+            failure=failure, scenario="dc_clos", topo_size="s", deploy_options=None
         )
         assert cases and all(case["traffic"] == baseline for case in cases)
-    document = {
-        "scenario": {"name": "dc_clos"},
-        "failure": {"fault_type": "link_down", "cases": cases},
-    }
-    specs = [spec for spec in _healthy_specs([document]) if spec[0] == "dc_clos"]
+        documents.append(
+            {
+                "scenario": {"name": "dc_clos"},
+                "failure": {"fault_type": failure, "cases": cases},
+            }
+        )
+    specs = [spec for spec in _healthy_specs(documents) if spec[0] == "dc_clos"]
     assert specs and all(options["traffic"] == baseline for _, _, options in specs)
 
 
 def test_public_service_link_is_observed_from_a_guest_host() -> None:
     cases, _ = build_failure_cases(
-        problem="link_packet_corruption",
+        failure="link_packet_corruption",
         scenario="enterprise_branch",
         topo_size="s",
-        isp_options=None,
+        deploy_options=None,
     )
     row = next(c for c in cases if c["inject"]["host_name"] == "internet_web")
     assert row["inject"]["observer_device"].endswith("_guest_pc")
@@ -717,12 +670,7 @@ def test_public_service_link_is_observed_from_a_guest_host() -> None:
 
 @pytest.mark.parametrize("profile", ["iosxr", "routeros"])
 def test_duplicate_ospf_id_targets_have_stub_subnets(profile):
-    cases, rejected = build_failure_cases(
-        problem="ospf_duplicate_router_id",
-        scenario="campus_lan",
-        topo_size="s",
-        isp_options={"device_profile": profile},
-    )
+    cases, rejected = _profile_cases("ospf_duplicate_router_id", "campus_lan", profile)
     assert {case["inject"]["host_name"] for case in cases} == {
         "router_dist_1_1",
         "router_dist_2_1",
@@ -733,33 +681,27 @@ def test_duplicate_ospf_id_targets_have_stub_subnets(profile):
         "router_core_2",
         "router_core_3",
     }
-    cases, rejected = build_failure_cases(
-        problem="ospf_duplicate_router_id",
-        scenario="isp_abilene",
-        topo_size="s",
-        isp_options={
-            "device_profile": profile,
-            "igp": "ospf",
-            "bgp_mode": "ebgp",
-            "rpki": False,
-        },
+    cases, rejected = _profile_cases(
+        "ospf_duplicate_router_id",
+        "isp_abilene",
+        profile,
+        igp="ospf",
+        bgp_mode="ebgp",
+        rpki=False,
     )
     assert cases and not rejected
     assert failure_supports_profile(
-        get_problem_class("ospf_duplicate_router_id"), profile
+        get_failure_class("ospf_duplicate_router_id"), profile
     )
 
 
 def test_bgp_ttl_security_requires_a_reproducible_native_mismatch():
-    problem = get_problem_class("bgp_ttl_security_mismatch")
-    assert failure_supports_profile(problem, "iosxr")
-    assert not failure_supports_profile(problem, "routeros")
+    failure = get_failure_class("bgp_ttl_security_mismatch")
+    assert failure_supports_profile(failure, "iosxr")
+    assert not failure_supports_profile(failure, "routeros")
     for profile in ("iosxr", "routeros"):
-        cases, rejected = build_failure_cases(
-            problem="bgp_ttl_security_mismatch",
-            scenario="dc_clos",
-            topo_size="s",
-            isp_options={"device_profile": profile},
+        cases, rejected = _profile_cases(
+            "bgp_ttl_security_mismatch", "dc_clos", profile
         )
         if profile == "iosxr":
             assert cases and not rejected
@@ -772,17 +714,17 @@ def test_bgp_ttl_security_requires_a_reproducible_native_mismatch():
 def test_ospf_timer_mismatch_requires_a_host_serving_cut_edge(profile):
     from types import SimpleNamespace
 
+    from nika.failures.rca.materialize import ground_truth_for_case
+    from nika.failures.support.ospf_topology import ospf_router_links
     from nika.net_env.net_env_pool import get_net_env_instance
-    from nika.problems.routing_control_plane.ospf import ospf_router_links
-    from nika.problems.rca.materialize import ground_truth_for_case
 
-    problem = get_problem_class("ospf_hello_interval_mismatch")
+    failure = get_failure_class("ospf_hello_interval_mismatch")
     env = get_net_env_instance("campus_lan", topo_size="s", device_profile=profile)
     ctx = SimpleNamespace(net_env=env, scenario="campus_lan", topo_size="s")
     valid = {"host_name": "router_core_1", "intf_name": "eth2"}
-    problem.validate_benchmark_inject(ctx, valid)
+    failure.validate_benchmark_inject(ctx, valid)
     truth = ground_truth_for_case(
-        problem=problem.root_cause_name,
+        failure=failure.root_cause_name,
         params=valid,
         scenario="campus_lan",
         topo_size="s",
@@ -793,12 +735,12 @@ def test_ospf_timer_mismatch_requires_a_host_serving_cut_edge(profile):
         "interface/router_dist_1_1/eth0",
     ]
     if profile != "frr":
-        assert failure_supports_profile(problem, profile)
+        assert failure_supports_profile(failure, profile)
     for ends in ospf_router_links(env):
         if all(node.startswith("router_core_") for node, _ in ends):
             host, intf = ends[0]
             with pytest.raises(ValueError, match="cut edge serving hosts"):
-                problem.validate_benchmark_inject(
+                failure.validate_benchmark_inject(
                     ctx, {"host_name": host, "intf_name": intf}
                 )
             break
@@ -809,18 +751,15 @@ def test_ospf_timer_mismatch_requires_a_host_serving_cut_edge(profile):
 def test_ospf_timer_mismatch_reports_an_environment_without_a_cut_edge():
     from nika.workflows.benchmark.inject_resolve import resolve_inject_params
 
+    routing = {"igp": "ospf", "bgp_mode": "none", "rpki": False}
+    failure = "ospf_hello_interval_mismatch"
     with pytest.raises(ValueError, match="cut edge serving hosts"):
-        resolve_inject_params(
-            "ospf_hello_interval_mismatch",
-            "isp_france",
-            "s",
-            isp_options={"igp": "ospf", "bgp_mode": "none", "rpki": False},
-        )
+        resolve_inject_params(failure, "isp_france", "s", deploy_options=routing)
     cases, rejected = build_failure_cases(
-        problem="ospf_hello_interval_mismatch",
+        failure=failure,
         scenario="isp_france",
         topo_size="s",
-        isp_options={"igp": "ospf", "bgp_mode": "none", "rpki": False},
+        deploy_options=routing,
     )
     assert not cases
     assert {row["reason"] for row in rejected} == {"case_validation_failed"}
@@ -831,19 +770,18 @@ def test_ospf_timer_mismatch_reports_an_environment_without_a_cut_edge():
 @pytest.mark.parametrize("receipt", [None, "not_defined"])
 def test_cached_validation_requires_a_recovery_receipt(tmp_path, monkeypatch, receipt):
     from contextlib import nullcontext
-    from unittest.mock import Mock
-    from nika.workflows.benchmark import profile_validation as validation
-    from nika.workflows.benchmark.trials import task_id_for_row
+
     from nika.net_env.utils.kathara.docker_files import docker_images
+    from nika.task_identity import task_id_for_row
 
     row = {
         "scenario": "dc_clos",
         "topo_size": "s",
         "device_profile": "routeros",
-        "problem": "bgp_asn_misconfig",
+        "failure": "bgp_asn_misconfig",
         "inject": {"host_name": "leaf_router_0_0"},
     }
-    cell = validation.Cell("dc_clos", "routeros", row["problem"], row, True)
+    cell = validation.Cell("dc_clos", "routeros", row["failure"], row, True)
     previous = {
         "environment": cell.environment,
         "device_profile": cell.device_profile,

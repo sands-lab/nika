@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-
 from agent.cli.dsh.dsh_worker import sanitize_mcp_server_name
 from nika.audit.cohort import METRICS
 from nika.audit.kb import load_kb

@@ -6,7 +6,7 @@ status: fixed
 summary: All 207 'Lab ... not found' sdn_onos_rest errors in release 0.2.0 come from sdn_l3_clos link_flap trials
   (56 trials in 20 submissions), and no sdn_onos_rest call in that case succeeded, while exec_shell kept working
   and the other nine sdn_l3_clos cases used the tool normally. In the affected metadata fallback path, link_flap inserts
-  a VDE fault proxy (src/nika/problems/link_interface/link.py), KatharaBaseAPI then falls back to session metadata
+  a VDE fault proxy (src/nika/failures/link_interface/link.py), KatharaBaseAPI then falls back to session metadata
   (src/nika/service/kathara/base_api.py), and the SDN MCP server builds its API without session_meta
   (src/nika/mcp/servers/kathara/sdn_server.py, compare frr_server.py), so the lookup returns None. The agent loses
   the ONOS view exactly in the case where flow and link state matter.

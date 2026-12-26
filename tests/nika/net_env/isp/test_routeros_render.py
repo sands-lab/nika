@@ -4,35 +4,29 @@ from dataclasses import replace
 
 import pytest
 
-from nika.net_env.isp.bgp import compile_bgp_plan, scope_igp_to_bgp_as
-from nika.net_env.isp.bgp.policy import BgpPolicyTerm
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
-from nika.net_env.isp.igp.frr import isis_net_from_router_id
-from nika.net_env.isp.routeros import render_routeros_isp, routeros_interface
-from nika.topology.models import NetworkTopology, TopoLink, TopoNode
+from nika.net_env.isp.bgp import compile_bgp_plan
+from nika.net_env.isp.routeros import render_routeros_isp
+from nika.net_env.routing.bgp import scope_igp_to_bgp_as
+from nika.net_env.routing.bgp.policy import BgpPolicyTerm
+from nika.net_env.routing.igp.frr import isis_net_from_router_id
+from nika.platforms.routeros.common import routeros_interface
 
 pytestmark = pytest.mark.unit
 
 
-def _plan():
-    return compile_isp_plan(
-        IspConfig(igp="ospf", first_interface_index=1),
-        topology=NetworkTopology(
-            name="chain",
-            source_format="sndlib-xml",
-            meta={},
-            nodes=tuple(TopoNode(id=name) for name in "ABCD"),
-            links=tuple(
-                TopoLink(id=f"L{index}", source=left, target=right)
-                for index, (left, right) in enumerate(zip("ABC", "BCD"))
-            ),
-            demands=(),
-        ),
+@pytest.fixture
+def chain_plan(synthetic_isp_plan):
+    return synthetic_isp_plan(
+        nodes="ABCD",
+        links=list(zip("ABC", "BCD", strict=True)),
+        name="chain",
+        igp="ospf",
+        first_interface_index=1,
     )
 
 
-def test_ospf_uses_typed_costs_and_only_active_neighbors():
-    plan = _plan()
+def test_ospf_uses_typed_costs_and_only_active_neighbors(chain_plan):
+    plan = chain_plan
     node = plan.nodes[0]
     iface = replace(node.interfaces[0], name="eth1", metric=37, passive=True)
     plan = replace(plan, nodes=(replace(node, interfaces=(iface,)), *plan.nodes[1:]))
@@ -49,8 +43,8 @@ def test_ospf_uses_typed_costs_and_only_active_neighbors():
 
 
 @pytest.mark.parametrize("mode", ["ibgp_rr", "ebgp"])
-def test_bgp_keeps_origins_outside_ospf_and_preserves_sessions(mode):
-    plan = _plan()
+def test_bgp_keeps_origins_outside_ospf_and_preserves_sessions(chain_plan, mode):
+    plan = chain_plan
     bgp = compile_bgp_plan(plan, mode)
     assert bgp is not None
     plan = scope_igp_to_bgp_as(plan, bgp)
@@ -77,8 +71,8 @@ def test_bgp_keeps_origins_outside_ospf_and_preserves_sessions(mode):
         assert "nexthop-choice=force-self" not in config
 
 
-def test_import_policy_and_unsupported_profiles():
-    plan = _plan()
+def test_import_policy_and_unsupported_profiles(chain_plan):
+    plan = chain_plan
     bgp = compile_bgp_plan(plan, "ebgp")
     assert bgp is not None
     node = bgp.nodes[0]
@@ -110,8 +104,8 @@ def test_import_policy_and_unsupported_profiles():
         render_routeros_isp(replace(plan, nodes=(wide, *plan.nodes[1:])))
 
 
-def test_isis_matches_frr_level2_domain_and_passive_edges():
-    plan = _plan()
+def test_isis_matches_frr_level2_domain_and_passive_edges(chain_plan):
+    plan = chain_plan
     node = plan.nodes[0]
     edge = replace(node.interfaces[0], name="eth2", metric=37, passive=True)
     plan = replace(

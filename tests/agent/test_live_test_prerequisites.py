@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,7 +24,7 @@ pytestmark = pytest.mark.unit
         ("openai", {"DEEPSEEK_API_KEY": "test-key"}, False),
         ("openai", {"OPENAI_API_KEY": "test-key"}, True),
         ("anthropic", {"NIKA_CUSTOM_API_KEY": "test-key"}, False),
-        ("anthropic", {"ANTHROPIC_AUTH_TOKEN": "test-token"}, True),
+        ("anthropic", {"ANTHROPIC_AUTH_TOKEN": "test-token"}, False),
         ("anthropic", {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-x"}, True),
     ],
 )
@@ -47,9 +46,8 @@ def test_live_credentials_match_provider(
         monkeypatch.delenv(key, raising=False)
     for key, value in credentials.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr("nika.agents.sandbox.subscription.CODEX_LOGIN_HOME", tmp_path)
     monkeypatch.setattr(
-        "nika.agents.sandbox.subscription._LEGACY_CODEX_LOGIN_HOME", tmp_path / "old"
+        "nika.agents.sandbox.subscription.codex_login_home", lambda: tmp_path
     )
     monkeypatch.setattr(
         "tests.agent.sandbox_support.resolve_sandbox_config",
@@ -62,9 +60,8 @@ def test_live_credentials_use_the_host_login(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Every runtime uses NIKA's host login; the custom provider needs its endpoint."""
-    monkeypatch.setattr("nika.agents.sandbox.subscription.CODEX_LOGIN_HOME", tmp_path)
     monkeypatch.setattr(
-        "nika.agents.sandbox.subscription._LEGACY_CODEX_LOGIN_HOME", tmp_path / "old"
+        "nika.agents.sandbox.subscription.codex_login_home", lambda: tmp_path
     )
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("NIKA_TEST_CUSTOM_BASE_URL", raising=False)

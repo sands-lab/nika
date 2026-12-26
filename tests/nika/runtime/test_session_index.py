@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-import pytest
 import json
-import tempfile
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import pytest
+
 from nika.utils.session_index import SessionIndex
 from nika.utils.session_store import SessionStore
 
@@ -14,20 +16,35 @@ GROUND_TRUTH_FILENAME = "ground_truth.json"
 EVAL_METRICS_FILENAME = "eval_metrics.json"
 
 
+def test_parallel_first_writes_preserve_sessions_and_counts(tmp_path):
+    db = tmp_path / "sessions.db"
+    workers = 4
+    gate = Barrier(workers, timeout=10)
+
+    def record(i):
+        gate.wait()
+        index = SessionIndex(db)
+        index.increment_failure_count("shared")
+        index.upsert({"session_id": str(i), "created_at": "original"})
+        index.upsert({"session_id": str(i), "lab_name": f"lab-{i}"})
+
+    with ThreadPoolExecutor(workers) as pool:
+        list(pool.map(record, range(workers)))
+
+    index = SessionIndex(db)
+    assert index.get_row("shared")["failure_count"] == workers
+    for i in range(workers):
+        row = index.get_row(str(i))
+        assert (row["created_at"], row["lab_name"]) == ("original", f"lab-{i}")
+
+
 class SessionIndexTestCase:
     @pytest.fixture(autouse=True)
-    def _setup(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.sessions_dir = self.root / "sessions"
-        self.sessions_dir.mkdir()
-        self.db_path = self.root / "sessions.db"
-        self.results_dir = self.root / "results"
+    def _setup(self, tmp_path) -> None:
+        self.results_dir = tmp_path / "results"
         self.results_dir.mkdir()
-        self.index = SessionIndex(self.db_path)
-        self.store = SessionStore(self.sessions_dir, self.db_path)
-        yield
-        self.tmp.cleanup()
+        self.store = SessionStore(tmp_path / "sessions", tmp_path / "sessions.db")
+        self.index = self.store.index
 
     def _create_session(self, session_id: str = "20260101-120000-abc123") -> None:
         self.store.create_session(
@@ -57,7 +74,9 @@ class SessionIndexTestCase:
 
     def test_purge_and_truncate(self) -> None:
         self._create_session()
-        self.index.purge("20260101-120000-abc123")
+        sid = "20260101-120000-abc123"
+        assert not self.index.purge(sid, session_dir=str(self.results_dir / "other"))
+        assert self.index.purge(sid, session_dir=str(self.results_dir / sid))
         assert self.index.get_row("20260101-120000-abc123") is None
         self._create_session("20260102-120000-def456")
         self.index.truncate()
@@ -133,13 +152,54 @@ class SessionIndexTestCase:
         (job_dir / "run.json").write_text(
             json.dumps(
                 {
-                    "job_id": "abc123",
+                    "run_id": "abc123",
                     "agent_type": "cli.claude",
                     "benchmark_ref": "nika-bench@0.2.0",
                 }
             ),
             encoding="utf-8",
         )
-        (job_dir / "benchmark_job.json").write_text("{}", encoding="utf-8")
         assert self.index.rebuild_from_results(self.results_dir) == 0
         assert self.index.get_row("claude") is None
+
+
+def test_session_store_tracks_state_dir_after_import(tmp_path, monkeypatch) -> None:
+    from nika.config import ENV_STATE_DIR
+
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    monkeypatch.setenv(ENV_STATE_DIR, str(first))
+    first_store = SessionStore()
+    assert first_store.sessions_dir == first / "runtime" / "sessions"
+    assert first_store.index.db_path == first / "runtime" / "sessions.db"
+
+    monkeypatch.setenv(ENV_STATE_DIR, str(second))
+    second_store = SessionStore()
+    assert second_store.sessions_dir == second / "runtime" / "sessions"
+    assert second_store.index.db_path == second / "runtime" / "sessions.db"
+
+    explicit_sessions = tmp_path / "explicit_sessions"
+    explicit_db = tmp_path / "explicit.db"
+    explicit_store = SessionStore(explicit_sessions, explicit_db)
+    assert explicit_store.sessions_dir == explicit_sessions
+    assert explicit_store.index.db_path == explicit_db
+
+
+def test_session_index_closes_connections(tmp_path, monkeypatch) -> None:
+    import sqlite3
+
+    connections = []
+    connect = sqlite3.connect
+
+    def track(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        connections.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", track)
+    index = SessionIndex(tmp_path / "sessions.db")
+    index.upsert({"session_id": "one"})
+    assert index.get_row("one")
+    for conn in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")

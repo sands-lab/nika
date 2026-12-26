@@ -1,0 +1,745 @@
+"""Evidence-backed gateway and NAT resource failures."""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+import time
+
+from pydantic import BaseModel, Field
+
+from nika.failures.base import (
+    CustomProbes,
+    FailureDomain,
+    HostFailure,
+    build_verify_result,
+)
+from nika.failures.service_networking.gateway_helpers import (
+    _LB_CONFIG,
+    _LB_LOG,
+    _json_check,
+    _lb_agent_steps,
+    _peer_gateway,
+    nat_mapping_removed_oracle_playbook,
+    snat_port_pool_oracle_playbook,
+)
+from nika.failures.support.oracle import (
+    Check,
+    OraclePlaybook,
+    OracleStep,
+    contains,
+    shell,
+)
+from nika.failures.support.recovery import FileSnapshot, IPv4Snapshot, checked_exec
+from nika.net_env.capabilities import require_p4_gateway
+from nika.platforms.fault_ops import native_fault_ops
+from nika.traffic.workload import NAT_SESSIONS, VIP_KEEPALIVE_SESSIONS
+from nika.utils.polling import wait_until
+
+
+def _lb_race_probes() -> CustomProbes:
+    """Load-balancer connection probes of the P4 gateway."""
+    return CustomProbes(
+        baseline=lambda f, p: (
+            require_p4_gateway(f.net_env).symptom_probes().lb_race_baseline(f, p)
+        ),
+        symptom=lambda f, p: (
+            require_p4_gateway(f.net_env).symptom_probes().lb_race(f, p)
+        ),
+    )
+
+
+class LbConnectionStateExhaustionParams(BaseModel):
+    host_name: str = Field(default="gateway_1")
+    max_connections: int = Field(default=4, ge=1, le=255)
+
+
+class LbConnectionStateExhaustion(HostFailure):
+    """Gateway L4 agent connection limit set below the site's live connections.
+
+    ``max_connections=4`` is lab-scaled: a client site keeps about 8 to 10 VIP
+    connections open, so the limit plays the role of an undersized production
+    connection-tracking table against its normal load.
+    """
+
+    failure_domain = FailureDomain.SERVICE_NETWORKING
+    symptom_probe = "custom"
+    symptom_class = "gray"
+
+    custom_probes = staticmethod(_lb_race_probes)
+
+    root_cause_name = "lb_connection_state_exhaustion"
+    description = "Load-balancer connection-state table is exhausted."
+    symptom_desc = (
+        "The gateway L4 agent's connection limit is below what its client site "
+        "keeps open, so lb_conn_table stays full and new connections are not "
+        "pinned; a routine DIP pool update moves them to another backend, which "
+        "resets them."
+    )
+    TAGS = ["p4", "p4_runtime", "http", "l4_load_balancer"]
+    Params = LbConnectionStateExhaustionParams
+    SYMPTOM_WORKLOAD = VIP_KEEPALIVE_SESSIONS
+
+    @classmethod
+    def symptom_workload_target(cls, inject):
+        return (inject.get("host_name") or "",)
+
+    BENCHMARK_TARGETS = "canonical"
+
+    @classmethod
+    def benchmark_inject_params(cls, ctx):
+        gw = ctx.net_env.p4_gateway_capability()
+        if gw is None:
+            return {"host_name": ctx.host0}
+        # Below the keep-alive sessions one client site holds open at once.
+        return {
+            "host_name": ctx.rng.choice(gw.model.gateways),
+            "max_connections": "4",
+        }
+
+    def oracle_playbook(
+        self, params: LbConnectionStateExhaustionParams
+    ) -> OraclePlaybook:
+        gateway, limit = params.host_name, params.max_connections
+        steps = _lb_agent_steps(
+            gateway,
+            _peer_gateway(self.net_env, gateway),
+            status_check=_json_check(
+                f"the learner caps the table at {limit} and has rejected inserts for a full table",
+                lambda f: f["max_connections"] == limit and f["insert_failures"] > 0,
+            ),
+            config_check=contains(
+                rf'"max_connections":\s*{limit}\b',
+                f"max_connections is set to {limit}",
+            ),
+        )
+        steps += [
+            shell(
+                gateway,
+                f"grep -E 'lb_conn_table full|backend reset|pool update' {_LB_LOG} "
+                "| tail -15",
+                f"Read the learner log on {gateway}: new connections are not learned "
+                "because lb_conn_table is full.",
+                contains(r"lb_conn_table full", "the log reports lb_conn_table full"),
+                evidence=True,
+                attempts=6,
+                interval_sec=10,
+            ),
+            # Lowering the limit keeps established pins, so the site's
+            # long-lived sessions can hold the table above the new cap.
+            OracleStep(
+                f"Read lb_conn_table on {gateway} through P4Runtime: it is full at the cap.",
+                "p4rt_exec",
+                {"args": f"read-table --switch {gateway} --table lb_conn_table"},
+                Check(
+                    f"lb_conn_table holds at least {limit} entries",
+                    lambda o: o.count('"set_lb_dip"') >= limit,
+                ),
+                evidence=True,
+                # Connections learned before the limit close within 40 s.
+                attempts=9,
+                interval_sec=5,
+            ),
+        ]
+        return OraclePlaybook(
+            finding=(
+                f"The L4 learner on {gateway} caps lb_conn_table at {limit} "
+                "connections, below what its client site keeps open, so new "
+                "connections are never pinned and a pool update resets them."
+            ),
+            steps=steps,
+        )
+
+    def inject_fault(self, params: LbConnectionStateExhaustionParams):
+        self._lb_config = FileSnapshot.capture(
+            self.runtime, params.host_name, _LB_CONFIG
+        )
+        gw = require_p4_gateway(self.net_env)
+        self._insert_failures = gw.learner_status(self.runtime, params.host_name).get(
+            "insert_failures", 0
+        )
+        # A connection limit sized for a much smaller site; the agent rereads
+        # its configuration once a second and the site's own sessions fill it.
+        gw.set_agent_config(
+            self.runtime, params.host_name, max_connections=params.max_connections
+        )
+        # Established pins stay, and the site's keep-alive sessions keep them
+        # from idling out. Wait until the learner refuses a new connection.
+        wait_until(lambda: self.verify_fault(params)["verified"], 120, interval_s=2)
+
+    def recover_fault(self, params: LbConnectionStateExhaustionParams) -> dict:
+        gw = require_p4_gateway(self.net_env)
+        snapshot = getattr(self, "_lb_config", None)
+        if snapshot is None or snapshot.content is None:
+            return build_verify_result(self, False, {"error": "no_recovery_snapshot"})
+        # Restore only the field owned by this failure.
+        original = json.loads(snapshot.content)["max_connections"]
+        gw.set_agent_config(self.runtime, params.host_name, max_connections=original)
+        restored = wait_until(
+            lambda: (
+                gw.learner_status(self.runtime, params.host_name).get("max_connections")
+                == original
+            ),
+            15,
+        )
+        return build_verify_result(
+            self, restored, {"host": params.host_name, "max_connections": original}
+        )
+
+    def verify_fault(self, params: LbConnectionStateExhaustionParams) -> dict:
+        gw = require_p4_gateway(getattr(self, "net_env", None))
+        status = gw.learner_status(self.runtime, params.host_name)
+        limit = status.get("max_connections")
+        return build_verify_result(
+            self,
+            limit == params.max_connections
+            and status.get("learned", 0) >= limit
+            and status.get("insert_failures", 0) > getattr(self, "_insert_failures", 0)
+            and status.get("age_sec", 99) < 5,
+            {"gateway": params.host_name, "learner": status},
+        )
+
+
+class LbPendingConnectionUpdateRaceParams(BaseModel):
+    host_name: str = Field(default="gateway_1")
+    learning_delay_ms: int = Field(default=8000, ge=1, le=60000)
+    seed: int = Field(default=1)
+
+
+class LbPendingConnectionUpdateRace(HostFailure):
+    failure_domain = FailureDomain.SERVICE_NETWORKING
+    symptom_probe = "custom"
+    symptom_class = "gray"
+
+    custom_probes = staticmethod(_lb_race_probes)
+
+    root_cause_name = "lb_pending_connection_update_race"
+    description = "Pending connection races an unsafe load-balancer pool update."
+    symptom_desc = (
+        "Connection learning lags, so connections opened shortly before a routine "
+        "DIP pool update are still pending in ConnTable and move to the new pool."
+    )
+    TAGS = ["p4", "p4_runtime", "http", "l4_load_balancer"]
+    Params = LbPendingConnectionUpdateRaceParams
+    SYMPTOM_WORKLOAD = VIP_KEEPALIVE_SESSIONS
+
+    @classmethod
+    def symptom_workload_target(cls, inject):
+        return (inject.get("host_name") or "",)
+
+    BENCHMARK_TARGETS = "canonical"
+
+    @classmethod
+    def benchmark_inject_params(cls, ctx):
+        gw = ctx.net_env.p4_gateway_capability()
+        if gw is None:
+            return {"host_name": ctx.host0}
+        return {
+            "host_name": ctx.rng.choice(gw.model.gateways),
+            "learning_delay_ms": "8000",
+            "seed": str(ctx.seed),
+        }
+
+    def oracle_playbook(
+        self, params: LbPendingConnectionUpdateRaceParams
+    ) -> OraclePlaybook:
+        gw = require_p4_gateway(self.net_env)
+        gateway, delay = params.host_name, params.learning_delay_ms
+        # Learning that takes longer than a tenth of the configured delay
+        # (and orders of magnitude above the healthy few ms) is lagging.
+        lag_ms = max(10 * gw.connection_learning_delay_ms, delay // 10)
+        steps = _lb_agent_steps(
+            gateway,
+            _peer_gateway(self.net_env, gateway),
+            status_check=_json_check(
+                f"learning lags by about {delay} ms while lb_conn_table has room",
+                lambda f: (
+                    f["learning_delay_ms"] == delay
+                    and (f["last_learn_ms"] or 0) >= lag_ms
+                    and f["learned"] < f["max_connections"]
+                ),
+            ),
+            config_check=contains(
+                rf'"learning_delay_ms":\s*{delay}\b',
+                f"learning_delay_ms is set to {delay}",
+            ),
+        )
+        model = gw.model
+        client = model.client_on_gateway(gateway)
+        vip_url = model.vip_url
+        # Keep opening sessions through a full scheduled update interval.
+        # The ordinary workload can leave gaps with no pending connections.
+        poll_sec = 5
+        update_max_sec = int(gw.pool_update_interval_sec.rsplit("-", 1)[-1])
+        wait_sec = update_max_sec + 2 * poll_sec
+        steps.append(
+            shell(
+                client.name,
+                f"nohup timeout {wait_sec}s /usr/local/bin/portal-session {vip_url} "
+                "--keepalive --users 8 --pause 1 --lifetime 10-14 --timeout 2 "
+                ">/dev/null 2>&1 </dev/null &",
+                f"Open a stream of short VIP sessions from {client.name} during the next pool update.",
+            )
+        )
+        steps.append(
+            shell(
+                gateway,
+                f"grep -F 'WARNING pool update with' {_LB_LOG} | tail -1",
+                f"Read the learner log on {gateway}: pool updates run while "
+                "connections are still pending.",
+                contains(
+                    r"WARNING pool update with \d+ connection\(s\) not yet in lb_conn_table",
+                    "a pool update ran with connections not yet learned",
+                ),
+                evidence=True,
+                attempts=1 + wait_sec // poll_sec,
+                interval_sec=poll_sec,
+            )
+        )
+        return OraclePlaybook(
+            finding=(
+                f"The L4 learner on {gateway} pins new connections only {delay} ms "
+                "after their SYN, so routine DIP pool updates catch connections "
+                "still pending in lb_conn_table and move them to the new pool."
+            ),
+            steps=steps,
+        )
+
+    def inject_fault(self, params: LbPendingConnectionUpdateRaceParams):
+        self._lb_config = FileSnapshot.capture(
+            self.runtime, params.host_name, _LB_CONFIG
+        )
+        gw = require_p4_gateway(self.net_env)
+        gw.set_agent_config(
+            self.runtime, params.host_name, learning_delay_ms=params.learning_delay_ms
+        )
+        # The agent rereads its configuration once a second.
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if self.verify_fault(params)["verified"]:
+                return
+            time.sleep(0.5)
+
+    def recover_fault(self, params: LbPendingConnectionUpdateRaceParams) -> dict:
+        gw = require_p4_gateway(self.net_env)
+        snapshot = getattr(self, "_lb_config", None)
+        if snapshot is None or snapshot.content is None:
+            return build_verify_result(self, False, {"error": "no_recovery_snapshot"})
+        # Restore only the field owned by this failure.
+        original = json.loads(snapshot.content)["learning_delay_ms"]
+        gw.set_agent_config(self.runtime, params.host_name, learning_delay_ms=original)
+        restored = wait_until(
+            lambda: (
+                gw.learner_status(self.runtime, params.host_name).get(
+                    "learning_delay_ms"
+                )
+                == original
+            ),
+            15,
+        )
+        return build_verify_result(
+            self, restored, {"host": params.host_name, "learning_delay_ms": original}
+        )
+
+    def verify_fault(self, params: LbPendingConnectionUpdateRaceParams) -> dict:
+        gw = require_p4_gateway(self.net_env)
+        healthy_delay = gw.connection_learning_delay_ms
+        status = gw.learner_status(self.runtime, params.host_name)
+        delay = status.get("learning_delay_ms")
+        return build_verify_result(
+            self,
+            isinstance(delay, int)
+            and delay == params.learning_delay_ms
+            and delay > healthy_delay
+            and status.get("age_sec", 99) < 5,
+            {
+                "gateway": params.host_name,
+                "healthy_learning_delay_ms": healthy_delay,
+                "learner": status,
+            },
+        )
+
+
+class SnatPortPoolExhaustionParams(BaseModel):
+    host_name: str = Field(default="br1_edge")
+    source_prefix: str = Field(default="10.1.40.0/24")
+    public_ip: str
+    port_start: int = Field(default=40000, ge=1024, le=65535)
+    port_end: int = Field(default=40063, ge=1024, le=65535)
+
+
+class SnatPortPoolExhaustion(HostFailure):
+    failure_domain = FailureDomain.SERVICE_NETWORKING
+    symptom_probe = "custom"
+    symptom_class = "unreachable"
+
+    @staticmethod
+    def custom_probes() -> CustomProbes:
+        from nika.failures.service_networking import nat_probes as probes
+
+        return CustomProbes(
+            baseline=probes.snat_pool_baseline, symptom=probes.snat_pool_exhaustion
+        )
+
+    root_cause_name = "snat_port_pool_exhaustion"
+    description = "SNAT source-port pool is exhausted."
+    symptom_desc = "The available SNAT source-port pool is exhausted for concurrent outbound connections."
+    TAGS = ["vpn", "http", "nat"]
+    native_router_operations = frozenset(
+        {"add_source_nat", "source_nat_rules", "save_config", "restore_config"}
+    )
+    Params = SnatPortPoolExhaustionParams
+    SYMPTOM_WORKLOAD = NAT_SESSIONS
+
+    @classmethod
+    def symptom_workload_target(cls, inject):
+        return (inject.get("host_name") or "", inject.get("source_prefix") or "")
+
+    BENCHMARK_TARGETS = "canonical"
+
+    @classmethod
+    def benchmark_inject_params(cls, ctx):
+        branch = ctx.net_env.branch_overlay_capability()
+        if branch is None:
+            return {"host_name": ctx.host0}
+        return {
+            **branch.snat_pool_target(ctx.rng),
+            "port_start": "40000",
+            "port_end": "40063",
+        }
+
+    def oracle_playbook(self, params: SnatPortPoolExhaustionParams) -> OraclePlaybook:
+        return snat_port_pool_oracle_playbook(self.net_env, params)
+
+    def inject_fault(self, params: SnatPortPoolExhaustionParams):
+        if params.port_end < params.port_start:
+            raise ValueError("port_end must be greater than or equal to port_start")
+        ops = native_fault_ops(self, params.host_name, "add_source_nat")
+        if ops is not None:
+            self._snat_native_config = ops.save_config()
+            self._snat_native_rules = ops.source_nat_rules()
+            # Ahead of the healthy pool rule, like the higher-priority nft chain.
+            ops.add_source_nat(
+                params.source_prefix,
+                params.public_ip,
+                protocol="tcp",
+                to_ports=f"{params.port_start}-{params.port_end}",
+            )
+            return
+        self._snat_handles_before = set(
+            re.findall(
+                r"# handle (\d+)",
+                checked_exec(
+                    self.runtime,
+                    params.host_name,
+                    "nft -a list chain ip nat POSTROUTING",
+                ),
+            )
+        )
+        self._snat_owned_handles = None
+        # A port-restricted rule placed ahead of the site's own SNAT rule in
+        # the edge's POSTROUTING chain, as an operator edit would leave it; a
+        # separate chain would exist only on this edge and stand out.
+        try:
+            self.runtime.exec(
+                params.host_name,
+                f"nft insert rule ip nat POSTROUTING ip protocol tcp "
+                f"ip saddr {params.source_prefix} "
+                f"snat to {params.public_ip}:{params.port_start}-{params.port_end}",
+            )
+        finally:
+            chain = checked_exec(
+                self.runtime, params.host_name, "nft -a list chain ip nat POSTROUTING"
+            )
+            self._snat_owned_handles = {
+                match[1]
+                for line in chain.splitlines()
+                if (match := re.search(r"# handle (\d+)", line))
+                and match[1] not in self._snat_handles_before
+                and f"ip saddr {params.source_prefix} " in line
+                and f"snat to {params.public_ip}:{params.port_start}-{params.port_end}"
+                in line
+            }
+
+    def recover_fault(self, params: SnatPortPoolExhaustionParams) -> dict:
+        host = params.host_name
+        ops = native_fault_ops(self, host, "source_nat_rules")
+        if ops is not None:
+            if not hasattr(self, "_snat_native_config"):
+                return build_verify_result(
+                    self, False, {"error": "no_recovery_snapshot"}
+                )
+            ops.restore_config(self._snat_native_config)
+            restored = ops.source_nat_rules() == self._snat_native_rules
+        else:
+            owned = getattr(self, "_snat_owned_handles", None)
+            if owned is None:
+                return build_verify_result(
+                    self, False, {"error": "no_recovery_snapshot"}
+                )
+            wanted = f"snat to {params.public_ip}:{params.port_start}-{params.port_end}"
+            chain = checked_exec(
+                self.runtime, host, "nft -a list chain ip nat POSTROUTING"
+            )
+            for line in chain.splitlines():
+                match = re.search(r"# handle (\d+)", line)
+                if (
+                    match
+                    and match[1] in owned
+                    and f"ip saddr {params.source_prefix} " in line
+                    and wanted in line
+                ):
+                    checked_exec(
+                        self.runtime,
+                        host,
+                        f"nft delete rule ip nat POSTROUTING handle {match[1]}",
+                    )
+            chain = checked_exec(
+                self.runtime, host, "nft -a list chain ip nat POSTROUTING"
+            )
+            restored = not any(
+                (m := re.search(r"# handle (\d+)", line))
+                and m[1] in owned
+                and f"ip saddr {params.source_prefix} " in line
+                and wanted in line
+                for line in chain.splitlines()
+            )
+        return build_verify_result(
+            self, bool(restored), {"host": host, "pool_restored": bool(restored)}
+        )
+
+    def verify_fault(self, params: SnatPortPoolExhaustionParams) -> dict:
+        ops = native_fault_ops(self, params.host_name, "source_nat_rules")
+        if ops is not None:
+            ports = f"{params.port_start}-{params.port_end}"
+            rules = ops.source_nat_rules()
+            return build_verify_result(
+                self,
+                any(
+                    rule.source_prefix == params.source_prefix
+                    and rule.to_address == params.public_ip
+                    and rule.to_ports == ports
+                    for rule in rules
+                ),
+                {"edge": params.host_name, "rules": [vars(rule) for rule in rules]},
+            )
+        rules = self.runtime.exec(params.host_name, "nft -a list table ip nat")
+        wanted = f"{params.public_ip}:{params.port_start}-{params.port_end}"
+        return build_verify_result(
+            self, wanted in rules, {"edge": params.host_name, "rules": rules}
+        )
+
+
+class NatMappingRemovedWithoutDrainParams(BaseModel):
+    host_name: str = Field(default="br1_edge")
+    source_prefix: str = Field(default="10.1.40.0/24")
+    nat_ip_a: str
+    nat_ip_b: str
+    wan_interface: str = Field(
+        description="Edge interface that owns the SNAT addresses."
+    )
+
+
+class NatMappingRemovedWithoutDrain(HostFailure):
+    failure_domain = FailureDomain.SERVICE_NETWORKING
+    symptom_probe = "custom"
+    symptom_class = "unreachable"
+
+    @staticmethod
+    def custom_probes() -> CustomProbes:
+        from nika.failures.service_networking import nat_probes as probes
+
+        return CustomProbes(
+            baseline=probes.nat_flow_baseline, symptom=probes.nat_mapping_removed
+        )
+
+    root_cause_name = "nat_mapping_removed_without_drain"
+    description = "NAT mapping is removed before active flows drain."
+    symptom_desc = (
+        "An active SNAT address is removed without draining its conntrack mappings."
+    )
+    TAGS = ["vpn", "http", "nat"]
+    native_router_operations = frozenset(
+        {
+            "add_source_nat",
+            "source_nat_rules",
+            "save_config",
+            "restore_config",
+            "clear_nat_mappings",
+            "interface_addresses",
+            "nat_mapping_count",
+            "remove_interface_address",
+        }
+    )
+    Params = NatMappingRemovedWithoutDrainParams
+    SYMPTOM_WORKLOAD = NAT_SESSIONS
+
+    @classmethod
+    def symptom_workload_target(cls, inject):
+        return (inject.get("host_name") or "", inject.get("source_prefix") or "")
+
+    BENCHMARK_TARGETS = "canonical"
+
+    @classmethod
+    def benchmark_inject_params(cls, ctx):
+        branch = ctx.net_env.branch_overlay_capability()
+        if branch is None:
+            return {"host_name": ctx.host0}
+        return branch.nat_drain_target()
+
+    def oracle_playbook(
+        self, params: NatMappingRemovedWithoutDrainParams
+    ) -> OraclePlaybook:
+        return nat_mapping_removed_oracle_playbook(self.net_env, params)
+
+    def inject_fault(self, params: NatMappingRemovedWithoutDrainParams):
+        ops = native_fault_ops(self, params.host_name, "clear_nat_mappings")
+        if ops is not None:
+            self._nat_native_config = ops.save_config()
+            self._nat_native_rules = ops.source_nat_rules()
+            wan, active = params.wan_interface, params.nat_ip_a
+            self._native_before = {
+                "addresses": ops.interface_addresses(wan),
+                "mappings": ops.nat_mapping_count(active),
+            }
+            ops.add_source_nat(params.source_prefix, params.nat_ip_b, protocol="tcp")
+            ops.remove_interface_address(wan, f"{active}/32")
+            # Withdraw without draining: drop the mappings that used it.
+            ops.clear_nat_mappings(active)
+            return
+        self._nat_addresses = IPv4Snapshot.capture(
+            self.runtime, params.host_name, params.wan_interface
+        )
+        self._before = self.runtime.exec(
+            params.host_name,
+            f"ip -4 addr show dev {params.wan_interface}; "
+            f"conntrack -L -p tcp --reply-dst {params.nat_ip_a} -o extended 2>/dev/null || true",
+        )
+        # Renumber the prefix's own SNAT rule to the second address, then
+        # withdraw the first address without draining its mappings.
+        chain = self.runtime.exec(
+            params.host_name, "nft -a list chain ip nat POSTROUTING"
+        )
+        handles = [
+            match.group(1)
+            for line in chain.splitlines()
+            if f"ip saddr {params.source_prefix} " in line
+            and f"snat to {params.nat_ip_a}" in line
+            and (match := re.search(r"# handle (\d+)", line))
+        ]
+        if not handles:
+            raise RuntimeError(
+                f"no SNAT rule for {params.source_prefix} to {params.nat_ip_a} "
+                f"on {params.host_name}"
+            )
+        self._nat_original_rule = next(
+            (handles[0], line.split("# handle", 1)[0].strip())
+            for line in chain.splitlines()
+            if (match := re.search(r"# handle (\d+)", line)) and match[1] == handles[0]
+        )
+        self.runtime.exec(
+            params.host_name,
+            f"nft replace rule ip nat POSTROUTING handle {handles[0]} "
+            f"ip saddr {params.source_prefix} snat to {params.nat_ip_b}; "
+            f"ip addr del {params.nat_ip_a}/32 dev {params.wan_interface}",
+        )
+        self.runtime.exec(
+            params.host_name,
+            f"conntrack -D -p tcp --reply-dst {params.nat_ip_a} 2>/dev/null || true",
+        )
+        # Packets already in flight can otherwise create an UNREPLIED reverse
+        # tuple after the address disappears.  It is not an active SNAT
+        # mapping, but removing it keeps the tracking state consistent with an
+        # immediate, non-draining address withdrawal.
+        self.runtime.exec(
+            params.host_name,
+            f"conntrack -D -p tcp --orig-dst {params.nat_ip_a} 2>/dev/null || true",
+        )
+
+    def recover_fault(self, params: NatMappingRemovedWithoutDrainParams) -> dict:
+        host = params.host_name
+        ops = native_fault_ops(self, host, "source_nat_rules")
+        if ops is not None:
+            if not hasattr(self, "_nat_native_config"):
+                return build_verify_result(
+                    self, False, {"error": "no_recovery_snapshot"}
+                )
+            ops.restore_config(self._nat_native_config)
+            restored = (
+                ops.source_nat_rules() == self._nat_native_rules
+                and ops.interface_addresses(params.wan_interface)
+                == self._native_before["addresses"]
+            )
+        else:
+            original = getattr(self, "_nat_original_rule", None)
+            if original is None:
+                return build_verify_result(
+                    self, False, {"error": "no_recovery_snapshot"}
+                )
+            handle, rule = original
+            checked_exec(
+                self.runtime,
+                host,
+                f"nft replace rule ip nat POSTROUTING handle {handle} {rule}",
+            )
+            self._nat_addresses.restore(self.runtime, host)
+            chain = self.runtime.exec(host, "nft -a list chain ip nat POSTROUTING")
+            restored = any(
+                line.split("# handle", 1)[0].strip() == rule
+                for line in chain.splitlines()
+            )
+        return build_verify_result(
+            self,
+            bool(restored),
+            {
+                "host": host,
+                "configuration_restored": bool(restored),
+                "session_recovery": "New connections can use the restored mapping. Deleted connection state cannot be restored.",
+            },
+        )
+
+    def verify_fault(self, params: NatMappingRemovedWithoutDrainParams) -> dict:
+        ops = native_fault_ops(self, params.host_name, "nat_mapping_count")
+        if ops is not None:
+            addresses = ops.interface_addresses(params.wan_interface)
+            mappings = ops.nat_mapping_count(params.nat_ip_a)
+            return build_verify_result(
+                self,
+                f"{params.nat_ip_a}/32" not in addresses
+                and f"{params.nat_ip_b}/32" in addresses
+                and mappings == 0,
+                {
+                    "edge": params.host_name,
+                    "before": getattr(self, "_native_before", ""),
+                    "addresses": addresses,
+                    "conntrack_mappings": mappings,
+                },
+            )
+        addresses = self.runtime.exec(
+            params.host_name, f"ip -4 addr show dev {params.wan_interface}"
+        )
+        entries = self.runtime.exec(
+            params.host_name,
+            f"conntrack -L -p tcp --reply-dst {params.nat_ip_a} -o extended 2>/dev/null || true",
+        )
+        # Other LANs may still translate to NAT_IP_A; only the moved prefix counts.
+        inside = ipaddress.ip_network(params.source_prefix, strict=False)
+        moved = [
+            line
+            for line in entries.splitlines()
+            if (match := re.search(r"\bsrc=(\S+)", line))
+            and ipaddress.ip_address(match.group(1)) in inside
+        ]
+        return build_verify_result(
+            self,
+            params.nat_ip_a not in addresses
+            and params.nat_ip_b in addresses
+            and not moved,
+            {
+                "edge": params.host_name,
+                "before": getattr(self, "_before", ""),
+                "addresses": addresses,
+                "conntrack": entries,
+            },
+        )

@@ -1,0 +1,15 @@
+# Code owners review changes to published benchmark data, contracts, agent
+# instructions, and the gates that protect them. Branch protection must require code owner review for this to block.
+/benchmark/releases/ @zhihao1998
+/specs/ @zhihao1998
+/tests/fixtures/benchmark/ @zhihao1998
+/tests/ci/test_authoring_boundaries.py @zhihao1998
+/tests/conftest.py @zhihao1998
+/tests/documentation/ @zhihao1998
+/.github/scripts/check_pr_guardrails.py @zhihao1998
+/.github/workflows/ @zhihao1998
+/.github/CODEOWNERS @zhihao1998
+/VERSIONING.md @zhihao1998
+/AGENTS.md @zhihao1998
+/CLAUDE.md @zhihao1998
+/.claude/ @zhihao1998

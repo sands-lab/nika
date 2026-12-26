@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 import yaml
 from pydantic import ValidationError
-
 from typer.testing import CliRunner
 
 from nika.agents.sandbox.config import resolve_sandbox_config
@@ -21,7 +20,6 @@ from nika.run_config.loader import (
     load_run_config,
     merge_cli,
     persist_effective_run_config,
-    reset_run_config,
     resolve_run_config_path,
     set_run_config,
 )
@@ -32,12 +30,36 @@ pytestmark = pytest.mark.contract
 _RUNNER = CliRunner()
 
 
-def test_load_missing_uses_defaults(tmp_path: Path) -> None:
-    cfg = load_run_config(tmp_path / "missing.yaml")
+def test_only_the_default_run_config_may_be_missing(tmp_path, monkeypatch) -> None:
+    missing = tmp_path / "config/nika.yaml"
+    with pytest.raises(FileNotFoundError, match="Run config not found"):
+        load_run_config(missing)
+    monkeypatch.setenv(ENV_RUN_CONFIG, str(missing))
+    with pytest.raises(FileNotFoundError, match="Run config not found"):
+        load_run_config()
+    result = _RUNNER.invoke(app, ["config", "show", "--run-config", str(missing)])
+    assert result.exit_code == 2 and "Run config not found" in result.output
+
+    # The CLI exports the default path to its workers, so it stays optional there.
+    monkeypatch.setattr("nika.config.REPO_ROOT", tmp_path)
+    cfg = load_run_config()
     assert cfg.agent.type == "byo.langgraph"
     assert cfg.agent.max_steps == 20
     assert cfg.agent.enable_skills is True
     assert cfg.benchmark.case_timeout_sec == 2400
+
+    # An explicit path must exist even when it resolves to config/nika.yaml.
+    with pytest.raises(FileNotFoundError, match="Run config not found"):
+        load_run_config("config/nika.yaml")
+    with pytest.raises(FileNotFoundError, match="Run config not found"):
+        load_run_config(missing)
+    result = _RUNNER.invoke(app, ["config", "show", "--run-config", "config/nika.yaml"])
+    assert result.exit_code == 2 and "Run config not found" in result.output
+    result = _RUNNER.invoke(app, ["benchmark", "list", "--run-config", str(missing)])
+    assert result.exit_code == 2 and "Run config not found" in result.output
+    # Inherited default NIKA_RUN_CONFIG without explicit flag still falls back to defaults.
+    result = _RUNNER.invoke(app, ["config", "show"])
+    assert result.exit_code == 0
 
 
 @pytest.mark.parametrize(
@@ -59,11 +81,8 @@ def test_sandbox_selection_survives_worker_config(
     cfg = RunConfig.model_validate({"nika": {"sandbox": sandbox}})
     effective = persist_effective_run_config(merge_cli(cfg, sandbox_backend=override))
     set_run_config(load_run_config(effective))
-    try:
-        resolved = resolve_sandbox_config()
-        assert (resolved.backend, resolved.url) == (backend, url)
-    finally:
-        reset_run_config()
+    resolved = resolve_sandbox_config()
+    assert (resolved.backend, resolved.url) == (backend, url)
 
 
 def test_image_preparation_skips_implicit_agentenv(monkeypatch) -> None:
@@ -75,12 +94,9 @@ def test_image_preparation_skips_implicit_agentenv(monkeypatch) -> None:
 
     monkeypatch.setattr(backend, "prepare_sandbox_templates", prepare)
     set_run_config(RunConfig())
-    try:
-        assert backend.prepare_configured_sandbox_templates() == []
-        set_run_config(merge_cli(RunConfig(), sandbox_backend="sbx"))
-        assert backend.prepare_configured_sandbox_templates() == ["template"]
-    finally:
-        reset_run_config()
+    assert backend.prepare_configured_sandbox_templates() == []
+    set_run_config(merge_cli(RunConfig(), sandbox_backend="sbx"))
+    assert backend.prepare_configured_sandbox_templates() == ["template"]
 
 
 def test_resolve_run_config_path_relative_and_absolute(tmp_path: Path) -> None:
@@ -418,28 +434,8 @@ agent:
                 "base_url": "https://openrouter.ai/api/v1",
             },
         ),
-        (
-            "legacy-custom-block.yaml",
-            """
-agent:
-  type: byo.langgraph
-  provider: custom
-  model: qwen
-  custom:
-    base_url: http://localhost:8000/v1
-""",
-            {
-                "type": "byo.langgraph",
-                "provider": "custom",
-                "model": "qwen",
-                "max_steps": 20,
-                "reasoning_effort": None,
-                "base_url": "http://localhost:8000/v1",
-            },
-        ),
     ],
 )
-@pytest.mark.filterwarnings("ignore:agent.custom.base_url is deprecated")
 def test_profile_yaml_loads(
     tmp_path: Path, name: str, yaml_text: str, expected: dict
 ) -> None:
@@ -454,23 +450,18 @@ def test_profile_yaml_loads(
     assert cfg.agent.base_url == expected["base_url"]
 
 
-def test_saved_config_with_observability_still_loads() -> None:
-    """Configs saved with the removed Langfuse settings remain loadable."""
-    saved = {"langfuse_enabled": False, "langfuse_host": "https://cloud.langfuse.com"}
-    cfg = RunConfig.model_validate({"nika": {"observability": saved}})
-    assert "observability" not in cfg.model_dump()["nika"]
-    with pytest.warns(UserWarning, match="nika.observability is ignored"):
-        RunConfig.model_validate(
-            {"nika": {"observability": {**saved, "langfuse_enabled": True}}}
-        )
-
-
-def test_saved_config_with_tool_output_limit_still_loads() -> None:
-    """Configs copied from the old example keep loading; a changed limit warns."""
-    cfg = RunConfig.model_validate({"nika": {"mcp": {"tool_output_max_chars": 10000}}})
-    assert "tool_output_max_chars" not in cfg.model_dump()["nika"]["mcp"]
-    with pytest.warns(UserWarning, match="tool_output_max_chars is ignored"):
-        RunConfig.model_validate({"nika": {"mcp": {"tool_output_max_chars": 0}}})
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"agent": {"custom": {"base_url": "http://localhost:8000/v1"}}},
+        {"nika": {"observability": {"langfuse_enabled": True}}},
+        {"nika": {"telemetry": {}}},
+        {"nika": {"mcp": {"tool_output_max_chars": 0}}},
+    ],
+)
+def test_unknown_settings_are_rejected(settings):
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        RunConfig.model_validate(settings)
 
 
 def test_profile_cli_config_show_accepts_run_config(tmp_path: Path) -> None:
@@ -543,3 +534,65 @@ def test_agent_sampling_defaults_unset_and_bounds() -> None:
         RunConfig.model_validate({"agent": {"top_p": 0}})
     with pytest.raises(ValidationError, match="agent.temperature"):
         RunConfig.model_validate({"agent": {"temperature": -1}})
+
+
+def test_run_config_rejects_nonfinite_floats_bad_memory_and_unknown_literals() -> None:
+    for bad_float in (float("inf"), float("-inf"), float("nan")):
+        with pytest.raises(ValidationError):
+            RunConfig.model_validate({"agent": {"temperature": bad_float}})
+        with pytest.raises(ValidationError):
+            RunConfig.model_validate({"agent": {"top_p": bad_float}})
+    for bad_mem in ("", "0g", "abc", "-4g", "4xb"):
+        with pytest.raises(ValidationError):
+            RunConfig.model_validate({"nika": {"sandbox": {"memory": bad_mem}}})
+    assert (
+        RunConfig.model_validate(
+            {"nika": {"sandbox": {"memory": "512MiB"}}}
+        ).nika.sandbox.memory
+        == "512MiB"
+    )
+    with pytest.raises(ValidationError):
+        RunConfig.model_validate({"nika": {"judge": {"provider": "unknown"}}})
+    with pytest.raises(ValidationError):
+        RunConfig.model_validate({"nika": {"k8s": {"access": "invalid"}}})
+    assert (
+        RunConfig.model_validate(
+            {"agent": {"reasoning_effort": "max"}}
+        ).agent.reasoning_effort
+        == "max"
+    )
+    with pytest.raises(ValidationError):
+        RunConfig.model_validate({"agent": {"reasoning_effort": "extreme"}})
+
+
+@pytest.mark.parametrize("document", ["false", "0", "[]", '""'])
+def test_yaml_non_mapping(tmp_path, document):
+    path = tmp_path / "config.yaml"
+    path.write_text(document)
+    with pytest.raises(ValueError, match="mapping"):
+        load_run_config(path)
+    path.write_text("")
+    assert load_run_config(path).nika.result_dir == "results"
+
+
+def test_explicit_provider_typo():
+    from nika.run_config.loader import merge_cli
+
+    cfg = RunConfig()
+    for agent in (None, cfg.agent.type, "cli.claude"):
+        with pytest.raises(ValueError, match="opneai"):
+            merge_cli(cfg, agent_type=agent, llm_provider="opneai")
+    assert merge_cli(cfg, agent_type="cli.claude").agent.provider == "anthropic"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_durations(value):
+    from nika.run_config.schema import AgentLlmSettings, LabSettings, McpSettings
+
+    for settings, key in [
+        (LabSettings, "ready_max_wait_sec"),
+        (McpSettings, "read_timeout_sec"),
+        (AgentLlmSettings, "timeout_sec"),
+    ]:
+        with pytest.raises(ValueError):
+            settings.model_validate({key: value})

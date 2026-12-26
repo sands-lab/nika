@@ -1,14 +1,42 @@
 # SADE community agent
 
-This reference is for operators and maintainers of NIKA's Symptom-Aware Diagnostic Escalation (SADE) community agent. SADE runs Claude Code through a phase-gated diagnostic workflow and a 15-skill network troubleshooting library. It subclasses `agent.base.DiagnosisAgent`.
+Run Symptom-Aware Diagnostic Escalation (SADE) on a link failure to see how Claude Code chooses a troubleshooting procedure from the symptoms it observes.
 
-Implementation: [`agent.py`](../../../src/agent/community/sade/agent.py) implements the protocol; [`prompts/`](../../../src/agent/community/sade/prompts/) and [`.claude/skills/`](../../../src/agent/community/sade/.claude/skills/) contain the diagnostic workflow.
+## Install
+
+[Set up a sandbox](../../operations/agent-sandbox.md) and [configure a model](../../operations/configuration.md) that supports the Anthropic Messages API. NIKA installs Claude Code and the Claude Agent SDK in the sandbox.
+
+Choose one provider in `config/nika.yaml` and store its key in `.env`.
+
+| `agent.provider` | Key |
+| --- | --- |
+| `anthropic` | `ANTHROPIC_API_KEY` |
+| `deepseek` | `DEEPSEEK_API_KEY` |
+| `custom` | `NIKA_CUSTOM_API_KEY` if required by [your endpoint](../agent-reference.md#custom-endpoint-compatibility) |
+
+## Run
+
+```shell
+uv run nika agent run -a community.sade --problem dc_clos_s_link_down
+```
+
+Open the session in [Inspect](../../operations/session-inspect.md) and compare the tool results, diagnosis and [root-cause score](../../benchmarks/root-cause-evaluation.md).
+
+---
+
+Use the following details to interpret the timeline or cite the method in your research.
+
+## How it works
+
+[SADE](../../../src/agent/community/sade/agent.py) starts with a broad assessment, follows the symptoms and expands its search when the evidence is inconclusive. With `agent.enable_skills` enabled, it uses [its own skills](../../../src/agent/community/sade/.claude/skills/) and [index](../../../src/agent/community/sade/.claude/CLAUDE.md). See the [diagnosis prompt](../../../src/agent/community/sade/prompts/) for the workflow.
+
+Halfway through the [step budget](../agent-reference.md#step-limit), a reminder asks SADE to report once it has conclusive evidence. During structured submission, a second Claude Code session selects root causes from the frozen report and catalogs using only the task MCP server.
 
 ## Cite the method
 
 The paper ["SADE: Symptom-Aware Diagnostic Escalation for LLM-Based Network Troubleshooting"](https://arxiv.org/abs/2605.04530) describes the method.
 
-If you use SADE in academic research, please cite the paper:
+If you use SADE in academic research, please cite the paper.
 
 ```bibtex
 @misc{sade2026,
@@ -20,39 +48,3 @@ If you use SADE in academic research, please cite the paper:
   url           = {https://arxiv.org/abs/2605.04530}
 }
 ```
-
-## Install
-
-SADE drives Claude Code through the Anthropic Agent SDK. NIKA installs the SDK and Claude Code in SADE's sandbox, so the host needs nothing beyond a [sandbox runtime](../../operations/agent-sandbox.md).
-
-Set provider credentials in the repo-root `.env` (same as `cli.claude`; see [`.env.example`](../../../.env.example)), and select the provider under `agent.provider` in `config/nika.yaml`:
-
-- `DEEPSEEK_API_KEY` with `agent.provider: deepseek`
-- `ANTHROPIC_API_KEY` with `agent.provider: anthropic`
-- Optional `NIKA_CUSTOM_API_KEY` with `agent.provider: custom` and `agent.base_url`
-
-## Run
-
-```bash
-nika agent run -a community.sade -n 20
-```
-
-SADE writes `messages.jsonl` and `submission.json`, then submits through NIKA's task MCP server.
-
-## Layout
-
-```
-src/agent/community/sade/
-├── agent.py            # SadeAgent (DiagnosisAgent subclass)
-├── h.py                # saved-output parser launcher (python h.py parse_large <file>)
-├── prompts/            # sade_prompt.py (phase-gated workflow)
-└── .claude/
-    ├── CLAUDE.md       # fault-routing + tool index
-    └── skills/         # 15 diagnostic and utility skills
-```
-
-## How it works
-
-- **Diagnosis** runs inside one Claude Code session against NIKA's diagnosis MCP servers, with the host-enforced [request budget](../agent-reference.md#step-limit). The system prompt enforces the SADE workflow: blind start, branch, symptom-first diagnosis, and broad-search escalation. The skill library and `CLAUDE.md` index select a fault family after observed evidence implicates it. At half the budget, a `PostToolUse` hook adds one reminder to the next tool result that asks SADE to write its final report once evidence is conclusive.
-- **Submission** runs in a second Claude Code session with only the task MCP server. SADE gets the frozen report plus the fault ontology and resource catalog, and calls `submit` with `root_causes` as `[{resource_id, fault_type}, ...]`. See the [root-cause ground truth and scoring reference](../../benchmarks/root-cause-evaluation.md).
-- The diagnostic skills guide network inspection through the session's MCP tools. `h.py` launches `parse_large` to summarize oversized saved tool output; it does not access the network.

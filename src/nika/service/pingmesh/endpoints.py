@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from nika.service.containerlab.base_api import ContainerlabBaseAPI
 from nika.runtime.spec import MachineInventory
+from nika.service.containerlab.base_api import ContainerlabBaseAPI
 
 ENDPOINT_NAME_KEYS = ("client", "pc", "host", "server")
 EXCLUDED_NAME_KEYS = ("router", "switch", "leaf", "spine", "sw")

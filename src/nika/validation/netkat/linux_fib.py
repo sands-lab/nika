@@ -62,6 +62,12 @@ def fib_network(
     for node, data in state.items():
         for interface in addresses(data["addr"]):
             owner.setdefault(interface.ip, node)
+
+    def owners(addresses: list[str]) -> set[str]:
+        return {
+            node for ip in addresses if (node := owner.get(IPv4Address(ip))) is not None
+        }
+
     endpoints = {}
     for host, address in hosts.items():
         if host in local:
@@ -74,7 +80,7 @@ def fib_network(
             for r in state[host]["route"]
             if r.get("dst") == "default" and r.get("gateway")
         ]
-        attached = {owner.get(IPv4Address(g)) for g in gateways} & routers
+        attached = owners(gateways) & routers
         if len(attached) != 1:
             raise ValueError(f"Host {host} needs one default gateway router")
         endpoints[host] = ForwardingEndpoint(
@@ -109,7 +115,7 @@ def fib_network(
             hops = [h["gateway"] for h in route.get("nexthops", []) if h.get("gateway")]
             if route.get("gateway"):
                 hops.append(route["gateway"])
-            peers = sorted({owner.get(IPv4Address(h)) for h in hops} & modeled)
+            peers = sorted(owners(hops) & modeled)
             if peers:
                 rows.append(
                     ForwardingRule(

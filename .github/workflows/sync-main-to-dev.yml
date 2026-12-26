@@ -10,6 +10,9 @@ on:
   push:
     branches: [main]
 
+# The job authenticates with its own token.
+permissions: {}
+
 concurrency: sync-main-to-dev
 
 jobs:

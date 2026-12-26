@@ -36,7 +36,7 @@ class ProbeIntent(BaseModel):
         cls,
         *partitions: Iterable[Iterable[str]],
         max_expected_rtt_ms: float | None = None,
-    ) -> "ProbeIntent | None":
+    ) -> ProbeIntent | None:
         """Build an intent, dropping partitions with fewer than two groups."""
         kept = tuple(
             tuple(tuple(sorted(group)) for group in groups if group)
@@ -70,6 +70,6 @@ class ProbeIntent(BaseModel):
         return max(requested_ms, self.max_expected_rtt_ms * DESIGN_RTT_HEADROOM)
 
     @classmethod
-    def from_metadata(cls, metadata: dict[str, Any] | None) -> "ProbeIntent | None":
+    def from_metadata(cls, metadata: dict[str, Any] | None) -> ProbeIntent | None:
         raw = (metadata or {}).get(PROBE_INTENT_METADATA_KEY)
         return cls.model_validate(raw) if raw else None

@@ -2,13 +2,11 @@
 
 Before freezing a benchmark release, check that each candidate task starts healthy and that any injected failure produces a lasting, observable symptom. Release admission checks stored configurations and runs tasks in real NIKA environments to produce the [admission receipt](../../GLOSSARY.md#benchmarks) required by `nika benchmark freeze`.
 
-Admission applies to candidates and to releases that the installed NIKA runs itself. A release under `benchmark/releases/` whose `RELEASE.yaml` pins a benchmark engine runs its tasks on that engine instead, so the [Release admission workflow](../../.github/workflows/release-admission.yml) skips it with a notice. To verify such a release, run its tasks on the pinned engine as [Verify benchmark engines](../development/testing.md#verify-benchmark-engines) describes.
-
 ## Prepare the host
 
 Install [NIKA](../operations/installation.md) with Docker and the [backends and images](../operations/network-scenarios.md#backend-requirements) for the selected environments. Run the checks from the root of a clean checkout. For diagnostic runs only, `--allow-dirty` lets the matrix collect measurements with local changes.
 
-NIKA prepares Batfish on demand. For routing designs that use [NetComplete](../development/scenario-verification.md), build its image from the pinned source.
+NIKA prepares Batfish on demand. For routing designs that use [NetComplete](../../specs/scenario-verification.md), build its image from the pinned source.
 
 ```shell
 source_dir=$(mktemp -d)
@@ -25,7 +23,7 @@ docker pull "$(uv run python -c 'from nika.validation.netkat.verifier import KAT
 
 ## Run release admission
 
-[Prepare the Dev and Test splits](benchmark-configuration.md#prepare-dev-and-test-splits) as `dev.yaml` and `test.yaml` in `benchmark/candidates/VERSION/`. Commit the split files before running the checks.
+[Prepare the Dev and Test splits](benchmark-configuration.md#prepare-dev-and-test-splits) as `dev.yaml` and `test.yaml` in `benchmark/candidates/VERSION/`. Commit the split files and any task files they reference before running the checks. Freeze embeds referenced tasks in the release so it can run without the candidate directory.
 
 1. Replace `VERSION` with the candidate version and run the static checks. They compare stored router configurations with their designs and verify supported network requirements.
 
@@ -53,14 +51,14 @@ docker pull "$(uv run python -c 'from nika.validation.netkat.verifier import KAT
    uv run nika benchmark freeze --version "$version" --source "$candidate" --admission "$out/admission.json"
    ```
 
-The [Release admission workflow](../../.github/workflows/release-admission.yml) runs both checks on a self-hosted runner and tests the freeze in its own workspace. For a manual `workflow_dispatch` run, supply a tracked candidate directory. For a pull request from the same repository, the workflow looks at each version directory the pull request changes under `benchmark/candidates/` or `benchmark/releases/`. It skips every release that pins an engine, so a pull request that changes only such releases freezes nothing and uploads no artifact. If exactly one other directory changed, the workflow runs the checks on it; if more than one did, the run fails. GitHub checks out the pull request's test merge commit rather than the branch head. Because `nika benchmark freeze` requires the exact clean commit and local container image IDs recorded in `admission.json`, a pull request receipt cannot freeze the unmerged branch head even when the split files match; produce the freeze receipt locally at the target clean commit (steps 1–3 above) or run `workflow_dispatch` on the exact commit you will freeze with those same local images. A `benchmark-<version>` tag checks `benchmark/releases/<version>/` at the tagged commit.
+The [Release admission workflow](../../.github/workflows/release-admission.yml) checks one changed candidate or unpinned release per pull request. It skips pinned releases. For a manual run, select a tracked candidate directory. Freeze from a clean checkout at the exact commit and with the local images recorded in the admission receipt. A pull request workflow tests the merge commit, so generate a fresh receipt before freezing a different commit.
 
 The `release-admission` artifact uploads only `admission.json`, `failure.json` (which records `verdict: "fail"` and SHA-256 hashes of the step logs), and the trial `frozen/` directory; the workflow removes its logs and per-task evidence during cleanup. To diagnose a failed CI run, identify the failed step in GitHub Actions, check out the commit the workflow ran on, and rerun that step locally with the same Dev and Test files: use step 1 for `Verify stored configurations and static contracts` or step 2 for `Run live admission`. For `Validate receipt and freeze candidate` (especially when `candidate` is an existing `benchmark/releases/VERSION` directory, where step 3 stops with `Release destination already exists`), run the workflow's out-of-tree trial freeze against the same source directory and receipt:
 
 ```shell
 uv run python -c '
 from pathlib import Path
-from nika.workflows.benchmark.release import freeze_split_release
+from nika.release import freeze_split_release
 candidate = Path("'"$candidate"'")
 out = Path("'"$out"'")
 freeze_split_release(version=candidate.name, source_dir=candidate, admission_path=out / "admission.json", out_dir=out / "frozen")

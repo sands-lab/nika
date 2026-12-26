@@ -8,28 +8,42 @@ and copies them into the workspace, where the sandbox installs them offline.
 
 from __future__ import annotations
 
-import logging
 import os
-import shlex
 import platform
+import re
+import shlex
 import shutil
+import signal
 import subprocess
 from collections.abc import Sequence
+from contextlib import suppress
+from email import policy
+from email.parser import BytesHeaderParser
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TypeGuard
+from zipfile import BadZipFile, ZipFile
+from zlib import error as ZlibError
 
+from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.tags import compatible_tags, cpython_tags
+from packaging.utils import canonicalize_name, parse_wheel_filename
+from packaging.version import Version
 
-from nika.agents.sandbox.locks import host_file_lock
-from nika.config import CACHE_DIR
-
-logger = logging.getLogger(__name__)
+from nika.config import cache_dir
+from nika.utils.locks import host_file_lock
 
 # Names inside the agent workspace.
 WHEEL_DIRNAME = ".wheels"
 REQUIREMENTS_FILENAME = "requirements.txt"
 REQUIREMENTS_DIR = Path(__file__).resolve().parent / "requirements"
-_WHEEL_CACHE = CACHE_DIR / "agent-wheels"
-_CACHE_REQ_STAMP = ".requirements.txt"
+
+
+def _wheel_cache() -> Path:
+    return cache_dir() / "agent-wheels"
+
+
 _TARGET_PYTHON = "3.14"
 # Virtualenv for an agent whose ``requires_python`` excludes the template's
 # Python; uv (preinstalled in the templates) provides a matching interpreter.
@@ -50,10 +64,12 @@ def _target_platforms() -> list[str]:
         arch = "aarch64"
     else:
         raise RuntimeError(f"Unsupported host architecture for agent wheels: {machine}")
-    # pip matches tags exactly, so the legacy alias of 2_17 is listed too.
-    return [f"manylinux2014_{arch}"] + [
-        f"manylinux_{version}_{arch}" for version in _MANYLINUX_VERSIONS
-    ]
+    # pip also expands manylinux2014 into its older x86 aliases.
+    tags = [f"manylinux2014_{arch}"]
+    tags.extend(f"manylinux_{version}_{arch}" for version in _MANYLINUX_VERSIONS)
+    if arch == "x86_64":
+        tags.extend(("manylinux2010_x86_64", "manylinux1_x86_64"))
+    return tags
 
 
 def requirements_file(name: str) -> Path:
@@ -61,12 +77,6 @@ def requirements_file(name: str) -> Path:
     if not path.is_file():
         raise RuntimeError(f"Missing agent requirement set: {path}")
     return path
-
-
-def _cache_stamp_text(name: str) -> str:
-    """Pins plus target platform, so a cache built for another arch is refreshed."""
-    req_text = requirements_file(name).read_text(encoding="utf-8")
-    return f"# platform: {' '.join(_target_platforms())}\n{req_text}"
 
 
 def load_requirements(name: str) -> tuple[str, ...]:
@@ -77,7 +87,7 @@ def load_requirements(name: str) -> tuple[str, ...]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        if "==" not in line:
+        if not re.fullmatch(r"[\w.-]+==[\w.+!-]+", line, re.ASCII):
             raise RuntimeError(
                 f"Agent requirements must be exact pins (pkg==version), got: "
                 f"{line!r} in {path}"
@@ -92,6 +102,37 @@ def wheel_dir(workspace_dir: Path) -> Path:
     return workspace_dir.resolve() / WHEEL_DIRNAME
 
 
+def run_package_command(
+    cmd: list[str], *, timeout: int = 900, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Bound host package setup, including helpers that inherit its pipes."""
+    environment = {
+        **os.environ,
+        **(env or {}),
+        "PIP_CACHE_DIR": str(cache_dir() / "pip"),
+        "UV_CACHE_DIR": str(cache_dir() / "uv"),
+        "npm_config_cache": str(cache_dir() / "npm"),
+        "NPM_CONFIG_CACHE": str(cache_dir() / "npm"),
+    }
+    with subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=environment,
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise RuntimeError(
+                f"Sandbox package command timed out after {timeout}s: {shlex.join(cmd)}"
+            ) from exc
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
 def _host_pip() -> list[str]:
     """Command that runs pip on the host (uv venvs often omit pip).
 
@@ -103,12 +144,7 @@ def _host_pip() -> list[str]:
     ):
         if not candidate or not Path(candidate).is_file():
             continue
-        probe = subprocess.run(
-            [candidate, "-m", "pip", "--version"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        probe = run_package_command([candidate, "-m", "pip", "--version"], timeout=15)
         if probe.returncode == 0:
             return [candidate, "-m", "pip"]
     if uvx := shutil.which("uvx"):
@@ -120,45 +156,57 @@ def _host_pip() -> list[str]:
     )
 
 
-def _wheel_name_index(dest: Path) -> str:
-    return " ".join(p.name.lower() for p in dest.glob("*.whl"))
+def _wheel_paths(
+    directory: Path, pins: tuple[str, ...], platforms: list[str]
+) -> list[Path]:
+    """Select only complete, target-compatible wheels for this frozen set."""
+    version = tuple(map(int, _TARGET_PYTHON.split(".")))
+    abi = "cp" + _TARGET_PYTHON.replace(".", "")
+    supported = set(cpython_tags(version, [abi], platforms))
+    supported.update(compatible_tags(version, abi, platforms))
+    missing = {
+        (canonicalize_name(name), Version(value))
+        for name, value in (pin.split("==") for pin in pins)
+    }
+    found = []
+    for path in sorted(directory.glob("*.whl")):
+        try:
+            name, v, _, tags = parse_wheel_filename(path.name)
+        except ValueError:
+            continue
+        if (name, v) not in missing or not tags & supported or path.is_symlink():
+            continue
+        try:
+            with ZipFile(path) as archive:
+                distribution, version_tag, _ = path.name.split("-", 2)
+                prefix = f"{distribution}-{version_tag}.dist-info/"
+                archive.getinfo(prefix + "WHEEL")
+                metadata = BytesHeaderParser(policy=policy.default).parsebytes(
+                    archive.read(prefix + "METADATA")
+                )
+                if (
+                    canonicalize_name(metadata.get("Name", "")),
+                    Version(metadata.get("Version", "")),
+                ) != (name, v):
+                    continue
+                if archive.testzip() is not None:
+                    continue
+        except (
+            OSError,
+            BadZipFile,
+            EOFError,
+            KeyError,
+            RuntimeError,
+            ValueError,
+            ZlibError,
+        ):
+            continue
+        missing.remove((name, v))
+        found.append(path)
+    return [] if missing else found
 
 
-def _requirement_wheel_present(names: str, req: str) -> bool:
-    name, _, version = req.partition("==")
-    # Wheel filenames use underscores in the distribution segment.
-    needle = f"{name.lower().replace('-', '_')}-{version.lower()}-"
-    return needle in names
-
-
-def _cache_matches_requirements(dest: Path, name: str, stamp_text: str) -> bool:
-    stamp = dest / _CACHE_REQ_STAMP
-    if not stamp.is_file() or stamp.read_text(encoding="utf-8") != stamp_text:
-        return False
-    existing = list(dest.glob("*.whl"))
-    if not existing:
-        return False
-    names = _wheel_name_index(dest)
-    return all(
-        _requirement_wheel_present(names, req) for req in load_requirements(name)
-    )
-
-
-def _pip_download(dest: Path, name: str) -> None:
-    dest.mkdir(parents=True, exist_ok=True)
-    stamp_text = _cache_stamp_text(name)
-    if _cache_matches_requirements(dest, name, stamp_text):
-        logger.debug(
-            "Reusing %d cached agent wheels in %s",
-            len(list(dest.glob("*.whl"))),
-            dest,
-        )
-        return
-    if any(dest.iterdir()):
-        # Incomplete or stale cache (pins or platform changed) — refresh.
-        shutil.rmtree(dest)
-        dest.mkdir(parents=True, exist_ok=True)
-
+def _pip_download(dest: Path, name: str, platforms: list[str]) -> None:
     cmd = [
         *_host_pip(),
         "download",
@@ -166,7 +214,7 @@ def _pip_download(dest: Path, name: str) -> None:
         str(dest),
         "--python-version",
         _TARGET_PYTHON,
-        *(arg for tag in _target_platforms() for arg in ("--platform", tag)),
+        *(arg for tag in platforms for arg in ("--platform", tag)),
         "--implementation",
         "cp",
         "--abi",
@@ -180,33 +228,49 @@ def _pip_download(dest: Path, name: str) -> None:
         str(requirements_file(name)),
     ]
     # Avoid picking up the active uv venv which may lack pip.
-    env = {**os.environ, "VIRTUAL_ENV": "", "PYTHONPATH": ""}
-    logger.info(
-        "Downloading frozen agent wheels (Python %s) into %s",
-        _TARGET_PYTHON,
-        dest,
-    )
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
-    if proc.returncode != 0 or not list(dest.glob("*.whl")):
+    proc = run_package_command(cmd, env={"VIRTUAL_ENV": "", "PYTHONPATH": ""})
+    if proc.returncode != 0:
         raise RuntimeError(
             "Failed to download agent wheels for sandbox install.\n"
             f"command: {' '.join(cmd)}\n"
             f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
         )
-    (dest / _CACHE_REQ_STAMP).write_text(stamp_text, encoding="utf-8")
 
 
 def stage_wheels(workspace_dir: Path, name: str) -> Path:
-    """Copy the wheels of requirement set *name* into *workspace_dir*/.wheels."""
-    cache = _WHEEL_CACHE / name
+    """Stage verified wheels into the caller’s exclusively owned workspace."""
+    cache = _wheel_cache() / name
     dest = wheel_dir(workspace_dir)
-    if dest.exists():
-        shutil.rmtree(dest)
-    # Parallel trials share the cache: one refreshes it while the others wait.
-    with host_file_lock(_WHEEL_CACHE / f".{name}.lock"):
-        _pip_download(cache, name)
-        shutil.copytree(cache, dest, ignore=shutil.ignore_patterns(_CACHE_REQ_STAMP))
-    return dest
+    pins = load_requirements(name)
+    platforms = _target_platforms()
+
+    def copy_wheels(paths: list[Path]) -> Path:
+        if dest.exists():
+            shutil.rmtree(dest)
+        dest.mkdir(parents=True)
+        for path in paths:
+            shutil.copyfile(path, dest / path.name)
+        return dest
+
+    lock = _wheel_cache() / f".{name}.lock"
+    with host_file_lock(lock, shared=True):
+        paths = _wheel_paths(cache, pins, platforms)
+        if paths:
+            return copy_wheels(paths)
+
+    with host_file_lock(lock):
+        # Another caller may already have refreshed the cache.
+        paths = _wheel_paths(cache, pins, platforms)
+        if not paths:
+            with TemporaryDirectory(dir=_wheel_cache()) as stage:
+                tmp = Path(stage)
+                _pip_download(tmp, name, platforms)
+                paths = _wheel_paths(tmp, pins, platforms)
+                if not paths:
+                    raise RuntimeError(f"Incomplete agent wheel download for {name}")
+                cache.mkdir(exist_ok=True)
+                paths = [path.replace(cache / path.name) for path in paths]
+        return copy_wheels(paths)
 
 
 def stage_requirements(workspace_dir: Path, name: str) -> Path:
@@ -222,21 +286,22 @@ def pip_install_command(workspace: str, *, offline: bool) -> str:
     *workspace* is where the staged workspace (requirements and, when
     *offline*, ``.wheels``) appears inside the sandbox.
     """
-    req_file = f"{workspace}/{REQUIREMENTS_FILENAME}"
-    if offline:
-        # Install offline to avoid slow/unreliable in-VM PyPI downloads
-        # (exit 137 during sbx create).
-        wheels = f"{workspace}/{WHEEL_DIRNAME}"
-        return (
-            f"cd '{workspace}' && "
-            "pip3 install --break-system-packages --no-index "
-            f"--find-links='{wheels}' -r '{req_file}'"
-        )
-    return (
-        f"cd '{workspace}' && "
-        "pip3 install --break-system-packages --retries 10 --timeout 120 "
-        f"-r '{req_file}'"
+    options = (
+        ["--no-index", f"--find-links={workspace}/{WHEEL_DIRNAME}"]
+        if offline
+        else ["--retries", "10", "--timeout", "120"]
     )
+    command = shlex.join(
+        [
+            "pip3",
+            "install",
+            "--break-system-packages",
+            *options,
+            "-r",
+            f"{workspace}/{REQUIREMENTS_FILENAME}",
+        ]
+    )
+    return f"cd {shlex.quote(workspace)} && {command}"
 
 
 def packages_install_command(packages: Sequence[str]) -> str:
@@ -247,11 +312,28 @@ def packages_install_command(packages: Sequence[str]) -> str:
     )
 
 
+def checked_packages(packages: Sequence[str]) -> tuple[str, ...]:
+    """Each install entry is a package requirement, never a pip command or flag."""
+    for package in packages:
+        try:
+            # pip accepts standalone remote archive and VCS references too.
+            if re.fullmatch(r"(?:git\+)?(?:https?|ssh)://[^/\s]+/\S+", package):
+                continue
+            Requirement(package)
+        except InvalidRequirement:
+            raise ValueError(
+                "Expected a Python package requirement such as 'requests>=2'."
+            ) from None
+    return tuple(packages)
+
+
 def check_requires_python(value: str | None, *, where: str) -> str | None:
     """Return *value* if it is a valid PEP 440 specifier set; raise otherwise."""
     if value is None:
         return None
     try:
+        if not isinstance(value, str):
+            raise TypeError
         SpecifierSet(value)
     except (InvalidSpecifier, TypeError) as exc:
         raise ValueError(
@@ -261,7 +343,7 @@ def check_requires_python(value: str | None, *, where: str) -> str | None:
     return value
 
 
-def needs_agent_venv(requires_python: str | None) -> bool:
+def needs_agent_venv(requires_python: str | None) -> TypeGuard[str]:
     """Whether *requires_python* excludes the sandbox template's Python."""
     if not requires_python:
         return False

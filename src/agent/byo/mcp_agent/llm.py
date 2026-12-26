@@ -2,22 +2,22 @@
 
 from __future__ import annotations
 
-import agent.byo.mcp_agent._bootstrap  # noqa: F401
+from typing import Any
 
 from mcp.types import CallToolRequest, CallToolResult
-from mcp_agent.workflows.llm.augmented_llm import RequestParams
+from mcp_agent.workflows.llm.augmented_llm import AugmentedLLM, RequestParams
 from mcp_agent.workflows.llm.augmented_llm_anthropic import AnthropicAugmentedLLM
 from mcp_agent.workflows.llm.augmented_llm_openai import OpenAIAugmentedLLM
 
+from agent.llm.endpoints import require_provider
+from agent.runtime.contract import normalize_usage
+from agent.runtime.task import current_task
 from agent.utils.loggers import (
     MessageLogger,
     PendingToolCallTracker,
     tool_event_payload,
 )
-from agent.llm.endpoints import require_provider
 from agent.utils.reasoning_capture import reasoning_fields_for_log
-from agent.utils.usage import normalize_usage
-from agent.runtime.task import current_task
 
 
 def _short_tool_name(name: str) -> str:
@@ -49,7 +49,7 @@ def create_logged_augmented_llm(
     )
 
 
-class _ToolLoggingMixin:
+class _ToolLoggingMixin(AugmentedLLM):
     """Shared MCP tool / max-iteration logging for the message trace."""
 
     _trace_logger: MessageLogger | None
@@ -77,7 +77,7 @@ class _ToolLoggingMixin:
 
     async def pre_tool_call(
         self, tool_call_id: str | None, request: CallToolRequest
-    ) -> CallToolRequest | bool:
+    ) -> Any:
         if self._trace_logger is not None and self._pending_tool_calls is not None:
             payload = self._pending_tool_calls.register(
                 name=_short_tool_name(request.params.name),

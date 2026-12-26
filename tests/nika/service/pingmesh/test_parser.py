@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+
 from nika.service.pingmesh.parser import parse_ping_output
 
 pytestmark = pytest.mark.unit

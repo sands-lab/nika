@@ -6,10 +6,10 @@ import pytest
 
 from nika.net_env.contract import NetworkEntity, TrafficSelector, ValidationIntent
 from nika.net_env.vendor_validation import (
-    _parse_iosxr_bgp_summary,
     _parse_routeros_bgp_sessions,
     _supported_request,
 )
+from nika.platforms.iosxr.common import parse_iosxr_bgp_summary
 
 pytestmark = pytest.mark.unit
 
@@ -24,7 +24,7 @@ Neighbor        Spk AS      MsgRcvd MsgSent TblVer InQ OutQ Up/Down State/PfxRcd
 192.0.2.5       0   65005   40      30      0      0   0    00:00:12 Idle (PfxCt)
 """
 
-    local_asn, peers = _parse_iosxr_bgp_summary(output)
+    local_asn, peers = parse_iosxr_bgp_summary(output)
 
     assert local_asn == 65001
     assert peers["192.0.2.2"].remote_asn == 65002
@@ -43,7 +43,7 @@ Neighbor        Spk AS      MsgRcvd MsgSent TblVer InQ OutQ Up/Down State/PfxRcd
 )
 def test_iosxr_summary_rejects_missing_or_invalid_provider_output(output) -> None:
     with pytest.raises(ValueError, match="IOS XR"):
-        _parse_iosxr_bgp_summary(output)
+        parse_iosxr_bgp_summary(output)
 
 
 def test_routeros_terse_session_parses_remote_and_local_asns() -> None:

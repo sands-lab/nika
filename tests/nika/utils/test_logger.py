@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import pytest
-
 import json
+import logging
 from pathlib import Path
 
-from nika.utils.logger import bind_session_dir, log_event
+import pytest
+
+from nika.utils.logger import bind_session_dir, log_event, release_session_dir
 
 pytestmark = pytest.mark.unit
 
@@ -56,3 +57,40 @@ def test_concurrent_bindings_do_not_cross_write(tmp_path: Path) -> None:
         lines = (tmp_path / name / "nika.jsonl").read_text(encoding="utf-8")
         rows = [json.loads(line) for line in lines.splitlines() if line.strip()]
         assert [row["message"] for row in rows] == [f"stopped {name}"]
+
+
+def test_module_warnings_and_tracebacks_reach_the_session_log(tmp_path: Path) -> None:
+    bind_session_dir(tmp_path)
+    logger = logging.getLogger("nika.some_module")
+    logger.info("routine detail")
+    try:
+        raise ValueError("bad reply")
+    except ValueError:
+        logger.warning("probe failed", exc_info=True)
+    (row,) = [
+        json.loads(line)
+        for line in (tmp_path / "nika.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert (row["level"], row["message"]) == ("WARNING", "probe failed")
+    assert row["exception"].startswith("Traceback")
+    assert row["exception"].endswith("ValueError: bad reply")
+
+
+def test_a_closed_session_gets_no_events_from_unbound_threads(tmp_path: Path) -> None:
+    import threading
+
+    def log_from_helper(message: str) -> None:
+        helper = threading.Thread(target=log_event, args=("probe", message))
+        helper.start()
+        helper.join()
+
+    bind_session_dir(tmp_path)
+    log_from_helper("while open")
+    release_session_dir(tmp_path)
+    log_from_helper("after close")
+    log_event("summary", "from the session's own context")
+    rows = (tmp_path / "nika.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(row)["message"] for row in rows] == [
+        "while open",
+        "from the session's own context",
+    ]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event, get_ident
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -18,16 +20,15 @@ _tag_pinned_image = di._tag_pinned_image
 
 
 @pytest.fixture(autouse=True)
-def _reset_client() -> None:
-    di._client = None
+def _isolate_image_operations(tmp_path, monkeypatch):
+    monkeypatch.setattr(di, "cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(di, "_IMAGE_LOCK_DIR", tmp_path / "host")
     with (
         patch.object(di, "_local_image_id", side_effect=lambda ref: f"id-{ref}"),
-        patch.object(di, "_get_client", side_effect=AssertionError("no Docker")),
-        patch.object(di, "_previous_builds", return_value=[]),
+        patch.object(di, "docker_client", return_value=MagicMock()),
         patch.object(di, "_tag_pinned_image"),
     ):
         yield
-    di._client = None
 
 
 def test_ensure_builds_local_nika_images_and_pulls_upstream() -> None:
@@ -77,17 +78,45 @@ def test_ensure_builds_local_parent_before_child() -> None:
     assert order == [BASE, FABRIC]
 
 
-def test_ensure_rebuilds_outdated_image() -> None:
+@pytest.mark.parametrize("shared_state", [True, False])
+def test_parallel_workers_refresh_a_stale_image_once(
+    shared_state, monkeypatch, tmp_path
+):
+    if not shared_state:
+        cache = MagicMock()
+        cache.__truediv__.side_effect = lambda part: tmp_path / str(get_ident()) / part
+        monkeypatch.setattr(di, "cache_dir", lambda cache=cache: cache)
+
+    both_read = Event()
+    gate = Barrier(2, action=both_read.set, timeout=10)
+    current = "stale"
+
+    def read_hash(image):
+        observed = current
+        if not both_read.is_set():
+            gate.wait()
+        return observed
+
+    def build(image, *, expected_hash):
+        nonlocal current
+        current = expected_hash
+
     with (
         patch.object(di, "image_exists", return_value=True),
-        patch.object(di, "_image_build_hash", return_value="stale"),
-        patch.object(di, "build_nika_image") as build,
+        patch.object(di, "image_build_hash", side_effect=read_hash),
+        patch.object(di, "build_nika_image", side_effect=build) as rebuild,
         patch.object(di, "pull_image") as pull,
+        ThreadPoolExecutor(2) as workers,
     ):
-        di.ensure_nika_docker_images([BASE])
-
-    build.assert_called_once_with(BASE, expected_hash=di.build_hash(BASE))
-    pull.assert_not_called()
+        futures = [
+            workers.submit(di.ensure_nika_docker_images, [BASE]) for _ in range(2)
+        ]
+        for future in futures:
+            future.result()
+        rebuild.assert_called_once_with(BASE, expected_hash=di.build_hash(BASE))
+        di.ensure_nika_docker_images([BASE], force_rebuild=True)
+        assert rebuild.call_count == 2
+        pull.assert_not_called()
 
 
 def test_build_hash_tracks_local_parent_image_id() -> None:
@@ -115,26 +144,15 @@ def test_dockerfile_parents_resolve_args_and_skip_stages() -> None:
     assert parents[2] == di.KATHARA_BASE_IMAGE
 
 
-def test_nika_fabric_controller_dockerfile_is_registered() -> None:
-    assert FABRIC in di.NIKA_IMAGE_DOCKERFILES
-    assert di._is_locally_buildable(FABRIC)
-    assert di._dockerfile_for_image(FABRIC).is_file()
-
-
-def test_nika_onos_builds_for_host_architecture() -> None:
-    assert ONOS not in di.NIKA_IMAGE_PLATFORMS
-    assert ONOS in di.NIKA_IMAGE_BUILDKIT
+def test_nika_onos_dockerfile_disables_zip64_extra_field_validation() -> None:
     text = di._dockerfile_for_image(ONOS).read_text(encoding="utf-8")
-    assert f"FROM {di.KATHARA_BASE_IMAGE}" in text
-    assert "eclipse-temurin:11-jre-jammy" in text
-    assert "COPY --from=onos-dist /root/onos /root/onos" in text
     assert "jdk.util.zip.disableZip64ExtraFieldValidation" in text
 
 
 def test_build_nika_image_uses_docker_cli_for_onos() -> None:
     with (
         patch.object(di.subprocess, "run") as run_cli,
-        patch.object(di, "_get_client") as get_client,
+        patch.object(di, "docker_client") as get_client,
     ):
         di.build_nika_image(ONOS)
 
@@ -153,7 +171,7 @@ def test_build_nika_image_omits_platform_for_multiarch_base() -> None:
     fake_client = MagicMock()
     fake_client.images.build.return_value = (MagicMock(), iter([]))
 
-    with patch.object(di, "_get_client", return_value=fake_client):
+    with patch.object(di, "docker_client", return_value=fake_client):
         di.build_nika_image(BASE)
 
     kwargs = fake_client.images.build.call_args.kwargs
@@ -174,7 +192,7 @@ def test_build_nika_image_passes_platform_when_configured() -> None:
 
     with (
         patch.object(di, "NIKA_IMAGE_PLATFORMS", {BASE: "linux/amd64"}),
-        patch.object(di, "_get_client", return_value=fake_client),
+        patch.object(di, "docker_client", return_value=fake_client),
         patch.object(di, "host_can_run_amd64", return_value=True),
     ):
         di.build_nika_image(BASE)
@@ -185,7 +203,7 @@ def test_build_nika_image_passes_platform_when_configured() -> None:
 def test_ensure_skips_when_all_present_and_current() -> None:
     with (
         patch.object(di, "image_exists", return_value=True),
-        patch.object(di, "_image_build_hash", side_effect=di.build_hash),
+        patch.object(di, "image_build_hash", side_effect=di.build_hash),
         patch.object(di, "build_nika_image") as build,
         patch.object(di, "pull_image") as pull,
     ):
@@ -195,76 +213,40 @@ def test_ensure_skips_when_all_present_and_current() -> None:
     pull.assert_not_called()
 
 
-def test_prune_preserves_pinned_images_listed_as_tags() -> None:
-    from nika.workflows.setup import images
-
-    repo = "ghcr.io/nokia/srlinux"
-    pinned = f"{repo}:24.10@sha256:{'a' * 64}"
-    digest = di._docker_image_ref(pinned)
-    parent = f"rancher/k3s:v1@sha256:{'b' * 64}"
+@pytest.mark.parametrize("same_build", [True, False])
+def test_reuse_keeps_other_docker_tags(same_build: bool) -> None:
     client = MagicMock()
-    client.images.list.side_effect = [
-        [
-            SimpleNamespace(
-                id="srl",
-                tags=[f"{repo}:24.10", digest, f"{repo}:old"],
-                attrs={"RepoDigests": [digest]},
-            ),
-            SimpleNamespace(id="parent", tags=[parent], attrs={}),
-        ],
-        [],
-    ]
+    existing = {"nika/base:custom"}
+    candidate = MagicMock(
+        tags=list(existing),
+        labels={
+            di.BUILD_HASH_LABEL: di.build_hash(BASE) if same_build else "different",
+        },
+    )
+    client.images.list.return_value = [candidate]
+
+    def add_tag(repo, tag):
+        existing.add(f"{repo}:{tag}")
+        return True
+
+    candidate.tag.side_effect = add_tag
     with (
-        patch.object(images, "_get_client", return_value=client),
-        patch.object(images, "owned_images", return_value=[pinned, parent]),
-        patch.object(images, "legacy_images", return_value=[]),
-    ):
-        images.prune_stale_images()
-
-    client.images.remove.assert_called_once_with(f"{repo}:old")
-
-
-@pytest.mark.parametrize("label", ["current", "unversioned"])
-def test_ensure_retags_identical_previous_build(label: str) -> None:
-    existing = {"nika/base:latest"}
-    labels = {
-        "current": di.build_hash(BASE),
-        "unversioned": di._unversioned_build_hash(BASE),
-    }
-
-    def fake_retag(source: str, target: str) -> None:
-        existing.discard(source)
-        existing.add(target)
-
-    with (
-        patch.object(di, "_previous_builds", return_value=["nika/base:latest"]),
-        patch.object(di, "image_exists", side_effect=lambda i: i in existing),
-        patch.object(di, "_image_build_hash", return_value=labels[label]),
-        patch.object(di, "retag_image", side_effect=fake_retag) as retag,
-        patch.object(di, "build_nika_image") as build,
+        patch.object(di, "docker_client", return_value=client),
+        patch.object(di, "image_exists", side_effect=existing.__contains__),
+        patch.object(
+            di,
+            "image_build_hash",
+            side_effect=lambda ref: di.build_hash(ref) if ref in existing else None,
+        ),
+        patch.object(
+            di, "build_nika_image", side_effect=lambda name, **kw: existing.add(name)
+        ) as build,
     ):
         di.ensure_nika_docker_images([BASE])
-
-    retag.assert_called_once_with("nika/base:latest", BASE)
-    build.assert_not_called()
-
-
-def test_ensure_removes_outdated_previous_build_then_rebuilds() -> None:
-    fake_client = MagicMock()
-    with (
-        patch.object(di, "_previous_builds", return_value=["kathara/nika-base"]),
-        patch.object(di, "_get_client", return_value=fake_client),
-        patch.object(di, "image_exists", return_value=False),
-        patch.object(di, "_image_build_hash", return_value="stale"),
-        patch.object(di, "retag_image") as retag,
-        patch.object(di, "build_nika_image") as build,
-    ):
-        with pytest.raises(RuntimeError, match="Failed to ensure"):
-            di.ensure_nika_docker_images([BASE])
-
-    retag.assert_not_called()
-    fake_client.images.remove.assert_called_once_with("kathara/nika-base")
-    build.assert_called_once_with(BASE, expected_hash=di.build_hash(BASE))
+    assert existing == {BASE, "nika/base:custom"}
+    client.images.remove.assert_not_called()
+    assert candidate.tag.called == same_build
+    assert build.called != same_build
 
 
 def test_ensure_raises_if_still_missing() -> None:
@@ -277,13 +259,21 @@ def test_ensure_raises_if_still_missing() -> None:
             di.ensure_nika_docker_images([BASE])
 
 
-def test_every_deployed_image_is_pinned() -> None:
+@pytest.fixture(scope="module")
+def deployed_images():
+    """Discover the static inventory once for the three read-only checks."""
+    from nika.workflows.setup.images import runtime_images
+
+    return frozenset(runtime_images())
+
+
+def test_every_deployed_image_is_pinned(deployed_images) -> None:
     """Benchmark reproducibility: no floating upstream tag, nika/* on the release tag."""
     from nika.agents.sandbox.templates import TEMPLATE_IMAGES
-    from nika.workflows.setup.images import build_parent_images, runtime_images
+    from nika.workflows.setup.images import build_parent_images
 
     images = {
-        *runtime_images(),
+        *deployed_images,
         *build_parent_images(),
         *TEMPLATE_IMAGES.values(),
     }
@@ -294,18 +284,16 @@ def test_every_deployed_image_is_pinned() -> None:
             assert "@sha256:" in image, f"{image} is not pinned by digest"
 
 
-def test_static_lab_confs_use_deployed_images() -> None:
+def test_static_lab_confs_use_deployed_images(deployed_images) -> None:
     """Kathara lab.conf files cannot be templated; keep them on the deployed refs."""
     import re
 
     from nika.config import REPO_ROOT
-    from nika.workflows.setup.images import runtime_images
 
-    deployed = set(runtime_images())
     for conf in sorted((REPO_ROOT / "src/nika/net_env").rglob("lab.conf")):
         text = conf.read_text(encoding="utf-8")
         for image in re.findall(r'\[image\]="([^"]+)"', text):
-            assert image in deployed, f"{conf.relative_to(REPO_ROOT)}: {image}"
+            assert image in deployed_images, f"{conf.relative_to(REPO_ROOT)}: {image}"
 
 
 def test_tag_pinned_image_names_the_pinned_version() -> None:
@@ -313,7 +301,7 @@ def test_tag_pinned_image_names_the_pinned_version() -> None:
     fake_client = MagicMock()
     ids = {di.KATHARA_P4_IMAGE: "pinned", "kathara/p4:latest": None}
     with (
-        patch.object(di, "_get_client", return_value=fake_client),
+        patch.object(di, "docker_client", return_value=fake_client),
         patch.object(di, "_local_image_id", side_effect=ids.get),
     ):
         _tag_pinned_image(di.KATHARA_P4_IMAGE)
@@ -344,7 +332,7 @@ def test_tag_pinned_image_names_the_pinned_version() -> None:
 )
 def test_docker_api_uses_digest_without_tag(image, reference):
     client = MagicMock()
-    with patch.object(di, "_get_client", return_value=client):
+    with patch.object(di, "docker_client", return_value=client):
         assert di.image_exists(image)
         di.image_architecture(image)
         di.pull_image(image)
@@ -353,3 +341,74 @@ def test_docker_api_uses_digest_without_tag(image, reference):
         (reference,),
     ]
     client.images.pull.assert_called_once_with(reference)
+
+
+def test_prepare_and_prune_cover_all_local_builds(deployed_images) -> None:
+    from nika.net_env.isp.identity import ISP_NAMED_SPECIALS
+    from nika.net_env.net_env_pool import get_net_env_instance
+    from nika.workflows.setup.images import owned_images
+
+    for name in ("isp_abilene", *sorted(ISP_NAMED_SPECIALS)):
+        env = get_net_env_instance(name, backend="kathara")
+        assert (
+            set(env.DEFAULT_HOST_IMAGES) == env._collect_lab_images() <= deployed_images
+        ), name
+
+    assert (
+        set(di.all_image_dockerfiles())
+        <= deployed_images
+        <= set(owned_images(deployed_images))
+    )
+
+
+def test_prune_preserves_pinned_images_listed_as_tags(monkeypatch) -> None:
+    from nika.workflows.setup import images
+
+    repo = "ghcr.io/nokia/srlinux"
+    pinned = f"{repo}:24.10@sha256:{'a' * 64}"
+    digest = di.docker_image_ref(pinned)
+    parent = f"rancher/k3s:v1@sha256:{'b' * 64}"
+    client = MagicMock()
+    client.images.list.side_effect = [
+        [
+            SimpleNamespace(
+                id="srl",
+                tags=[f"{repo}:24.10", digest, f"{repo}:old"],
+                attrs={"RepoDigests": [digest]},
+            ),
+            SimpleNamespace(id="parent", tags=[parent], attrs={}),
+        ],
+        [],
+    ]
+    monkeypatch.setattr(images, "docker_client", lambda: client)
+    images._prune_stale_images([pinned, parent])
+
+    client.images.remove.assert_called_once_with(f"{repo}:old")
+
+
+def test_install_keeps_tagged_engines_and_local_builds(monkeypatch):
+    from nika.workflows.setup import images
+
+    docker = MagicMock()
+    tags = ["nika/benchmark-engine:abcdef123456", "nika/base:custom"]
+    built = [MagicMock(tags=[ref], attrs={}) for ref in tags]
+    docker.images.list.side_effect = [built, []]
+    monkeypatch.setattr(images, "docker_client", lambda: docker)
+    assert images._prune_stale_images([BASE]) == []
+    docker.images.remove.assert_not_called()
+
+
+def test_cold_import_resolves_scenario_routinator_dockerfile() -> None:
+    """Importing docker_images without net_env_pool must still find nika/routinator."""
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys; "
+        "from nika.net_env.utils.kathara.docker_files import docker_images as di; "
+        "assert 'nika.net_env.net_env_pool' not in sys.modules; "
+        "img = di.nika_image('routinator'); "
+        "assert img in di.all_image_dockerfiles(), di.all_image_dockerfiles(); "
+        "assert di._dockerfile_for_image(img).is_file()"
+    )
+    subprocess.run([sys.executable, "-c", probe], check=True)

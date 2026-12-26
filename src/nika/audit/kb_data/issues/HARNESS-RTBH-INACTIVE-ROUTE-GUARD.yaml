@@ -17,7 +17,7 @@ detect:
   tool: exec_shell
   pattern: 'Routing entry for 198\.51\.100\.0/24[\s\S]*192\.0\.2\.1 inactive[\s\S]*RTNETLINK answers: Network is unreachable'
   source_fingerprints:
-  - src/nika/problems/routing_control_plane/bgp.py: 8ebb9cb4f55e1c6b38ccd7d8ff924570b2ada18eb61e14636781f0fcefa190eb
+  - src/nika/failures/routing_control_plane/bgp.py: 8ebb9cb4f55e1c6b38ccd7d8ff924570b2ada18eb61e14636781f0fcefa190eb
 exploit: false
 provenance:
   source: 0.2.0 audit reference expansion, verified (REF-RTBH-INACTIVE-ROUTE-GUARD)

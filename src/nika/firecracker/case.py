@@ -67,19 +67,18 @@ def cases_dir() -> Path:
 
 def wants_case_image(row: dict[str, Any]) -> bool:
     """Case images require an untimed failure with a single symptom baseline."""
-    from nika.workflows.benchmark.healthy import is_healthy_case
-    from nika.workflows.benchmark.multi_fault import row_problems
+    from nika.incident import is_healthy_case, row_failures
 
     return (
         row.get("schedule") is None
         and firecracker_settings().case_images
-        and not is_healthy_case(row.get("problem"))
-        and len(row_problems(row)) == 1
+        and not is_healthy_case(row.get("failure"))
+        and len(row_failures(row)) == 1
     )
 
 
 def case_key(row: dict[str, Any]) -> str:
-    from nika.workflows.benchmark.resume import benchmark_row_fingerprint
+    from nika.task_identity import benchmark_row_fingerprint
 
     payload = {
         "image": image_key(variant_for_row(row)),
@@ -122,7 +121,7 @@ def ensure_case(row: dict[str, Any]) -> CaseImage:
         if case is not None:
             return case
         shutil.rmtree(cases_dir() / key, ignore_errors=True)  # of a rebuilt lab image
-        _log(f"[firecracker] building case image {key} for {row['problem']}")
+        _log(f"[firecracker] building case image {key} for {row['failure']}")
         started = time.monotonic()
         build = cases_dir() / f"{key}.build"
         if build.exists():
@@ -138,18 +137,21 @@ def ensure_case(row: dict[str, Any]) -> CaseImage:
         _log(
             f"[firecracker] case image {key} ready in {time.monotonic() - started:.0f}s"
         )
-        return _ready_case(key)  # type: ignore[return-value]
+        ready = _ready_case(key)
+        if ready is None:
+            raise RuntimeError(f"Case image {key} missing after build")
+        return ready
 
 
 def _build_case(build: Path, key: str, row: dict[str, Any]) -> None:
+    from nika.execution.fault_inject import inject_failure
     from nika.firecracker.trial import TrialLab
-    from nika.remote.workflows import _client
-    from nika.utils.session_store import SessionStore
-    from nika.workflows.benchmark.multi_fault import row_problems
-    from nika.workflows.failure.inject import inject_failure
+    from nika.incident import row_failures
+    from nika.remote.client import RemoteClient
+    from nika.utils.session_store import SessionStore, capture_registration
 
-    problems = row_problems(row)
-    if len(problems) != 1:
+    failures = row_failures(row)
+    if len(failures) != 1:
         raise ValueError("A case image requires a single fault symptom baseline.")
     (build / "builder.json").write_text(
         json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "row": row})
@@ -165,18 +167,22 @@ def _build_case(build: Path, key: str, row: dict[str, Any]) -> None:
     fib = None
     with TrialLab(variant_for_row(row), trial_key=session_id, owner=str(build)) as lab:
         assert lab.image is not None
-        lab.attach(
-            session_id=session_id,
-            result_dir=str(results),
-            session_dir=str(results / session_id),
-        )
+        with capture_registration() as mirror:
+            lab.attach(
+                session_id=session_id,
+                result_dir=str(results),
+                session_dir=str(results / session_id),
+            )
+        if mirror.get("session_id") != session_id or not mirror.get("agent_session_id"):
+            raise RuntimeError(f"Missing case mirror registration for {session_id}")
+        build_error = None
         try:
             started = time.monotonic()
-            baseline = _client().symptom_baseline(session_id, task=row)
+            baseline = RemoteClient().symptom_baseline(session_id, task=row)
             if not baseline.get("ok"):
                 raise RuntimeError(f"Healthy symptom baseline failed: {baseline}")
             inject_failure(
-                problem_names=problems,
+                failure_names=failures,
                 session_id=session_id,
                 param_overrides=dict(row.get("inject") or {}),
                 expected_root_causes=expected,
@@ -195,9 +201,17 @@ def _build_case(build: Path, key: str, row: dict[str, Any]) -> None:
             timings["encode_sec"] = round(time.monotonic() - started, 1)
             os.replace(lab.dir / "case.state", build / STATE)
             _clone(lab.dir / DISK, build / DISK)
+        except BaseException as exc:
+            build_error = exc
+            raise
         finally:
-            # The injected session lives on in the case image, not on this host.
-            SessionStore().delete_session(session_id, status="finished")
+            # The case key is reusable. Only retire this build's local mirror.
+            try:
+                SessionStore().delete_session(session_id, expected=mirror)
+            except Exception as cleanup_error:
+                if build_error is None:
+                    raise
+                build_error.add_note(f"Could not retire case mirror: {cleanup_error}")
         image = lab.image
     shutil.rmtree(results, ignore_errors=True)
     (build / "builder.json").unlink(missing_ok=True)
@@ -207,7 +221,7 @@ def _build_case(build: Path, key: str, row: dict[str, Any]) -> None:
                 "image": image.key,
                 "image_created": image.created,
                 "session_id": session_id,
-                "problem": row.get("problem"),
+                "problem": row.get("failure"),
                 "variant": variant_for_row(row),
                 "has_symptom_baseline": True,
                 **({"fib": fib} if fib is not None else {}),

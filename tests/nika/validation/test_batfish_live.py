@@ -1,41 +1,45 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
+from nika.execution.env_start import start_net_env
+from nika.execution.session_close import close_session
 from nika.net_env.contract import ValidationReport
 from nika.net_env.isp.kathara.lab import Isp
-from nika.validation.batfish.service import ensure_batfish_service
-from nika.validation.batfish.snapshot import build_isp_snapshot
+from nika.validation.batfish.snapshot import build_plan_snapshot
 from nika.validation.batfish.verifier import BatfishVerifier
-from nika.workflows.env.start import start_net_env
-from nika.workflows.session.close import close_session
-from tests.support.prerequisites import docker_available
-
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.live,
-    pytest.mark.skipif(not docker_available(), reason="Docker not available"),
+    pytest.mark.usefixtures("docker_daemon"),
 ]
 
 
-def _verify(env: Isp, root: Path, configs: dict[str, str] | None = None):
-    ensure_batfish_service()
-    snapshot = build_isp_snapshot(
+def _verify(
+    verifier: BatfishVerifier,
+    env: Isp,
+    root: Path,
+    configs: dict[str, str] | None = None,
+):
+    snapshot = build_plan_snapshot(
         root=root,
         contract=env.validation_contract,
         plan=env.plan,
         traffic=env.traffic,
         deployment_configs=configs or env.deployment_configs,
     )
-    return BatfishVerifier().verify(env.validation_contract, snapshot)
+    return verifier.verify(env.validation_contract, snapshot)
 
 
-def test_routing_workflow_rejects_unsupported_required_analysis(tmp_path):
+def test_routing_workflow_rejects_unsupported_required_analysis(
+    tmp_path, batfish_verifier
+):
+    from nika.net_env.experiment_spec import ScenarioExperiment
     from nika.workflows.validation.scenario import validate_scenario_design
-    from nika.workflows.validation.scenario_spec import ScenarioExperiment
 
     env = Isp(topo="abilene", igp="ospf", bgp_mode="none")
     # The RPKI design marker declares semantics outside this snapshot's
@@ -62,7 +66,7 @@ def test_routing_workflow_rejects_unsupported_required_analysis(tmp_path):
         '{"status": "passed", "validation_scope": "static-and-runtime"}\n'
     )
     with pytest.raises(RuntimeError, match="Requirements did not pass"):
-        validate_scenario_design(spec, tmp_path)
+        validate_scenario_design(spec, tmp_path, batfish_verifier=batfish_verifier)
     report = ValidationReport.model_validate_json(
         (tmp_path / "static-healthy.json").read_text()
     )
@@ -70,14 +74,15 @@ def test_routing_workflow_rejects_unsupported_required_analysis(tmp_path):
     assert not (tmp_path / "summary.json").exists()
 
 
-def test_live_batfish_node_name_with_reserved_location_prefix(tmp_path):
-    from nika.workflows.validation.benchmark_routing import (
+def test_live_batfish_node_name_with_reserved_location_prefix(
+    tmp_path, batfish_verifier, isp_catalog
+):
+    from nika.net_env.isp.validation.experiments import (
         build_benchmark_isp_experiment,
-        isp_catalog_profiles,
     )
 
     env = Isp(topo="istar", igp="ospf", bgp_mode="none")
-    profile = isp_catalog_profiles()["isp_istar--isis--none--kathara"]
+    profile = deepcopy(isp_catalog["isp_istar--isis--none--kathara"])
     profile["deployment"]["igp"] = "ospf"
     original = build_benchmark_isp_experiment(profile).healthy
     intent = next(
@@ -86,22 +91,23 @@ def test_live_batfish_node_name_with_reserved_location_prefix(tmp_path):
         if i.property == "reachability" and i.source.name.startswith("internet")
     )
     contract = original.model_copy(update={"intents": (intent,)})
-    ensure_batfish_service()
-    snapshot = build_isp_snapshot(
+    snapshot = build_plan_snapshot(
         root=tmp_path,
         contract=contract,
         plan=env.plan,
         traffic=env.traffic,
         deployment_configs=env.deployment_configs,
     )
-    report = BatfishVerifier().verify(contract, snapshot)
+    report = batfish_verifier.verify(contract, snapshot)
     assert report.status == "passed"
     assert report.results[0].status == "passed"
 
 
-def test_live_batfish_ospf_healthy_and_area_mutation(tmp_path) -> None:
+def test_live_batfish_ospf_healthy_and_area_mutation(
+    tmp_path, batfish_verifier
+) -> None:
     env = Isp(topo="abilene", igp="ospf", bgp_mode="none")
-    healthy = _verify(env, tmp_path / "healthy")
+    healthy = _verify(batfish_verifier, env, tmp_path / "healthy")
     assert healthy.status == "passed"
 
     intent = next(
@@ -112,13 +118,17 @@ def test_live_batfish_ospf_healthy_and_area_mutation(tmp_path) -> None:
     assert intent.adjacency is not None
     adjacency = intent.adjacency
     configs = dict(env.deployment_configs)
-    needle = f"network {adjacency.local_address}/31 area 0.0.0.0"
-    configs[adjacency.local_node] = configs[adjacency.local_node].replace(
-        needle,
-        f"network {adjacency.local_address}/31 area 0.0.0.1",
-        1,
+    interface = next(
+        iface.name
+        for node in env.plan.nodes
+        if node.device_name == adjacency.local_node
+        for iface in node.interfaces
+        if iface.address == adjacency.local_address
     )
-    mutated = _verify(env, tmp_path / "area-mismatch", configs)
+    configs[adjacency.local_node] = _replace_ospf_setting(
+        configs[adjacency.local_node], "area", {interface: "0.0.0.1"}
+    )
+    mutated = _verify(batfish_verifier, env, tmp_path / "area-mismatch", configs)
     result = next(row for row in mutated.results if row.intent == intent.id)
     assert result.status == "failed"
     assert result.evidence["violations"][0]["Session_Status"] == "AREA_MISMATCH"
@@ -138,7 +148,9 @@ def test_live_batfish_ospf_healthy_and_area_mutation(tmp_path) -> None:
             configs[source_node.device_name] = configs[source_node.device_name].replace(
                 f" ip address {interface.address}/{interface.prefixlen}\n", "", 1
             )
-    reachability_report = _verify(env, tmp_path / "reachability-broken", configs)
+    reachability_report = _verify(
+        batfish_verifier, env, tmp_path / "reachability-broken", configs
+    )
     reachability_result = next(
         row for row in reachability_report.results if row.intent == reachability.id
     )
@@ -153,7 +165,9 @@ def test_live_batfish_ospf_healthy_and_area_mutation(tmp_path) -> None:
     configs[isolation.source.node] = configs[isolation.source.node].replace(
         "interface lo\n", "interface lo\n ip address 192.0.2.1/24\n", 1
     )
-    isolation_report = _verify(env, tmp_path / "isolation-broken", configs)
+    isolation_report = _verify(
+        batfish_verifier, env, tmp_path / "isolation-broken", configs
+    )
     isolation_result = next(
         row for row in isolation_report.results if row.intent == isolation.id
     )
@@ -183,10 +197,12 @@ def test_live_batfish_ospf_healthy_and_area_mutation(tmp_path) -> None:
         interface_costs[link.endpoint_a][link.iface_a] = cost
         interface_costs[link.endpoint_b][link.iface_b] = cost
     configs = {
-        device: _replace_ospf_costs(content, interface_costs[device])
+        device: _replace_ospf_setting(content, "cost", interface_costs[device])
         for device, content in env.deployment_configs.items()
     }
-    waypoint_report = _verify(env, tmp_path / "waypoint-broken", configs)
+    waypoint_report = _verify(
+        batfish_verifier, env, tmp_path / "waypoint-broken", configs
+    )
     waypoint_result = next(
         row for row in waypoint_report.results if row.intent == waypoint.id
     )
@@ -194,10 +210,12 @@ def test_live_batfish_ospf_healthy_and_area_mutation(tmp_path) -> None:
     assert "chinng" in str(waypoint_result.evidence["violations"])
 
 
-def test_live_batfish_bgp_baseline_and_remote_as_mutation(tmp_path) -> None:
+def test_live_batfish_bgp_baseline_and_remote_as_mutation(
+    tmp_path, batfish_verifier
+) -> None:
     env = Isp(topo="abilene", igp="ospf", bgp_mode="ebgp")
     assert env.bgp_plan is not None
-    healthy = _verify(env, tmp_path / "healthy-ebgp")
+    healthy = _verify(batfish_verifier, env, tmp_path / "healthy-ebgp")
     assert healthy.status == "passed"
     assert all(result.status == "passed" for result in healthy.results)
     forwarding_loops = next(
@@ -222,23 +240,29 @@ def test_live_batfish_bgp_baseline_and_remote_as_mutation(tmp_path) -> None:
         f"neighbor {session.remote_ip} remote-as {session.remote_asn + 100}",
         1,
     )
-    report = _verify(env, tmp_path / "remote-as-mismatch", configs)
+    report = _verify(batfish_verifier, env, tmp_path / "remote-as-mismatch", configs)
     result = next(row for row in report.results if row.intent == intent.id)
     assert result.status == "failed"
     assert result.evidence["violations"][0]["Configured_Status"] == "HALF_OPEN"
 
 
-def test_live_batfish_rpki_profile_marks_flow_modeling_unsupported(tmp_path) -> None:
+def test_live_batfish_rpki_profile_marks_flow_modeling_unsupported(
+    tmp_path, batfish_verifier
+) -> None:
     env = Isp(topo="abilene", igp="ospf", bgp_mode="ebgp", rpki=True)
-    report = _verify(env, tmp_path / "rpki")
+    report = _verify(batfish_verifier, env, tmp_path / "rpki")
     flow_results = [
         result
-        for result, intent in zip(report.results, env.validation_contract.intents)
+        for result, intent in zip(
+            report.results, env.validation_contract.intents, strict=True
+        )
         if intent.property != "adjacency"
     ]
     adjacency_results = [
         result
-        for result, intent in zip(report.results, env.validation_contract.intents)
+        for result, intent in zip(
+            report.results, env.validation_contract.intents, strict=True
+        )
         if intent.property == "adjacency"
     ]
     assert flow_results
@@ -250,7 +274,24 @@ def test_live_batfish_rpki_profile_marks_flow_modeling_unsupported(tmp_path) -> 
     assert forwarding_loops.status == "passed"
 
 
-def test_kathara_ospf_static_then_runtime_pipeline(tmp_path) -> None:
+@pytest.fixture
+def full_runtime_validation():
+    """Only full verification produces a report for every contract intent."""
+    from nika.run_config.loader import get_run_config, use_run_config
+
+    config = get_run_config().model_copy(deep=True)
+    config.nika.runtime_validation.depth = "full"
+    with use_run_config(config):
+        yield
+
+
+@pytest.mark.usefixtures("full_runtime_validation")
+def test_kathara_ospf_static_then_runtime_pipeline(
+    tmp_path, batfish_service, monkeypatch
+) -> None:
+    name, port = batfish_service
+    monkeypatch.setattr("nika.validation.batfish.service.BATFISH_CONTAINER_NAME", name)
+    monkeypatch.setattr("nika.validation.static._BATFISH_PORT", port)
     session_id = None
     try:
         session_id = start_net_env(
@@ -278,7 +319,8 @@ def test_kathara_ospf_static_then_runtime_pipeline(tmp_path) -> None:
             close_session(session_id=session_id)
 
 
-def test_kathara_ospf_defaults_to_runtime_validation_only(tmp_path) -> None:
+@pytest.mark.usefixtures("full_runtime_validation")
+def test_kathara_ospf_static_validation_is_opt_in(tmp_path) -> None:
     session_id = None
     try:
         session_id = start_net_env(
@@ -343,13 +385,20 @@ def test_sonic_snapshot_accepts_design_and_rejects_disabled_port(
     assert any(row.status == "failed" for row in broken.results)
 
 
-def _replace_ospf_costs(content: str, costs: dict[str, int]) -> str:
+def _replace_ospf_setting(
+    content: str, setting: str, values: dict[str, int | str]
+) -> str:
+    pending = values.copy()
     current_interface = None
     output: list[str] = []
     for line in content.splitlines(keepends=True):
         if line.startswith("interface "):
             current_interface = line.split()[1]
-        if line.strip().startswith("ip ospf cost ") and current_interface in costs:
-            line = f" ip ospf cost {costs[current_interface]}\n"
+        if (
+            line.strip().startswith(f"ip ospf {setting} ")
+            and current_interface in pending
+        ):
+            line = f" ip ospf {setting} {pending.pop(current_interface)}\n"
         output.append(line)
+    assert not pending, f"Missing OSPF {setting} on {list(pending)}"
     return "".join(output)

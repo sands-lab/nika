@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The gateway's submission_context.json after freezing the report.",
+  "properties": {
+    "diagnosis_report": {
+      "title": "Diagnosis Report",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "fault_ontology": {
+      "items": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "title": "Fault Ontology",
+      "type": "array"
+    },
+    "resources": {
+      "items": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "title": "Resources",
+      "type": "array"
+    },
+    "contract_version": {
+      "title": "Contract Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "diagnosis_report",
+    "fault_ontology",
+    "resources"
+  ],
+  "title": "SubmissionContext",
+  "type": "object"
+}

@@ -27,8 +27,6 @@ failure:
       down_time: '1'
       host_name: client_2
       intf_name: eth0
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -43,8 +41,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth1
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -59,8 +55,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth2
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -75,8 +69,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth1
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -91,8 +83,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth2
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -107,8 +97,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth0
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -123,8 +111,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth1
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -139,8 +125,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth2
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -155,8 +139,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth3
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -171,8 +153,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth0
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -187,8 +167,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth1
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -203,8 +181,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth2
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -219,8 +195,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth3
-      observer_device: client_1
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -235,8 +209,6 @@ failure:
       down_time: '1'
       host_name: client_1
       intf_name: eth0
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -251,8 +223,6 @@ failure:
       down_time: '1'
       host_name: client_2
       intf_name: eth0
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -267,8 +237,6 @@ failure:
       down_time: '1'
       host_name: client_3
       intf_name: eth0
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -299,8 +267,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth1
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -315,8 +281,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth2
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -331,8 +295,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth3
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -347,8 +309,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth4
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -363,8 +323,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth1
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -379,8 +337,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth2
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -395,8 +351,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth3
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -411,8 +365,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth4
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -427,8 +379,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth1
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -443,8 +393,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth2
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -459,8 +407,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth3
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -475,8 +421,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth4
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -491,8 +435,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth1
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -507,8 +449,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth2
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -523,8 +463,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth3
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -539,8 +477,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth4
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -555,8 +491,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth0
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -571,8 +505,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth1
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -587,8 +519,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth2
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -603,8 +533,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth3
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -619,8 +547,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth4
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -635,8 +561,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth5
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -651,8 +575,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth0
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -667,8 +589,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth1
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -683,8 +603,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth2
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -699,8 +617,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth3
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -715,8 +631,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth4
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -731,8 +645,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth5
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -747,8 +659,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth0
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -763,8 +673,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth1
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -779,8 +687,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth2
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -795,8 +701,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth3
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -811,8 +715,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth4
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -827,8 +729,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth5
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -843,8 +743,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth0
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -859,8 +757,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth1
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -875,8 +771,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth2
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -891,8 +785,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth3
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -907,8 +799,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth4
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -923,8 +813,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth5
-      observer_device: client_4
-      probe_dst_ip: 10.0.1.12
       up_time: '1'
     root_causes:
     - resource:
@@ -939,8 +827,6 @@ failure:
       down_time: '1'
       host_name: client_1
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -955,8 +841,6 @@ failure:
       down_time: '1'
       host_name: client_2
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -971,8 +855,6 @@ failure:
       down_time: '1'
       host_name: client_3
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -987,8 +869,6 @@ failure:
       down_time: '1'
       host_name: client_4
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1019,8 +899,6 @@ failure:
       down_time: '1'
       host_name: client_6
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1035,8 +913,6 @@ failure:
       down_time: '1'
       host_name: client_7
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1051,8 +927,6 @@ failure:
       down_time: '1'
       host_name: client_8
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1067,8 +941,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1083,8 +955,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1099,8 +969,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1115,8 +983,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1131,8 +997,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1147,8 +1011,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1163,8 +1025,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1179,8 +1039,6 @@ failure:
       down_time: '1'
       host_name: gateway_1
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1195,8 +1053,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1211,8 +1067,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1227,8 +1081,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1243,8 +1095,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1259,8 +1109,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1275,8 +1123,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1291,8 +1137,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1307,8 +1151,6 @@ failure:
       down_time: '1'
       host_name: gateway_2
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1323,8 +1165,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1339,8 +1179,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1355,8 +1193,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1371,8 +1207,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1387,8 +1221,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1403,8 +1235,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1419,8 +1249,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1435,8 +1263,6 @@ failure:
       down_time: '1'
       host_name: gateway_3
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1451,8 +1277,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1467,8 +1291,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1483,8 +1305,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1499,8 +1319,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1515,8 +1333,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1531,8 +1347,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1547,8 +1361,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1563,8 +1375,6 @@ failure:
       down_time: '1'
       host_name: gateway_4
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1579,8 +1389,6 @@ failure:
       down_time: '1'
       host_name: gateway_5
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1595,8 +1403,6 @@ failure:
       down_time: '1'
       host_name: gateway_5
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1611,8 +1417,6 @@ failure:
       down_time: '1'
       host_name: gateway_5
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1627,8 +1431,6 @@ failure:
       down_time: '1'
       host_name: gateway_5
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1643,8 +1445,6 @@ failure:
       down_time: '1'
       host_name: gateway_5
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1659,8 +1459,6 @@ failure:
       down_time: '1'
       host_name: gateway_5
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1675,8 +1473,6 @@ failure:
       down_time: '1'
       host_name: gateway_5
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1691,8 +1487,6 @@ failure:
       down_time: '1'
       host_name: gateway_5
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1707,8 +1501,6 @@ failure:
       down_time: '1'
       host_name: gateway_6
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1723,8 +1515,6 @@ failure:
       down_time: '1'
       host_name: gateway_6
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1739,8 +1529,6 @@ failure:
       down_time: '1'
       host_name: gateway_6
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1755,8 +1543,6 @@ failure:
       down_time: '1'
       host_name: gateway_6
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1771,8 +1557,6 @@ failure:
       down_time: '1'
       host_name: gateway_6
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1787,8 +1571,6 @@ failure:
       down_time: '1'
       host_name: gateway_6
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1803,8 +1585,6 @@ failure:
       down_time: '1'
       host_name: gateway_6
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1819,8 +1599,6 @@ failure:
       down_time: '1'
       host_name: gateway_6
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1835,8 +1613,6 @@ failure:
       down_time: '1'
       host_name: gateway_7
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1851,8 +1627,6 @@ failure:
       down_time: '1'
       host_name: gateway_7
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1867,8 +1641,6 @@ failure:
       down_time: '1'
       host_name: gateway_7
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1883,8 +1655,6 @@ failure:
       down_time: '1'
       host_name: gateway_7
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1899,8 +1669,6 @@ failure:
       down_time: '1'
       host_name: gateway_7
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1915,8 +1683,6 @@ failure:
       down_time: '1'
       host_name: gateway_7
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1931,8 +1697,6 @@ failure:
       down_time: '1'
       host_name: gateway_7
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1947,8 +1711,6 @@ failure:
       down_time: '1'
       host_name: gateway_7
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1963,8 +1725,6 @@ failure:
       down_time: '1'
       host_name: gateway_8
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1979,8 +1739,6 @@ failure:
       down_time: '1'
       host_name: gateway_8
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -1995,8 +1753,6 @@ failure:
       down_time: '1'
       host_name: gateway_8
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2011,8 +1767,6 @@ failure:
       down_time: '1'
       host_name: gateway_8
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2027,8 +1781,6 @@ failure:
       down_time: '1'
       host_name: gateway_8
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2043,8 +1795,6 @@ failure:
       down_time: '1'
       host_name: gateway_8
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2059,8 +1809,6 @@ failure:
       down_time: '1'
       host_name: gateway_8
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2075,8 +1823,6 @@ failure:
       down_time: '1'
       host_name: gateway_8
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2091,8 +1837,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2107,8 +1851,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2123,8 +1865,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2139,8 +1879,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2155,8 +1893,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2171,8 +1907,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2187,8 +1921,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2203,8 +1935,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2219,8 +1949,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2235,8 +1963,6 @@ failure:
       down_time: '1'
       host_name: leaf_1
       intf_name: eth9
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2251,8 +1977,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2267,8 +1991,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2283,8 +2005,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2299,8 +2019,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2315,8 +2033,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2331,8 +2047,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2347,8 +2061,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2363,8 +2075,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2379,8 +2089,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2395,8 +2103,6 @@ failure:
       down_time: '1'
       host_name: leaf_2
       intf_name: eth9
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2411,8 +2117,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2427,8 +2131,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2443,8 +2145,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2459,8 +2159,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2475,8 +2173,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2491,8 +2187,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2507,8 +2201,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2523,8 +2215,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2539,8 +2229,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2555,8 +2243,6 @@ failure:
       down_time: '1'
       host_name: leaf_3
       intf_name: eth9
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2571,8 +2257,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2587,8 +2271,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2603,8 +2285,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2619,8 +2299,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2635,8 +2313,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2651,8 +2327,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2667,8 +2341,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2683,8 +2355,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2699,8 +2369,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2715,8 +2383,6 @@ failure:
       down_time: '1'
       host_name: leaf_4
       intf_name: eth9
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2731,8 +2397,6 @@ failure:
       down_time: '1'
       host_name: leaf_5
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2747,8 +2411,6 @@ failure:
       down_time: '1'
       host_name: leaf_5
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2763,8 +2425,6 @@ failure:
       down_time: '1'
       host_name: leaf_5
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2779,8 +2439,6 @@ failure:
       down_time: '1'
       host_name: leaf_5
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2795,8 +2453,6 @@ failure:
       down_time: '1'
       host_name: leaf_5
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2811,8 +2467,6 @@ failure:
       down_time: '1'
       host_name: leaf_5
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2827,8 +2481,6 @@ failure:
       down_time: '1'
       host_name: leaf_5
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2843,8 +2495,6 @@ failure:
       down_time: '1'
       host_name: leaf_5
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2859,8 +2509,6 @@ failure:
       down_time: '1'
       host_name: leaf_5
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2875,8 +2523,6 @@ failure:
       down_time: '1'
       host_name: leaf_5
       intf_name: eth9
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2891,8 +2537,6 @@ failure:
       down_time: '1'
       host_name: leaf_6
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2907,8 +2551,6 @@ failure:
       down_time: '1'
       host_name: leaf_6
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2923,8 +2565,6 @@ failure:
       down_time: '1'
       host_name: leaf_6
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2939,8 +2579,6 @@ failure:
       down_time: '1'
       host_name: leaf_6
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2955,8 +2593,6 @@ failure:
       down_time: '1'
       host_name: leaf_6
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2971,8 +2607,6 @@ failure:
       down_time: '1'
       host_name: leaf_6
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -2987,8 +2621,6 @@ failure:
       down_time: '1'
       host_name: leaf_6
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3003,8 +2635,6 @@ failure:
       down_time: '1'
       host_name: leaf_6
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3019,8 +2649,6 @@ failure:
       down_time: '1'
       host_name: leaf_6
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3035,8 +2663,6 @@ failure:
       down_time: '1'
       host_name: leaf_6
       intf_name: eth9
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3051,8 +2677,6 @@ failure:
       down_time: '1'
       host_name: leaf_7
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3067,8 +2691,6 @@ failure:
       down_time: '1'
       host_name: leaf_7
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3083,8 +2705,6 @@ failure:
       down_time: '1'
       host_name: leaf_7
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3099,8 +2719,6 @@ failure:
       down_time: '1'
       host_name: leaf_7
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3115,8 +2733,6 @@ failure:
       down_time: '1'
       host_name: leaf_7
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3131,8 +2747,6 @@ failure:
       down_time: '1'
       host_name: leaf_7
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3147,8 +2761,6 @@ failure:
       down_time: '1'
       host_name: leaf_7
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3163,8 +2775,6 @@ failure:
       down_time: '1'
       host_name: leaf_7
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3179,8 +2789,6 @@ failure:
       down_time: '1'
       host_name: leaf_7
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3195,8 +2803,6 @@ failure:
       down_time: '1'
       host_name: leaf_7
       intf_name: eth9
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3211,8 +2817,6 @@ failure:
       down_time: '1'
       host_name: leaf_8
       intf_name: eth0
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3227,8 +2831,6 @@ failure:
       down_time: '1'
       host_name: leaf_8
       intf_name: eth1
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3243,8 +2845,6 @@ failure:
       down_time: '1'
       host_name: leaf_8
       intf_name: eth2
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3259,8 +2859,6 @@ failure:
       down_time: '1'
       host_name: leaf_8
       intf_name: eth3
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3275,8 +2873,6 @@ failure:
       down_time: '1'
       host_name: leaf_8
       intf_name: eth4
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3291,8 +2887,6 @@ failure:
       down_time: '1'
       host_name: leaf_8
       intf_name: eth5
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3307,8 +2901,6 @@ failure:
       down_time: '1'
       host_name: leaf_8
       intf_name: eth6
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3323,8 +2915,6 @@ failure:
       down_time: '1'
       host_name: leaf_8
       intf_name: eth7
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3339,8 +2929,6 @@ failure:
       down_time: '1'
       host_name: leaf_8
       intf_name: eth8
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:
@@ -3355,8 +2943,6 @@ failure:
       down_time: '1'
       host_name: leaf_8
       intf_name: eth9
-      observer_device: client_5
-      probe_dst_ip: 10.0.1.11
       up_time: '1'
     root_causes:
     - resource:

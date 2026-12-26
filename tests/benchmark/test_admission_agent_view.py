@@ -9,23 +9,25 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from nika.audit.leaks import fault_tokens
 from scripts.release_admission.agent_view import (
-    SNAPSHOT_MARK,
     bgp_peer_states,
     classify_rounds,
-    diff_snapshots,
-    fault_tokens,
-    file_time_asymmetries,
-    mask_line,
     parse_global_addresses,
     parse_ping_batch,
     parse_resolve_batch,
-    parse_snapshot,
     summarize_agent_view,
-    token_pattern,
     zone_names,
 )
-from scripts.release_admission.environment import CaseResult, CaseIdentity, StageResult
+from scripts.release_admission.environment import CaseIdentity, CaseResult, StageResult
+from scripts.release_admission.leak_scan import (
+    SNAPSHOT_MARK,
+    diff_snapshots,
+    file_time_asymmetries,
+    mask_line,
+    parse_snapshot,
+    token_pattern,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -415,7 +417,7 @@ def test_cached_result_requires_current_clean_source(tmp_path, monkeypatch):
 
     row = {
         "scenario": "simple_bgp",
-        "problem": "link_down",
+        "failure": "link_down",
         "inject": {"host_name": "pc1", "intf_name": "eth0"},
     }
     monkeypatch.setattr(
@@ -483,7 +485,7 @@ def test_cached_result_requires_current_clean_source(tmp_path, monkeypatch):
 
 def test_scan_reports_missing_metadata_without_inventing_time_leads():
     from nika.runtime.spec import NodeIdentity, NodeRole
-    from scripts.release_admission.agent_view import LeakScan
+    from scripts.release_admission.leak_scan import LeakScan
 
     router = NodeIdentity(NodeRole.ROUTER, ("linux", "frr"))
     raw = "@@@files\n" + "a" * 32 + "  /etc/config\n@@@file_times\n@@@done\n"
@@ -503,15 +505,15 @@ def test_scan_reports_missing_metadata_without_inventing_time_leads():
 
 
 def test_leak_scan_reads_shell_and_vendor_history_in_user_homes(tmp_path, monkeypatch):
-    from scripts.release_admission import agent_view
+    from scripts.release_admission import leak_scan
 
     home = tmp_path / "home"
     user = home / "admin"
     user.mkdir(parents=True)
     regular = tmp_path / "etc"
     regular.mkdir()
-    monkeypatch.setattr(agent_view, "SCAN_DIRS", (str(regular),))
-    monkeypatch.setattr(agent_view, "HOME_HISTORY_DIR", str(home))
+    monkeypatch.setattr(leak_scan, "SCAN_DIRS", (str(regular),))
+    monkeypatch.setattr(leak_scan, "HOME_HISTORY_DIR", str(home))
 
     def shell_exec(_node, command, timeout):
         return subprocess.run(
@@ -526,7 +528,7 @@ def test_leak_scan_reads_shell_and_vendor_history_in_user_homes(tmp_path, monkey
             check=True,
         ).stdout
 
-    scan = agent_view.LeakScan(shell_exec, machines={"r": None}, fault="link_down")
+    scan = leak_scan.LeakScan(shell_exec, machines={"r": None}, fault="link_down")
     scan.capture_before()
     filenames = (".bash_history", ".ash_history", ".history_frr", ".srlinux_history")
     for name in (*filenames, "unrelated.txt"):
@@ -554,7 +556,7 @@ def test_leak_scan_reads_shell_and_vendor_history_in_user_homes(tmp_path, monkey
 )
 def test_vendor_snapshot_sections_report_new_leak_tokens(capability, section, command):
     from nika.runtime.spec import NodeIdentity, NodeRole
-    from scripts.release_admission.agent_view import LeakScan
+    from scripts.release_admission.leak_scan import LeakScan
 
     state = "operator baseline"
 
@@ -587,7 +589,7 @@ def test_vendor_snapshot_sections_report_new_leak_tokens(capability, section, co
 def test_sham_oracle_observes_one_planned_fault(monkeypatch, confirmed, expected):
     from pathlib import Path
 
-    from scripts.release_admission import live
+    from scripts.release_admission import oracle_checks
 
     def run(session_id, planned):
         assert planned == {"link_down": {"host_name": "r1"}}
@@ -601,24 +603,26 @@ def test_sham_oracle_observes_one_planned_fault(monkeypatch, confirmed, expected
             ]
         }
 
-    monkeypatch.setattr(live, "_run_oracle", run)
-    stage = live._sham_oracle_stage("session", "link_down", {"host_name": "r1"})
+    monkeypatch.setattr(oracle_checks, "_run_oracle", run)
+    stage = oracle_checks._sham_oracle_stage(
+        "session", "link_down", {"host_name": "r1"}
+    )
     assert stage.status == expected
 
 
 @pytest.fixture
 def native_snapshot(tmp_path, monkeypatch):
-    from scripts.release_admission import agent_view
+    from scripts.release_admission import leak_scan
 
-    monkeypatch.setattr(agent_view, "FRR_CONFIG", str(tmp_path / "frr.conf"))
-    monkeypatch.setattr(agent_view, "FRR_STATE", str(tmp_path))
-    monkeypatch.setattr(agent_view, "OVS_DB", str(tmp_path / "conf.db"))
-    monkeypatch.setattr(agent_view, "SCAN_DIRS", (str(tmp_path),))
-    monkeypatch.setattr(agent_view, "HOME_HISTORY_DIR", str(tmp_path))
+    monkeypatch.setattr(leak_scan, "FRR_CONFIG", str(tmp_path / "frr.conf"))
+    monkeypatch.setattr(leak_scan, "FRR_STATE", str(tmp_path))
+    monkeypatch.setattr(leak_scan, "OVS_DB", str(tmp_path / "conf.db"))
+    monkeypatch.setattr(leak_scan, "SCAN_DIRS", (str(tmp_path),))
+    monkeypatch.setattr(leak_scan, "HOME_HISTORY_DIR", str(tmp_path))
 
     def capture(pattern, filename, content):
         (tmp_path / filename).write_text(content)
-        script = agent_view.snapshot_script(pattern, {"frr", "ovs"})
+        script = leak_scan.snapshot_script(pattern, {"frr", "ovs"})
         files = script.partition("echo '@@@processes'")[0]
         output = subprocess.check_output(["sh", "-c", files], text=True)
         if filename == "frr.conf":
@@ -738,7 +742,7 @@ def test_ovs_journal_checks_the_whole_transaction(native_snapshot):
 
 
 def test_python_and_shell_file_snapshots_match(tmp_path, monkeypatch):
-    from scripts.release_admission import agent_view
+    from scripts.release_admission import leak_scan
 
     root = tmp_path / "etc"
     home = tmp_path / "home"
@@ -755,14 +759,14 @@ def test_python_and_shell_file_snapshots_match(tmp_path, monkeypatch):
     (root / "frr.conf").write_text("router ospf\nip prefix-list red\n")
     (root / "commit-123.json").write_text('{"prefix-list": []}\n')
     (root / "conf.db").write_text('{"datapath-id": "1"}\n')
-    monkeypatch.setattr(agent_view, "SCAN_DIRS", (str(root),))
-    monkeypatch.setattr(agent_view, "HOME_HISTORY_DIR", str(home))
-    monkeypatch.setattr(agent_view, "PRUNE_DIRS", (str(skipped),))
-    monkeypatch.setattr(agent_view, "FRR_CONFIG", str(root / "frr.conf"))
-    monkeypatch.setattr(agent_view, "FRR_STATE", str(root))
-    monkeypatch.setattr(agent_view, "OVS_DB", str(root / "conf.db"))
+    monkeypatch.setattr(leak_scan, "SCAN_DIRS", (str(root),))
+    monkeypatch.setattr(leak_scan, "HOME_HISTORY_DIR", str(home))
+    monkeypatch.setattr(leak_scan, "PRUNE_DIRS", (str(skipped),))
+    monkeypatch.setattr(leak_scan, "FRR_CONFIG", str(root / "frr.conf"))
+    monkeypatch.setattr(leak_scan, "FRR_STATE", str(root))
+    monkeypatch.setattr(leak_scan, "OVS_DB", str(root / "conf.db"))
     pattern = token_pattern("link_down") + "|prefix-list|datapath-id"
-    script = agent_view.snapshot_script(pattern, {"frr", "ovs"})
+    script = leak_scan.snapshot_script(pattern, {"frr", "ovs"})
     files = script.partition("echo '@@@processes'")[0]
 
     def capture(condition):
@@ -798,7 +802,7 @@ def test_python_and_shell_file_snapshots_match(tmp_path, monkeypatch):
 )
 @pytest.mark.parametrize("phase", ["before", "after"])
 def test_scan_retries_incomplete_node_in_same_phase(bad, reason, phase):
-    from scripts.release_admission.agent_view import (
+    from scripts.release_admission.leak_scan import (
         _SNAPSHOT_RETRY_TIMEOUT,
         _SNAPSHOT_TIMEOUT,
         LeakScan,
@@ -838,7 +842,7 @@ def test_scan_retries_incomplete_node_in_same_phase(bad, reason, phase):
 
 
 def test_scan_retry_uses_longer_timeout_and_recovers_after_timeout():
-    from scripts.release_admission.agent_view import LeakScan
+    from scripts.release_admission.leak_scan import LeakScan
     from scripts.release_admission.live import _leak_stage
 
     complete = "@@@files\n" + "a" * 32 + "  /etc/a\n@@@done\n"
@@ -862,7 +866,7 @@ def test_scan_retry_uses_longer_timeout_and_recovers_after_timeout():
 
 
 def test_snapshot_script_tc_loop_avoids_ls_subshell_and_parses_in_sh():
-    from scripts.release_admission.agent_view import snapshot_script
+    from scripts.release_admission.leak_scan import snapshot_script
 
     script = snapshot_script(token_pattern("link_down"), {"linux"})
     assert "$(ls /sys/class/net" not in script
@@ -886,7 +890,7 @@ def test_snapshot_script_tc_loop_avoids_ls_subshell_and_parses_in_sh():
 def test_router_requires_cli_completion(capability, monkeypatch):
     from nika.runtime.spec import NodeIdentity, NodeRole
     from nika.service.lab import iosxr_api, routeros_api
-    from scripts.release_admission.agent_view import LeakScan
+    from scripts.release_admission.leak_scan import LeakScan
     from scripts.release_admission.live import _leak_stage
 
     # RouterOS exits its shell explicitly, even on success.
@@ -917,7 +921,7 @@ def test_router_requires_cli_completion(capability, monkeypatch):
     )
     scan.capture_before()
     assert _leak_stage(scan.capture_after_and_diff).status == "pass"
-    for rc in (1, None):
+    for rc in (1, None):  # noqa: B007 - execute() reads rc from this scope
         result = _leak_stage(scan.capture_after_and_diff)
         assert result.status == "no_evidence"
         assert result.evidence["unreadable_nodes"] == ["r"]
@@ -925,7 +929,7 @@ def test_router_requires_cli_completion(capability, monkeypatch):
 
 def test_optional_tables_cannot_replace_a_missing_linux_manifest():
     from nika.runtime.spec import NodeIdentity, NodeRole
-    from scripts.release_admission.agent_view import LeakScan
+    from scripts.release_admission.leak_scan import LeakScan
     from scripts.release_admission.live import _leak_stage
 
     scan = LeakScan(
@@ -942,7 +946,7 @@ def test_optional_tables_cannot_replace_a_missing_linux_manifest():
 
 
 def test_scan_retries_missing_checksums_before_comparing_backups():
-    from scripts.release_admission.agent_view import LeakScan
+    from scripts.release_admission.leak_scan import LeakScan
     from scripts.release_admission.live import _leak_stage
 
     path = "/etc/xml/catalog.old"

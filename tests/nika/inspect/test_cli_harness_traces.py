@@ -11,11 +11,13 @@ from starlette.testclient import TestClient
 from agent.cli.dsh.dsh_worker import DshWorker
 from agent.cli.opencode.opencode_worker import OpenCodeWorker
 from agent.protocols import DIAGNOSIS, SUBMISSION
-from nika.evaluator.trace_parser import AgentTraceParser
+from nika.evaluation.trace_parser import AgentTraceParser
 from nika.inspect.adapters import load_agent_events, model_reply_count
-from nika.inspect.catalog import list_raw_artifacts, session_content_hits
+from nika.inspect.catalog import list_raw_artifacts
 from nika.inspect.server import create_inspect_app
+from nika.inspect.store import session_content_hits
 from nika.inspect.timeline import build_session_timeline
+from tests.nika.inspect.artifacts import write_json, write_jsonl
 
 pytestmark = pytest.mark.unit
 
@@ -31,14 +33,6 @@ _CANONICAL = {
     "tool_end",
     "diagnosis_frozen",
 }
-
-
-def _write_json(path: Path, data: dict) -> None:
-    path.write_text(json.dumps(data), encoding="utf-8")
-
-
-def _write_jsonl(path: Path, rows: list[dict]) -> None:
-    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
 
 
 def _events(path: Path) -> list[str]:
@@ -169,7 +163,7 @@ def _feed_dsh(session_dir: Path) -> None:
 def _make_session(root: Path, session_id: str, agent_type: str, feed) -> Path:
     session_dir = root / session_id
     session_dir.mkdir()
-    _write_json(
+    write_json(
         session_dir / "run.json",
         {
             "session_id": session_id,
@@ -184,7 +178,7 @@ def _make_session(root: Path, session_id: str, agent_type: str, feed) -> Path:
             "outcome": "success",
         },
     )
-    _write_jsonl(
+    write_jsonl(
         session_dir / "nika.jsonl",
         [
             {
@@ -209,7 +203,7 @@ def _make_session(root: Path, session_id: str, agent_type: str, feed) -> Path:
             },
         ],
     )
-    _write_json(
+    write_json(
         session_dir / "submission.json",
         {"is_anomaly": True, "root_causes": [{"type": "link_down"}]},
     )

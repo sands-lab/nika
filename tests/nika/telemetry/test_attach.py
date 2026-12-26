@@ -460,6 +460,7 @@ def test_clab_linux_node_metrics_follow_the_operator_domain() -> None:
 
 def test_clab_linux_stubs_can_use_collectors_probe_tools():
     from types import SimpleNamespace
+
     from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
 
     class Runtime(_ClabLinuxRuntime):

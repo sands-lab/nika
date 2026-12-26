@@ -1,40 +1,20 @@
-"""Claude Code CLI subprocess adapter for diagnosis/submission phases.
-
-Each ``ClaudeWorker`` instance drives one ``claude -p`` invocation inside an
-isolated, per-session workspace of the agent's sandbox.  It handles:
-
-* **Workspace creation** – ``{session_dir}/claude_workspace/`` (safe to call
-  multiple times).
-* **MCP server config** – a per-phase ``{phase}_mcp_config.json`` JSON file is
-  written in the workspace, containing only the current phase's servers
-  (:func:`~agent.utils.mcp_client.session_mcp_config` with ``phase``).
-* **Auth** – environment API key/token (``--bare``) or a subscription token;
-  see :mod:`agent.cli.claude.config`.
-* **Output capture** – the final assistant message is extracted from the
-  ``{"type":"result"}`` stream-json event; all events are logged to
-  ``messages.jsonl`` (``trace_dir``) and pretty-printed via
-  :func:`~agent.utils.display.display_agent_event`.
-"""
+"""Run Claude Code with phase-specific MCP tools and record its streamed response."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import sys
 from pathlib import Path
 
-from agent.cli.worker_common import drain_stderr
 from agent.base import max_steps_report
 from agent.cli.claude.config import (
     claude_env,
     isolation_args,
-    resolve_claude_model,
     use_bare_claude_mode,
 )
-from agent.protocols import PHASES
-from agent.utils.loggers import MessageLogger
-from agent.utils.mcp_client import mcp_startup_error, session_mcp_config
+from agent.cli.worker_common import PhaseWorker, parse_stdout_event, run_cli
+from agent.utils.mcp_client import mcp_startup_error
 from agent.utils.reasoning_effort import map_anthropic_effort
 from agent.utils.skills import prepare_claude_workspace, skills_enabled
 
@@ -62,73 +42,20 @@ def _build_mcp_json(servers: dict) -> str:
     return json.dumps({"mcpServers": mcp_servers}, indent=2)
 
 
-class ClaudeWorker:
-    """Run one non-interactive ``claude -p`` invocation for a pipeline phase.
+class _McpStartupError(Exception):
+    """The CLI could not connect to a required MCP server."""
 
-    Parameters
-    ----------
-    session_id:
-        Opaque session handle of the run.
-    session_dir:
-        Root of the agent workspace (``claude_workspace/`` is created here).
-    phase:
-        One of :data:`~agent.protocols.PHASES` (``diagnosis`` or ``submission``).
-    model:
-        Claude model name forwarded to ``claude --model``.  When omitted,
-        requires ``agent.model`` / ``-m`` (see
-        :func:`~agent.cli.claude.config.resolve_claude_model`).
-    llm_provider:
-        Active LLM provider.
-    max_steps:
-        LLM-turn budget for this phase, passed as ``claude --max-turns``
-        (Claude Code counts one turn per model response).
-        The wall-clock budget of the whole run is enforced by the host.
-    scenario_name:
-        Scenario of the session (informational).
-    trace_dir:
-        Directory for ``messages.jsonl`` (default: *session_dir*).
-    max_tokens:
-        Output-token cap per model response (``CLAUDE_CODE_MAX_OUTPUT_TOKENS``).
-    reasoning_effort:
-        Run reasoning effort, mapped to ``claude --effort``; omitted when unset
-        or ``none``.
-    """
 
-    def __init__(
-        self,
-        session_id: str,
-        session_dir: str,
-        phase: str,
-        model: str | None = None,
-        max_steps: int = 20,
-        scenario_name: str = "",
-        *,
-        llm_provider: str,
-        stream_output: bool = True,
-        trace_dir: str | None = None,
-        max_tokens: int | None = None,
-        reasoning_effort: str | None = None,
-    ) -> None:
-        if phase not in PHASES:
-            raise ValueError(f"phase must be one of {PHASES}, got {phase!r}")
+class ClaudeWorker(PhaseWorker):
+    model_label = "Claude"
+    workspace_name = "claude_workspace"
 
-        self.session_id = session_id
-        self.phase = phase
-        self.llm_provider = llm_provider
-        self.model = resolve_claude_model(model)
-        self.max_steps = max_steps
-        self.scenario_name = scenario_name
-        self.max_tokens = max_tokens
-        self.reasoning_effort = reasoning_effort
-
-        self.session_dir = Path(session_dir)
-        self.workspace = self.session_dir / "claude_workspace"
-        self._logger = MessageLogger(phase=phase, session_dir=trace_dir or session_dir)
-        self._stream_output = stream_output
+    def __post_init__(self) -> None:
+        super().__post_init__()
         self._mcp_config_path: Path | None = None
         self._required_mcp_servers: set[str] = set()
         self._mcp_initialized = False
-        self._mcp_error: str | None = None
+        self._final_result = ""
         self._last_assistant_text = ""
         self._max_turns_reached = False
 
@@ -139,17 +66,10 @@ class ClaudeWorker:
     def _setup_workspace(self) -> None:
         self.workspace.mkdir(parents=True, exist_ok=True)
         prepare_claude_workspace(self.workspace)
-        self._write_mcp_config()
-
-    def _write_mcp_config(self) -> None:
-        servers = session_mcp_config(self.phase)
+        servers = self.mcp_servers()
         self._required_mcp_servers = set(servers)
         self._mcp_initialized = False
-        self._mcp_error = None
-        self._logger.log(
-            "mcp_config",
-            {"phase": self.phase, "servers": list(servers.keys())},
-        )
+        self._final_result = ""
         config_path = self.workspace / f"{self.phase}_mcp_config.json"
         config_path.write_text(_build_mcp_json(servers), encoding="utf-8")
         self._mcp_config_path = config_path
@@ -207,25 +127,24 @@ class ClaudeWorker:
         )
 
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                env=env,
-                cwd=str(self.workspace),
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                limit=8 * 1024 * 1024,
+            returncode, stderr_text = await run_cli(
+                cmd, env=env, cwd=self.workspace, handle_line=self._handle_stdout_line
             )
-            returncode, final_result, stderr_text = await self._stream_subprocess(proc)
+            if (
+                returncode == 0
+                and self._required_mcp_servers
+                and not self._mcp_initialized
+            ):
+                raise _McpStartupError(
+                    "Claude did not report MCP initialization status"
+                )
+        except _McpStartupError as exc:
+            self._logger.log("mcp_connection_error", {"error": str(exc)})
+            return f"ERROR: {exc}"
         except FileNotFoundError:
             self._logger.log("subprocess_error", {"error": "claude not found in PATH"})
             return "ERROR: 'claude' not found in PATH"
 
-        if returncode == 0 and self._required_mcp_servers and not self._mcp_initialized:
-            self._mcp_error = "Claude did not report MCP initialization status"
-        if self._mcp_error:
-            self._logger.log("mcp_connection_error", {"error": self._mcp_error})
-            return f"ERROR: {self._mcp_error}"
         if self._max_turns_reached:
             return max_steps_report(
                 self._logger,
@@ -237,80 +156,27 @@ class ClaudeWorker:
                 "subprocess_error",
                 {"returncode": returncode, "stderr": stderr_text[:2000]},
             )
-            if self._stream_output and stderr_text.strip():
+            if self.stream_output and stderr_text.strip():
                 print(stderr_text, file=sys.stderr, flush=True)
             return (
                 f"ERROR: {self.phase} phase exited with code {returncode}. "
                 f"stderr: {stderr_text[:400]}"
             )
 
-        if final_result:
+        if self._final_result:
             self._logger.log(
                 "subprocess_done",
-                {"phase": self.phase, "output_length": len(final_result)},
+                {"phase": self.phase, "output_length": len(self._final_result)},
             )
-            return final_result
+            return self._final_result
 
         self._logger.log("subprocess_error", {"error": "no result event captured"})
         return f"ERROR: {self.phase} phase produced no output"
 
-    async def _stream_subprocess(
-        self, proc: asyncio.subprocess.Process
-    ) -> tuple[int, str, str]:
-        """Read claude stdout line-by-line until the process exits.
-
-        Returns ``(returncode, final_result, stderr_text)``.
-        The *final_result* is extracted from the ``{"type":"result"}`` event.
-        """
-        stderr_chunks: list[bytes] = []
-        final_result = ""
-
-        stderr_task = asyncio.create_task(drain_stderr(proc, stderr_chunks))
-
-        try:
-            assert proc.stdout is not None
-            while True:
-                try:
-                    line_bytes = await proc.stdout.readline()
-                except asyncio.CancelledError:
-                    # The run was cancelled: stop claude before unwinding.
-                    proc.kill()
-                    await proc.wait()
-                    raise
-
-                if not line_bytes:
-                    break
-
-                raw = line_bytes.decode("utf-8", errors="replace").rstrip("\n")
-                result = self._handle_stdout_line(raw)
-                if self._mcp_error:
-                    if proc.returncode is None:
-                        proc.kill()
-                    break
-                if result is not None:
-                    final_result = result
-        finally:
-            await stderr_task
-
-        returncode = await proc.wait()
-        stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
-        return returncode, final_result, stderr_text
-
-    def _handle_stdout_line(self, raw: str) -> str | None:
-        """Parse one stdout line, log it, and optionally print a summary.
-
-        Returns the final result string if this line is the ``result`` event,
-        otherwise ``None``.
-        """
-        raw = raw.strip()
-        if not raw:
-            return None
-        try:
-            event = json.loads(raw)
-        except json.JSONDecodeError:
-            if self._stream_output:
-                print(raw, flush=True)
-            return None
+    def _handle_stdout_line(self, raw: str) -> None:
+        event = parse_stdout_event(raw, stream_output=self.stream_output)
+        if event is None:
+            return
 
         if not (
             event.get("type") == "system" and event.get("subtype") == "thinking_tokens"
@@ -322,9 +188,11 @@ class ClaudeWorker:
 
         if event.get("type") == "system" and event.get("subtype") == "init":
             self._mcp_initialized = True
-            self._mcp_error = mcp_startup_error(
+            error = mcp_startup_error(
                 event.get("mcp_servers") or [], self._required_mcp_servers
             )
+            if error:
+                raise _McpStartupError(error)
 
         if event.get("type") == "assistant":
             content = event.get("message", {}).get("content") or []
@@ -340,8 +208,5 @@ class ClaudeWorker:
         if event.get("type") == "result":
             if event.get("subtype") == "error_max_turns":
                 self._max_turns_reached = True
-                return None
-            if not event.get("is_error"):
-                return event.get("result", "")
-
-        return None
+            elif not event.get("is_error") and event.get("result", "") is not None:
+                self._final_result = event.get("result", "")

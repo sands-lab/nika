@@ -8,22 +8,18 @@ from uuid import uuid4
 
 import pytest
 
-from nika.workflows.session.close import close_session
-from nika.workflows.session.list import list_sessions
-from tests.support.prerequisites import docker_available, privileged_lab_supported
+from nika.execution.session_close import close_session
+from nika.execution.sessions import list_sessions
 
 pytestmark = pytest.mark.integration
 
 
-@pytest.mark.skipif(
-    not (docker_available() and privileged_lab_supported()),
-    reason="Requires privileged Docker labs",
-)
+@pytest.mark.usefixtures("require_privileged_lab")
 def test_llmd_bootstrap_failure_reports_stage_and_cleans_session(
     tmp_path, monkeypatch
 ) -> None:
+    from nika.execution.env_start import start_net_env
     from nika.net_env.llmd_lab.lab import LLMDInferenceCluster
-    from nika.workflows.env.start import start_net_env
 
     instance_tag = f"bootstrap-failure-{uuid4().hex[:8]}"
     original_init = LLMDInferenceCluster.__init__

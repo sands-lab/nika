@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nika-agent-sdk"
+version = "1.0.0"
+description = "Python runtime for a network diagnosis harness"
+requires-python = ">=3.12"
+
+[project.optional-dependencies]
+submission = [
+  "langchain==1.7.1",
+  "langgraph==1.3.5",
+  "langchain-core==1.9.6",
+  "openai==2.54.0",
+  "anthropic==0.125.0",
+  "langchain-openai==1.8.11",
+  "langchain-anthropic==1.9.2",
+  "langchain-deepseek==1.2.1",
+  "langchain-mcp-adapters==0.3.2",
+  "mcp==1.30.0",
+]
+
+[tool.hatch.build.hooks.custom]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["hatch_build.py", "schemas"]
+
+[tool.hatch.build.targets.wheel]
+only-include = ["agent"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"schemas" = "agent/schemas"

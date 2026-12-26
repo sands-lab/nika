@@ -7,6 +7,10 @@ description: Write or revise NIKA's human-facing documentation, including guides
 
 Help readers understand the purpose, essential contract, and next action with minimal effort.
 
+## Choose the destination
+
+Use [docs/](../../../docs/README.md) for what a reader can do today. Use [specs/](../../../specs/README.md) for the behavior implementations must preserve, the source of truth for a registry, and the tests that verify a contract. Link to the contract where the guide needs it. Keep planned behavior in a clearly labeled proposal until it ships.
+
 ## Writing principles
 
 * **Lead with reader goals and benefits.** Make the reason clear before the action or mechanism. Apply this to document structure, section introductions, and sentence construction: organize around what readers want to achieve, establish the need a section addresses, and connect instructions to their outcome. Explain internals only after readers know what they gain. Convey purpose naturally; avoid formulaic “Why?” headings and extra preamble when context already supplies the reason.
@@ -67,7 +71,7 @@ The README is the entry point, not the reference manual. It should tell a new re
 
 ## Terminology
 
-Use the terms defined in the [glossary](../../../GLOSSARY.md), choosing the one that fits what the reader is doing. A NIKA benchmark is a set of **tasks**; each task combines a **network environment**, a **network incident**, and a **network traffic pattern**.
+Use the terms defined in the [glossary](../../../GLOSSARY.md), choosing the one that fits what the reader is doing. A NIKA benchmark is a set of **tasks**. Each task combines an **incident specification** with a **diagnosis objective**.
 
 * Prefer “task” to “case” and “environment” to “lab.” “Scenario” is an acceptable alternative to “environment,” but prefer “environment.”
 * Write “benchmark release,” not “frozen benchmark release.” Readers “try” or “run” a task, not “smoke” an incident.

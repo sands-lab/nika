@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +17,11 @@ import yaml
 
 from nika.audit.fetch import TrajectoryPendingError, fetch_trajectories
 from nika.audit.review import load_issue_file
+from nika.audit.review_run import review_trajectories
 from nika.audit.runner import render_markdown, write_report
 from nika.audit.trace import load_trial, trial_dirs
+from nika.evaluator.score_status import PRIMARY_METRIC
 from nika.workflows.leaderboard.issues import ValidationIssue
-from nika.workflows.leaderboard.review import review_trajectories
 from nika.workflows.leaderboard.schema import PackageIdentity
 from nika.workflows.leaderboard.secrets import reject_package_symlinks, scan_package_dir
 from nika.workflows.leaderboard.validate import validate_leaderboard_submission
@@ -230,8 +233,17 @@ def audit_package(
     trajectories_repo: str,
     revision: str | None = None,
     review: bool = False,
+    github_output: Path | None = None,
+    should_publish_proposals: bool | None = None,
 ) -> bool:
     """Fetch one immutable package and run a CI stage against its trajectories."""
+    if github_output is None and os.environ.get("GITHUB_OUTPUT"):
+        github_output = Path(os.environ["GITHUB_OUTPUT"])
+    if should_publish_proposals is None:
+        should_publish_proposals = (
+            os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("AUDIT_PUBLISH_PROPOSALS") == "true"
+        )
     reject_package_symlinks(package)
     identity = PackageIdentity.model_validate(
         yaml.safe_load((package / "results/identity.yaml").read_text())
@@ -258,9 +270,7 @@ def audit_package(
         reject_package_symlinks(trajectories)
         source = json.loads((root / "fetch-source.json").read_text())
         (out / "source.json").write_text(json.dumps(source, indent=2) + "\n")
-        if os.environ.get("GITHUB_OUTPUT"):
-            with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-                output.write(f"revision={source['revision']}\n")
+        _write_github_output(github_output, f"revision={source['revision']}\n")
         if review:
             summary = review_trajectories(
                 trajectories,
@@ -269,10 +279,7 @@ def audit_package(
                 repo=repo,
                 workers=min(8, os.cpu_count() or 1),
             )
-            if (
-                os.environ.get("GITHUB_ACTIONS") == "true"
-                and os.environ.get("AUDIT_PUBLISH_PROPOSALS") == "true"
-            ):
+            if should_publish_proposals:
                 publish_proposals(package, source, out / "review", trajectories)
             return summary["complete"]
         report = validate_leaderboard_submission(
@@ -288,10 +295,11 @@ def audit_package(
                 saved = None
             if not _audit_snapshot_ok(saved, report.audit):
                 report.issues.append(ValidationIssue("ERROR_TRAJECTORY_AUDIT"))
-        if os.environ.get("GITHUB_OUTPUT"):
+        if github_output is not None:
             reviewable = report.audit is not None and not scan_package_dir(package)
-            with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-                output.write(f"reviewable={str(reviewable).lower()}\n")
+            _write_github_output(
+                github_output, f"reviewable={str(reviewable).lower()}\n"
+            )
         (out / "validation.json").write_text(
             json.dumps(
                 {
@@ -334,7 +342,10 @@ def _audit_snapshot_ok(saved: Any, audit: dict[str, Any]) -> bool:
             for trial, hits in saved["flagged_trials"].items()
             for hit in hits
         }
-        claimed = saved["scores"]["rca_f1_audited"]
+        primary = audit["scores"].get("primary_metric", PRIMARY_METRIC)
+        if saved["scores"].get("primary_metric", PRIMARY_METRIC) != primary:
+            return False
+        claimed = saved["scores"][f"{primary}_audited"]
     except (AttributeError, KeyError, TypeError):
         return False
     required = {
@@ -342,7 +353,7 @@ def _audit_snapshot_ok(saved: Any, audit: dict[str, Any]) -> bool:
         for trial, hits in audit["flagged_trials"].items()
         for hit in hits
     }
-    actual = audit["scores"]["rca_f1_audited"]
+    actual = audit["scores"][f"{primary}_audited"]
     if not required <= cited:
         return False
     if actual is None:
@@ -350,24 +361,65 @@ def _audit_snapshot_ok(saved: Any, audit: dict[str, Any]) -> bool:
     return isinstance(claimed, (int, float)) and claimed <= actual + 1e-4
 
 
-def main() -> int:
-    root = Path(os.environ["SCORES_ROOT"]).resolve()
-    package = (root / os.environ["PACKAGE"]).resolve()
-    if not package.is_relative_to(root) or not package.is_dir():
-        raise ValueError(
-            "Scores package must be a directory inside the scores checkout."
+@dataclass(frozen=True)
+class AuditCiConfig:
+    """Environment configuration for the GitHub Actions leaderboard audit job."""
+
+    package: Path
+    out_dir: Path
+    nika_root: Path
+    trajectories_repo: str
+    revision: str | None
+    review: bool
+    github_output: Path | None = None
+    publish_proposals: bool = False
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> AuditCiConfig:
+        source = os.environ if env is None else env
+        root = Path(source["SCORES_ROOT"]).resolve()
+        package = (root / source["PACKAGE"]).resolve()
+        if not package.is_relative_to(root) or not package.is_dir():
+            raise ValueError(
+                "Scores package must be a directory inside the scores checkout."
+            )
+        review = source["AUDIT_STAGE"] == "review"
+        revision = source.get("TRAJECTORY_REVISION") or None
+        if review and not revision:
+            raise ValueError("Model review requires the validated trajectory revision.")
+        gh_out = source.get("GITHUB_OUTPUT")
+        return cls(
+            package=package,
+            out_dir=Path(source["AUDIT_OUT"]),
+            nika_root=Path(source["NIKA_ROOT"]),
+            trajectories_repo=source["TRAJECTORIES_REPO"],
+            revision=revision,
+            review=review,
+            github_output=Path(gh_out) if gh_out else None,
+            publish_proposals=(
+                source.get("GITHUB_ACTIONS") == "true"
+                and source.get("AUDIT_PUBLISH_PROPOSALS") == "true"
+            ),
         )
-    review = os.environ["AUDIT_STAGE"] == "review"
-    revision = os.environ.get("TRAJECTORY_REVISION") or None
-    if review and not revision:
-        raise ValueError("Model review requires the validated trajectory revision.")
+
+
+def _write_github_output(path: Path | None, line: str) -> None:
+    if path is not None:
+        with path.open("a", encoding="utf-8") as output:
+            output.write(line)
+
+
+def main() -> int:
+    cfg = AuditCiConfig.from_env()
     ok = audit_package(
-        package,
-        Path(os.environ["AUDIT_OUT"]),
-        Path(os.environ["NIKA_ROOT"]),
-        trajectories_repo=os.environ["TRAJECTORIES_REPO"],
-        revision=revision,
-        review=review,
+        cfg.package,
+        cfg.out_dir,
+        cfg.nika_root,
+        trajectories_repo=cfg.trajectories_repo,
+        revision=cfg.revision,
+        review=cfg.review,
+        github_output=cfg.github_output,
+        should_publish_proposals=cfg.publish_proposals,
     )
     return 0 if ok else 1
 

@@ -1,18 +1,10 @@
 # Monitor benchmarks and lab resources
 
-A long benchmark run gives little feedback in a terminal, and sizing a lab host requires knowing how much CPU and memory each task uses. NIKA can record both on the lab host and show them in a Grafana dashboard:
-
-* **Benchmark progress:** completed, running, and pending trials for each benchmark run, with throughput, an estimate of the time left, and the time since the run last made progress.
-* **Host resources:** CPU and memory used on the whole machine, the share used by NIKA environments, and the peak of each in the selected time range.
-* **Resources by task:** CPU and memory over time for each task (one session per trial), a summary table with each task's duration, peak memory, peak CPU, and CPU time, and a breakdown by node.
-
-![NIKA benchmark dashboard in Grafana: benchmark progress, host CPU and memory with peaks, resources by task, and the nodes of the selected tasks](../../assets/images/nika-grafana-dashboard.png)
-
-Monitoring is off by default and works for Kathara and Containerlab environments alike. Every service binds only to `127.0.0.1`, and none of the data reaches agents through MCP tools or telemetry.
+To follow benchmark progress and see which tasks use the most CPU and memory, turn on Grafana monitoring on the host that runs your network environments. It works with both Kathará and Containerlab.
 
 ## Turn monitoring on
 
-Prerequisites: Docker with the Compose plugin, on the host that runs the environments.
+Install Docker with the Compose plugin on that host, then start monitoring.
 
 ```shell
 uv run nika observability on
@@ -30,11 +22,17 @@ The services keep running, including across Docker restarts, until you turn moni
 
 ## Read the dashboard
 
+![NIKA benchmark dashboard in Grafana showing progress, CPU and memory by host, task and node](../../assets/images/nika-grafana-dashboard.png)
+
 Use the variables at the top to select a **benchmark run**, one or more **tasks**, and **nodes**. **All** also includes sessions started outside a benchmark run, such as `nika env run`. Panels cover the selected time range, so set it to the span of the run you want to analyze; past runs stay available after their sessions close.
 
 A benchmark run appears while it runs and for 10 minutes after it finishes. The **Status** column of the run table shows `stopped` for a run whose process ended without finishing, for example after a crash. **Since last progress** turns orange after 30 minutes without a finished trial, which on a run with a shorter case timeout suggests a stuck run.
 
 Host memory is the memory in use (total minus available, as in `free`). Environment memory is the working set of the environment's containers. CPU time includes the deployment of the environment.
+
+---
+
+Use the options below to share a dashboard, export metrics or adjust how often NIKA samples resource usage.
 
 ## Share a run's dashboard
 
@@ -105,7 +103,7 @@ Session ids of benchmark trials contain the task id, which names the injected fa
 
 ## Change the sampling interval
 
-Prometheus scrapes every 15 seconds by default, and cAdvisor samples at the same interval. Peak values are the largest sample taken, so a coarser interval can miss short memory peaks, for example while an environment boots, and gives no CPU rate for tasks shorter than about two intervals. To change it, set `nika.metrics.scrape_interval` in `config/nika.yaml` to a value from `5s` to `60s`, and run `uv run nika observability on` again.
+If short tasks have no CPU rate or startup memory peaks seem low, shorten the sampling interval. Peak memory reflects the highest sample, and CPU rates need about two intervals of data. Set [`nika.metrics.scrape_interval`](configuration.md#monitoring) in `config/nika.yaml`, then run `uv run nika observability on` again to apply it to Prometheus and cAdvisor.
 
 ## Query the data in Prometheus
 

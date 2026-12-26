@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from nika.net_env.utils.sonic.fault_ops import SonicFaultOps
+from nika.platforms.sonic.fault_ops import SonicFaultOps
 from nika.service.containerlab.sonic_api import SONIC_MARKER, sonic_cli_command
 
 pytestmark = pytest.mark.unit
@@ -367,3 +367,53 @@ def test_ospf_fractional_or_zero_hello_is_not_truncated(hello_ms):
         ValueError, match=f"Unsupported OSPF hello interval {hello_ms} ms"
     ):
         SonicFaultOps(runtime, "r1").ospf_interface_timers("eth1")
+
+
+def test_bgp_hijack_recovery_removes_the_local_origin() -> None:
+    from types import SimpleNamespace
+
+    from nika.failures.security.bgp import BGPHijacking, BGPHijackingParams
+
+    path = {"sourced": True, "bestpath": {"overall": True}}
+    runtime = FakeRuntime(
+        {
+            "show running-config": RUNNING,
+            "ip -4 addr show dev Loopback1": "present",
+            "ip -j link show": "[]",
+            "show bgp ipv4 unicast": json.dumps(
+                {"paths": [path], "advertisedTo": {"10.0.0.1": {}}}
+            ),
+        }
+    )
+    runtime.backend = "containerlab"
+    failure = BGPHijacking(None)
+    failure.runtime = runtime
+    failure.net_env = SimpleNamespace(
+        backend="containerlab",
+        machine_identities={"leaf1": SimpleNamespace(capabilities=["sonic"])},
+    )
+    params = BGPHijackingParams(host_name="leaf1", target_network="203.0.113.0/24")
+    failure.inject_fault(params)
+    runtime.commands.clear()
+    assert failure.recover_fault(params)["verified"]
+    commands = "\n".join(runtime.commands)
+    assert "ip route del local 203.0.113.0/24 table local" in commands
+    assert (
+        "redis-cli -n 4 del 'LOOPBACK_INTERFACE|Loopback1|203.0.113.1/24'" in commands
+    )
+
+
+@pytest.mark.parametrize(
+    "output", ["", "[TIMEOUT] Command 'vtysh' on 'leaf1' exceeded 30s."]
+)
+def test_unreadable_configuration_is_not_an_empty_one(output) -> None:
+    ops = SonicFaultOps(FakeRuntime({"show running-config": output}), "leaf1")
+    with pytest.raises(RuntimeError, match="Cannot read the FRR configuration"):
+        ops.bgp_networks()
+
+
+def test_networks_of_a_router_without_bgp_are_not_an_empty_list() -> None:
+    output = "Exiting: failed to connect to any daemons."
+    ops = SonicFaultOps(FakeRuntime({"show running-config": output}), "leaf1")
+    with pytest.raises(RuntimeError, match="No BGP configuration"):
+        ops.bgp_networks()

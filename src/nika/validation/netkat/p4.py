@@ -6,12 +6,16 @@ from uuid import uuid4
 
 import docker
 
-from nika.net_env.p4_dc_fabric.topology_model import SWITCH_IMAGE
-from nika.utils.docker_files import upload_paths, read_file
+from nika.net_env.utils.kathara.docker_files.docker_images import (
+    ensure_nika_docker_images,
+)
+from nika.net_env.utils.kathara.p4_fabric import SWITCH_IMAGE
+from nika.utils.docker_files import read_file, upload_paths
 
 
 def compile_forwarding_slice(program: Path, output: Path):
     output.mkdir(parents=True, exist_ok=True)
+    ensure_nika_docker_images([SWITCH_IMAGE])
     client = docker.from_env()
     try:
         container = client.containers.create(

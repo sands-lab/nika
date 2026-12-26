@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-import pytest
-
 from unittest.mock import MagicMock, patch
 
-from nika.net_env.utils.k8s_client_hosts import (
-    models_http_url,
+import pytest
+
+from nika.net_env.k8s_lab.client_hosts import (
     sync_k8s_client_hosts,
-    sync_llmd_client_hosts,
     word_app_http_url,
+)
+from nika.net_env.llmd_lab.client_hosts import (
+    models_http_url,
+    sync_llmd_client_hosts,
 )
 
 pytestmark = pytest.mark.unit
@@ -37,7 +39,7 @@ def test_word_app_http_url_falls_back_to_hostname() -> None:
 def test_sync_llmd_client_hosts_updates_client_etc_hosts() -> None:
     runtime = MagicMock()
     with patch(
-        "nika.net_env.utils.k8s_client_hosts.exec_or_empty",
+        "nika.net_env.llmd_lab.client_hosts.exec_or_empty",
         return_value="200.0.0.241",
     ):
         vip = sync_llmd_client_hosts(runtime)
@@ -50,7 +52,7 @@ def test_sync_llmd_client_hosts_updates_client_etc_hosts() -> None:
 def test_sync_k8s_client_hosts_updates_client_etc_hosts() -> None:
     runtime = MagicMock()
     with patch(
-        "nika.net_env.utils.k8s_client_hosts.exec_or_empty",
+        "nika.net_env.k8s_lab.client_hosts.exec_or_empty",
         return_value="101.0.0.42",
     ):
         vip = sync_k8s_client_hosts(runtime)

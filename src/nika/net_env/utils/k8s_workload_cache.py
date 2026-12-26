@@ -5,8 +5,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import re
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -15,20 +15,20 @@ import tempfile
 import time
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import docker.errors
 import requests
 
-from nika.config import CACHE_DIR
+from nika.config import cache_dir
+from nika.net_env.net_env_pool import list_all_net_envs
 from nika.net_env.utils.kathara.docker_files.docker_images import (
-    _get_client,
     ensure_nika_docker_images,
     host_machine_arch,
     nika_image,
 )
-from nika.net_env.net_env_pool import list_all_net_envs
+from nika.runtime.shared.containers import docker_client
 
 if TYPE_CHECKING:
     from nika.net_env.base import NetworkEnvBase
@@ -37,6 +37,42 @@ if TYPE_CHECKING:
 # The pinned rancher/k3s image plus tcpdump, iperf3, and python3 for node
 # diagnosis (Dockerfile.k3s).
 K3S_NODE_IMAGE = nika_image("k3s")
+
+# Shell prefix of every k3s node entrypoint. It waits until the startup script
+# has wired lab networking, then hands cgroup v2 to the kubelet: it moves every
+# process out of the container's root cgroup and enables all controllers for
+# its children. Processes started by ``docker exec`` keep landing in the root
+# cgroup and make the enable step fail with EBUSY, so both steps repeat until
+# the write succeeds.
+K3S_ENTRYPOINT_PREFIX = (
+    "while [ ! -f /var/run/net-ready ]; do sleep 1; done; "
+    "if [ -s /sys/fs/cgroup/cgroup.controllers ]; then "
+    "mkdir -p /sys/fs/cgroup/init; n=0; "
+    "until { xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs; "
+    "sed -e 's/ / +/g' -e 's/^/+/' /sys/fs/cgroup/cgroup.controllers "
+    "> /sys/fs/cgroup/cgroup.subtree_control; } 2>/dev/null; "
+    "do n=$((n+1)); [ $n -ge 600 ] && break; sleep 0.1; done; fi; "
+)
+
+
+def k3s_server_args(server_flags: str) -> str:
+    """Kathara ``args`` that run ``k3s server`` as PID 1 once the node is ready."""
+    return f'-c "{K3S_ENTRYPOINT_PREFIX}exec /bin/k3s server {server_flags}"'
+
+
+def k3s_agent_args(controller_ip: str) -> str:
+    """Kathara ``args`` that start ``k3s agent`` once the controller serves its CA.
+
+    An agent that joins while the controller API is still initializing can
+    exit during bootstrap, so the agent starts only after ``/cacerts`` answers.
+    """
+    return (
+        f'-c "{K3S_ENTRYPOINT_PREFIX}'
+        f"until curl -ksf -o /dev/null --max-time 5 https://{controller_ip}:6443/cacerts; "
+        "do sleep 1; done; "
+        'exec /bin/k3s agent --disable-default-registry-endpoint"'
+    )
+
 
 # System images for rancher/k3s:v1.34.1-k3s1 and the endpoint prober.
 BLACKBOX_EXPORTER_IMAGE = "prom/blackbox-exporter:v0.23.0@sha256:ca04aa9d90934a2a4d29861d1ebf0e9802e1119ae68690a461e7f6648f6967e2"
@@ -86,7 +122,7 @@ _IMPORT_TIMEOUT_SEC = 600.0
 
 
 def cache_root() -> Path:
-    return CACHE_DIR / "k8s-images"
+    return cache_dir() / "k8s-images"
 
 
 def _fs_type(path: Path) -> str:
@@ -117,22 +153,18 @@ def ensure_docker_bind_path(path: Path) -> None:
         )
 
 
-def _k8s_scenario_class(scenario: str) -> type["NetworkEnvBase"] | None:
+def _k8s_scenario_class(scenario: str) -> type[Any] | None:
     if scenario not in K8S_SCENARIOS:
         return None
-    from nika.net_env.net_env_pool import _load_net_env_class
+    from nika.net_env.net_env_pool import load_net_env_class
 
-    return _load_net_env_class(scenario, backend="kathara")
+    cls = load_net_env_class(scenario, backend="kathara")
+    return cls if hasattr(cls, "K8S_WORKLOAD_IMAGES") else None
 
 
 def workload_images_for_scenario(scenario: str) -> tuple[str, ...]:
     cls = _k8s_scenario_class(scenario)
     return tuple(cls.K8S_WORKLOAD_IMAGES) if cls is not None else ()
-
-
-def host_images_for_scenario(scenario: str) -> tuple[str, ...]:
-    cls = _k8s_scenario_class(scenario)
-    return tuple(cls.K8S_HOST_IMAGES) if cls is not None else ()
 
 
 def cache_tar_path(image: str) -> Path:
@@ -157,15 +189,25 @@ def _progress(message: str) -> None:
         if not console_events_enabled():
             print(f"[k8s-cache] {message}", file=sys.stderr, flush=True)
         log_event("env_preload_progress", message)
-    except Exception:  # noqa: BLE001 - logging must not break preload
-        pass
+    except Exception:  # noqa: BLE001 - failed progress sink must not cancel image import
+        import logging
+
+        logging.getLogger(__name__).debug("Cannot report cache progress", exc_info=True)
 
 
 def _tar_is_complete(path: Path, image: str | None = None) -> bool:
     """Validate the pinned OCI graph for the host platform, including blob hashes."""
     try:
         with tarfile.open(path) as archive:
-            index = json.load(archive.extractfile("index.json"))
+
+            def open_member(member: str | tarfile.TarInfo) -> io.BufferedIOBase:
+                stream = archive.extractfile(member)
+                if not isinstance(stream, io.BufferedIOBase):
+                    raise ValueError(f"Not a file in OCI archive: {member}")
+                return stream
+
+            with open_member("index.json") as stream:
+                index = json.load(stream)
             roots = index["manifests"]
             if not roots or (image and roots[0]["digest"] != image.split("@")[1]):
                 return False
@@ -181,15 +223,17 @@ def _tar_is_complete(path: Path, image: str | None = None) -> bool:
                 member = archive.getmember(f"blobs/sha256/{value}")
                 if member.size != descriptor["size"]:
                     raise ValueError("Blob size does not match descriptor")
-                stream = archive.extractfile(member)
-                if hashlib.file_digest(stream, "sha256").hexdigest() != value:
-                    raise ValueError("Blob digest does not match content")
+                stream = open_member(member)
+                with stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != value:
+                        raise ValueError("Blob digest does not match content")
                 visited.add(digest)
                 if (
                     "manifest" in descriptor["mediaType"]
                     or "index" in descriptor["mediaType"]
                 ):
-                    document = json.load(archive.extractfile(member))
+                    with open_member(member) as stream:
+                        document = json.load(stream)
                     children = document.get("manifests", [])
                     children = [
                         child
@@ -208,7 +252,8 @@ def _tar_is_complete(path: Path, image: str | None = None) -> bool:
                     if "config" in document:
                         validate(document["config"])
                         config_path = document["config"]["digest"].replace(":", "/", 1)
-                        config = json.load(archive.extractfile("blobs/" + config_path))
+                        with open_member("blobs/" + config_path) as stream:
+                            config = json.load(stream)
                         if (
                             config.get("os") != "linux"
                             or config.get("architecture") != host_machine_arch()
@@ -291,7 +336,7 @@ def _registry_auth() -> dict:
 def _docker_registry_mirrors() -> tuple[str, ...]:
     """Return Docker Hub pull-through mirrors configured on the host daemon."""
     try:
-        info = _get_client().info()
+        info = docker_client().info()
     except docker.errors.DockerException:
         return ()
     registry_config = info.get("RegistryConfig") if isinstance(info, dict) else None
@@ -363,7 +408,7 @@ def _skopeo(*args: str, mount: Path, timeout: float) -> bytes:
         auth_file.write_text(json.dumps({"auths": auths}))
         environment["REGISTRY_AUTH_FILE"] = str(auth_file)
     try:
-        container = _get_client().containers.create(
+        container = docker_client().containers.create(
             SKOPEO_IMAGE,
             ["skopeo", *args],
             user=f"{os.getuid()}:{os.getgid()}",
@@ -471,14 +516,7 @@ def ensure_workload_cache(scenario: str) -> list[Path]:
     """Ensure host tar caches exist for a scenario's workload images."""
     images = workload_images_for_scenario(scenario)
     already = sum(1 for image in images if cache_tar_exists(image))
-    cached: list[Path] = []
-    for image in images:
-        tar_path = ensure_cached(image)
-        cached.append(tar_path)
-    # Retire only the known tag-only archives after their replacements validate.
-    for image in images:
-        legacy_name = re.sub(r"[^A-Za-z0-9._-]+", "__", image.split("@")[0])
-        (cache_root() / f"{legacy_name}.tar").unlink(missing_ok=True)
+    cached = [ensure_cached(image) for image in images]
     built = len(cached) - already
     if images:
         _progress(
@@ -490,15 +528,14 @@ def ensure_workload_cache(scenario: str) -> list[Path]:
 
 def cache_scenario(scenario: str) -> None:
     """Pre-pull host lab images and workload image tars for ``scenario``."""
-    host_images = host_images_for_scenario(scenario)
-    if host_images:
-        ensure_nika_docker_images(host_images)
-    workload = workload_images_for_scenario(scenario)
-    if workload:
-        ensure_workload_cache(scenario)
     cls = _k8s_scenario_class(scenario)
-    if cls is not None:
-        cls.prepare_k8s_image_cache()
+    if cls is None:
+        return
+    if cls.DEFAULT_HOST_IMAGES:
+        ensure_nika_docker_images(cls.DEFAULT_HOST_IMAGES)
+    if cls.K8S_WORKLOAD_IMAGES:
+        ensure_workload_cache(scenario)
+    cls.prepare_k8s_image_cache()
 
 
 def cached_tar_paths(scenario: str) -> list[Path]:
@@ -605,11 +642,11 @@ def preload_workload_images(net_env: NetworkEnvBase) -> None:
     """
     from nika.net_env.verify import raise_for_k8s_startup_failure
 
-    scenario = getattr(net_env, "LAB_NAME", None) or net_env.name
+    scenario = net_env.LAB_NAME or net_env.name
     if scenario not in K8S_SCENARIOS:
         return
 
-    runtime = net_env._build_runtime()
+    runtime = net_env.get_runtime()
     controller = "controller"
     cache_scenario(scenario)
     tar_paths = cached_tar_paths(scenario)
@@ -679,8 +716,8 @@ def preload_workload_images(net_env: NetworkEnvBase) -> None:
                         f"{tar_path.name}: {exc}",
                         **details,
                     )
-                except Exception:  # noqa: BLE001 - preserve the import failure
-                    pass
+                except Exception as log_error:  # noqa: BLE001 - preserve original import error while noting log failure
+                    exc.add_note(f"Could not record import failure: {log_error}")
                 raise RuntimeError(
                     f"Workload image preload failed on {node} while importing "
                     f"{tar_path.name}: {exc}"

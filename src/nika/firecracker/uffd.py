@@ -26,40 +26,32 @@ import socket
 import struct
 import sys
 import time
+from pathlib import Path
 
 UFFDIO_COPY = 0xC028AA03  # _IOWR(0xAA, 0x03, struct uffdio_copy)
 UFFD_EVENT_PAGEFAULT = 0x12
+UFFD_EVENT_REMOVE = 0x15
 CHUNK = 64 << 20
 # Maximum time to retry a page if memory is scarce or the mapping is changing.
 COPY_TIMEOUT_SEC = 600
 
 
-def _copy(fd: int, dst: int, src: int, length: int) -> None:
-    """Resolve one fault, including duplicate faults from other vCPUs.
+def _copy(fd: int, dst: int, src: int, length: int) -> int:
+    """Try to resolve one fault; return 0, or the errno that asks for a retry.
 
-    ENOMEM means the huge-page pool is empty for now. Exiting would freeze the
-    guest on its next fault for good, so wait for other VMs to release pages.
+    Another vCPU may have resolved the same fault already. ENOMEM means the
+    huge-page pool is empty for now. EAGAIN means the guest is changing its
+    memory, which can wait for this server to read the change.
     """
-    deadline = None
-    while True:
-        buf = bytearray(struct.pack("QQQQq", dst, src, length, 0, 0))
-        try:
-            fcntl.ioctl(fd, UFFDIO_COPY, buf, True)
-        except OSError as exc:
-            if exc.errno == errno.EEXIST:
-                return
-            if exc.errno not in (errno.ENOMEM, errno.EAGAIN):
-                raise
-            # Reading the event consumed it. Retry the same page before polling.
-            if deadline is None:
-                deadline = time.monotonic() + COPY_TIMEOUT_SEC
-                if exc.errno == errno.ENOMEM:
-                    print("huge pages exhausted; waiting", file=sys.stderr, flush=True)
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.5 if exc.errno == errno.ENOMEM else 0.001)
-        else:
-            return
+    buf = bytearray(struct.pack("QQQQq", dst, src, length, 0, 0))
+    try:
+        fcntl.ioctl(fd, UFFDIO_COPY, buf, True)
+    except OSError as exc:
+        if exc.errno in (errno.ENOMEM, errno.EAGAIN):
+            return exc.errno
+        if exc.errno != errno.EEXIST:
+            raise
+    return 0
 
 
 def _data_extents(fd: int):
@@ -113,7 +105,7 @@ def serve(socket_path: str, memory_file: str, memory_diff: str | None = None) ->
             from nika.firecracker import memdiff
 
             _read_ahead(fh.fileno())
-            memdiff.apply(source, memory_diff)
+            memdiff.apply(source, Path(memory_diff))
     conn, _ = server.accept()
     fds = array.array("i")
     msg, ancillary, _, _ = conn.recvmsg(4096, socket.CMSG_LEN(4))
@@ -124,31 +116,66 @@ def serve(socket_path: str, memory_file: str, memory_diff: str | None = None) ->
     regions = json.loads(msg)
     base = ctypes.addressof(ctypes.c_char.from_buffer(source))
 
-    def fault(addr: int) -> None:
+    def page_of(addr: int) -> tuple[int, int, int]:
+        """The page that holds guest address *addr*: start, size and source."""
         for region in regions:
             start = region["base_host_virt_addr"]
             if start <= addr < start + region["size"]:
                 size = region["page_size"]
                 page = addr & ~(size - 1)
-                _copy(uffd, page, base + region["offset"] + page - start, size)
-                return
+                return page, size, base + region["offset"] + page - start
         # Unanswered, the vCPU would wait forever; exiting stops the VM.
         raise SystemExit(f"page fault at {addr:#x} outside guest memory")
 
+    # Pages the guest gave back (free page reporting); they read as zeros next.
+    removed: set[int] = set()
+    page_size = max(region["page_size"] for region in regions)
+    zeros = ctypes.create_string_buffer(page_size)
+    # Reading an event consumes it, so unresolved faults stay here. Between two
+    # attempts the server keeps reading events: the guest thread that removes
+    # pages blocks until its event is read, and copies fail until it resumes.
+    waiting: dict[int, float] = {}
+    delay_ms = None
     poller = select.poll()
     poller.register(uffd, select.POLLIN)
     while True:
-        poller.poll()
-        try:
-            event = os.read(uffd, 32)
-        except BlockingIOError:
-            continue
-        except OSError:
-            return
-        if not event:
-            return  # Firecracker exited
-        if event[0] == UFFD_EVENT_PAGEFAULT:
-            fault(struct.unpack_from("Q", event, 16)[0])
+        if poller.poll(delay_ms):
+            try:
+                event = os.read(uffd, 32)
+            except BlockingIOError:
+                event = None
+            except OSError:
+                return
+            if event == b"":
+                return  # Firecracker exited
+            if event is None:
+                pass
+            elif event[0] == UFFD_EVENT_PAGEFAULT:
+                page, _, _ = page_of(struct.unpack_from("Q", event, 16)[0])
+                waiting.setdefault(page, time.monotonic() + COPY_TIMEOUT_SEC)
+            elif event[0] == UFFD_EVENT_REMOVE:
+                start, end = struct.unpack_from("QQ", event, 8)
+                while start < end:
+                    page, size, _ = page_of(start)
+                    removed.add(page)
+                    start = page + size
+        delay_ms = None
+        for page, deadline in list(waiting.items()):
+            _, size, source_address = page_of(page)
+            if page in removed:
+                source_address = ctypes.addressof(zeros)
+            error = _copy(uffd, page, source_address, size)
+            if not error:
+                del waiting[page]
+                removed.discard(page)
+                continue
+            # Exiting would freeze the guest on its next fault for good, so
+            # wait for other VMs to release huge pages.
+            if time.monotonic() >= deadline:
+                raise OSError(error, f"cannot resolve the page fault at {page:#x}")
+            if error == errno.ENOMEM and delay_ms != 500:
+                print("huge pages exhausted; waiting", file=sys.stderr, flush=True)
+            delay_ms = 1 if error == errno.EAGAIN else delay_ms or 500
 
 
 if __name__ == "__main__":
