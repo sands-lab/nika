@@ -9,6 +9,7 @@
       "Codex",
       "DeepSeek Harness",
       "ReAct",
+      "VENETA",
       "VENETA WorldModel"
     ],
     "llm_provider": [
@@ -20,6 +21,7 @@
       "openai",
       "ornith-ai",
       "qwen",
+      "veneta-ai",
       "zai-org"
     ],
     "model": [
@@ -45,7 +47,8 @@
       "Qwen3.6 27B",
       "Qwen3.6 35B A3B FP8",
       "Qwen3.8-27B-FP8",
-      "TelecomGPT-R1"
+      "TelecomGPT-R1",
+      "VENETA Yuhwa 1.0 Enterprise Max (proprietary)"
     ],
     "optimization_methods": [
       "GEPA",
@@ -102,6 +105,10 @@
       "label": "Qwen",
       "icon": "lobehub/qwen.svg"
     },
+    "veneta-ai": {
+      "label": "VENETA",
+      "icon": "veneta.png"
+    },
     "zai-org": {
       "label": "Z.ai",
       "icon": "lobehub/zai.svg"
@@ -114,5 +121,5 @@
     "seed": 0,
     "confidence": 0.95
   },
-  "generated_at": "2026-12-28T05:57:10+00:00"
+  "generated_at": "2026-12-28T06:29:36+00:00"
 }

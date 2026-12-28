@@ -882,6 +882,440 @@
       "rank": 11
     },
     {
+      "id": "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary",
+      "dirname": "20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary",
+      "submission_name": "VENETA Yuhwa 1.0 Enterprise Max",
+      "authors": "VENETA Inc.",
+      "org": "VENETA Inc.",
+      "site": "https://veneta.ai",
+      "report": null,
+      "logo": null,
+      "github": null,
+      "trajectories_url": null,
+      "trajectories_relpath": null,
+      "model": "VENETA Yuhwa 1.0 Enterprise Max (proprietary)",
+      "model_id": null,
+      "submitted_model": "VENETA Yuhwa 1.0 Enterprise Max (proprietary)",
+      "framework": "VENETA",
+      "agent_type": "veneta_agent_v27:VenetaSnapshotFactsAgentV27",
+      "llm_provider": "custom",
+      "vendor": {
+        "id": "veneta-ai",
+        "label": "VENETA",
+        "icon": "veneta.png"
+      },
+      "tools": [
+        "containerlab_srl_mcp_server",
+        "k8s_mcp_server",
+        "kathara_base_mcp_server",
+        "pingmesh_mcp_server",
+        "packet_capture_mcp_server",
+        "kathara_frr_mcp_server",
+        "kathara_bmv2_mcp_server",
+        "kathara_sdn_mcp_server",
+        "kathara_telemetry_mcp_server",
+        "task_mcp_server"
+      ],
+      "skills": [],
+      "optimization_methods": [],
+      "tags": [],
+      "extra": {
+        "runs": 1,
+        "run_note": "One official run of the 0.2.0 test split (85 cases x 3 trials), run in three shards of one configuration on three hosts; trial folders merged unchanged. Trials cut by infrastructure were retried by NIKA's own retry pass inside the run; no trial was rerun afterwards.",
+        "model_info": "Model details are proprietary and not disclosed.",
+        "infrastructure": "Inference infrastructure: NVIDIA B200 x8.",
+        "trajectories": "Not included. Unverified status accepted.",
+        "verification": "Because of intellectual-property considerations around VENETA's recursive-self-improvement-oriented and governance capabilities, we request verification under NDA by the maintainers or an independent body they designate. Under NDA we will provide all data, on a strict confidentiality basis.",
+        "compliance": "This submission fully complies with the NIKA rules. The reported scores are exactly those produced by NIKA's official evaluation of this run, unmodified.",
+        "source_for_improvement": "most changes were built and measured on the dev split; earlier official test runs also informed our choices; no test answer file or test case file was used; details available to the maintainers under NDA"
+      },
+      "reasoning_effort": null,
+      "benchmark_version": "0.2.0",
+      "split": "test",
+      "case_count": 85,
+      "n_trials": 3,
+      "primary_metric": "rca_f1",
+      "mean_rca_f1": 0.9411764705882353,
+      "mean_localization_f1": 0.9540615686274511,
+      "mean_detection_score": 0.9725490196078431,
+      "n_trials_expected": 255,
+      "n_trials_present": 255,
+      "n_success": 255,
+      "n_agent_failed": 0,
+      "success_rate": 1.0,
+      "token_totals": {
+        "in_tokens": 844375155,
+        "out_tokens": 35603215
+      },
+      "token_usage_complete": true,
+      "steps_totals": {
+        "steps": 17274,
+        "tool_calls": 654006,
+        "tool_errors": 124
+      },
+      "mean_tokens": 3450895.569,
+      "mean_steps": 67.741,
+      "total_tokens": 879978370,
+      "task_tokens": [
+        [
+          4847120,
+          95054
+        ],
+        [
+          5009543,
+          110289
+        ],
+        [
+          1375945,
+          69416
+        ],
+        [
+          3259753,
+          111075
+        ],
+        [
+          601521,
+          47601
+        ],
+        [
+          540396,
+          53139
+        ],
+        [
+          1076421,
+          65673
+        ],
+        [
+          1759537,
+          74451
+        ],
+        [
+          1081987,
+          101110
+        ],
+        [
+          2942675,
+          116612
+        ],
+        [
+          1716275,
+          87112
+        ],
+        [
+          970956,
+          92752
+        ],
+        [
+          5929475,
+          345890
+        ],
+        [
+          949116,
+          93576
+        ],
+        [
+          3503083,
+          121046
+        ],
+        [
+          4137058,
+          112758
+        ],
+        [
+          1158009,
+          59102
+        ],
+        [
+          6044464,
+          111947
+        ],
+        [
+          5631774,
+          117857
+        ],
+        [
+          2054038,
+          107355
+        ],
+        [
+          2446702,
+          64602
+        ],
+        [
+          564782,
+          31040
+        ],
+        [
+          2133959,
+          203610
+        ],
+        [
+          1026023,
+          129685
+        ],
+        [
+          1053111,
+          91922
+        ],
+        [
+          5402823,
+          307382
+        ],
+        [
+          1052610,
+          97275
+        ],
+        [
+          1891021,
+          80188
+        ],
+        [
+          1024861,
+          201817
+        ],
+        [
+          5213763,
+          271725
+        ],
+        [
+          5806142,
+          133215
+        ],
+        [
+          1321630,
+          68787
+        ],
+        [
+          2407765,
+          145154
+        ],
+        [
+          834169,
+          90860
+        ],
+        [
+          747556,
+          91932
+        ],
+        [
+          1011852,
+          126975
+        ],
+        [
+          728792,
+          126808
+        ],
+        [
+          9317024,
+          195117
+        ],
+        [
+          1794416,
+          433846
+        ],
+        [
+          1203835,
+          164329
+        ],
+        [
+          1405871,
+          172378
+        ],
+        [
+          5561815,
+          90004
+        ],
+        [
+          2617975,
+          247329
+        ],
+        [
+          3964415,
+          398374
+        ],
+        [
+          2337271,
+          292431
+        ],
+        [
+          4704536,
+          262877
+        ],
+        [
+          6238460,
+          318564
+        ],
+        [
+          2805043,
+          158453
+        ],
+        [
+          2077843,
+          188913
+        ],
+        [
+          595839,
+          130046
+        ],
+        [
+          442448,
+          36277
+        ],
+        [
+          4241028,
+          148753
+        ],
+        [
+          2174549,
+          141736
+        ],
+        [
+          987403,
+          77935
+        ],
+        [
+          828662,
+          60379
+        ],
+        [
+          991968,
+          62530
+        ],
+        [
+          676024,
+          42254
+        ],
+        [
+          16313262,
+          253606
+        ],
+        [
+          761414,
+          79643
+        ],
+        [
+          1393065,
+          68640
+        ],
+        [
+          4682747,
+          145468
+        ],
+        [
+          8731983,
+          186140
+        ],
+        [
+          6112922,
+          94940
+        ],
+        [
+          13749898,
+          289187
+        ],
+        [
+          1300851,
+          141680
+        ],
+        [
+          9199907,
+          181353
+        ],
+        [
+          5613459,
+          111783
+        ],
+        [
+          980013,
+          111660
+        ],
+        [
+          9520537,
+          93410
+        ],
+        [
+          3993321,
+          160772
+        ],
+        [
+          8370968,
+          350968
+        ],
+        [
+          1851513,
+          143847
+        ],
+        [
+          4565024,
+          66632
+        ],
+        [
+          5787385,
+          140129
+        ],
+        [
+          2669894,
+          199247
+        ],
+        [
+          2602840,
+          99113
+        ],
+        [
+          1096840,
+          118127
+        ],
+        [
+          1654783,
+          89412
+        ],
+        [
+          10359902,
+          222258
+        ],
+        [
+          6633189,
+          178419
+        ],
+        [
+          5413442,
+          167331
+        ],
+        [
+          1032392,
+          49151
+        ],
+        [
+          982969,
+          37747
+        ],
+        [
+          519117,
+          33929
+        ],
+        [
+          1341618,
+          73829
+        ]
+      ],
+      "max_steps": 100,
+      "case_timeout_sec": 15000,
+      "created_at": "2026-12-25T22:43:36+00:00",
+      "run_id": "merged:1dc7ae1c1b3a8072,48bdffe6d4f82907,25489a36d0a3c7a2",
+      "official": true,
+      "verification_status": "unverified",
+      "verification_reason": "Trajectories were not provided. Scores have not been independently verified.",
+      "nika_git_commit": "ac4422d8a4a03be2b905e28edf72993d467e1b81",
+      "model_icon": null,
+      "name": "VENETA Yuhwa 1.0 Enterprise Max (proprietary) · VENETA",
+      "rca_f1_ci": [
+        0.898039,
+        0.976471
+      ],
+      "beaten_by": [],
+      "rank": 1
+    },
+    {
       "id": "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
       "dirname": "20261103_veneta_worldmodel_claude_opus_5_5",
       "submission_name": "VENETA WorldModel, Telco edition",
@@ -1336,8 +1770,10 @@
         0.768301,
         0.904249
       ],
-      "beaten_by": [],
-      "rank": 1
+      "beaten_by": [
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
+      ],
+      "rank": 2
     },
     {
       "id": "0.2.0/20261127_codex_gpt_6_1_sol",
@@ -1773,8 +2209,10 @@
         0.762093,
         0.903269
       ],
-      "beaten_by": [],
-      "rank": 1
+      "beaten_by": [
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
+      ],
+      "rank": 2
     },
     {
       "id": "0.2.0/20261126_codex_gpt_6_2_astra",
@@ -2209,8 +2647,10 @@
         0.741178,
         0.882355
       ],
-      "beaten_by": [],
-      "rank": 1
+      "beaten_by": [
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
+      ],
+      "rank": 2
     },
     {
       "id": "0.2.0/20261016_claude_code_claude_opus_5_5",
@@ -2650,9 +3090,10 @@
         0.841831
       ],
       "beaten_by": [
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 2
+      "rank": 3
     },
     {
       "id": "0.2.0/20261210_claude_code_gpt_6_1_sol",
@@ -3088,9 +3529,10 @@
         0.839216
       ],
       "beaten_by": [
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 2
+      "rank": 3
     },
     {
       "id": "0.2.0/20261016_claude_code_claude_sonnet_5_5",
@@ -3530,9 +3972,10 @@
       ],
       "beaten_by": [
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 3
+      "rank": 4
     },
     {
       "id": "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
@@ -3982,9 +4425,10 @@
       "beaten_by": [
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 4
+      "rank": 5
     },
     {
       "id": "0.2.0/20261210_react_gpt_6_1_sol",
@@ -4422,9 +4866,10 @@
       "beaten_by": [
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 4
+      "rank": 5
     },
     {
       "id": "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
@@ -4845,9 +5290,10 @@
         "0.2.0/20261016_claude_code_claude_opus_5_5",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
-        "0.2.0/20261127_codex_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 5
+      "rank": 6
     },
     {
       "id": "0.2.0/20261017_codex_gpt_6_1_sol",
@@ -4946,9 +5392,10 @@
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 6
+      "rank": 7
     },
     {
       "id": "0.2.0/20261028_codex_gpt_6_astra",
@@ -5051,9 +5498,10 @@
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 6
+      "rank": 7
     },
     {
       "id": "0.2.0/20261126_codex_gpt_6_2_sol",
@@ -5493,9 +5941,10 @@
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 6
+      "rank": 7
     },
     {
       "id": "0.2.0/20261211_codex_qwen3_8_27b_fp8",
@@ -5941,9 +6390,10 @@
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 7
+      "rank": 8
     },
     {
       "id": "0.2.0/20261105_veneta_worldmodel_qwen3_8_27b_fp8",
@@ -6413,9 +6863,10 @@
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
-        "0.2.0/20261210_react_gpt_6_1_sol"
+        "0.2.0/20261210_react_gpt_6_1_sol",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 8
+      "rank": 9
     },
     {
       "id": "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
@@ -6861,9 +7312,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 9
+      "rank": 10
     },
     {
       "id": "0.2.0/20261017_claude_code_claude_haiku_5_5",
@@ -7316,9 +7768,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 10
+      "rank": 11
     },
     {
       "id": "0.2.0/20261011_react_qwen3_8_27b_fp8",
@@ -7766,9 +8219,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 11
+      "rank": 12
     },
     {
       "id": "0.2.0/20261025_claude_code_ornith_1_5_122b",
@@ -7881,9 +8335,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 11
+      "rank": 12
     },
     {
       "id": "0.2.0/20261014_react_qwen3_5_27b",
@@ -8334,9 +8789,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 12
+      "rank": 13
     },
     {
       "id": "0.2.0/20261014_claude_code_qwen3_5_27b",
@@ -8787,9 +9243,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 12
+      "rank": 13
     },
     {
       "id": "0.2.0/20261012_claude_code_gemma_4_31b_it",
@@ -9241,9 +9698,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 12
+      "rank": 13
     },
     {
       "id": "0.2.0/20261105_veneta_worldmodel_gemma_4_31b_fp8",
@@ -9723,9 +10181,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 12
+      "rank": 13
     },
     {
       "id": "0.2.0/20261016_claude_code_gpt_oss_120b",
@@ -10176,9 +10635,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 13
+      "rank": 14
     },
     {
       "id": "0.2.0/20261013_react_telecomgpt_r1",
@@ -10629,9 +11089,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 14
+      "rank": 15
     },
     {
       "id": "0.2.0/20261007_qwen3_6_35b_a3b_claudecode",
@@ -11068,9 +11529,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 14
+      "rank": 15
     },
     {
       "id": "0.2.0/20261013_claude_code_telecomgpt_r1",
@@ -11522,9 +11984,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 15
+      "rank": 16
     },
     {
       "id": "0.2.0/20261012_react_gemma_4_31b_it",
@@ -11979,9 +12442,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 15
+      "rank": 16
     },
     {
       "id": "0.2.0/20261008_qwen3_6_35b_a3b_codex",
@@ -12079,9 +12543,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 16
+      "rank": 17
     },
     {
       "id": "0.2.0/20261019_claude_code_qwen3_coder_next_fp8",
@@ -12199,9 +12664,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 16
+      "rank": 17
     },
     {
       "id": "0.2.0/20261007_qwen3_6_35b_a3b_langgraph",
@@ -12640,9 +13106,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 16
+      "rank": 17
     },
     {
       "id": "0.2.0/20261020_codex_qwen3_coder_next_fp8",
@@ -12767,9 +13234,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 17
+      "rank": 18
     },
     {
       "id": "0.2.0/20261014_claude_code_glm_4_7_flash",
@@ -13228,9 +13696,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 18
+      "rank": 19
     },
     {
       "id": "0.2.0/20261015_react_glm_4_7_flash",
@@ -13691,9 +14160,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 19
+      "rank": 20
     },
     {
       "id": "0.2.0/20261008_claude_cli_otel_2_0_llm_31b_it",
@@ -14163,9 +14633,10 @@
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
         "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8",
+        "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
       ],
-      "rank": 20
+      "rank": 21
     }
   ]
 }

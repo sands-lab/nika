@@ -7795,6 +7795,8 @@
     0.741178,
     0.882355
   ],
-  "beaten_by": [],
-  "rank": 1
+  "beaten_by": [
+    "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
+  ],
+  "rank": 2
 }

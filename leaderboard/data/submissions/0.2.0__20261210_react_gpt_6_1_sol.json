@@ -7791,7 +7791,8 @@
   "beaten_by": [
     "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
     "0.2.0/20261126_codex_gpt_6_2_astra",
-    "0.2.0/20261127_codex_gpt_6_1_sol"
+    "0.2.0/20261127_codex_gpt_6_1_sol",
+    "0.2.0/20261225_veneta_veneta_yuhwa_1_0_enterprise_max_proprietary"
   ],
-  "rank": 4
+  "rank": 5
 }
