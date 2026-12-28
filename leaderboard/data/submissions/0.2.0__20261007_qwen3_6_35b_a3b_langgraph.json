@@ -7225,16 +7225,13 @@
     "wireguard_peer_key_misconfiguration": "forwarding_encapsulation_policy"
   },
   "rca_f1_ci": [
-    0.111095,
-    0.237909
+    0.110458,
+    0.23987
   ],
   "beaten_by": [
     "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
     "0.2.0/20261011_react_qwen3_8_27b_fp8",
     "0.2.0/20261012_claude_code_gemma_4_31b_it",
-    "0.2.0/20261012_react_gemma_4_31b_it",
-    "0.2.0/20261013_claude_code_telecomgpt_r1",
-    "0.2.0/20261013_react_telecomgpt_r1",
     "0.2.0/20261014_claude_code_qwen3_5_27b",
     "0.2.0/20261014_react_qwen3_5_27b",
     "0.2.0/20261016_claude_code_claude_opus_5_5",
@@ -7242,7 +7239,6 @@
     "0.2.0/20261016_claude_code_gpt_oss_120b",
     "0.2.0/20261017_claude_code_claude_haiku_5_5",
     "0.2.0/20261017_codex_gpt_6_1_sol",
-    "0.2.0/20261019_claude_code_qwen3_coder_next_fp8",
     "0.2.0/20261025_claude_code_ornith_1_5_122b",
     "0.2.0/20261028_codex_gpt_6_astra",
     "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
@@ -7257,5 +7253,5 @@
     "0.2.0/20261210_react_gpt_6_1_sol",
     "0.2.0/20261211_codex_qwen3_8_27b_fp8"
   ],
-  "rank": 21
+  "rank": 16
 }

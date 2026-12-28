@@ -1773,10 +1773,8 @@
         0.762093,
         0.903269
       ],
-      "beaten_by": [
-        "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5"
-      ],
-      "rank": 2
+      "beaten_by": [],
+      "rank": 1
     },
     {
       "id": "0.2.0/20261126_codex_gpt_6_2_astra",
@@ -2211,10 +2209,8 @@
         0.741178,
         0.882355
       ],
-      "beaten_by": [
-        "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5"
-      ],
-      "rank": 2
+      "beaten_by": [],
+      "rank": 1
     },
     {
       "id": "0.2.0/20261016_claude_code_claude_opus_5_5",
@@ -2654,10 +2650,9 @@
         0.841831
       ],
       "beaten_by": [
-        "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol"
       ],
-      "rank": 3
+      "rank": 2
     },
     {
       "id": "0.2.0/20261210_claude_code_gpt_6_1_sol",
@@ -3093,11 +3088,9 @@
         0.839216
       ],
       "beaten_by": [
-        "0.2.0/20261016_claude_code_claude_opus_5_5",
-        "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261127_codex_gpt_6_1_sol"
       ],
-      "rank": 4
+      "rank": 2
     },
     {
       "id": "0.2.0/20261016_claude_code_claude_sonnet_5_5",
@@ -3537,11 +3530,9 @@
       ],
       "beaten_by": [
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
-        "0.2.0/20261126_codex_gpt_6_2_astra",
-        "0.2.0/20261127_codex_gpt_6_1_sol",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol"
+        "0.2.0/20261127_codex_gpt_6_1_sol"
       ],
-      "rank": 5
+      "rank": 3
     },
     {
       "id": "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
@@ -3989,13 +3980,11 @@
         0.797387
       ],
       "beaten_by": [
-        "0.2.0/20261016_claude_code_claude_opus_5_5",
-        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol"
       ],
-      "rank": 6
+      "rank": 4
     },
     {
       "id": "0.2.0/20261210_react_gpt_6_1_sol",
@@ -4431,13 +4420,11 @@
         0.788253
       ],
       "beaten_by": [
-        "0.2.0/20261016_claude_code_claude_opus_5_5",
-        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol"
       ],
-      "rank": 6
+      "rank": 4
     },
     {
       "id": "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
@@ -4856,13 +4843,11 @@
       ],
       "beaten_by": [
         "0.2.0/20261016_claude_code_claude_opus_5_5",
-        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
-        "0.2.0/20261017_codex_gpt_6_1_sol",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol"
       ],
-      "rank": 7
+      "rank": 5
     },
     {
       "id": "0.2.0/20261017_codex_gpt_6_1_sol",
@@ -4961,11 +4946,9 @@
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol",
-        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol",
-        "0.2.0/20261210_react_gpt_6_1_sol"
+        "0.2.0/20261210_claude_code_gpt_6_1_sol"
       ],
-      "rank": 8
+      "rank": 6
     },
     {
       "id": "0.2.0/20261028_codex_gpt_6_astra",
@@ -5065,14 +5048,12 @@
       ],
       "beaten_by": [
         "0.2.0/20261016_claude_code_claude_opus_5_5",
-        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
-        "0.2.0/20261017_codex_gpt_6_1_sol",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261210_claude_code_gpt_6_1_sol"
       ],
-      "rank": 8
+      "rank": 6
     },
     {
       "id": "0.2.0/20261126_codex_gpt_6_2_sol",
@@ -5509,14 +5490,12 @@
       ],
       "beaten_by": [
         "0.2.0/20261016_claude_code_claude_opus_5_5",
-        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
-        "0.2.0/20261017_codex_gpt_6_1_sol",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261210_claude_code_gpt_6_1_sol"
       ],
-      "rank": 8
+      "rank": 6
     },
     {
       "id": "0.2.0/20261211_codex_qwen3_8_27b_fp8",
@@ -5958,15 +5937,13 @@
       ],
       "beaten_by": [
         "0.2.0/20261016_claude_code_claude_opus_5_5",
-        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
-        "0.2.0/20261017_codex_gpt_6_1_sol",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol"
       ],
-      "rank": 9
+      "rank": 7
     },
     {
       "id": "0.2.0/20261105_veneta_worldmodel_qwen3_8_27b_fp8",
@@ -6430,18 +6407,15 @@
         "0.2.0/20261016_claude_code_claude_opus_5_5",
         "0.2.0/20261016_claude_code_claude_sonnet_5_5",
         "0.2.0/20261017_codex_gpt_6_1_sol",
-        "0.2.0/20261028_codex_gpt_6_astra",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
-        "0.2.0/20261126_codex_gpt_6_2_sol",
         "0.2.0/20261127_codex_gpt_6_1_sol",
         "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261210_claude_code_gpt_6_1_sol",
-        "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+        "0.2.0/20261210_react_gpt_6_1_sol"
       ],
-      "rank": 10
+      "rank": 8
     },
     {
       "id": "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
@@ -6871,8 +6845,8 @@
       },
       "name": "Qwen3.8-27B-FP8 · Claude Code",
       "rca_f1_ci": [
-        0.466328,
-        0.635916
+        0.464803,
+        0.637704
       ],
       "beaten_by": [
         "0.2.0/20261016_claude_code_claude_opus_5_5",
@@ -6880,7 +6854,6 @@
         "0.2.0/20261017_codex_gpt_6_1_sol",
         "0.2.0/20261028_codex_gpt_6_astra",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
-        "0.2.0/20261105_veneta_worldmodel_qwen3_8_27b_fp8",
         "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
         "0.2.0/20261126_codex_gpt_6_2_astra",
         "0.2.0/20261126_codex_gpt_6_2_sol",
@@ -6890,457 +6863,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 11
-    },
-    {
-      "id": "0.2.0/20261011_react_qwen3_8_27b_fp8",
-      "dirname": "20261011_react_qwen3_8_27b_fp8",
-      "submission_name": "ReAct + Qwen3.8-27B-FP8",
-      "authors": "NIKA Team",
-      "org": null,
-      "site": "https://sands-lab.github.io/nika/",
-      "report": "https://arxiv.org/abs/2512.16381",
-      "logo": null,
-      "github": "https://github.com/sands-lab/nika",
-      "trajectories_url": "https://huggingface.co/datasets/nika-bench/nika-trajectories/tree/main/trajectories/0.2.0/20261011_react_qwen3_8_27b_fp8",
-      "trajectories_relpath": "trajectories/0.2.0/20261011_react_qwen3_8_27b_fp8",
-      "model": "Qwen3.8-27B-FP8",
-      "model_id": "qwen3.8-27b-fp8",
-      "submitted_model": "Qwen3.8-27B-FP8",
-      "framework": "ReAct",
-      "agent_type": "byo.langgraph",
-      "llm_provider": "custom",
-      "vendor": {
-        "id": "qwen",
-        "label": "Qwen",
-        "icon": "lobehub/qwen.svg"
-      },
-      "tools": [
-        "containerlab_srl_mcp_server",
-        "k8s_mcp_server",
-        "kathara_base_mcp_server",
-        "pingmesh_mcp_server",
-        "packet_capture_mcp_server",
-        "kathara_frr_mcp_server",
-        "kathara_bmv2_mcp_server",
-        "kathara_sdn_mcp_server",
-        "kathara_telemetry_mcp_server",
-        "task_mcp_server"
-      ],
-      "skills": [],
-      "optimization_methods": [],
-      "tags": [],
-      "extra": {
-        "model_repository": "Qwen/Qwen3.8-27B-FP8",
-        "max_steps": 100,
-        "max_tokens": 32768,
-        "agent_timeout_sec": 14400,
-        "case_timeout_sec": 15000
-      },
-      "reasoning_effort": null,
-      "benchmark_version": "0.2.0",
-      "split": "test",
-      "case_count": 85,
-      "n_trials": 3,
-      "primary_metric": "rca_f1",
-      "mean_rca_f1": 0.49929098039215697,
-      "mean_localization_f1": 0.5748525490196079,
-      "mean_detection_score": 0.8549019607843137,
-      "n_trials_expected": 255,
-      "n_trials_present": 255,
-      "n_success": 255,
-      "n_agent_failed": 0,
-      "success_rate": 1.0,
-      "token_totals": {
-        "in_tokens": 130998318,
-        "out_tokens": 13479472
-      },
-      "token_usage_complete": true,
-      "steps_totals": {
-        "steps": 5160,
-        "tool_calls": 10629,
-        "tool_errors": 156
-      },
-      "mean_tokens": 566579.569,
-      "mean_steps": 20.235,
-      "total_tokens": 144477790,
-      "task_tokens": [
-        [
-          820749,
-          82243
-        ],
-        [
-          458695,
-          27089
-        ],
-        [
-          641120,
-          69410
-        ],
-        [
-          404028,
-          29861
-        ],
-        [
-          363198,
-          32135
-        ],
-        [
-          367367,
-          29306
-        ],
-        [
-          277481,
-          31569
-        ],
-        [
-          618412,
-          26938
-        ],
-        [
-          367790,
-          59808
-        ],
-        [
-          310482,
-          20597
-        ],
-        [
-          688297,
-          43103
-        ],
-        [
-          652617,
-          79714
-        ],
-        [
-          882003,
-          61186
-        ],
-        [
-          354436,
-          34342
-        ],
-        [
-          471483,
-          28000
-        ],
-        [
-          139203,
-          9014
-        ],
-        [
-          504076,
-          33993
-        ],
-        [
-          245037,
-          32410
-        ],
-        [
-          239672,
-          53021
-        ],
-        [
-          559754,
-          23301
-        ],
-        [
-          109974,
-          8912
-        ],
-        [
-          226943,
-          52022
-        ],
-        [
-          552324,
-          47894
-        ],
-        [
-          251032,
-          24057
-        ],
-        [
-          526864,
-          31044
-        ],
-        [
-          438528,
-          49922
-        ],
-        [
-          385795,
-          28527
-        ],
-        [
-          533498,
-          57063
-        ],
-        [
-          347685,
-          25194
-        ],
-        [
-          254864,
-          45396
-        ],
-        [
-          240477,
-          30648
-        ],
-        [
-          290341,
-          31927
-        ],
-        [
-          646939,
-          50918
-        ],
-        [
-          968441,
-          144288
-        ],
-        [
-          174240,
-          54444
-        ],
-        [
-          221331,
-          86436
-        ],
-        [
-          578802,
-          48784
-        ],
-        [
-          405699,
-          147455
-        ],
-        [
-          541384,
-          139445
-        ],
-        [
-          734510,
-          57885
-        ],
-        [
-          990530,
-          105102
-        ],
-        [
-          1010025,
-          108263
-        ],
-        [
-          438716,
-          34282
-        ],
-        [
-          706027,
-          67167
-        ],
-        [
-          882360,
-          66607
-        ],
-        [
-          571655,
-          50471
-        ],
-        [
-          447837,
-          24129
-        ],
-        [
-          689773,
-          39861
-        ],
-        [
-          837524,
-          38203
-        ],
-        [
-          199085,
-          20951
-        ],
-        [
-          402080,
-          26782
-        ],
-        [
-          360348,
-          23573
-        ],
-        [
-          471742,
-          31063
-        ],
-        [
-          475171,
-          64360
-        ],
-        [
-          294984,
-          36889
-        ],
-        [
-          276160,
-          28647
-        ],
-        [
-          298835,
-          30886
-        ],
-        [
-          233030,
-          49187
-        ],
-        [
-          228871,
-          43813
-        ],
-        [
-          936133,
-          125257
-        ],
-        [
-          318852,
-          45460
-        ],
-        [
-          354212,
-          89730
-        ],
-        [
-          268714,
-          33696
-        ],
-        [
-          928007,
-          32814
-        ],
-        [
-          441065,
-          68579
-        ],
-        [
-          135002,
-          109788
-        ],
-        [
-          430899,
-          62185
-        ],
-        [
-          1145828,
-          57360
-        ],
-        [
-          127778,
-          62870
-        ],
-        [
-          698513,
-          27282
-        ],
-        [
-          498226,
-          115621
-        ],
-        [
-          567929,
-          43555
-        ],
-        [
-          757704,
-          26221
-        ],
-        [
-          577050,
-          43935
-        ],
-        [
-          1600542,
-          148390
-        ],
-        [
-          711932,
-          43653
-        ],
-        [
-          481184,
-          139122
-        ],
-        [
-          290106,
-          37979
-        ],
-        [
-          1366860,
-          46767
-        ],
-        [
-          815127,
-          24134
-        ],
-        [
-          351187,
-          44515
-        ],
-        [
-          561237,
-          49155
-        ],
-        [
-          427048,
-          33439
-        ],
-        [
-          786397,
-          43738
-        ],
-        [
-          478251,
-          78378
-        ]
-      ],
-      "max_steps": 100,
-      "case_timeout_sec": 15000,
-      "created_at": "2026-10-11T12:28:06+00:00",
-      "run_id": "0c97c4d03d5b7ab4",
-      "official": true,
-      "verification_status": "verified",
-      "verification_reason": null,
-      "nika_git_commit": "d22f922662c94e2ec8d0d6d7552420d897635aee",
-      "model_icon": {
-        "label": "Qwen",
-        "icon": "lobehub/qwen.svg"
-      },
-      "name": "Qwen3.8-27B-FP8 · ReAct",
-      "rca_f1_ci": [
-        0.413866,
-        0.58268
-      ],
-      "beaten_by": [
-        "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
-        "0.2.0/20261016_claude_code_claude_opus_5_5",
-        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
-        "0.2.0/20261017_codex_gpt_6_1_sol",
-        "0.2.0/20261028_codex_gpt_6_astra",
-        "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
-        "0.2.0/20261105_veneta_worldmodel_qwen3_8_27b_fp8",
-        "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261126_codex_gpt_6_2_astra",
-        "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol",
-        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol",
-        "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
-      ],
-      "rank": 12
+      "rank": 9
     },
     {
       "id": "0.2.0/20261017_claude_code_claude_haiku_5_5",
@@ -7780,8 +7303,6 @@
         0.574512
       ],
       "beaten_by": [
-        "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
-        "0.2.0/20261011_react_qwen3_8_27b_fp8",
         "0.2.0/20261016_claude_code_claude_opus_5_5",
         "0.2.0/20261016_claude_code_claude_sonnet_5_5",
         "0.2.0/20261017_codex_gpt_6_1_sol",
@@ -7797,7 +7318,457 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 13
+      "rank": 10
+    },
+    {
+      "id": "0.2.0/20261011_react_qwen3_8_27b_fp8",
+      "dirname": "20261011_react_qwen3_8_27b_fp8",
+      "submission_name": "ReAct + Qwen3.8-27B-FP8",
+      "authors": "NIKA Team",
+      "org": null,
+      "site": "https://sands-lab.github.io/nika/",
+      "report": "https://arxiv.org/abs/2512.16381",
+      "logo": null,
+      "github": "https://github.com/sands-lab/nika",
+      "trajectories_url": "https://huggingface.co/datasets/nika-bench/nika-trajectories/tree/main/trajectories/0.2.0/20261011_react_qwen3_8_27b_fp8",
+      "trajectories_relpath": "trajectories/0.2.0/20261011_react_qwen3_8_27b_fp8",
+      "model": "Qwen3.8-27B-FP8",
+      "model_id": "qwen3.8-27b-fp8",
+      "submitted_model": "Qwen3.8-27B-FP8",
+      "framework": "ReAct",
+      "agent_type": "byo.langgraph",
+      "llm_provider": "custom",
+      "vendor": {
+        "id": "qwen",
+        "label": "Qwen",
+        "icon": "lobehub/qwen.svg"
+      },
+      "tools": [
+        "containerlab_srl_mcp_server",
+        "k8s_mcp_server",
+        "kathara_base_mcp_server",
+        "pingmesh_mcp_server",
+        "packet_capture_mcp_server",
+        "kathara_frr_mcp_server",
+        "kathara_bmv2_mcp_server",
+        "kathara_sdn_mcp_server",
+        "kathara_telemetry_mcp_server",
+        "task_mcp_server"
+      ],
+      "skills": [],
+      "optimization_methods": [],
+      "tags": [],
+      "extra": {
+        "model_repository": "Qwen/Qwen3.8-27B-FP8",
+        "max_steps": 100,
+        "max_tokens": 32768,
+        "agent_timeout_sec": 14400,
+        "case_timeout_sec": 15000
+      },
+      "reasoning_effort": null,
+      "benchmark_version": "0.2.0",
+      "split": "test",
+      "case_count": 85,
+      "n_trials": 3,
+      "primary_metric": "rca_f1",
+      "mean_rca_f1": 0.49929098039215697,
+      "mean_localization_f1": 0.5748525490196079,
+      "mean_detection_score": 0.8549019607843137,
+      "n_trials_expected": 255,
+      "n_trials_present": 255,
+      "n_success": 255,
+      "n_agent_failed": 0,
+      "success_rate": 1.0,
+      "token_totals": {
+        "in_tokens": 130998318,
+        "out_tokens": 13479472
+      },
+      "token_usage_complete": true,
+      "steps_totals": {
+        "steps": 5160,
+        "tool_calls": 10629,
+        "tool_errors": 156
+      },
+      "mean_tokens": 566579.569,
+      "mean_steps": 20.235,
+      "total_tokens": 144477790,
+      "task_tokens": [
+        [
+          820749,
+          82243
+        ],
+        [
+          458695,
+          27089
+        ],
+        [
+          641120,
+          69410
+        ],
+        [
+          404028,
+          29861
+        ],
+        [
+          363198,
+          32135
+        ],
+        [
+          367367,
+          29306
+        ],
+        [
+          277481,
+          31569
+        ],
+        [
+          618412,
+          26938
+        ],
+        [
+          367790,
+          59808
+        ],
+        [
+          310482,
+          20597
+        ],
+        [
+          688297,
+          43103
+        ],
+        [
+          652617,
+          79714
+        ],
+        [
+          882003,
+          61186
+        ],
+        [
+          354436,
+          34342
+        ],
+        [
+          471483,
+          28000
+        ],
+        [
+          139203,
+          9014
+        ],
+        [
+          504076,
+          33993
+        ],
+        [
+          245037,
+          32410
+        ],
+        [
+          239672,
+          53021
+        ],
+        [
+          559754,
+          23301
+        ],
+        [
+          109974,
+          8912
+        ],
+        [
+          226943,
+          52022
+        ],
+        [
+          552324,
+          47894
+        ],
+        [
+          251032,
+          24057
+        ],
+        [
+          526864,
+          31044
+        ],
+        [
+          438528,
+          49922
+        ],
+        [
+          385795,
+          28527
+        ],
+        [
+          533498,
+          57063
+        ],
+        [
+          347685,
+          25194
+        ],
+        [
+          254864,
+          45396
+        ],
+        [
+          240477,
+          30648
+        ],
+        [
+          290341,
+          31927
+        ],
+        [
+          646939,
+          50918
+        ],
+        [
+          968441,
+          144288
+        ],
+        [
+          174240,
+          54444
+        ],
+        [
+          221331,
+          86436
+        ],
+        [
+          578802,
+          48784
+        ],
+        [
+          405699,
+          147455
+        ],
+        [
+          541384,
+          139445
+        ],
+        [
+          734510,
+          57885
+        ],
+        [
+          990530,
+          105102
+        ],
+        [
+          1010025,
+          108263
+        ],
+        [
+          438716,
+          34282
+        ],
+        [
+          706027,
+          67167
+        ],
+        [
+          882360,
+          66607
+        ],
+        [
+          571655,
+          50471
+        ],
+        [
+          447837,
+          24129
+        ],
+        [
+          689773,
+          39861
+        ],
+        [
+          837524,
+          38203
+        ],
+        [
+          199085,
+          20951
+        ],
+        [
+          402080,
+          26782
+        ],
+        [
+          360348,
+          23573
+        ],
+        [
+          471742,
+          31063
+        ],
+        [
+          475171,
+          64360
+        ],
+        [
+          294984,
+          36889
+        ],
+        [
+          276160,
+          28647
+        ],
+        [
+          298835,
+          30886
+        ],
+        [
+          233030,
+          49187
+        ],
+        [
+          228871,
+          43813
+        ],
+        [
+          936133,
+          125257
+        ],
+        [
+          318852,
+          45460
+        ],
+        [
+          354212,
+          89730
+        ],
+        [
+          268714,
+          33696
+        ],
+        [
+          928007,
+          32814
+        ],
+        [
+          441065,
+          68579
+        ],
+        [
+          135002,
+          109788
+        ],
+        [
+          430899,
+          62185
+        ],
+        [
+          1145828,
+          57360
+        ],
+        [
+          127778,
+          62870
+        ],
+        [
+          698513,
+          27282
+        ],
+        [
+          498226,
+          115621
+        ],
+        [
+          567929,
+          43555
+        ],
+        [
+          757704,
+          26221
+        ],
+        [
+          577050,
+          43935
+        ],
+        [
+          1600542,
+          148390
+        ],
+        [
+          711932,
+          43653
+        ],
+        [
+          481184,
+          139122
+        ],
+        [
+          290106,
+          37979
+        ],
+        [
+          1366860,
+          46767
+        ],
+        [
+          815127,
+          24134
+        ],
+        [
+          351187,
+          44515
+        ],
+        [
+          561237,
+          49155
+        ],
+        [
+          427048,
+          33439
+        ],
+        [
+          786397,
+          43738
+        ],
+        [
+          478251,
+          78378
+        ]
+      ],
+      "max_steps": 100,
+      "case_timeout_sec": 15000,
+      "created_at": "2026-10-11T12:28:06+00:00",
+      "run_id": "0c97c4d03d5b7ab4",
+      "official": true,
+      "verification_status": "verified",
+      "verification_reason": null,
+      "nika_git_commit": "d22f922662c94e2ec8d0d6d7552420d897635aee",
+      "model_icon": {
+        "label": "Qwen",
+        "icon": "lobehub/qwen.svg"
+      },
+      "name": "Qwen3.8-27B-FP8 · ReAct",
+      "rca_f1_ci": [
+        0.413935,
+        0.585766
+      ],
+      "beaten_by": [
+        "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
+        "0.2.0/20261016_claude_code_claude_opus_5_5",
+        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
+        "0.2.0/20261017_codex_gpt_6_1_sol",
+        "0.2.0/20261028_codex_gpt_6_astra",
+        "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
+        "0.2.0/20261105_veneta_worldmodel_qwen3_8_27b_fp8",
+        "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
+        "0.2.0/20261126_codex_gpt_6_2_astra",
+        "0.2.0/20261126_codex_gpt_6_2_sol",
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol",
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+      ],
+      "rank": 11
     },
     {
       "id": "0.2.0/20261025_claude_code_ornith_1_5_122b",
@@ -7897,7 +7868,6 @@
       ],
       "beaten_by": [
         "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
-        "0.2.0/20261011_react_qwen3_8_27b_fp8",
         "0.2.0/20261016_claude_code_claude_opus_5_5",
         "0.2.0/20261016_claude_code_claude_sonnet_5_5",
         "0.2.0/20261017_codex_gpt_6_1_sol",
@@ -7913,7 +7883,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 13
+      "rank": 11
     },
     {
       "id": "0.2.0/20261014_react_qwen3_5_27b",
@@ -8366,7 +8336,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 14
+      "rank": 12
     },
     {
       "id": "0.2.0/20261014_claude_code_qwen3_5_27b",
@@ -8819,7 +8789,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 14
+      "rank": 12
     },
     {
       "id": "0.2.0/20261012_claude_code_gemma_4_31b_it",
@@ -9273,7 +9243,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 14
+      "rank": 12
     },
     {
       "id": "0.2.0/20261105_veneta_worldmodel_gemma_4_31b_fp8",
@@ -9755,7 +9725,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 14
+      "rank": 12
     },
     {
       "id": "0.2.0/20261016_claude_code_gpt_oss_120b",
@@ -10208,7 +10178,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 15
+      "rank": 13
     },
     {
       "id": "0.2.0/20261013_react_telecomgpt_r1",
@@ -10661,7 +10631,446 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 16
+      "rank": 14
+    },
+    {
+      "id": "0.2.0/20261007_qwen3_6_35b_a3b_claudecode",
+      "dirname": "20261007_qwen3_6_35b_a3b_claudecode",
+      "submission_name": "Qwen3.6-35B-A3B ClaudeCode",
+      "authors": "NIKA Team",
+      "org": null,
+      "site": null,
+      "report": null,
+      "logo": null,
+      "github": "https://github.com/sands-lab/nika",
+      "trajectories_url": "https://huggingface.co/datasets/nika-bench/nika-trajectories/tree/main/trajectories/0.2.0/20261007_claude_code_qwen3_6_35b_a3b_fp8",
+      "trajectories_relpath": "trajectories/0.2.0/20261007_claude_code_qwen3_6_35b_a3b_fp8",
+      "model": "Qwen3.6 35B A3B FP8",
+      "model_id": "qwen3.6-35b-a3b-fp8",
+      "submitted_model": "Qwen3.6-35B-A3B-FP8",
+      "framework": "Claude Code",
+      "agent_type": "cli.claude",
+      "llm_provider": "custom",
+      "vendor": {
+        "id": "qwen",
+        "label": "Qwen",
+        "icon": "lobehub/qwen.svg"
+      },
+      "tools": [],
+      "skills": [],
+      "optimization_methods": [],
+      "tags": [],
+      "extra": {},
+      "reasoning_effort": null,
+      "benchmark_version": "0.2.0",
+      "split": "test",
+      "case_count": 85,
+      "n_trials": 3,
+      "primary_metric": "rca_f1",
+      "mean_rca_f1": 0.23810313725490193,
+      "mean_localization_f1": 0.3422184313725491,
+      "mean_detection_score": 0.8705882352941177,
+      "n_trials_expected": 255,
+      "n_trials_present": 255,
+      "n_success": 255,
+      "n_agent_failed": 0,
+      "success_rate": 1.0,
+      "token_totals": {
+        "in_tokens": 157833745,
+        "out_tokens": 6440546
+      },
+      "token_usage_complete": true,
+      "steps_totals": {
+        "steps": 17931,
+        "tool_calls": 17494,
+        "tool_errors": 0
+      },
+      "mean_tokens": 644212.906,
+      "mean_steps": 70.318,
+      "total_tokens": 164274291,
+      "task_tokens": [
+        [
+          771776,
+          20727
+        ],
+        [
+          1171557,
+          21253
+        ],
+        [
+          717147,
+          17019
+        ],
+        [
+          916832,
+          21336
+        ],
+        [
+          477210,
+          15927
+        ],
+        [
+          503914,
+          16048
+        ],
+        [
+          399889,
+          15200
+        ],
+        [
+          1355746,
+          25135
+        ],
+        [
+          601895,
+          15156
+        ],
+        [
+          477757,
+          13382
+        ],
+        [
+          877942,
+          19712
+        ],
+        [
+          888147,
+          19528
+        ],
+        [
+          828105,
+          30854
+        ],
+        [
+          730631,
+          30918
+        ],
+        [
+          833427,
+          23081
+        ],
+        [
+          703323,
+          16576
+        ],
+        [
+          599877,
+          13977
+        ],
+        [
+          460779,
+          35792
+        ],
+        [
+          248405,
+          23498
+        ],
+        [
+          1237626,
+          19065
+        ],
+        [
+          192054,
+          6248
+        ],
+        [
+          290412,
+          27805
+        ],
+        [
+          448295,
+          17664
+        ],
+        [
+          849557,
+          69821
+        ],
+        [
+          308968,
+          10429
+        ],
+        [
+          570063,
+          12620
+        ],
+        [
+          1348903,
+          57819
+        ],
+        [
+          594474,
+          19156
+        ],
+        [
+          513293,
+          15868
+        ],
+        [
+          301120,
+          14240
+        ],
+        [
+          289314,
+          13296
+        ],
+        [
+          436682,
+          16765
+        ],
+        [
+          786528,
+          34430
+        ],
+        [
+          461191,
+          30726
+        ],
+        [
+          392257,
+          46042
+        ],
+        [
+          515955,
+          36677
+        ],
+        [
+          549300,
+          15301
+        ],
+        [
+          698540,
+          55289
+        ],
+        [
+          588914,
+          50445
+        ],
+        [
+          1993788,
+          38632
+        ],
+        [
+          746702,
+          24673
+        ],
+        [
+          502296,
+          27171
+        ],
+        [
+          960649,
+          40425
+        ],
+        [
+          697063,
+          33979
+        ],
+        [
+          612568,
+          29036
+        ],
+        [
+          812137,
+          45729
+        ],
+        [
+          829214,
+          30073
+        ],
+        [
+          301508,
+          13782
+        ],
+        [
+          344691,
+          13861
+        ],
+        [
+          338683,
+          10318
+        ],
+        [
+          263423,
+          9585
+        ],
+        [
+          400373,
+          12852
+        ],
+        [
+          678021,
+          15391
+        ],
+        [
+          844146,
+          32950
+        ],
+        [
+          579980,
+          19767
+        ],
+        [
+          361422,
+          15545
+        ],
+        [
+          241682,
+          15077
+        ],
+        [
+          383667,
+          12362
+        ],
+        [
+          720418,
+          27004
+        ],
+        [
+          527818,
+          27840
+        ],
+        [
+          830726,
+          24776
+        ],
+        [
+          649014,
+          21819
+        ],
+        [
+          418936,
+          28297
+        ],
+        [
+          513166,
+          20429
+        ],
+        [
+          428807,
+          24687
+        ],
+        [
+          690744,
+          52120
+        ],
+        [
+          488443,
+          24516
+        ],
+        [
+          573385,
+          17047
+        ],
+        [
+          304083,
+          22864
+        ],
+        [
+          760939,
+          21285
+        ],
+        [
+          381305,
+          29542
+        ],
+        [
+          771081,
+          29576
+        ],
+        [
+          571170,
+          14395
+        ],
+        [
+          698973,
+          19191
+        ],
+        [
+          723862,
+          21371
+        ],
+        [
+          600551,
+          35176
+        ],
+        [
+          558252,
+          57623
+        ],
+        [
+          426146,
+          49560
+        ],
+        [
+          976708,
+          21666
+        ],
+        [
+          626136,
+          23715
+        ],
+        [
+          263042,
+          30007
+        ],
+        [
+          658549,
+          22465
+        ],
+        [
+          616766,
+          27243
+        ],
+        [
+          555298,
+          22693
+        ],
+        [
+          447113,
+          23909
+        ]
+      ],
+      "max_steps": 100,
+      "case_timeout_sec": 7800,
+      "created_at": "2026-10-07T10:33:38+00:00",
+      "run_id": "7ff2f0b4fe0f4e9b",
+      "official": true,
+      "verification_status": "verified",
+      "verification_reason": null,
+      "nika_git_commit": "5ab69e6bef637d51d4c04c5c05eca5f4a1bfb37e",
+      "model_icon": {
+        "label": "Qwen",
+        "icon": "lobehub/qwen.svg"
+      },
+      "name": "Qwen3.6 35B A3B FP8 · Claude Code",
+      "rca_f1_ci": [
+        0.169597,
+        0.310644
+      ],
+      "beaten_by": [
+        "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
+        "0.2.0/20261011_react_qwen3_8_27b_fp8",
+        "0.2.0/20261014_claude_code_qwen3_5_27b",
+        "0.2.0/20261014_react_qwen3_5_27b",
+        "0.2.0/20261016_claude_code_claude_opus_5_5",
+        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
+        "0.2.0/20261017_claude_code_claude_haiku_5_5",
+        "0.2.0/20261017_codex_gpt_6_1_sol",
+        "0.2.0/20261025_claude_code_ornith_1_5_122b",
+        "0.2.0/20261028_codex_gpt_6_astra",
+        "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
+        "0.2.0/20261105_veneta_worldmodel_gemma_4_31b_fp8",
+        "0.2.0/20261105_veneta_worldmodel_qwen3_8_27b_fp8",
+        "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
+        "0.2.0/20261126_codex_gpt_6_2_astra",
+        "0.2.0/20261126_codex_gpt_6_2_sol",
+        "0.2.0/20261127_codex_gpt_6_1_sol",
+        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
+        "0.2.0/20261210_claude_code_gpt_6_1_sol",
+        "0.2.0/20261210_react_gpt_6_1_sol",
+        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
+      ],
+      "rank": 14
     },
     {
       "id": "0.2.0/20261013_claude_code_telecomgpt_r1",
@@ -11115,7 +11524,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 17
+      "rank": 15
     },
     {
       "id": "0.2.0/20261012_react_gemma_4_31b_it",
@@ -11549,7 +11958,6 @@
         0.296299
       ],
       "beaten_by": [
-        "0.2.0/20261007_qwen3_6_35b_a3b_claudecode",
         "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
         "0.2.0/20261011_react_qwen3_8_27b_fp8",
         "0.2.0/20261012_claude_code_gemma_4_31b_it",
@@ -11573,25 +11981,25 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 18
+      "rank": 15
     },
     {
-      "id": "0.2.0/20261007_qwen3_6_35b_a3b_claudecode",
-      "dirname": "20261007_qwen3_6_35b_a3b_claudecode",
-      "submission_name": "Qwen3.6-35B-A3B ClaudeCode",
+      "id": "0.2.0/20261008_qwen3_6_35b_a3b_codex",
+      "dirname": "20261008_qwen3_6_35b_a3b_codex",
+      "submission_name": "Qwen3.6-35B-A3B Codex",
       "authors": "NIKA Team",
       "org": null,
       "site": null,
       "report": null,
       "logo": null,
       "github": "https://github.com/sands-lab/nika",
-      "trajectories_url": "https://huggingface.co/datasets/nika-bench/nika-trajectories/tree/main/trajectories/0.2.0/20261007_claude_code_qwen3_6_35b_a3b_fp8",
-      "trajectories_relpath": "trajectories/0.2.0/20261007_claude_code_qwen3_6_35b_a3b_fp8",
+      "trajectories_url": "https://huggingface.co/datasets/nika-bench/nika-trajectories/tree/main/trajectories/0.2.0/20261008_codex_qwen3_6_35b_a3b_fp8",
+      "trajectories_relpath": "trajectories/0.2.0/20261008_codex_qwen3_6_35b_a3b_fp8",
       "model": "Qwen3.6 35B A3B FP8",
       "model_id": "qwen3.6-35b-a3b-fp8",
       "submitted_model": "Qwen3.6-35B-A3B-FP8",
-      "framework": "Claude Code",
-      "agent_type": "cli.claude",
+      "framework": "Codex",
+      "agent_type": "cli.codex",
       "llm_provider": "custom",
       "vendor": {
         "id": "qwen",
@@ -11609,392 +12017,49 @@
       "case_count": 85,
       "n_trials": 3,
       "primary_metric": "rca_f1",
-      "mean_rca_f1": 0.23810313725490193,
-      "mean_localization_f1": 0.3422184313725491,
-      "mean_detection_score": 0.8705882352941177,
+      "mean_rca_f1": 0.20536431372549013,
+      "mean_localization_f1": 0.33833607843137253,
+      "mean_detection_score": 0.8666666666666667,
       "n_trials_expected": 255,
       "n_trials_present": 255,
-      "n_success": 255,
-      "n_agent_failed": 0,
-      "success_rate": 1.0,
+      "n_success": 246,
+      "n_agent_failed": 9,
+      "success_rate": 0.964706,
       "token_totals": {
-        "in_tokens": 157833745,
-        "out_tokens": 6440546
+        "in_tokens": 333228237,
+        "out_tokens": 3247277
       },
-      "token_usage_complete": true,
+      "token_usage_complete": false,
       "steps_totals": {
-        "steps": 17931,
-        "tool_calls": 17494,
-        "tool_errors": 0
+        "steps": 9882,
+        "tool_calls": 9654,
+        "tool_errors": 38
       },
-      "mean_tokens": 644212.906,
-      "mean_steps": 70.318,
-      "total_tokens": 164274291,
-      "task_tokens": [
-        [
-          771776,
-          20727
-        ],
-        [
-          1171557,
-          21253
-        ],
-        [
-          717147,
-          17019
-        ],
-        [
-          916832,
-          21336
-        ],
-        [
-          477210,
-          15927
-        ],
-        [
-          503914,
-          16048
-        ],
-        [
-          399889,
-          15200
-        ],
-        [
-          1355746,
-          25135
-        ],
-        [
-          601895,
-          15156
-        ],
-        [
-          477757,
-          13382
-        ],
-        [
-          877942,
-          19712
-        ],
-        [
-          888147,
-          19528
-        ],
-        [
-          828105,
-          30854
-        ],
-        [
-          730631,
-          30918
-        ],
-        [
-          833427,
-          23081
-        ],
-        [
-          703323,
-          16576
-        ],
-        [
-          599877,
-          13977
-        ],
-        [
-          460779,
-          35792
-        ],
-        [
-          248405,
-          23498
-        ],
-        [
-          1237626,
-          19065
-        ],
-        [
-          192054,
-          6248
-        ],
-        [
-          290412,
-          27805
-        ],
-        [
-          448295,
-          17664
-        ],
-        [
-          849557,
-          69821
-        ],
-        [
-          308968,
-          10429
-        ],
-        [
-          570063,
-          12620
-        ],
-        [
-          1348903,
-          57819
-        ],
-        [
-          594474,
-          19156
-        ],
-        [
-          513293,
-          15868
-        ],
-        [
-          301120,
-          14240
-        ],
-        [
-          289314,
-          13296
-        ],
-        [
-          436682,
-          16765
-        ],
-        [
-          786528,
-          34430
-        ],
-        [
-          461191,
-          30726
-        ],
-        [
-          392257,
-          46042
-        ],
-        [
-          515955,
-          36677
-        ],
-        [
-          549300,
-          15301
-        ],
-        [
-          698540,
-          55289
-        ],
-        [
-          588914,
-          50445
-        ],
-        [
-          1993788,
-          38632
-        ],
-        [
-          746702,
-          24673
-        ],
-        [
-          502296,
-          27171
-        ],
-        [
-          960649,
-          40425
-        ],
-        [
-          697063,
-          33979
-        ],
-        [
-          612568,
-          29036
-        ],
-        [
-          812137,
-          45729
-        ],
-        [
-          829214,
-          30073
-        ],
-        [
-          301508,
-          13782
-        ],
-        [
-          344691,
-          13861
-        ],
-        [
-          338683,
-          10318
-        ],
-        [
-          263423,
-          9585
-        ],
-        [
-          400373,
-          12852
-        ],
-        [
-          678021,
-          15391
-        ],
-        [
-          844146,
-          32950
-        ],
-        [
-          579980,
-          19767
-        ],
-        [
-          361422,
-          15545
-        ],
-        [
-          241682,
-          15077
-        ],
-        [
-          383667,
-          12362
-        ],
-        [
-          720418,
-          27004
-        ],
-        [
-          527818,
-          27840
-        ],
-        [
-          830726,
-          24776
-        ],
-        [
-          649014,
-          21819
-        ],
-        [
-          418936,
-          28297
-        ],
-        [
-          513166,
-          20429
-        ],
-        [
-          428807,
-          24687
-        ],
-        [
-          690744,
-          52120
-        ],
-        [
-          488443,
-          24516
-        ],
-        [
-          573385,
-          17047
-        ],
-        [
-          304083,
-          22864
-        ],
-        [
-          760939,
-          21285
-        ],
-        [
-          381305,
-          29542
-        ],
-        [
-          771081,
-          29576
-        ],
-        [
-          571170,
-          14395
-        ],
-        [
-          698973,
-          19191
-        ],
-        [
-          723862,
-          21371
-        ],
-        [
-          600551,
-          35176
-        ],
-        [
-          558252,
-          57623
-        ],
-        [
-          426146,
-          49560
-        ],
-        [
-          976708,
-          21666
-        ],
-        [
-          626136,
-          23715
-        ],
-        [
-          263042,
-          30007
-        ],
-        [
-          658549,
-          22465
-        ],
-        [
-          616766,
-          27243
-        ],
-        [
-          555298,
-          22693
-        ],
-        [
-          447113,
-          23909
-        ]
-      ],
+      "mean_tokens": null,
+      "mean_steps": 38.753,
+      "total_tokens": null,
+      "task_tokens": null,
       "max_steps": 100,
       "case_timeout_sec": 7800,
-      "created_at": "2026-10-07T10:33:38+00:00",
-      "run_id": "7ff2f0b4fe0f4e9b",
+      "created_at": "2026-10-08T10:45:47+00:00",
+      "run_id": "1afde5c43d6e5ec8",
       "official": true,
       "verification_status": "verified",
       "verification_reason": null,
-      "nika_git_commit": "5ab69e6bef637d51d4c04c5c05eca5f4a1bfb37e",
+      "nika_git_commit": "2ad19b638907564c29452117e82ed32298293056",
       "model_icon": {
         "label": "Qwen",
         "icon": "lobehub/qwen.svg"
       },
-      "name": "Qwen3.6 35B A3B FP8 · Claude Code",
+      "name": "Qwen3.6 35B A3B FP8 · Codex",
       "rca_f1_ci": [
-        0.170803,
-        0.309107
+        0.144147,
+        0.271206
       ],
       "beaten_by": [
         "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
         "0.2.0/20261011_react_qwen3_8_27b_fp8",
         "0.2.0/20261012_claude_code_gemma_4_31b_it",
-        "0.2.0/20261013_claude_code_telecomgpt_r1",
-        "0.2.0/20261013_react_telecomgpt_r1",
         "0.2.0/20261014_claude_code_qwen3_5_27b",
         "0.2.0/20261014_react_qwen3_5_27b",
         "0.2.0/20261016_claude_code_claude_opus_5_5",
@@ -12016,7 +12081,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 19
+      "rank": 16
     },
     {
       "id": "0.2.0/20261019_claude_code_qwen3_coder_next_fp8",
@@ -12112,8 +12177,6 @@
         0.250745
       ],
       "beaten_by": [
-        "0.2.0/20261007_qwen3_6_35b_a3b_claudecode",
-        "0.2.0/20261008_qwen3_6_35b_a3b_codex",
         "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
         "0.2.0/20261011_react_qwen3_8_27b_fp8",
         "0.2.0/20261012_claude_code_gemma_4_31b_it",
@@ -12138,110 +12201,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 19
-    },
-    {
-      "id": "0.2.0/20261008_qwen3_6_35b_a3b_codex",
-      "dirname": "20261008_qwen3_6_35b_a3b_codex",
-      "submission_name": "Qwen3.6-35B-A3B Codex",
-      "authors": "NIKA Team",
-      "org": null,
-      "site": null,
-      "report": null,
-      "logo": null,
-      "github": "https://github.com/sands-lab/nika",
-      "trajectories_url": "https://huggingface.co/datasets/nika-bench/nika-trajectories/tree/main/trajectories/0.2.0/20261008_codex_qwen3_6_35b_a3b_fp8",
-      "trajectories_relpath": "trajectories/0.2.0/20261008_codex_qwen3_6_35b_a3b_fp8",
-      "model": "Qwen3.6 35B A3B FP8",
-      "model_id": "qwen3.6-35b-a3b-fp8",
-      "submitted_model": "Qwen3.6-35B-A3B-FP8",
-      "framework": "Codex",
-      "agent_type": "cli.codex",
-      "llm_provider": "custom",
-      "vendor": {
-        "id": "qwen",
-        "label": "Qwen",
-        "icon": "lobehub/qwen.svg"
-      },
-      "tools": [],
-      "skills": [],
-      "optimization_methods": [],
-      "tags": [],
-      "extra": {},
-      "reasoning_effort": null,
-      "benchmark_version": "0.2.0",
-      "split": "test",
-      "case_count": 85,
-      "n_trials": 3,
-      "primary_metric": "rca_f1",
-      "mean_rca_f1": 0.20536431372549013,
-      "mean_localization_f1": 0.33833607843137253,
-      "mean_detection_score": 0.8666666666666667,
-      "n_trials_expected": 255,
-      "n_trials_present": 255,
-      "n_success": 246,
-      "n_agent_failed": 9,
-      "success_rate": 0.964706,
-      "token_totals": {
-        "in_tokens": 333228237,
-        "out_tokens": 3247277
-      },
-      "token_usage_complete": false,
-      "steps_totals": {
-        "steps": 9882,
-        "tool_calls": 9654,
-        "tool_errors": 38
-      },
-      "mean_tokens": null,
-      "mean_steps": 38.753,
-      "total_tokens": null,
-      "task_tokens": null,
-      "max_steps": 100,
-      "case_timeout_sec": 7800,
-      "created_at": "2026-10-08T10:45:47+00:00",
-      "run_id": "1afde5c43d6e5ec8",
-      "official": true,
-      "verification_status": "verified",
-      "verification_reason": null,
-      "nika_git_commit": "2ad19b638907564c29452117e82ed32298293056",
-      "model_icon": {
-        "label": "Qwen",
-        "icon": "lobehub/qwen.svg"
-      },
-      "name": "Qwen3.6 35B A3B FP8 · Codex",
-      "rca_f1_ci": [
-        0.144289,
-        0.270398
-      ],
-      "beaten_by": [
-        "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
-        "0.2.0/20261011_react_qwen3_8_27b_fp8",
-        "0.2.0/20261012_claude_code_gemma_4_31b_it",
-        "0.2.0/20261012_react_gemma_4_31b_it",
-        "0.2.0/20261013_claude_code_telecomgpt_r1",
-        "0.2.0/20261013_react_telecomgpt_r1",
-        "0.2.0/20261014_claude_code_qwen3_5_27b",
-        "0.2.0/20261014_react_qwen3_5_27b",
-        "0.2.0/20261016_claude_code_claude_opus_5_5",
-        "0.2.0/20261016_claude_code_claude_sonnet_5_5",
-        "0.2.0/20261016_claude_code_gpt_oss_120b",
-        "0.2.0/20261017_claude_code_claude_haiku_5_5",
-        "0.2.0/20261017_codex_gpt_6_1_sol",
-        "0.2.0/20261025_claude_code_ornith_1_5_122b",
-        "0.2.0/20261028_codex_gpt_6_astra",
-        "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
-        "0.2.0/20261105_veneta_worldmodel_gemma_4_31b_fp8",
-        "0.2.0/20261105_veneta_worldmodel_qwen3_8_27b_fp8",
-        "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261126_codex_gpt_6_2_astra",
-        "0.2.0/20261126_codex_gpt_6_2_sol",
-        "0.2.0/20261127_codex_gpt_6_1_sol",
-        "0.2.0/20261203_deepseek_harness_deepseek_deepseek_v4_pro_0813",
-        "0.2.0/20261210_claude_code_gpt_6_1_sol",
-        "0.2.0/20261210_react_gpt_6_1_sol",
-        "0.2.0/20261211_codex_qwen3_8_27b_fp8"
-      ],
-      "rank": 20
+      "rank": 16
     },
     {
       "id": "0.2.0/20261007_qwen3_6_35b_a3b_langgraph",
@@ -12654,16 +12614,13 @@
       },
       "name": "Qwen3.6 35B A3B FP8 · ReAct",
       "rca_f1_ci": [
-        0.111095,
-        0.237909
+        0.110458,
+        0.23987
       ],
       "beaten_by": [
         "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
         "0.2.0/20261011_react_qwen3_8_27b_fp8",
         "0.2.0/20261012_claude_code_gemma_4_31b_it",
-        "0.2.0/20261012_react_gemma_4_31b_it",
-        "0.2.0/20261013_claude_code_telecomgpt_r1",
-        "0.2.0/20261013_react_telecomgpt_r1",
         "0.2.0/20261014_claude_code_qwen3_5_27b",
         "0.2.0/20261014_react_qwen3_5_27b",
         "0.2.0/20261016_claude_code_claude_opus_5_5",
@@ -12671,7 +12628,6 @@
         "0.2.0/20261016_claude_code_gpt_oss_120b",
         "0.2.0/20261017_claude_code_claude_haiku_5_5",
         "0.2.0/20261017_codex_gpt_6_1_sol",
-        "0.2.0/20261019_claude_code_qwen3_coder_next_fp8",
         "0.2.0/20261025_claude_code_ornith_1_5_122b",
         "0.2.0/20261028_codex_gpt_6_astra",
         "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
@@ -12686,7 +12642,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 21
+      "rank": 16
     },
     {
       "id": "0.2.0/20261020_codex_qwen3_coder_next_fp8",
@@ -12785,7 +12741,6 @@
       ],
       "beaten_by": [
         "0.2.0/20261007_qwen3_6_35b_a3b_claudecode",
-        "0.2.0/20261007_qwen3_6_35b_a3b_langgraph",
         "0.2.0/20261008_qwen3_6_35b_a3b_codex",
         "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
         "0.2.0/20261011_react_qwen3_8_27b_fp8",
@@ -12814,7 +12769,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 22
+      "rank": 17
     },
     {
       "id": "0.2.0/20261014_claude_code_glm_4_7_flash",
@@ -13246,7 +13201,6 @@
       ],
       "beaten_by": [
         "0.2.0/20261007_qwen3_6_35b_a3b_claudecode",
-        "0.2.0/20261007_qwen3_6_35b_a3b_langgraph",
         "0.2.0/20261008_qwen3_6_35b_a3b_codex",
         "0.2.0/20261010_claude_code_qwen3_8_27b_fp8",
         "0.2.0/20261011_react_qwen3_8_27b_fp8",
@@ -13276,7 +13230,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 23
+      "rank": 18
     },
     {
       "id": "0.2.0/20261015_react_glm_4_7_flash",
@@ -13739,7 +13693,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 24
+      "rank": 19
     },
     {
       "id": "0.2.0/20261008_claude_cli_otel_2_0_llm_31b_it",
@@ -14173,7 +14127,7 @@
       "model_icon": null,
       "name": "OTel-2.0-LLM-31B-IT · Claude Code",
       "rca_f1_ci": [
-        0.016994,
+        0.018301,
         0.061438
       ],
       "beaten_by": [
@@ -14211,7 +14165,7 @@
         "0.2.0/20261210_react_gpt_6_1_sol",
         "0.2.0/20261211_codex_qwen3_8_27b_fp8"
       ],
-      "rank": 25
+      "rank": 20
     }
   ]
 }

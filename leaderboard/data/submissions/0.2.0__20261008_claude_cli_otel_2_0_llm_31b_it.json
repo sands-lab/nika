@@ -7212,7 +7212,7 @@
     "wireguard_peer_key_misconfiguration": "forwarding_encapsulation_policy"
   },
   "rca_f1_ci": [
-    0.016994,
+    0.018301,
     0.061438
   ],
   "beaten_by": [
@@ -7250,5 +7250,5 @@
     "0.2.0/20261210_react_gpt_6_1_sol",
     "0.2.0/20261211_codex_qwen3_8_27b_fp8"
   ],
-  "rank": 25
+  "rank": 20
 }

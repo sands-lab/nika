@@ -8176,8 +8176,8 @@
     "wireguard_peer_key_misconfiguration": "forwarding_encapsulation_policy"
   },
   "rca_f1_ci": [
-    0.466328,
-    0.635916
+    0.464803,
+    0.637704
   ],
   "beaten_by": [
     "0.2.0/20261016_claude_code_claude_opus_5_5",
@@ -8185,7 +8185,6 @@
     "0.2.0/20261017_codex_gpt_6_1_sol",
     "0.2.0/20261028_codex_gpt_6_astra",
     "0.2.0/20261103_veneta_worldmodel_claude_opus_5_5",
-    "0.2.0/20261105_veneta_worldmodel_qwen3_8_27b_fp8",
     "0.2.0/20261123_react_deepseek_deepseek_v4_pro_0813",
     "0.2.0/20261126_codex_gpt_6_2_astra",
     "0.2.0/20261126_codex_gpt_6_2_sol",
@@ -8195,5 +8194,5 @@
     "0.2.0/20261210_react_gpt_6_1_sol",
     "0.2.0/20261211_codex_qwen3_8_27b_fp8"
   ],
-  "rank": 11
+  "rank": 9
 }
