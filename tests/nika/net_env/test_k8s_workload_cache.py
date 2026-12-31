@@ -635,3 +635,43 @@ def test_uptime_agent_manifests_write_timestamps_atomically() -> None:
         assert probe["timeoutSeconds"] >= 10
         assert probe["initialDelaySeconds"] >= 30
         assert "read -r last < /tmp/last-ok" in probe["exec"]["command"][2]
+
+
+@pytest.mark.unit
+def test_static_httpd_serves_small_objects_ahead_of_bulk_transfers(tmp_path) -> None:
+    import threading
+    import time
+    import urllib.request
+
+    from nika.failures.endpoint_application.transport_helpers import (
+        _CPU_HTTP_SERVER_SRC,
+    )
+
+    ns: dict[str, object] = {}
+    exec(compile(_CPU_HTTP_SERVER_SRC, "static-httpd.py", "exec"), ns)
+    (tmp_path / "small.bin").write_bytes(b"s" * (16 * 1024))
+    (tmp_path / "large.bin").write_bytes(b"l" * (1024 * 1024))
+    ns["DOCROOT"] = str(tmp_path)
+
+    server_cls = ns["_Server"]
+    handler_cls = ns["Handler"]
+    server = server_cls(("127.0.0.1", 0), handler_cls)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        bulk_resp = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/large.bin", timeout=10
+        )
+        t0 = time.monotonic()
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/small.bin", timeout=5
+        ) as small_resp:
+            body = small_resp.read()
+        elapsed = time.monotonic() - t0
+        bulk_resp.close()
+        assert len(body) == 16 * 1024
+        assert elapsed < 2.0
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -163,7 +163,7 @@ An address, netmask or gateway fault on a DHCP client also installs a `dhclient`
 - **Parameters:** `host_name`, `host_name_2`
 - **Injection method:** Copies `host_name_2`'s `eth0` MAC address to `host_name`.
 - **Trigger and signal:** On a shared learning bridge, traffic from both hosts can move the shared MAC between ports. Separate routed links need not show MAC flapping.
-- **Verification evidence:** Both interfaces report the same MAC address.
+- **Verification evidence:** Both interfaces report the same MAC address. Ground truth accepts either conflicting interface.
 - **Sources:** [Cisco, Troubleshoot MAC Flaps/Loop on Cisco Catalyst Switches](<https://www.cisco.com/c/en/us/support/docs/lan-switching/spanning-tree-protocol-stp-8021d/221722-troubleshoot-mac-flaps-loop-on-cisco-cat.html>)
 - **Implementation:** [`MacAddressConflict`](../../../src/nika/failures/addressing_neighbor_naming/mac.py)
 

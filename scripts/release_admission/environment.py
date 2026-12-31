@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from nika.incident import row_failures
 from nika.release.admission_receipt import required_stages
 from nika.task_identity import benchmark_row_fingerprint
 from scripts.release_admission.provenance import AdmissionProvenance
@@ -57,10 +58,7 @@ DEPLOYMENT_FIELDS = (
 
 
 def deployment_options(row):
-    options = {key: row[key] for key in DEPLOYMENT_FIELDS if row.get(key) is not None}
-    if release := row.get("_release"):
-        options["release"] = release
-    return options
+    return {key: row[key] for key in DEPLOYMENT_FIELDS if row.get(key) is not None}
 
 
 class CaseIdentity(BaseModel):
@@ -124,8 +122,11 @@ class CaseResult(BaseModel):
     cross_checks: dict[str, StageResult] = Field(default_factory=dict)
 
     def admission(self) -> AdmissionStatus:
+        multi = len(row_failures({"failure": self.identity.fault})) > 1
         required = required_stages(
-            self.identity.fault == "healthy", bool(self.identity.traffic)
+            self.identity.fault == "healthy",
+            bool(self.identity.traffic),
+            multi_fault=multi,
         )
         if self.identity.fault != "healthy":
             required.add("deployed_effect")
@@ -210,6 +211,12 @@ def identity_from_row(row: dict[str, Any]) -> CaseIdentity:
     """Build a case identity from a release or benchmark row."""
     inject = row.get("inject") or {}
     rpki = row.get("rpki")
+    fault = str(row.get("failure") or "+".join(row_failures(row)))
+    inject_copy = (
+        {k: dict(v) if isinstance(v, dict) else v for k, v in inject.items()}
+        if isinstance(inject, dict)
+        else {}
+    )
     return CaseIdentity(
         scenario=str(row.get("scenario") or ""),
         topo_size=str(row.get("topo_size") or ""),
@@ -220,7 +227,7 @@ def identity_from_row(row: dict[str, Any]) -> CaseIdentity:
         bgp_mode=str(row.get("bgp_mode") or ""),
         rpki="" if rpki is None else str(rpki),
         device_profile=str(row.get("device_profile") or ""),
-        fault=str(row["failure"]),
-        inject=dict(inject) if isinstance(inject, dict) else {},
+        fault=fault,
+        inject=inject_copy,
         traffic=dict(row.get("traffic") or {}),
     )

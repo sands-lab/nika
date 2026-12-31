@@ -310,8 +310,15 @@ class ContainerlabRuntime(LabRuntime):
                 raise RuntimeError(
                     f"clab deploy failed for {self._lab_name}: {err}{hint}"
                 )
-            # SRL mgmt gRPC can reject keepalives under parallel post-deploy load.
-            if attempt < 2 and ("too_many_pings" in low or "enhance_your_calm" in low):
+            # SRL mgmt gRPC keepalives or sr_cli bootstrap can fail transiently under parallel load.
+            if attempt < 2 and any(
+                marker in low
+                for marker in (
+                    "too_many_pings",
+                    "enhance_your_calm",
+                    "segmentation fault",
+                )
+            ):
                 try:
                     self.destroy()
                 except Exception:  # noqa: BLE001 - best-effort cleanup before retry

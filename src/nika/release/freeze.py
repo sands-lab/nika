@@ -35,6 +35,8 @@ from nika.release.catalog import (
     _validate_version,
     collect_images_for_cases,
     collect_images_for_scenarios,
+    list_releases,
+    load_release,
     load_release_from_dir,
     read_git_commit,
     releases_dir,
@@ -60,6 +62,7 @@ def write_release_manifest(
     resources: dict[str, Any],
     images: dict[str, Any],
     engine: dict[str, Any] | None = None,
+    revision_of: str | None = None,
 ) -> None:
     normalized_splits = {
         name: _normalize_split_meta(meta, name=name) for name, meta in splits.items()
@@ -67,14 +70,20 @@ def write_release_manifest(
     manifest: dict[str, Any] = {
         "id": BENCHMARK_ID,
         "version": version,
-        "schema_version": SCHEMA_VERSION,
-        "splits": normalized_splits,
-        "default_split_for_release": "test" if "test" in splits else "dev",
-        "defaults": defaults,
-        "scoring": scoring,
-        "tools": tools,
-        "images": images,
     }
+    if revision_of is not None:
+        manifest["revision_of"] = revision_of
+    manifest.update(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "splits": normalized_splits,
+            "default_split_for_release": "test" if "test" in splits else "dev",
+            "defaults": defaults,
+            "scoring": scoring,
+            "tools": tools,
+            "images": images,
+        }
+    )
     if engine is not None:
         manifest["engine"] = {
             "api": {"version": API_VERSION},
@@ -134,6 +143,8 @@ def _freeze_manifest(
     rows: dict[str, list[dict[str, Any]]],
     images: list[str],
     engine: dict[str, Any] | None,
+    *,
+    revision_of: str | None = None,
 ) -> None:
     cases = [row for split in rows.values() for row in split]
     write_release_manifest(
@@ -154,7 +165,99 @@ def _freeze_manifest(
         tools=_tools_for_cases(cases),
         resources=RESOURCES_V1,
         images={"required": images},
+        revision_of=revision_of,
     )
+
+
+def _candidate_revision_of(source_dir: Path) -> str | None:
+    """Return the validated base release version if both splits declare ``revision_of``."""
+    declared: dict[str, str | None] = {}
+    for name in ("dev.yaml", "test.yaml"):
+        path = source_dir / name
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ReleaseError(
+                f"Invalid candidate split YAML (expected mapping): {path}"
+            )
+        value = raw.get("revision_of")
+        if value is None:
+            declared[name] = None
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise ReleaseError(
+                f"{name}: 'revision_of' must be a non-empty release version string, "
+                f"got {value!r}"
+            )
+        declared[name] = value.strip()
+    dev_rev, test_rev = declared["dev.yaml"], declared["test.yaml"]
+    if dev_rev != test_rev:
+        raise ReleaseError(
+            f"Candidate splits disagree on revision_of: "
+            f"dev.yaml={dev_rev!r}, test.yaml={test_rev!r}"
+        )
+    if dev_rev is None:
+        return None
+    available = list_releases()
+    if dev_rev not in available:
+        raise ReleaseError(
+            f"Unknown revision_of base release {dev_rev!r}; "
+            f"available: {', '.join(available) or '(none)'}"
+        )
+    return dev_rev
+
+
+def _release_failures(version: str) -> set[str]:
+    """Return the non-healthy failure set covered by an existing frozen release.
+
+    Legacy failure aliases in a published release resolve to their current
+    canonical names through the failure registry.
+    """
+    from nika.failures.registry import resolve_failure_name
+    from nika.incident import is_healthy_case, row_failures
+
+    dev_cases = load_release(version, split="dev", read_tasks=True).cases
+    test_cases = load_release(version, split="test", read_tasks=True).cases
+    return {
+        resolve_failure_name(failure)
+        for row in dev_cases + test_cases
+        for failure in row_failures(row)
+        if not is_healthy_case(failure)
+    }
+
+
+def validate_candidate_splits(
+    source_dir: Path,
+    *,
+    version: str,
+    dev: list[dict[str, Any]] | None = None,
+    test: list[dict[str, Any]] | None = None,
+) -> str | None:
+    """Validate candidate ``dev.yaml`` and ``test.yaml`` splits, honoring ``revision_of``."""
+    source_dir = Path(source_dir)
+    revision_of = _candidate_revision_of(source_dir)
+    dev_rows = (
+        load_benchmark_yaml(source_dir / "dev.yaml", release=version)
+        if dev is None
+        else dev
+    )
+    test_rows = (
+        load_benchmark_yaml(source_dir / "test.yaml", release=version)
+        if test is None
+        else test
+    )
+    if revision_of is not None:
+        expected_failures = _release_failures(revision_of)
+        require_unseen_networks = False
+    else:
+        expected_failures = _benchmark_failures()
+        require_unseen_networks = True
+    _validate_release_splits(
+        dev_rows,
+        test_rows,
+        expected_failures=expected_failures,
+        require_unseen_networks=require_unseen_networks,
+    )
+    return revision_of
 
 
 def freeze_release(
@@ -206,7 +309,9 @@ def freeze_split_release(
         # Validate exactly the bytes we publish, independent of the candidate tree.
         dev = load_benchmark_yaml(staging / "dev.yaml", release=version)
         test = load_benchmark_yaml(staging / "test.yaml", release=version)
-        _validate_release_splits(dev, test, expected_failures=_benchmark_failures())
+        revision_of = validate_candidate_splits(
+            staging, version=version, dev=dev, test=test
+        )
 
         import docker
         from docker.errors import DockerException
@@ -218,9 +323,13 @@ def freeze_split_release(
             rows = dev + test
             required_images = collect_images_for_cases(rows)
             if image_ids is None:
+                from nika.net_env.utils.kathara.docker_files.docker_images import (
+                    canonical_image_digest,
+                )
+
                 with closing(docker.from_env()) as client:
                     resolved_image_ids = {
-                        ref: client.images.get(ref).id
+                        ref: canonical_image_digest(client.images.get(ref))
                         for ref in map(docker_image_ref, required_images)
                     }
             else:
@@ -250,7 +359,12 @@ def freeze_split_release(
                 stacklevel=2,
             )
         _freeze_manifest(
-            staging, version, {"dev": dev, "test": test}, required_images, engine
+            staging,
+            version,
+            {"dev": dev, "test": test},
+            required_images,
+            engine,
+            revision_of=revision_of,
         )
         release = load_release_from_dir(staging)
         verify_local_release_tasks(release)

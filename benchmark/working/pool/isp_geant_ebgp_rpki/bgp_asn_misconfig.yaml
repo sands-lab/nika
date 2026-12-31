@@ -107,6 +107,10 @@ failure:
         kind: node
         node: gr1_gr
       fault_type: bgp_asn_misconfig
+    - resource:
+        kind: node
+        node: at1_at
+      fault_type: bgp_asn_misconfig
   - topo_size: m
     backend: kathara
     device_profile: frr
@@ -119,6 +123,10 @@ failure:
     - resource:
         kind: node
         node: hr1_hr
+      fault_type: bgp_asn_misconfig
+    - resource:
+        kind: node
+        node: at1_at
       fault_type: bgp_asn_misconfig
   - topo_size: m
     backend: kathara
@@ -133,6 +141,10 @@ failure:
         kind: node
         node: hu1_hu
       fault_type: bgp_asn_misconfig
+    - resource:
+        kind: node
+        node: at1_at
+      fault_type: bgp_asn_misconfig
   - topo_size: m
     backend: kathara
     device_profile: frr
@@ -145,6 +157,10 @@ failure:
     - resource:
         kind: node
         node: ie1_ie
+      fault_type: bgp_asn_misconfig
+    - resource:
+        kind: node
+        node: at1_at
       fault_type: bgp_asn_misconfig
   - topo_size: m
     backend: kathara
@@ -185,6 +201,10 @@ failure:
         kind: node
         node: lu1_lu
       fault_type: bgp_asn_misconfig
+    - resource:
+        kind: node
+        node: be1_be
+      fault_type: bgp_asn_misconfig
   - topo_size: m
     backend: kathara
     device_profile: frr
@@ -211,6 +231,10 @@ failure:
         kind: node
         node: ny1_ny
       fault_type: bgp_asn_misconfig
+    - resource:
+        kind: node
+        node: at1_at
+      fault_type: bgp_asn_misconfig
   - topo_size: m
     backend: kathara
     device_profile: frr
@@ -223,6 +247,10 @@ failure:
     - resource:
         kind: node
         node: pl1_pl
+      fault_type: bgp_asn_misconfig
+    - resource:
+        kind: node
+        node: cz1_cz
       fault_type: bgp_asn_misconfig
   - topo_size: m
     backend: kathara
@@ -262,6 +290,10 @@ failure:
     - resource:
         kind: node
         node: si1_si
+      fault_type: bgp_asn_misconfig
+    - resource:
+        kind: node
+        node: at1_at
       fault_type: bgp_asn_misconfig
   - topo_size: m
     backend: kathara

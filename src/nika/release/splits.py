@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from nika.failures.rca.models import RootCause
-from nika.incident import is_healthy_case, row_failures
+from nika.incident import is_healthy_case, nested_inject_map, row_failures
 from nika.net_env.net_env_pool import (
     list_all_net_envs,
     resolve_scenario_backend,
@@ -169,12 +169,134 @@ def _benchmark_failures() -> set[str]:
     return {name for name in failure_names() if compatible_columns(name)}
 
 
+def _verify_split_root_causes(rows: list[dict[str, Any]]) -> None:
+    """Verify declared ``root_causes`` match materialized offline ground truth."""
+    from nika.failures.rca.inventory import load_offline_net_env
+    from nika.failures.rca.materialize import (
+        assert_root_causes_match,
+        combine_ground_truth,
+        ground_truth_for_case,
+    )
+    from nika.failures.rca.models import UnresolvedRootCauseError
+    from nika.net_env.deploy_options import DEPLOY_KEYS, parse_rpki
+
+    env_cache: dict[tuple[Any, ...], Any] = {}
+
+    def offline_env(row: dict[str, Any]):
+        scenario = str(row["scenario"])
+        topo_size = str(row.get("topo_size") or "")
+        deploy_kwargs: dict[str, Any] = {}
+        for key in DEPLOY_KEYS:
+            value = row.get(key)
+            if value in (None, "", "-"):
+                continue
+            if key == "rpki":
+                deploy_kwargs[key] = parse_rpki(value)
+            else:
+                deploy_kwargs[key] = str(value)
+        cache_key = (scenario, topo_size, *sorted(deploy_kwargs.items()))
+        if cache_key not in env_cache:
+            env_cache[cache_key] = load_offline_net_env(
+                scenario, topo_size, **deploy_kwargs
+            )
+        return env_cache[cache_key], topo_size
+
+    for row in rows:
+        scenario = str(row["scenario"])
+        failure_label = str(row.get("failure") or "")
+        if row.get("schedule") is not None:
+            from nika.schedule import Schedule
+
+            plan = Schedule.model_validate(row["schedule"])
+            checked_events = [
+                event
+                for event in plan.events
+                if event.failure and event.root_causes is not None
+            ]
+            if not checked_events:
+                continue
+            env, topo_size = offline_env(row)
+            for event in checked_events:
+                assert event.failure is not None
+                assert event.root_causes is not None
+                try:
+                    truth = ground_truth_for_case(
+                        failure=event.failure,
+                        params=event.inject,
+                        scenario=scenario,
+                        topo_size=topo_size,
+                        net_env=env,
+                    )
+                    assert_root_causes_match(truth, event.root_causes)
+                except (ValueError, UnresolvedRootCauseError) as exc:
+                    raise ReleaseError(f"{scenario}/{event.failure}: {exc}") from exc
+            continue
+        if is_healthy_case(failure_label):
+            if row.get("root_causes"):
+                raise ReleaseError(
+                    f"{scenario}/{failure_label}: healthy case must not declare root_causes"
+                )
+            continue
+        if "root_causes" not in row or row["root_causes"] is None:
+            continue
+        failures = row_failures(row)
+        try:
+            env, topo_size = offline_env(row)
+            if len(failures) > 1:
+                inject_map = nested_inject_map(row)
+                truth = combine_ground_truth(
+                    ground_truth_for_case(
+                        failure=member,
+                        params=inject_map[member],
+                        scenario=scenario,
+                        topo_size=topo_size,
+                        net_env=env,
+                    )
+                    for member in failures
+                )
+            else:
+                truth = ground_truth_for_case(
+                    failure=failures[0],
+                    params=dict(row.get("inject") or {}),
+                    scenario=scenario,
+                    topo_size=topo_size,
+                    net_env=env,
+                )
+            assert_root_causes_match(truth, row["root_causes"])
+        except (ValueError, UnresolvedRootCauseError) as exc:
+            raise ReleaseError(f"{scenario}/{failure_label}: {exc}") from exc
+
+
+def _verify_telemetry_symmetry(rows: list[dict[str, Any]]) -> None:
+    """Reject splits where healthy and fault tasks on the same scenario disagree on telemetry."""
+    from nika.telemetry import normalize_telemetry
+
+    by_scenario: dict[str, dict[str, set[tuple[str, ...]]]] = {}
+    for row in rows:
+        scenario = str(row["scenario"])
+        kind = "healthy" if is_healthy_case(str(row.get("failure") or "")) else "fault"
+        by_scenario.setdefault(scenario, {"healthy": set(), "fault": set()})[kind].add(
+            normalize_telemetry(row.get("telemetry"))
+        )
+    mismatches = sorted(
+        scenario
+        for scenario, kinds in by_scenario.items()
+        if kinds["healthy"] and kinds["fault"] and kinds["healthy"] != kinds["fault"]
+    )
+    if mismatches:
+        raise ReleaseError(
+            "Healthy and fault tasks disagree on telemetry for scenario(s): "
+            f"{mismatches}"
+        )
+
+
 def _validate_release_splits(
     dev_cases: list[dict[str, Any]],
     test_cases: list[dict[str, Any]],
     *,
     expected_failures: set[str],
     frozen: bool = False,
+    require_unseen_networks: bool | None = None,
 ) -> None:
     """Check split isolation and failure coverage.
 
@@ -182,11 +304,17 @@ def _validate_release_splits(
     keeps its failures while the registry grows, so it only needs every failure
     it lists to still be registered.
     """
+    unseen_networks = (
+        not frozen if require_unseen_networks is None else require_unseen_networks
+    )
     verify_dev_test_isolation(
         dev_cases=dev_cases,
         test_cases=test_cases,
-        require_unseen_networks=not frozen,
+        require_unseen_networks=unseen_networks,
     )
+    _verify_telemetry_symmetry(dev_cases + test_cases)
+    if not frozen:
+        _verify_split_root_causes(dev_cases + test_cases)
     failures = _faults(dev_cases)
     if frozen:
         unregistered = failures - expected_failures

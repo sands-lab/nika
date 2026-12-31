@@ -18,12 +18,22 @@ import typer
 
 from nika.cli.commands.env import env_render
 from nika.failures.rca.inventory import load_offline_net_env
+from nika.failures.rca.materialize import (
+    assert_root_causes_match,
+    combine_ground_truth,
+    ground_truth_for_case,
+)
+from nika.incident import is_healthy_case, nested_inject_map, row_failures
 from nika.net_env.contract import ValidationContract
 from nika.net_env.isp.identity import is_isp_scenario
 from nika.net_env.synthesis.rendered import stores_configs
 from nika.release.admission_receipt import case_id
 from nika.release.catalog import read_git_commit
 from nika.utils.session_artifacts import write_json_atomic
+from nika.workflows.benchmark.inject_resolve import (
+    _load_inventory,
+    validate_benchmark_case,
+)
 from nika.workflows.validation.impact import assess_fault_impact
 from nika.workflows.validation.scenario import validate_scenario_design
 from scripts.release_admission.environment import deployment_options
@@ -59,12 +69,23 @@ def design_spec(env, row):
             k: getattr(env, k)
             for k in ("igp", "bgp_mode", "rpki", "backend", "device_profile")
         }
-        cases = (
-            [row]
-            if options["device_profile"] not in {"routeros", "iosxr"}
-            or row["failure"] == "link_down"
-            else []
-        )
+        failures = row_failures(row)
+        if len(failures) > 1:
+            inject_map = nested_inject_map(row)
+            base_row = {k: v for k, v in row.items() if k != "failures"}
+            cases = [
+                {**base_row, "failure": member, "inject": inject_map[member]}
+                for member in failures
+                if options["device_profile"] not in {"routeros", "iosxr"}
+                or member == "link_down"
+            ]
+        else:
+            cases = (
+                [row]
+                if options["device_profile"] not in {"routeros", "iosxr"}
+                or row["failure"] == "link_down"
+                else []
+            )
         return build_benchmark_isp_experiment(
             dict(
                 scenario=scenario,
@@ -206,8 +227,62 @@ def committed_checks(env, row, directory):
     return reasons, bool(reports), bool(contract and contract.intents)
 
 
+def _verify_case_contract(env, row):
+    """Validate member injections and declared ground-truth root causes offline."""
+    failure_label = str(row.get("failure") or "")
+    has_declared_gt = "root_causes" in row and row["root_causes"] is not None
+    if is_healthy_case(failure_label):
+        if row.get("root_causes"):
+            raise ValueError("Healthy case must not declare root_causes")
+        return
+    failures = row_failures(row)
+    inject_map = nested_inject_map(row)
+    topo_size = str(row.get("topo_size") or "")
+    options = deployment_options(row)
+    deploy_opts = {
+        key: str(value)
+        for key, value in options.items()
+        if key not in {"topo_size", "release"} and value is not None
+    }
+    if len(failures) > 1:
+        _load_inventory(env)
+        for member in failures:
+            validate_benchmark_case(
+                row["scenario"],
+                member,
+                inject_map[member],
+                topo_size,
+                deploy_options=deploy_opts or None,
+                net_env=env,
+            )
+        truth = combine_ground_truth(
+            ground_truth_for_case(
+                failure=member,
+                params=inject_map[member],
+                scenario=row["scenario"],
+                topo_size=topo_size,
+                net_env=env,
+            )
+            for member in failures
+        )
+        if has_declared_gt:
+            assert_root_causes_match(truth, row["root_causes"])
+        return
+    if has_declared_gt:
+        truth = ground_truth_for_case(
+            failure=failures[0],
+            params=inject_map[failures[0]],
+            scenario=row["scenario"],
+            topo_size=topo_size,
+            net_env=env,
+        )
+        assert_root_causes_match(truth, row["root_causes"])
+
+
 def verify_case(row, directory, baseline, designs, batfish):
-    env = load_offline_net_env(row["scenario"], **deployment_options(row))
+    env_options = {k: v for k, v in deployment_options(row).items() if k != "release"}
+    env = load_offline_net_env(row["scenario"], **env_options)
+    _verify_case_contract(env, row)
     spec = design_spec(env, row)
     key = deployment_key(row)
     if key not in baseline:
@@ -252,32 +327,43 @@ def verify_case(row, directory, baseline, designs, batfish):
             "static", {}
         ):
             raise ValueError("Static design verification failed")
-        params = row.get("inject") or {}
-        declared_models = [
-            f
-            for f in spec.failure_checks
-            if f.failure == row["failure"]
-            and f.params == params
-            and (f.changes or f.static_edits)
-        ]
-        if any(
-            f.name not in summary.get("failure_models", {}) for f in declared_models
-        ):
-            raise ValueError("Missing declared fault impact result")
-        modeled = any(
-            f.failure == row["failure"]
-            and f.params == params
-            and summary.get("failure_models", {})
-            .get(f.name, {})
-            .get("impact", {})
-            .get("must_fail_ids")
-            for f in spec.failure_checks
-        )
-        modeled |= row["failure"] == "link_down" and any(
-            i.host_name == params.get("host_name")
-            and i.intf_name == params.get("intf_name")
-            for i in spec.incidents
-        )
+        failures = row_failures(row)
+        if is_healthy_case(str(row.get("failure") or "")):
+            checks = [(row["failure"], row.get("inject") or {})]
+        elif len(failures) > 1:
+            inject_map = nested_inject_map(row)
+            checks = [(member, inject_map[member]) for member in failures]
+        else:
+            checks = [(row["failure"], row.get("inject") or {})]
+        member_modeled = []
+        for member, params in checks:
+            declared_models = [
+                f
+                for f in spec.failure_checks
+                if f.failure == member
+                and f.params == params
+                and (f.changes or f.static_edits)
+            ]
+            if any(
+                f.name not in summary.get("failure_models", {}) for f in declared_models
+            ):
+                raise ValueError("Missing declared fault impact result")
+            one_modeled = any(
+                f.failure == member
+                and f.params == params
+                and summary.get("failure_models", {})
+                .get(f.name, {})
+                .get("impact", {})
+                .get("must_fail_ids")
+                for f in spec.failure_checks
+            )
+            one_modeled |= member == "link_down" and any(
+                i.host_name == params.get("host_name")
+                and i.intf_name == params.get("intf_name")
+                for i in spec.incidents
+            )
+            member_modeled.append(one_modeled)
+        modeled = bool(member_modeled) and all(member_modeled)
     if reports and not spec and not intents:
         reasons["static_healthy"] = (
             "Configuration parse and sanity checked; deployment declares no healthy intents"
@@ -370,7 +456,7 @@ def run_static(
     jobs: int = 1,
     owned_scenarios: set[str] | None = None,
     _prechecked: tuple[dict[str, bool], dict[str, str]] | None = None,
-):
+) -> dict[str, Any]:
     prechecked = (
         _prechecked
         if _prechecked is not None
@@ -461,7 +547,7 @@ def shard_rows(rows, count):
     return shards
 
 
-def merge_records(paths, rows, directory):
+def merge_records(paths, rows, directory) -> dict[str, Any]:
     cases: dict[str, dict[str, Any]] = {}
     commit, dirty = read_git_commit()
     for path in paths:

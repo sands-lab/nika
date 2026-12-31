@@ -31,6 +31,7 @@ from nika.net_env.utils.sonic.render import (
     write_node_files,
 )
 from nika.net_env.verify import FRR_BGP_PEERS, BgpPeerQuery, srl_bgp_established_peers
+from nika.platforms.sonic.common import IMAGE as SONIC_IMAGE
 from nika.platforms.sonic.common import KIND as SONIC_KIND
 from nika.platforms.sonic.common import PORT_MTU, sonic_port
 from nika.platforms.srlinux.common import SRL_IMAGE, SRL_PASSWORD, SRL_TYPE
@@ -432,8 +433,13 @@ class ContainerlabDCClos(SonicDeployMixin, DCClos):
             bounded_parallel_map(remove_source, self.routers)
 
     def _collect_lab_images(self):
+        router_image = SONIC_IMAGE if self.sonic else SRL_IMAGE
         return {
-            self._design_lab.machines[e.name].get_image() for e in self.model.endpoints
+            router_image,
+            *(
+                self._design_lab.machines[e.name].get_image()
+                for e in self.model.endpoints
+            ),
         }
 
     def verify_lab(self):

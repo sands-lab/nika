@@ -28,7 +28,7 @@ from typing import Any
 
 from nika.execution.presence import recheck_artifact_with_retry
 from nika.failures.registry import get_failure_class
-from nika.incident import is_healthy_case
+from nika.incident import is_healthy_case, nested_inject_map, row_failures
 from nika.net_env.verify import (
     LabVerifyTimeoutError,
     verify_lab_with_retry,
@@ -45,10 +45,12 @@ from scripts.release_admission.control_path import _control_stage, _note_sibling
 from scripts.release_admission.environment import (
     CaseResult,
     StageResult,
+    admission_status,
     classify_observation,
     identity_from_row,
 )
 from scripts.release_admission.oracle_checks import (
+    _multi_sham_oracle_stage,
     _oracle_stage,
     _sham_oracle_stage,
     cross_observation,
@@ -75,6 +77,10 @@ _SYMPTOM_STAGES = frozenset({"symptom", "persistence_symptom", "final_symptom"})
 
 def declared_probe(fault: str) -> str:
     """Return the symptom probe the fault class declares, or ``undeclared``."""
+    parts = [part for part in fault.split("+") if part]
+    if len(parts) > 1:
+        probes = [declared_probe(part) for part in parts]
+        return "undeclared" if "undeclared" in probes else "+".join(probes)
     contract = get_symptom_contract(fault)
     return contract.probe if contract is not None else "undeclared"
 
@@ -199,6 +205,12 @@ def _lab_stage(name: str, net_env: Any) -> StageResult:
 
 def _deployed_effect_stage(failure, directory):
     """Check the failure's declared intents against its deployed FRR configuration."""
+    if hasattr(failure, "sub_faults"):
+        return _stage(
+            "deployed_effect",
+            "not_applicable",
+            "Deployed effect check is not applicable to multi-fault tasks",
+        )
     from nika.net_env.isp.identity import is_isp_scenario
     from nika.validation.effect import (
         _faulty_batfish_report,
@@ -325,6 +337,119 @@ def _custom_baseline_stage(fault: str, failure: Any, parsed: Any) -> StageResult
         "baseline_path",
         "pass" if ok else "fail",
         None if ok else "the symptom signal was not healthy before inject",
+        evidence,
+    )
+
+
+def _member_baseline(
+    runtime: Any,
+    scenario: str,
+    topo_size: str,
+    fault: str,
+    failure: Any,
+    parsed: Any,
+) -> tuple[StageResult, Any]:
+    probe = declared_probe(fault)
+    if probe == "custom":
+        return _custom_baseline_stage(fault, failure, parsed), None
+    path = resolve_probe_path(
+        scenario, parsed, topo_size=topo_size, net_env=failure.net_env
+    )
+    if path is None:
+        return _stage("baseline_path", "no_evidence", "no_probe_path"), None
+    snap = run_probe_snapshot(runtime, probe, path, params=parsed)  # type: ignore[arg-type]
+    return _baseline_path(probe, snap), snap
+
+
+def _multi_baseline_path_stage(
+    runtime: Any,
+    scenario: str,
+    topo_size: str,
+    fault_pairs: list[tuple[str, Any]],
+    sub_params: dict[str, Any],
+    before_by_failure: dict[str, Any],
+) -> StageResult:
+    results: dict[str, StageResult] = {}
+    for name, sub_fault in fault_pairs:
+        stage, snap = _member_baseline(
+            runtime, scenario, topo_size, name, sub_fault, sub_params.get(name)
+        )
+        before_by_failure[name] = snap
+        results[name] = stage
+    status = admission_status([stage.status for stage in results.values()])
+    failed = [name for name, stage in results.items() if stage.status != "pass"]
+    reason = (
+        None
+        if status == "pass"
+        else f"member baseline_path failed for {', '.join(failed)}"
+    )
+    return _stage(
+        "baseline_path",
+        status,
+        reason,
+        {"failures": {name: stage.model_dump() for name, stage in results.items()}},
+    )
+
+
+def _multi_sham_symptom_stage(
+    fault_pairs: list[tuple[str, Any]],
+    observe_member: Callable[[str, Any], tuple[bool, dict[str, Any]]],
+) -> StageResult:
+    results = {
+        name: _sham_stage(
+            lambda name=name, sub_fault=sub_fault: observe_member(name, sub_fault)
+        )
+        for name, sub_fault in fault_pairs
+    }
+    status = admission_status([stage.status for stage in results.values()])
+    failed = [name for name, stage in results.items() if stage.status != "pass"]
+    reason = (
+        None
+        if status == "pass"
+        else f"member sham_symptom failed for {', '.join(failed)}"
+    )
+    return _stage(
+        "sham_symptom",
+        status,
+        reason,
+        {"failures": {name: stage.model_dump() for name, stage in results.items()}},
+    )
+
+
+def _composite_symptom_stage(
+    stage_name: str,
+    fault_pairs: list[tuple[str, Any]],
+    observe_member: Callable[[str, Any], tuple[bool, dict[str, Any]]],
+) -> StageResult:
+    """Evaluate each member symptom probe; pass when at least one observes a symptom."""
+    per_member: dict[str, dict[str, Any]] = {}
+    for name, sub_fault in fault_pairs:
+        ok, payload = observe_member(name, sub_fault)
+        member = _from_observation(stage_name, payload, ok=ok)
+        per_member[name] = {
+            "status": member.status,
+            "reason": member.reason,
+            "observed": bool(ok and member.status == "pass"),
+            "evidence": member.evidence,
+        }
+    observed = [name for name, item in per_member.items() if item["observed"]]
+    unobserved = [name for name in per_member if name not in observed]
+    evidence = {
+        "failures": per_member,
+        "observed_failures": observed,
+        "unobserved_failures": unobserved,
+    }
+    if observed:
+        return _stage(stage_name, "pass", evidence=evidence)
+    status = (
+        admission_status([item["status"] for item in per_member.values()])
+        if per_member
+        else "no_evidence"
+    )
+    return _stage(
+        stage_name,
+        status,
+        "no member symptom probe observed a network effect",
         evidence,
     )
 
@@ -502,28 +627,46 @@ def check_open_session(
         stages.append(_timed("final_lab", lambda: _lab_stage("final_lab", net_env)))
         return done()
 
-    cls = get_failure_class(fault)
-    if cls is None or probe == "undeclared":
+    failures = row_failures(row)
+    multi_fault = len(failures) > 1
+    missing_classes = [name for name in failures if get_failure_class(name) is None]
+    if missing_classes or probe == "undeclared":
         stages.append(_stage("baseline_path", "unsupported", f"no symptom for {fault}"))
         return done()
 
-    prepared = prepare_failure(session, [fault], identity.inject)
+    prepared = prepare_failure(session, failures, identity.inject)
     failure, parsed = prepared.failure, prepared.params
     runtime = failure.runtime
     size = identity.topo_size or "s"
     before: Any = None
+    before_by_failure: dict[str, Any] = {}
+    fault_pairs: list[tuple[str, Any]] = (
+        list(zip(failure.failure_names, failure.sub_faults, strict=True))
+        if multi_fault
+        else [(fault, failure)]
+    )
+    sub_params: dict[str, Any] = (
+        parsed.sub_params
+        if multi_fault and hasattr(parsed, "sub_params")
+        else {fault: parsed}
+    )
 
     def baseline() -> StageResult:
         nonlocal before
-        if probe == "custom":
-            return _custom_baseline_stage(fault, failure, parsed)
-        path = resolve_probe_path(
-            identity.scenario, parsed, topo_size=size, net_env=failure.net_env
+        if multi_fault:
+            return _multi_baseline_path_stage(
+                runtime,
+                identity.scenario,
+                size,
+                fault_pairs,
+                sub_params,
+                before_by_failure,
+            )
+        stage, snap = _member_baseline(
+            runtime, identity.scenario, size, fault, failure, parsed
         )
-        if path is None:
-            return _stage("baseline_path", "no_evidence", "no_probe_path")
-        before = run_probe_snapshot(runtime, probe, path, params=parsed)  # type: ignore[arg-type]
-        return _baseline_path(probe, before)
+        before = snap
+        return stage
 
     def observe() -> tuple[bool, dict[str, Any]]:
         ok, payload = evaluate_symptom(
@@ -537,14 +680,35 @@ def check_open_session(
         )
         return ok, payload if isinstance(payload, dict) else {}
 
+    def observe_member(name: str, sub_fault: Any) -> tuple[bool, dict[str, Any]]:
+        ok, payload = evaluate_symptom(
+            runtime,
+            name,
+            sub_params.get(name),
+            scenario=identity.scenario,
+            topo_size=size,
+            before=before_by_failure.get(name),
+            instance=sub_fault,
+        )
+        return ok, payload if isinstance(payload, dict) else {}
+
     stages.append(_timed("baseline_path", baseline))
-    stages.append(_sham_oracle_stage(session_id, fault, identity.inject))
-    stages.append(_timed("sham_symptom", lambda: _sham_stage(observe)))
+    if multi_fault:
+        stages.append(_multi_sham_oracle_stage(session_id, nested_inject_map(row)))
+        stages.append(
+            _timed(
+                "sham_symptom",
+                lambda: _multi_sham_symptom_stage(fault_pairs, observe_member),
+            )
+        )
+    else:
+        stages.append(_sham_oracle_stage(session_id, fault, identity.inject))
+        stages.append(_timed("sham_symptom", lambda: _sham_stage(observe)))
 
     scan: Any = None
     scan_error = "the pre-inject snapshot did not run"
     before_captured = False
-    from scripts.release_admission.leak_scan import leak_scan_for
+    from scripts.release_admission.leak_scan import GENERIC_TOKENS, leak_scan_for
 
     def capture_pre_inject() -> None:
         nonlocal scan, scan_error, before_captured
@@ -552,7 +716,23 @@ def check_open_session(
             return
         before_captured = True
         try:
-            scan = leak_scan_for(net_env, fault)
+            scan = leak_scan_for(net_env, failures[0])
+            if multi_fault:
+                from nika.audit.leaks import fault_tokens
+
+                tokens = list(
+                    dict.fromkeys(
+                        [
+                            *GENERIC_TOKENS,
+                            *(
+                                token
+                                for name in failures
+                                for token in fault_tokens(name)
+                            ),
+                        ]
+                    )
+                )
+                scan.pattern = "|".join(tokens)
             scan.capture_before()
         except Exception as exc:  # noqa: BLE001 - recorded by the leak stage
             scan, scan_error = None, f"{type(exc).__name__}: {exc}"
@@ -567,8 +747,19 @@ def check_open_session(
         return scan.capture_after_and_diff()
 
     def inject() -> StageResult:
+        expected_root_causes = row.get("root_causes")
+        if (
+            "root_causes" in row
+            and expected_root_causes is not None
+            and not expected_root_causes
+        ):
+            raise ValueError("Fault task declares empty root_causes")
         verify = inject_prepared_failure(
-            session, [fault], prepared, param_overrides=identity.inject
+            session,
+            failures,
+            prepared,
+            param_overrides=identity.inject,
+            expected_root_causes=expected_root_causes,
         )
         verified = bool(isinstance(verify, dict) and verify.get("verified"))
         details = verify.get("details") if isinstance(verify, dict) else {}
@@ -586,24 +777,46 @@ def check_open_session(
 
     symptom_payload: dict[str, Any] = {}
 
-    def symptom() -> StageResult:
-        nonlocal symptom_payload
-        ok, payload = observe()
-        symptom_payload = _note_sibling_control(
-            runtime, identity.scenario, parsed, size, payload, failure
+    if multi_fault:
+        stages.append(
+            _timed(
+                "symptom",
+                lambda: _composite_symptom_stage(
+                    "symptom", fault_pairs, observe_member
+                ),
+            )
         )
-        return _from_observation("symptom", symptom_payload, ok=ok)
+        stages.append(
+            _stage(
+                "control_path",
+                "unsupported",
+                "no_control_path",
+                {
+                    "fault": fault,
+                    "why": "multi-fault tasks do not declare a single-fault control path",
+                },
+            )
+        )
+    else:
 
-    stages.append(_timed("symptom", symptom))
-    stages.append(_control_stage(fault, symptom_payload))
+        def symptom() -> StageResult:
+            nonlocal symptom_payload
+            ok, payload = observe()
+            symptom_payload = _note_sibling_control(
+                runtime, identity.scenario, parsed, size, payload, failure
+            )
+            return _from_observation("symptom", symptom_payload, ok=ok)
+
+        stages.append(_timed("symptom", symptom))
+        stages.append(_control_stage(fault, symptom_payload))
     stages.append(
         _timed(
             "deployed_effect",
             lambda: _deployed_effect_stage(failure, Path(session.session_dir)),
         )
     )
-    stages.append(_oracle_stage(session_id, expected_faults={fault}))
-    if all(
+    stages.append(_oracle_stage(session_id, expected_faults=set(failures)))
+    if not multi_fault and all(
         stage.status == "pass"
         for stage in stages
         if stage.stage
@@ -636,6 +849,10 @@ def check_open_session(
         )
 
         def again(label: str = label) -> StageResult:
+            if multi_fault:
+                return _composite_symptom_stage(
+                    f"{label}_symptom", fault_pairs, observe_member
+                )
             ok, payload = observe()
             return _from_observation(f"{label}_symptom", payload, ok=ok)
 

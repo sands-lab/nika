@@ -171,6 +171,7 @@ jobs:
           from pathlib import Path
           import docker
           from nika.net_env.utils.kathara.docker_files.docker_images import (
+              canonical_image_digest,
               docker_image_ref,
               ensure_nika_docker_images,
           )
@@ -179,7 +180,9 @@ jobs:
           ensure_nika_docker_images(refs)
           with closing(docker.from_env()) as client:
               ids = {
-                  docker_image_ref(ref): client.images.get(docker_image_ref(ref)).id
+                  docker_image_ref(ref): canonical_image_digest(
+                      client.images.get(docker_image_ref(ref))
+                  )
                   for ref in refs
               }
           out = Path(os.environ["IMG_DIR"]) / "local-image-ids.json"
@@ -647,13 +650,10 @@ jobs:
             uv run --frozen python - <<'PY'
           import os
           from pathlib import Path
-          from nika.release.catalog import _benchmark_failures, _validate_release_splits
-          from nika.release.load_config import load_benchmark_yaml
+          from nika.release.freeze import validate_candidate_splits
 
           candidate = Path(os.environ["CANDIDATE"])
-          dev = load_benchmark_yaml(candidate / "dev.yaml", release=candidate.name)
-          test = load_benchmark_yaml(candidate / "test.yaml", release=candidate.name)
-          _validate_release_splits(dev, test, expected_failures=_benchmark_failures())
+          validate_candidate_splits(candidate, version=candidate.name)
           PY
             if [[ "${LIVE_CASES:-0}" != "0" ]]; then
               receipts=("$ADMISSION_DIR"/receipts/receipt-*.json)
@@ -688,9 +688,14 @@ jobs:
           fi
 
           uv run --frozen python - > "$ADMISSION_DIR/freeze.log" 2>&1 <<'PY'
+          from contextlib import closing
           import json, os, subprocess
           from pathlib import Path
-          from nika.net_env.utils.kathara.docker_files.docker_images import docker_image_ref
+          import docker
+          from nika.net_env.utils.kathara.docker_files.docker_images import (
+              canonical_image_digest,
+              docker_image_ref,
+          )
           from nika.release import collect_images_for_cases, freeze_split_release
           from nika.release.load_config import load_benchmark_yaml
 
@@ -708,16 +713,14 @@ jobs:
               load_benchmark_yaml(candidate / "dev.yaml", release=candidate.name)
               + load_benchmark_yaml(candidate / "test.yaml", release=candidate.name)
           )
-          for raw_ref in collect_images_for_cases(rows):
-              ref = docker_image_ref(raw_ref)
-              if ref in image_ids:
-                  continue
-              # Record the local image ID, as live admission provenance does.
-              subprocess.run(["docker", "pull", "-q", ref], check=True)
-              image_ids[ref] = subprocess.check_output(
-                  ["docker", "image", "inspect", "--format", "{{.Id}}", ref],
-                  text=True,
-              ).strip()
+          with closing(docker.from_env()) as client:
+              for raw_ref in collect_images_for_cases(rows):
+                  ref = docker_image_ref(raw_ref)
+                  if ref in image_ids:
+                      continue
+                  # Record the store-independent digest, as live admission provenance does.
+                  subprocess.run(["docker", "pull", "-q", ref], check=True)
+                  image_ids[ref] = canonical_image_digest(client.images.get(ref))
 
           freeze_split_release(
               version=candidate.name,

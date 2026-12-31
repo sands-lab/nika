@@ -133,6 +133,10 @@ failure:
         kind: node
         node: snvang
       fault_type: bgp_asn_misconfig
+    - resource:
+        kind: node
+        node: dnvrng
+      fault_type: bgp_asn_misconfig
   - topo_size: s
     backend: kathara
     device_profile: frr
@@ -145,6 +149,10 @@ failure:
     - resource:
         kind: node
         node: sttlng
+      fault_type: bgp_asn_misconfig
+    - resource:
+        kind: node
+        node: dnvrng
       fault_type: bgp_asn_misconfig
   - topo_size: s
     backend: kathara

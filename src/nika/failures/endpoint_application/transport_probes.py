@@ -17,7 +17,12 @@ from nika.failures.support.perf_helpers import (
     start_sink,
     stream,
 )
-from nika.probes.network import http_download_stats, median_float, ping_stats
+from nika.probes.network import (
+    HttpDownloadStats,
+    http_download_stats,
+    median_float,
+    ping_stats,
+)
 from nika.probes.results import build_verify_result
 
 # On slower paths the receiver can keep its window open but delay ACKs.
@@ -35,6 +40,30 @@ _RWND_SHARE_MARGIN = 0.15
 _RWND_SHARE_CAP = 0.85
 
 
+def _small_object_probe(
+    runtime: Any, client_host: str, small_url: str, *, attempts: int = 1
+) -> HttpDownloadStats:
+    """Fetch the small control object, optionally retrying a transient stall."""
+    stats = http_download_stats(
+        runtime,
+        client_host,
+        small_url,
+        max_time_sec=60,
+        connect_timeout_sec=20,
+    )
+    for _ in range(max(0, attempts - 1)):
+        if stats.ok:
+            break
+        stats = http_download_stats(
+            runtime,
+            client_host,
+            small_url,
+            max_time_sec=60,
+            connect_timeout_sec=20,
+        )
+    return stats
+
+
 def sender_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     """Healthy bulk download from the sender's CPU-bound file server."""
     failure._ensure_http_objects(params)
@@ -42,8 +71,8 @@ def sender_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         failure.runtime, params.client_host, params.dst_ip, count=10, interval_sec=0.2
     )
     bps, seconds = failure._median_large_stats(params, max_time_sec=300)
-    small = http_download_stats(
-        failure.runtime, params.client_host, params.small_url, max_time_sec=30
+    small = _small_object_probe(
+        failure.runtime, params.client_host, params.small_url, attempts=1
     )
     failure._baseline_throughput_bps = bps
     failure._baseline_time_s = seconds
@@ -58,6 +87,8 @@ def sender_baseline(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
         "throughput_bps": bps,
         "time_s": seconds,
         "small_http_ok": small.ok,
+        "small_time_s": small.time_total_s,
+        "small_http_code": small.http_code,
         "ping_rtt_ms": ping.rtt_avg_ms,
         "ping_loss_percent": ping.loss_percent,
     }
@@ -72,8 +103,8 @@ def sender_contention(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     ping = ping_stats(
         failure.runtime, params.client_host, params.dst_ip, count=10, interval_sec=0.2
     )
-    small = http_download_stats(
-        failure.runtime, params.client_host, params.small_url, max_time_sec=30
+    small = _small_object_probe(
+        failure.runtime, params.client_host, params.small_url, attempts=2
     )
     bps, seconds, probe_timeout_sec = failure.measure_fault_degradation(params)
     ratio = bps / baseline_bps if bps is not None else None
@@ -98,6 +129,8 @@ def sender_contention(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
             "throughput_ratio": ratio,
             "probe_timeout_sec": probe_timeout_sec,
             "small_http_ok": small.ok,
+            "small_time_s": small.time_total_s,
+            "small_http_code": small.http_code,
             "ping_rtt_ms": ping.rtt_avg_ms,
             "ping_loss_percent": ping.loss_percent,
             "control_ok": control_ok,

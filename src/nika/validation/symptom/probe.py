@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import shlex
+import time
 from dataclasses import asdict, replace
 from typing import Any
 
@@ -277,14 +278,22 @@ def _ping_snapshot(
             rtt_avg_ms=stats.rtt_avg_ms,
             rtt_mdev_ms=stats.rtt_mdev_ms,
         )
-    # A single lost echo need not mean the path is broken.
-    output = exec_or_empty(
-        runtime, path.src_host, f"ping -c 3 -i 0.3 -W 2 {dst}", timeout=15
-    )
-    received = re.search(r"(\d+) (?:packets )?received", output)
-    snap = ProbeSnapshot(ping_ok=bool(received and int(received[1]) > 0))
-    if received:
-        snap.extra["ping_received"] = int(received[1])
+    # Three echoes, retried once after a brief pause when 0 replies
+    # arrive so a sub-second workload burst on a healthy lab does not
+    # read as an unreachable path.
+    output = ""
+    snap = ProbeSnapshot()
+    for attempt in range(2):
+        output = exec_or_empty(
+            runtime, path.src_host, f"ping -c 3 -i 0.3 -W 2 {dst}", timeout=15
+        )
+        received = re.search(r"(\d+) (?:packets )?received", output)
+        snap.ping_ok = bool(received and int(received[1]) > 0)
+        if received:
+            snap.extra["ping_received"] = int(received[1])
+        if snap.ping_ok or attempt == 1:
+            break
+        time.sleep(1.0)
     if snap.ping_ok and (ttl := re.search(r"ttl=(\d+)", output)):
         snap.extra["reply_ttl"] = int(ttl[1])
     return snap

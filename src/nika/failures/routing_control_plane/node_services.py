@@ -49,6 +49,7 @@ class RoutingServiceDown(HostFailure):
         )
 
     root_cause_name = "routing_service_down"
+    legacy_names = ("frr_service_down",)
     description = "The router's routing service is unavailable."
     TAGS = []
     native_router_operations = frozenset(

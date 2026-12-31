@@ -77,6 +77,8 @@ ARCHIVE_ITEMS = 2000
 
 class EnterpriseBranch(NativeRouterEnv):
     ROUTING_PARAMETER_KINDS = frozenset({"import_preferences"})
+    # Site LANs attach directly to site edge routers without an L2 learning switch.
+    L2_CAPABILITIES = frozenset({"arp-broadcast"})
     LAB_NAME: ClassVar[str] = "enterprise_branch"
     LINK_TARGETS = LinkTargets(capacity_rate="10kbit", corruption_percentage="10")
     PROBE_PEERS = {

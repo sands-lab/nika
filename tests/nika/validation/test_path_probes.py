@@ -326,3 +326,67 @@ def test_remove_probe_leftovers_shell_soundness(tmp_path):
         exec=lambda node, cmd, timeout: "CLEAN\n" if node == "n1" else "",
     )
     assert remove_probe_leftovers(rt) == ["n2"]
+
+
+def test_reply_size_falls_back_to_df_probe_when_oversized_frames_drop(monkeypatch):
+    from nika.failures.forwarding_encapsulation_policy import path_probes
+
+    ends = {"src": "br1_pc1", "dst": "10.1.1.1", "probe": "reply_size"}
+    df_calls = Mock(return_value=504)
+    monkeypatch.setattr(path_probes, "largest_df_packet", df_calls)
+
+    # Normal reply_size reading returns directly without running the DF fallback.
+    monkeypatch.setattr(path_probes, "largest_reply_packet", lambda *_a: 500)
+    assert path_probes._largest_packet(object(), ends) == 500
+    df_calls.assert_not_called()
+
+    # Silent RX drop on a shared bridge falls back to DF binary search.
+    monkeypatch.setattr(path_probes, "largest_reply_packet", lambda *_a: None)
+    failure = SimpleNamespace(
+        runtime=object(),
+        root_cause_name="mtu_mismatch",
+        _audit_mtu={**ends, "before_bytes": 1428},
+    )
+    verified, result = path_probes.mtu_reduced(failure, SimpleNamespace())
+    assert verified is True
+    assert result["details"]["after_bytes"] == 504
+    df_calls.assert_called_once_with(failure.runtime, "br1_pc1", "10.1.1.1")
+
+    # A dead link still fails when the DF fallback also returns None.
+    monkeypatch.setattr(path_probes, "largest_df_packet", lambda *_a: None)
+    verified, result = path_probes.mtu_reduced(failure, SimpleNamespace())
+    assert verified is False
+    assert result["details"]["after_bytes"] is None
+
+
+def test_path_ping_retries_once_on_transient_zero_replies(monkeypatch) -> None:
+    from nika.net_env.base import ProbePath
+    from nika.validation.symptom import probe as symptom_probe
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(symptom_probe.time, "sleep", sleeps.append)
+    path = ProbePath(src_host="pc1", dst_ip="10.0.0.2")
+
+    # Transient zero-reply burst recovers on the second attempt.
+    outputs = iter(
+        [
+            "3 packets transmitted, 0 received, 100% packet loss",
+            "64 bytes from 10.0.0.2: icmp_seq=1 ttl=62 time=0.8 ms\n3 packets transmitted, 3 received, 0% packet loss",
+        ]
+    )
+    runtime = SimpleNamespace(exec=lambda *_a, **_kw: next(outputs))
+    snap = symptom_probe.run_probe_snapshot(runtime, "path_ping", path)
+    assert snap.ping_ok is True
+    assert snap.extra["ping_received"] == 3
+    assert snap.extra["reply_ttl"] == 62
+    assert sleeps == [1.0]
+
+    # Persistent failure retries once and stays False.
+    sleeps.clear()
+    dead_rt = SimpleNamespace(
+        exec=lambda *_a, **_kw: "3 packets transmitted, 0 received, 100% packet loss"
+    )
+    dead_snap = symptom_probe.run_probe_snapshot(dead_rt, "path_ping", path)
+    assert dead_snap.ping_ok is False
+    assert dead_snap.extra["ping_received"] == 0
+    assert sleeps == [1.0]

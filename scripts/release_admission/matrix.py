@@ -70,8 +70,10 @@ from scripts.release_admission.provenance import (
 _ROW_KEYS = (
     "scenario",
     "failure",
+    "failures",
     "topo_size",
     "inject",
+    "root_causes",
     "topo",
     "igp",
     "bgp_mode",
@@ -113,9 +115,20 @@ def effective_class(row: dict[str, Any]) -> str:
 def _copy_row(row: dict[str, Any]) -> dict[str, Any]:
     copied = {key: row[key] for key in _ROW_KEYS if key in row and row[key] is not None}
     copied["scenario"] = str(row["scenario"])
-    copied["failure"] = str(row["failure"])
+    failures = row_failures(row)
+    copied["failure"] = str(row.get("failure") or "+".join(failures))
+    if "failures" in copied and isinstance(copied["failures"], list):
+        copied["failures"] = [str(item) for item in copied["failures"]]
     if "inject" in copied and isinstance(copied["inject"], dict):
-        copied["inject"] = dict(copied["inject"])
+        copied["inject"] = {
+            key: dict(value) if isinstance(value, dict) else value
+            for key, value in copied["inject"].items()
+        }
+    if "root_causes" in copied and isinstance(copied["root_causes"], list):
+        copied["root_causes"] = [
+            dict(item) if isinstance(item, dict) else item
+            for item in copied["root_causes"]
+        ]
     return copied
 
 
@@ -129,13 +142,11 @@ def admission_plan(release=None, cases_file=None) -> list[dict[str, Any]]:
     rows = []
     for row in source:
         concrete = _copy_row(row)
-        if (
-            len(row_failures(row)) > 1
-            or case_id(concrete) != case_id(row)
-            or row.get("schedule")
-        ):
+        if row.get("schedule"):
+            raise ValueError("Live admission does not support scheduled tasks")
+        if case_id(concrete) != case_id(row):
             raise ValueError(
-                "Live admission requires a single concrete fault or healthy task"
+                "Live admission requires a concrete fault, multi-fault, or healthy task"
             )
         rows.append(concrete)
     seen: set[str] = set()
@@ -353,12 +364,13 @@ def share_neighbors(rows):
         )
 
     for row in rows:
-        by_deployment[_deployment_binding(row, row["failure"])].append(row)
         row.pop("_reverse", None)
+        if len(row_failures(row)) == 1:
+            by_deployment[_deployment_binding(row, row["failure"])].append(row)
     for row in rows:
         source = _copy_row(row)
         row["_shared"] = {}
-        if is_healthy_case(row["failure"]):
+        if is_healthy_case(row["failure"]) or len(row_failures(row)) > 1:
             continue
         for fault in neighbors(row["failure"]):
             matches = [

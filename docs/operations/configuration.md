@@ -33,7 +33,7 @@ Use the tables below to check which setting controls a run and what happens when
 
 Select the file with `--run-config PATH` or `NIKA_RUN_CONFIG`. The file must exist. By default NIKA reads `config/nika.yaml`, or the schema defaults if you have not created it. CLI flags take priority over the selected file, and missing keys use the [schema defaults](../../src/nika/run_config/schema.py) below. For example, the [installer template](../../config/nika.example.yaml) sets a provider and model, while the schema leaves `agent.model` unset. A run needs a model in YAML or via `-m/--model`.
 
-Relative result paths resolve from the repository root. NIKA rejects unknown YAML keys and out-of-range values. `nika config set` validates changes before writing and preserves comments.
+Relative result paths resolve from the repository root. NIKA rejects unknown YAML keys and out-of-range values; for deprecated keys carried over from earlier checkouts, see the [migration guide](../compat/migration.md). `nika config set` validates changes before writing and preserves comments.
 
 ## `agent` settings
 

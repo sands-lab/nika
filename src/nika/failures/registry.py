@@ -40,6 +40,34 @@ def _register_failures() -> dict[str, type[Failure]]:
 _FAILURES = _register_failures()
 
 
+def _register_legacy_aliases(
+    failures: dict[str, type[Failure]],
+) -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for name, cls in failures.items():
+        for alias in cls.legacy_names:
+            if not alias or alias in failures:
+                raise ValueError(
+                    f"Legacy failure alias {alias!r} on {cls.__name__} "
+                    "collides with a registered failure ID"
+                )
+            if (previous := aliases.get(alias)) is not None and previous != name:
+                raise ValueError(
+                    f"Duplicate legacy failure alias {alias!r} for "
+                    f"{previous!r} and {name!r}"
+                )
+            aliases[alias] = name
+    return aliases
+
+
+_LEGACY_ALIASES = _register_legacy_aliases(_FAILURES)
+
+
+def resolve_failure_name(failure_name: str) -> str:
+    """Map a legacy failure alias to its current canonical failure ID."""
+    return _LEGACY_ALIASES.get(failure_name, failure_name)
+
+
 def failure_names() -> list[str]:
     """List all available root cause names."""
     return list(_FAILURES)

@@ -21,10 +21,10 @@ _ARCHIVE_CONFIG = "/etc/archive-job.json"
 _ARCHIVE_DATA = "/dev/shm/archive-job"
 _ARCHIVE_LOG = "/var/log/archive-job.log"
 _ARCHIVE_MAX_WORKERS = 16
-# Under a 0.05-CPU sender quota, four CPU-bound gzip workers keep the cgroup
-# saturated while leaving responsive scheduler slots for small-object, oracle,
-# and inspection probes.
-_SENDER_MAX_ARCHIVE_WORKERS = 4
+# Under a 0.05-CPU sender quota, three CPU-bound gzip workers keep the cgroup
+# saturated (well above the oracle's >=2 worker check) while leaving responsive
+# scheduler slots for small-object, oracle, and inspection probes.
+_SENDER_MAX_ARCHIVE_WORKERS = 3
 
 # CPU share of the contended receiver. The archive workers and the download
 # split it, which roughly halves the download rate, while a command run on the
@@ -58,16 +58,112 @@ import hashlib
 import os
 import socket
 import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DOCROOT = "{_DOCROOT}"
-ROUNDS_PER_16K_SMALL = 2
-ROUNDS_PER_16K_LARGE = 1600
+ROUNDS_PER_4K_SMALL = 2
+ROUNDS_PER_4K_LARGE = 1600
 LARGE_THRESHOLD = 1024 * 1024
-CHUNK_SIZE = 16 * 1024
+CHUNK_SIZE = 4 * 1024
+DISCONNECT_CHECK_EVERY = 32
+
+_SMALL_COND = threading.Condition()
+_ACTIVE_SMALL = 0
+_BULK_LOCK = threading.Lock()
+_THREAD_TICKET = threading.local()
+
+
+def _begin_small() -> None:
+    global _ACTIVE_SMALL
+    with _SMALL_COND:
+        _ACTIVE_SMALL += 1
+
+
+def _end_small() -> None:
+    global _ACTIVE_SMALL
+    with _SMALL_COND:
+        _ACTIVE_SMALL -= 1
+        if _ACTIVE_SMALL == 0:
+            _SMALL_COND.notify_all()
+
+
+class _PriorityTicket:
+    def __init__(self) -> None:
+        self._released = False
+        _begin_small()
+
+    def release(self) -> None:
+        if not self._released:
+            self._released = True
+            _end_small()
+
+
+def _release_priority() -> None:
+    ticket = getattr(_THREAD_TICKET, "ticket", None)
+    if ticket is not None:
+        ticket.release()
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _peer_closed(self) -> bool:
+        try:
+            return self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+
+    def _serve_small(self, path: str, size: int) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        with open(path, "rb") as fh:
+            while True:
+                block = fh.read(CHUNK_SIZE)
+                if not block:
+                    return
+                digest = b""
+                for _ in range(ROUNDS_PER_4K_SMALL):
+                    digest = hashlib.sha512(block + digest).digest()
+                try:
+                    self.wfile.write(block)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+
+    def _serve_large(self, path: str, size: int) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        _release_priority()
+        with open(path, "rb") as fh:
+            while True:
+                block = fh.read(CHUNK_SIZE)
+                if not block:
+                    return
+                digest = b""
+                for base in range(0, ROUNDS_PER_4K_LARGE, DISCONNECT_CHECK_EVERY):
+                    if self._peer_closed():
+                        return
+                    if _ACTIVE_SMALL > 0:
+                        with _SMALL_COND:
+                            while _ACTIVE_SMALL > 0:
+                                _SMALL_COND.wait(timeout=1.0)
+                                if self._peer_closed():
+                                    return
+                    with _BULK_LOCK:
+                        end = min(base + DISCONNECT_CHECK_EVERY, ROUNDS_PER_4K_LARGE)
+                        for _ in range(base, end):
+                            digest = hashlib.sha512(block + digest).digest()
+                    time.sleep(0)
+                try:
+                    self.wfile.write(block)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+
     def do_GET(self) -> None:  # noqa: N802
         rel = self.path.split("?", 1)[0]
         if rel in ("", "/"):
@@ -86,40 +182,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         size = os.path.getsize(path)
-        rounds = (
-            ROUNDS_PER_16K_LARGE
-            if size >= LARGE_THRESHOLD
-            else ROUNDS_PER_16K_SMALL
-        )
-        self.send_response(200)
-        self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(size))
-        self.end_headers()
-        with open(path, "rb") as fh:
-            while True:
-                if rounds == ROUNDS_PER_16K_LARGE:
-                    try:
-                        if (
-                            self.connection.recv(
-                                1, socket.MSG_PEEK | socket.MSG_DONTWAIT
-                            )
-                            == b""
-                        ):
-                            return
-                    except BlockingIOError:
-                        pass
-                    except OSError:
-                        return
-                block = fh.read(CHUNK_SIZE)
-                if not block:
-                    return
-                digest = b""
-                for _ in range(rounds):
-                    digest = hashlib.sha512(block + digest).digest()
-                try:
-                    self.wfile.write(block)
-                except (BrokenPipeError, ConnectionResetError):
-                    return
+        if size >= LARGE_THRESHOLD:
+            self._serve_large(path, size)
+        else:
+            self._serve_small(path, size)
 
     def log_message(self, fmt: str, *args) -> None:
         return
@@ -129,6 +195,27 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
     request_queue_size = 64
+
+    def _run_request(self, request, client_address, ticket: _PriorityTicket) -> None:
+        _THREAD_TICKET.ticket = ticket
+        try:
+            self.process_request_thread(request, client_address)
+        finally:
+            ticket.release()
+            _THREAD_TICKET.ticket = None
+
+    def process_request(self, request, client_address) -> None:
+        ticket = _PriorityTicket()
+        try:
+            thread = threading.Thread(
+                target=self._run_request,
+                args=(request, client_address, ticket),
+                daemon=True,
+            )
+            thread.start()
+        except BaseException:
+            ticket.release()
+            raise
 
 
 if __name__ == "__main__":
@@ -275,7 +362,7 @@ def _download_probe(client: str, url: str, purpose: str) -> OracleStep:
 def stage_http_objects(runtime: LabRuntime, host: str, port: int) -> None:
     """Start the sender HTTP server and wait for the small probe object."""
     # Always (re)write probe objects so a pre-existing tiny large.bin cannot
-    # skip hashing (ROUNDS_PER_16K_LARGE only applies above 1 MiB).
+    # skip hashing (ROUNDS_PER_4K_LARGE only applies above 1 MiB).
     runtime.exec(
         host,
         (

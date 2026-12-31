@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import warnings
 from typing import Any, Literal
 
 from pydantic import (
@@ -210,6 +211,24 @@ class McpSettings(BaseModel):
     gateway_host: str = "127.0.0.1"
     gateway_port: int = 0
 
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_tool_output_limit(cls, data: Any) -> Any:
+        """Accept and ignore ``tool_output_max_chars`` from older configs for one release."""
+        if not isinstance(data, dict) or "tool_output_max_chars" not in data:
+            return data
+        data = dict(data)
+        data.pop("tool_output_max_chars")
+        # A UserWarning, because Python hides DeprecationWarning by default.
+        warnings.warn(
+            "nika.mcp.tool_output_max_chars is deprecated and ignored: the benchmark "
+            "engine fixes the tool output limit. Remove it from config/nika.yaml; "
+            "a future release will reject unknown keys here.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return data
+
     @field_validator("gateway_port")
     @classmethod
     def _gateway_port_non_negative(cls, value: int) -> int:
@@ -307,6 +326,29 @@ class ExecutionSettings(BaseModel):
 
 class NikaSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_observability(cls, data: Any) -> Any:
+        """Accept and ignore ``nika.observability`` and ``nika.telemetry`` for one release."""
+        if not isinstance(data, dict):
+            return data
+        removed = [key for key in ("observability", "telemetry") if key in data]
+        if not removed:
+            return data
+        data = dict(data)
+        for key in removed:
+            data.pop(key)
+        names = ", ".join(f"nika.{key}" for key in removed)
+        # A UserWarning, because Python hides DeprecationWarning by default.
+        warnings.warn(
+            f"{names} is deprecated and ignored. Remove it from config/nika.yaml "
+            "(model calls are recorded in model_calls.jsonl, and telemetry subnets "
+            "are fixed in code); a future release will reject it.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return data
 
     result_dir: str = "results"
     remote: RemoteSettings = Field(default_factory=RemoteSettings)
@@ -547,6 +589,30 @@ class AgentSettings(BaseModel):
 
     access: AgentAccessSettings = Field(default_factory=AgentAccessSettings)
     submission: AgentSubmissionSettings = Field(default_factory=AgentSubmissionSettings)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _lift_legacy_custom(cls, data: Any) -> Any:
+        """Accept ``agent.custom.base_url`` as a deprecated alias for ``agent.base_url``."""
+        if not isinstance(data, dict) or "custom" not in data:
+            return data
+        data = dict(data)
+        legacy = data.pop("custom") or {}
+        if not isinstance(legacy, dict):
+            raise ValueError("agent.custom must be a mapping")
+        unknown = set(legacy) - {"base_url"}
+        if unknown:
+            raise ValueError(f"unknown agent.custom keys: {sorted(unknown)}")
+        if legacy.get("base_url") is not None:
+            data.setdefault("base_url", legacy["base_url"])
+        # A UserWarning, because Python hides DeprecationWarning by default.
+        warnings.warn(
+            "agent.custom.base_url is deprecated; move it to agent.base_url in "
+            "config/nika.yaml. A future release will reject agent.custom.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return data
 
     @field_validator("max_steps")
     @classmethod

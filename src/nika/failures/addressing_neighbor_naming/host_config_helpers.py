@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import shlex
+from urllib.parse import urlsplit
 
 from nika.failures.addressing_neighbor_naming.dns import _parse_web_url
 from nika.failures.base import build_verify_result
@@ -344,12 +345,26 @@ def netmask_oracle_playbook(net_env, host: str, prefix: int) -> OraclePlaybook:
     )
 
 
+def _dns_query_target(net_env) -> tuple[str, str]:
+    records = getattr(net_env, "dns_records", None) or {}
+    for record in sorted(records):
+        if "." in record:
+            site, domain = record.split(".", 1)
+            return site, domain
+    for url in getattr(net_env, "web_urls", None) or []:
+        hostname = urlsplit(url if "://" in url else f"//{url}").hostname or ""
+        if not hostname:
+            continue
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            return _parse_web_url(url)
+    return "web0", "local"
+
+
 def dns_oracle_playbook(net_env, host: str) -> OraclePlaybook:
     """Build the diagnostic oracle playbook for an incorrect host DNS resolver."""
-    site, domain = next(
-        map(_parse_web_url, getattr(net_env, "web_urls", None) or []),
-        ("web0", "local"),
-    )
+    site, domain = _dns_query_target(net_env)
     name = f"{site}.{domain}"
     dns = dns_host_for_domain(net_env, domain)
 

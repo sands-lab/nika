@@ -46,10 +46,10 @@ def test_oracle_rejects_a_recovered_fault(monkeypatch):
         present = _oracle_stage(session_id)
         assert present.status == "pass", present.model_dump()
         assert json.loads(Path(present.evidence["path"]).read_text())["solved"] is True
-        result = CliRunner().invoke(
-            app, ["exec", "--session_id", session_id, "pc1", "ip link set eth0 up"]
-        )
-        assert result.exit_code == 0, result.output
+        bound = bound_injected_failure(session_id)
+        assert bound is not None
+        failure, params = bound
+        assert PreparedFailure(failure, params).recover()["verified"]
         stage = _oracle_stage(session_id)
         assert stage.status == "fail", stage.model_dump()
         oracle = json.loads(Path(stage.evidence["path"]).read_text())

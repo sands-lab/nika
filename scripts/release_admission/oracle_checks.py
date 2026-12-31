@@ -17,7 +17,7 @@ from nika.failures.rca.inventory import (
     parse_endpoint,
 )
 from nika.failures.registry import get_failure_class
-from nika.incident import is_healthy_case
+from nika.incident import is_healthy_case, row_failures
 from scripts.release_admission.confusable import neighbors
 from scripts.release_admission.environment import (
     StageResult,
@@ -136,8 +136,9 @@ def _oracle_stage(
     """Require the reference playbook to diagnose this lab through MCP."""
 
     def diagnose() -> StageResult:
+        run_oracle = _live_hook("_run_oracle", _run_oracle)
         try:
-            path, result = _run_oracle(session_id)
+            path, result = run_oracle(session_id)
         except ValueError as exc:
             if str(exc) == "the session has no prepared task description":
                 return _stage("oracle", "no_evidence", str(exc))
@@ -162,40 +163,43 @@ def _oracle_stage(
     return _timed("oracle", diagnose)
 
 
-def _negative_control(session_id, fault, inject, stage):
-    """Only a completed observation can rule out the planned failure."""
+def _negative_control_plan(
+    session_id: str, planned: dict[str, dict[str, Any]], stage: str
+) -> StageResult:
+    """Only completed observations across every planned fault can rule them out."""
 
     def diagnose():
         from nika.agents.oracle.agent import _FAILED_CALL
 
-        _, result = _run_oracle(session_id, planned={fault: inject})
+        run_oracle = _live_hook("_run_oracle", _run_oracle)
+        _, result = run_oracle(session_id, planned=planned)
+        raw_faults = result.get("faults") or []
         faults = _fault_summaries(result)
         evidence = {"faults": faults}
         if (
-            len(faults) != 1
-            or faults[0].get("fault_type") != fault
-            or faults[0].get("error")
-            or type(faults[0].get("confirmed")) is not bool
+            len(raw_faults) != len(planned)
+            or {entry.get("fault_type") for entry in raw_faults} != set(planned)
+            or any(
+                entry.get("error") or type(entry.get("confirmed")) is not bool
+                for entry in raw_faults
+            )
         ):
             return _stage(stage, "no_evidence", "missing diagnosis", evidence)
-        steps = [
-            step
-            for step in result["faults"][0].get("steps", [])
-            if step.get("evidence")
-        ]
-        if not steps or any(
-            type(step.get("passed")) is not bool
-            or not step.get("attempts")
-            or _FAILED_CALL.match(step.get("excerpt", "").lstrip())
-            for step in steps
-        ):
-            return _stage(
-                stage,
-                "no_evidence",
-                "reference diagnosis did not complete its observations",
-                evidence,
-            )
-        if faults[0]["confirmed"]:
+        for entry in raw_faults:
+            steps = [step for step in entry.get("steps", []) if step.get("evidence")]
+            if not steps or any(
+                type(step.get("passed")) is not bool
+                or not step.get("attempts")
+                or _FAILED_CALL.match(step.get("excerpt", "").lstrip())
+                for step in steps
+            ):
+                return _stage(
+                    stage,
+                    "no_evidence",
+                    "reference diagnosis did not complete its observations",
+                    evidence,
+                )
+        if any(entry["confirmed"] for entry in raw_faults):
             return _stage(
                 stage, "fail", "diagnosis confirmed on a negative control", evidence
             )
@@ -204,8 +208,19 @@ def _negative_control(session_id, fault, inject, stage):
     return _timed(stage, diagnose)
 
 
+def _negative_control(session_id, fault, inject, stage):
+    """Only a completed observation can rule out the planned failure."""
+    return _negative_control_plan(session_id, {fault: inject}, stage)
+
+
 def _sham_oracle_stage(session_id, fault, inject):
     return _negative_control(session_id, fault, inject, "sham_oracle")
+
+
+def _multi_sham_oracle_stage(
+    session_id: str, planned: dict[str, dict[str, Any]]
+) -> StageResult:
+    return _negative_control_plan(session_id, planned, "sham_oracle")
 
 
 def _confusable_plans(
@@ -345,12 +360,16 @@ def load_neighbor_environment(row):
     from nika.failures.rca.inventory import load_offline_net_env
     from scripts.release_admission.environment import deployment_options
 
-    options = deployment_options(row)
+    options = {k: v for k, v in deployment_options(row).items() if k != "release"}
     return load_offline_net_env(row["scenario"], **options), options
 
 
 def neighbor_rows(row, shared=()):
     """Resolve concrete look-alike deployments for one reference diagnosis."""
+    if len(row_failures(row)) > 1:
+        return [], {
+            "multi_fault": "Confusable neighbor controls are not applicable to multi-fault tasks"
+        }
     identity = identity_from_row(row)
     if is_healthy_case(identity.fault) or not set(neighbors(identity.fault)).difference(
         shared

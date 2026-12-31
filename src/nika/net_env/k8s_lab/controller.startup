@@ -72,7 +72,8 @@ echo "[startup] databases ready"
 
 stage_run "apply /shared/deploy_app.yaml" kubectl --request-timeout=30s apply -f /shared/deploy_app.yaml
 stage_run "apply /shared/svc.yaml" kubectl --request-timeout=30s apply -f /shared/svc.yaml
-stage_run "apply /shared/ing.yaml" kubectl --request-timeout=30s apply -f /shared/ing.yaml
+# The ingress-nginx validating webhook serves shortly after the admission patch job finishes.
+stage_wait "apply /shared/ing.yaml" 120 kubectl --request-timeout=30s apply -f /shared/ing.yaml
 
 echo "[startup] waiting for sample apps"
 stage_ready "word-ns app=word" -n word-ns -l app=word

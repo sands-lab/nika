@@ -141,20 +141,49 @@ def test_packet_fabric_uplinks_follow_endpoint_ports(scenario):
 
 @pytest.mark.contract
 @pytest.mark.parametrize(
-    ("scenario", "failure", "capability"),
+    ("scenario", "failure", "capability", "inject"),
     [
-        ("sdn_l3_clos", "mac_address_conflict", "mac-learning"),
-        ("p4_dc_fabric", "mac_address_conflict", "mac-learning"),
-        ("p4_dc_fabric", "host_ip_conflict", "arp-broadcast"),
+        (
+            "sdn_l3_clos",
+            "mac_address_conflict",
+            "mac-learning",
+            {"host_name": "web_1", "host_name_2": "client_1_1"},
+        ),
+        (
+            "p4_dc_fabric",
+            "mac_address_conflict",
+            "mac-learning",
+            {"host_name": "web_1", "host_name_2": "client_1_1"},
+        ),
+        (
+            "llmd_lab",
+            "mac_address_conflict",
+            "mac-learning",
+            {"host_name": "client", "host_name_2": "web"},
+        ),
+        (
+            "enterprise_branch",
+            "mac_address_conflict",
+            "mac-learning",
+            {"host_name": "hq_corp_pc", "host_name_2": "br1_corp_pc"},
+        ),
+        (
+            "p4_dc_fabric",
+            "host_ip_conflict",
+            "arp-broadcast",
+            {"host_name": "web_1", "host_name_2": "client_1_1"},
+        ),
     ],
 )
-def test_fault_targets_require_their_layer_two_semantics(scenario, failure, capability):
+def test_fault_targets_require_their_layer_two_semantics(
+    scenario, failure, capability, inject
+):
     from nika.workflows.benchmark.inject_resolve import validate_benchmark_case
 
     with pytest.raises(ValueError, match=capability):
         validate_benchmark_case(
             scenario,
             failure,
-            {"host_name": "web_1", "host_name_2": "client_1_1"},
+            inject,
             "s",
         )

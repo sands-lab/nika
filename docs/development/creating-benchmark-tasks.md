@@ -157,6 +157,7 @@ from nika.failures import (
     build_verify_result,
     interface_on,
 )
+from nika.failures.support.oracle import OraclePlaybook, contains, shell
 
 class MyFaultParams(BaseModel):
     host_name: str = Field(description="Target host.")
@@ -198,6 +199,24 @@ class MyFault(Failure):
             details={"host": params.host_name, "intf": params.intf_name, "operstate": operstate},
         )
 
+    def oracle_playbook(self, params: MyFaultParams) -> OraclePlaybook:
+        host, intf = params.host_name, params.intf_name
+        return OraclePlaybook(
+            finding=f"{host}:{intf} is operationally down.",
+            steps=[
+                shell(
+                    host,
+                    f"ip -d link show dev {intf}",
+                    f"Check the operational state of {host}:{intf}.",
+                    contains(
+                        r"state DOWN|NO-CARRIER",
+                        f"{host}:{intf} is operationally down",
+                    ),
+                    evidence=True,
+                ),
+            ],
+        )
+
     def recover_fault(self, params: MyFaultParams) -> dict:
         original = getattr(self, "_original_state", None)
         if original not in {"up", "down"}:
@@ -207,7 +226,7 @@ class MyFault(Failure):
         return build_verify_result(self, observed == original, {"operstate": observed})
 ```
 
-`MyFault` keeps the original state on the failure object, so call `recover_fault` on the object that injected the failure. The oracle step in the commands below needs the `oracle_playbook(params)` from step 2, so implement it first. Verify the failure in a running session with your own scenario, device and interface:
+`MyFault` keeps the original state on the failure object, so call `recover_fault` on the object that injected the failure. Verify the failure and its reference playbook in a running session with your own scenario, device and interface:
 
 ```shell
 uv run nika failure list

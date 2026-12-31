@@ -26,7 +26,7 @@ Documentation review and submission audit use separate GitHub Actions runner reg
 
 The documentation fallback requires Python 3.10+ and at least one logged-in reviewer CLI, trying Codex CLI, then Claude Code (`claude`), then Antigravity CLI (`agy`), advancing only when a CLI is absent or out of quota/credits and failing on any other error. On Linux, Codex requires `codex --no-daemon exec --help` support and its [sandbox prerequisites](https://developers.openai.com/codex/concepts/sandboxing#prerequisites) (including `bubblewrap`).
 
-Place `<root>` (for example `/srv/nika`) on local disk owned by the runner user rather than a network-mounted home directory. Because the service sets `HOME=<root>/home`, log reviewer CLIs and `gh` in under that `HOME`. Register each instance under `<root>/github-runners/<instance>` (using `--no-default-labels --labels nika-audit` for audit runners so generic self-hosted jobs cannot claim them), keeping registration tokens outside the repository. Install Git, Python 3, `uv`, and `gh` for the runner user; audit runners also require logged-in Codex CLI (`codex login status`) and authenticated `gh` for proposal publication. If any CLI lives outside `<root>/home/.local/bin`, `/usr/local/bin`, `/usr/bin`, and `/bin`, set a complete `PATH` in `<root>/github-runner.env` and restart after active jobs finish.
+Place `<root>` (for example `/srv/nika`) on local disk owned by the runner user rather than a network-mounted home directory. Because the service sets `HOME=<root>/home`, log reviewer CLIs and `gh` in under that `HOME`. Register each instance under `<root>/github-runners/<instance>` (using `--no-default-labels --labels nika-audit` for audit runners so generic self-hosted jobs cannot claim them), keeping registration tokens outside the repository. Install Git, Python 3, `uv`, and `gh` for the runner user; audit runners also require logged-in Codex CLI (`codex login status`) and authenticated `gh` for proposal publication. If any CLI, `clab`, or `gnmic` lives outside `<root>/home/.local/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, and `/sbin`, set a complete `PATH` in `<root>/github-runner.env` (retaining `/usr/sbin` and `/sbin` so `heavy-lab` finds `ip` and `tc`) and restart after active jobs finish.
 
 Install the shared [systemd template](../config/systemd/nika-github-runner@.service) so instances run at boot without a login session:
 
@@ -39,6 +39,15 @@ sed -e "s|@RUNNER_USER@|$RUNNER_USER|g" -e "s|@RUNNER_ROOT@|$RUNNER_ROOT|g" \
 sudo systemctl daemon-reload
 sudo systemctl enable --now nika-github-runner@docs-review.service \
   nika-github-runner@nika-audit.service nika-github-runner@leaderboard-audit.service
+```
+
+The shared template sets `UMask=0077` to protect reviewer CLI credentials on audit hosts. On a dedicated `heavy-lab` host (which holds no credentials), override `UMask` and `Nice` with a systemd drop-in so generated Kathara container files remain readable by non-root daemons such as FRR and nginx:
+
+```shell
+sudo install -d /etc/systemd/system/nika-github-runner@heavy-lab.service.d
+printf '[Service]\nNice=0\nUMask=0022\n' | sudo tee /etc/systemd/system/nika-github-runner@heavy-lab.service.d/heavy-lab.conf >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl restart nika-github-runner@heavy-lab.service
 ```
 
 Inspect logs with `systemctl status nika-github-runner@<instance>` and `journalctl -u nika-github-runner@<instance>`. Before moving a registration, drain its running job, stop its service, and verify the replacement with a real workflow run. Repository-scoped runners accept jobs only from their registered repository (including reusable workflows called by it).

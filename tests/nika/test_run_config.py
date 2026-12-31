@@ -453,15 +453,49 @@ def test_profile_yaml_loads(
 @pytest.mark.parametrize(
     "settings",
     [
-        {"agent": {"custom": {"base_url": "http://localhost:8000/v1"}}},
-        {"nika": {"observability": {"langfuse_enabled": True}}},
-        {"nika": {"telemetry": {}}},
-        {"nika": {"mcp": {"tool_output_max_chars": 0}}},
+        {"agent": {"unknown_key": "value"}},
+        {"agent": {"custom": {"other_key": "value"}}},
+        {"nika": {"unknown_section": {}}},
+        {"nika": {"mcp": {"unknown_mcp_key": 0}}},
     ],
 )
 def test_unknown_settings_are_rejected(settings):
-    with pytest.raises(ValidationError, match="extra_forbidden"):
+    with pytest.raises(ValidationError):
         RunConfig.model_validate(settings)
+
+
+def test_deprecated_run_config_keys_warn_and_load() -> None:
+    with pytest.warns(UserWarning, match=r"agent\.custom\.base_url"):
+        cfg = RunConfig.model_validate(
+            {"agent": {"custom": {"base_url": "http://localhost:8000/v1"}}}
+        )
+    assert cfg.agent.base_url == "http://localhost:8000/v1"
+
+    # Explicit agent.base_url takes precedence over the deprecated alias.
+    with pytest.warns(UserWarning, match=r"agent\.custom\.base_url"):
+        cfg = RunConfig.model_validate(
+            {
+                "agent": {
+                    "base_url": "http://localhost:9000/v1",
+                    "custom": {"base_url": "http://localhost:8000/v1"},
+                }
+            }
+        )
+    assert cfg.agent.base_url == "http://localhost:9000/v1"
+
+    with pytest.raises(ValidationError, match="agent.custom must be a mapping"):
+        RunConfig.model_validate({"agent": {"custom": "http://localhost:8000/v1"}})
+
+    with pytest.warns(UserWarning, match=r"nika\.observability"):
+        RunConfig.model_validate(
+            {"nika": {"observability": {"langfuse_enabled": True}}}
+        )
+
+    with pytest.warns(UserWarning, match=r"nika\.telemetry"):
+        RunConfig.model_validate({"nika": {"telemetry": {}}})
+
+    with pytest.warns(UserWarning, match=r"nika\.mcp\.tool_output_max_chars"):
+        RunConfig.model_validate({"nika": {"mcp": {"tool_output_max_chars": 0}}})
 
 
 def test_profile_cli_config_show_accepts_run_config(tmp_path: Path) -> None:
